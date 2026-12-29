@@ -23,8 +23,13 @@ use crate::constants::{
 };
 use crate::navigator::{DialogControlSnapshot, DialogNavigationBackend, DialogNavigator};
 use crate::path_memory::{DialogConfigSnapshot, PathMemoryManager};
-use crate::policy::{DialogArchitecture, NonStandardDialogKind, classify_non_standard_dialog_candidate, is_wps_office_process_name};
-use crate::tracker::{ExplorerTracker, LnkTargetResolver, SafePathProber, SystemSafePathProber};
+use crate::policy::{
+    DialogArchitecture, DialogMode, NonStandardDialogKind, classify_non_standard_dialog_candidate,
+    is_wps_office_process_name,
+};
+use crate::tracker::{
+    ExplorerTracker, LnkTargetResolver, SafePathProber, SystemSafePathProber, parent_folder,
+};
 use crate::win32_backend::Win32DialogNavigationBackend;
 use crate::win32_tracker::Win32ExplorerTracker;
 
@@ -417,13 +422,24 @@ impl FeatureModule for DialogFeatureModule {
                         let ws = req
                             .payload
                             .get("workspacePath")
+                            .or_else(|| req.payload.get("path"))
                             .and_then(Value::as_str)
-                            .unwrap_or_default();
+                            .unwrap_or_default()
+                            .trim();
                         let fixed = req
                             .payload
                             .get("isFixed")
                             .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                            .unwrap_or_else(|| {
+                                // 双兼容：若旧调用方仅传 `path` 未显式传 `isFixed`/`workspacePath`，
+                                // 当路径非空时按固定处理，杜绝误把固定目录反向清空。
+                                req.payload.get("workspacePath").is_none()
+                                    && req
+                                        .payload
+                                        .get("path")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|p| !p.trim().is_empty())
+                            });
                         mem.set_app_fixed_workspace(proc_name, ws, fixed);
                     }
                     Ok(json!({ "success": true }))
@@ -522,14 +538,67 @@ impl FeatureModule for DialogFeatureModule {
                     return Err(RpcError::new("INVALID_PARAMS", "params must be an object"));
                 };
                 let hwnd = obj.get("hwnd").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let path = obj.get("path").and_then(Value::as_str).unwrap_or_default();
-                if hwnd == 0 || path.is_empty() {
+                let raw_path = obj
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                let full_path = obj
+                    .get("fullPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let file_name = obj
+                    .get("fileName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let action_kind = obj
+                    .get("actionKind")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                let confirm_open = obj
+                    .get("confirmOpen")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ctrl_pressed = obj
+                    .get("ctrlPressed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || action_kind.eq_ignore_ascii_case("navigateFolderOnly");
+                let shift_pressed = obj
+                    .get("shiftPressed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || confirm_open
+                    || action_kind.eq_ignore_ascii_case("navigateFillAndConfirmOpen");
+                let is_dir_hint = obj
+                    .get("isDir")
+                    .or_else(|| obj.get("isDirectory"))
+                    .and_then(Value::as_bool);
+
+                // 当仅传 fullPath 时自动解析父目录作为目标目录
+                let effective_dir: String = if !raw_path.is_empty() {
+                    raw_path.to_string()
+                } else if let Some(fp) = full_path {
+                    if is_dir_hint == Some(true) {
+                        fp.to_string()
+                    } else {
+                        parent_folder(fp).unwrap_or_else(|| fp.to_string())
+                    }
+                } else {
+                    String::new()
+                };
+
+                if hwnd == 0 || effective_dir.is_empty() {
                     return Ok(json!({
                         "success": false,
                         "error": "invalid target dialog or path"
                     }));
                 }
-                let snap = nav.inspect_window(hwnd).unwrap_or(DialogControlSnapshot {
+
+                let mut snap = nav.inspect_window(hwnd).unwrap_or(DialogControlSnapshot {
                     dialog_hwnd: hwnd,
                     architecture: DialogArchitecture::ModernIFileDialog,
                     has_address_toolbar: true,
@@ -566,11 +635,13 @@ impl FeatureModule for DialogFeatureModule {
                         && let Some(insp) = nav.inspect_non_standard_window(hwnd, ns_kind, is_wps)
                         && insp.verified
                     {
-                        return match nav.navigate_non_standard(hwnd, &insp, path) {
+                        return match nav.navigate_non_standard(hwnd, &insp, &effective_dir) {
                             Ok(plan) => Ok(json!({
                                 "success": true,
                                 "strategy": plan.strategy,
                                 "targetFolder": plan.target_folder,
+                                "fillFileName": plan.fill_file_name,
+                                "confirmOpen": plan.confirm_open,
                             })),
                             Err(err) => Ok(json!({
                                 "success": false,
@@ -579,11 +650,59 @@ impl FeatureModule for DialogFeatureModule {
                         };
                     }
                 }
-                match nav.navigate_standard(&snap, path) {
+
+                // 若 Win32 探测未能识别对话框模式，允许使用调用方附带的 dialogMode 兜底；
+                // 但一旦 Win32 真实探测出了 SaveFile / PickFolder / OpenFile，始终以真值为最高权威！
+                if snap.mode == DialogMode::Unknown
+                    && let Some(mode_hint) = obj
+                        .get("dialogMode")
+                        .or_else(|| obj.get("mode"))
+                        .and_then(Value::as_str)
+                {
+                    snap.mode = match mode_hint.trim().to_ascii_lowercase().as_str() {
+                        "open" | "open_file" | "openfile" => DialogMode::OpenFile,
+                        "save" | "save_file" | "savefile" => DialogMode::SaveFile,
+                        "folder" | "pick_folder" | "pickfolder" => DialogMode::PickFolder,
+                        _ => DialogMode::Unknown,
+                    };
+                }
+
+                let wants_file_action = !action_kind.eq_ignore_ascii_case("navigateFolderOnly")
+                    && is_dir_hint != Some(true)
+                    && (action_kind.eq_ignore_ascii_case("navigateAndFillFileName")
+                        || action_kind.eq_ignore_ascii_case("navigateFillAndConfirmOpen")
+                        || file_name.is_some()
+                        || full_path.is_some());
+
+                // SaveFile / PickFolder 严禁覆写文件名：即使客户端传入 fileName/confirmOpen，
+                // `navigate_search_result` 内部也会按 `decide_inline_search_action` 强裁为仅切换父目录。
+                let nav_result = if wants_file_action {
+                    let composed_item = if let Some(fp) = full_path {
+                        fp.to_string()
+                    } else if let Some(fname) = file_name {
+                        let base = effective_dir.trim_end_matches(['\\', '/']);
+                        format!("{base}\\{fname}")
+                    } else {
+                        effective_dir.clone()
+                    };
+                    nav.navigate_search_result(
+                        &snap,
+                        &composed_item,
+                        false,
+                        ctrl_pressed,
+                        shift_pressed,
+                    )
+                } else {
+                    nav.navigate_standard(&snap, &effective_dir)
+                };
+
+                match nav_result {
                     Ok(plan) => Ok(json!({
                         "success": true,
                         "strategy": plan.strategy,
                         "targetFolder": plan.target_folder,
+                        "fillFileName": plan.fill_file_name,
+                        "confirmOpen": plan.confirm_open,
                     })),
                     Err(err) => Ok(json!({
                         "success": false,
@@ -747,5 +866,189 @@ mod tests {
         assert_eq!(body_fb["success"], json!(true));
         assert_eq!(body_fb["strategy"], json!("non_standard_uia_file_name_edit"));
         assert_eq!(backend_fallback.executed.lock().unwrap().len(), 1);
+    }
+
+    struct MockModeStandardBackend {
+        mode: DialogMode,
+        executed: Mutex<Vec<NavigationPlan>>,
+    }
+
+    impl DialogNavigationBackend for MockModeStandardBackend {
+        fn execute_plan(&self, _dialog_hwnd: usize, plan: &NavigationPlan) -> Result<(), String> {
+            self.executed.lock().unwrap().push(plan.clone());
+            Ok(())
+        }
+
+        fn inspect_standard_window(&self, dialog_hwnd: usize) -> Option<DialogControlSnapshot> {
+            Some(DialogControlSnapshot {
+                dialog_hwnd,
+                architecture: DialogArchitecture::ModernIFileDialog,
+                mode: self.mode,
+                has_address_toolbar: true,
+                has_file_name_edit: true,
+                ..DialogControlSnapshot::default()
+            })
+        }
+    }
+
+    #[test]
+    fn navigate_to_folder_supports_open_fill_confirm_and_protects_save_filename() {
+        // 1. OpenFile: Enter 填文件名，Shift+Enter 填文件名并确认打开
+        let open_backend = Arc::new(MockModeStandardBackend {
+            mode: DialogMode::OpenFile,
+            executed: Mutex::new(Vec::new()),
+        });
+        let mut open_mod = DialogFeatureModule::new();
+        open_mod.navigator = Arc::new(DialogNavigator::with_deps(
+            Arc::new(FixedDirProber),
+            open_backend.clone(),
+        ));
+        let mut reg_open = ModuleRegistry::new();
+        reg_open.register(Box::new(open_mod)).unwrap();
+
+        let resp_fill = reg_open.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_NAVIGATE_TO_FOLDER.to_string(),
+            trace_id: "open-enter-fill".to_string(),
+            payload: json!({
+                "hwnd": 0x2001,
+                "path": r"D:\Docs",
+                "fileName": "spec.md",
+                "fullPath": r"D:\Docs\spec.md",
+                "actionKind": "navigateAndFillFileName",
+                "confirmOpen": false
+            }),
+        });
+        assert!(resp_fill.ok);
+        let b1 = resp_fill.data.unwrap();
+        assert_eq!(b1["success"], json!(true));
+        assert_eq!(b1["targetFolder"], json!(r"D:\Docs"));
+        assert_eq!(b1["fillFileName"], json!("spec.md"));
+        assert_eq!(b1["confirmOpen"], json!(false));
+
+        let resp_confirm = reg_open.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_NAVIGATE_TO_FOLDER.to_string(),
+            trace_id: "open-shift-enter-confirm".to_string(),
+            payload: json!({
+                "hwnd": 0x2001,
+                "path": r"D:\Docs",
+                "fileName": "spec.md",
+                "fullPath": r"D:\Docs\spec.md",
+                "actionKind": "navigateFillAndConfirmOpen",
+                "confirmOpen": true
+            }),
+        });
+        assert!(resp_confirm.ok);
+        let b2 = resp_confirm.data.unwrap();
+        assert_eq!(b2["success"], json!(true));
+        assert_eq!(b2["fillFileName"], json!("spec.md"));
+        assert_eq!(b2["confirmOpen"], json!(true));
+
+        let open_plans = open_backend.executed.lock().unwrap();
+        assert_eq!(open_plans.len(), 2);
+        assert_eq!(open_plans[0].fill_file_name.as_deref(), Some("spec.md"));
+        assert!(!open_plans[0].confirm_open);
+        assert_eq!(open_plans[1].fill_file_name.as_deref(), Some("spec.md"));
+        assert!(open_plans[1].confirm_open);
+
+        // 2. SaveFile: 即使传入 fileName 与 confirmOpen=true，也严禁覆写文件名且不确认打开
+        let save_backend = Arc::new(MockModeStandardBackend {
+            mode: DialogMode::SaveFile,
+            executed: Mutex::new(Vec::new()),
+        });
+        let mut save_mod = DialogFeatureModule::new();
+        save_mod.navigator = Arc::new(DialogNavigator::with_deps(
+            Arc::new(FixedDirProber),
+            save_backend.clone(),
+        ));
+        let mut reg_save = ModuleRegistry::new();
+        reg_save.register(Box::new(save_mod)).unwrap();
+
+        let resp_save = reg_save.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_NAVIGATE_TO_FOLDER.to_string(),
+            trace_id: "save-never-overwrite".to_string(),
+            payload: json!({
+                "hwnd": 0x2002,
+                "path": r"D:\Exports",
+                "fileName": "other.pdf",
+                "fullPath": r"D:\Exports\other.pdf",
+                "actionKind": "navigateFillAndConfirmOpen",
+                "confirmOpen": true
+            }),
+        });
+        assert!(resp_save.ok);
+        let b3 = resp_save.data.unwrap();
+        assert_eq!(b3["success"], json!(true));
+        assert_eq!(b3["targetFolder"], json!(r"D:\Exports"));
+        assert_eq!(b3["fillFileName"], Value::Null);
+        assert_eq!(b3["confirmOpen"], json!(false));
+
+        let save_plans = save_backend.executed.lock().unwrap();
+        assert_eq!(save_plans.len(), 1);
+        assert!(save_plans[0].fill_file_name.is_none());
+        assert!(!save_plans[0].confirm_open);
+    }
+
+    #[test]
+    fn set_app_fixed_workspace_supports_canonical_and_legacy_path_params() {
+        let mem = Arc::new(PathMemoryManager::new());
+        let module = DialogFeatureModule::with_components(
+            Arc::clone(&mem),
+            Arc::new(ExplorerTracker::new()),
+            Arc::new(DialogNavigator::new()),
+            Arc::new(|| None),
+        );
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        // 1. 标准字段 workspacePath + isFixed=true
+        let r1 = reg.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_SET_APP_FIXED_WORKSPACE.to_string(),
+            trace_id: "fix-ws-canonical".to_string(),
+            payload: json!({
+                "processName": "Code.exe",
+                "workspacePath": r"D:\Workspace\Pinned",
+                "isFixed": true
+            }),
+        });
+        assert!(r1.ok);
+        let items1 = mem.get_all_app_memories();
+        assert!(items1
+            .iter()
+            .any(|m| m.process_name.eq_ignore_ascii_case("Code.exe")
+                && m.is_fixed
+                && m.fixed_workspace == r"D:\Workspace\Pinned"));
+
+        // 2. 兼容旧字段 path（不传 isFixed 绝不反向清空）
+        let r2 = reg.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_SET_APP_FIXED_WORKSPACE.to_string(),
+            trace_id: "fix-ws-legacy".to_string(),
+            payload: json!({
+                "processName": "Notepad.exe",
+                "path": r"D:\Notes"
+            }),
+        });
+        assert!(r2.ok);
+        let items2 = mem.get_all_app_memories();
+        assert!(items2
+            .iter()
+            .any(|m| m.process_name.eq_ignore_ascii_case("Notepad.exe")
+                && m.is_fixed
+                && m.fixed_workspace == r"D:\Notes"));
+
+        // 3. 显式取消固定（isFixed=false）正常生效
+        let r3 = reg.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_SET_APP_FIXED_WORKSPACE.to_string(),
+            trace_id: "unfix-ws".to_string(),
+            payload: json!({
+                "processName": "Code.exe",
+                "workspacePath": "",
+                "isFixed": false
+            }),
+        });
+        assert!(r3.ok);
+        let items3 = mem.get_all_app_memories();
+        assert!(items3
+            .iter()
+            .any(|m| m.process_name.eq_ignore_ascii_case("Code.exe") && !m.is_fixed));
     }
 }

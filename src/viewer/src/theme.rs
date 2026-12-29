@@ -1057,8 +1057,9 @@ pub fn apply_window_dwm_theme(hwnd: HWND, visual: &ViewerVisualTheme, apply_back
     }
 }
 
-/// 统一为看图器窗口施加 DWM 主题材质与通用圆角双保险。
-pub fn apply_viewer_window_theme_and_corners(
+/// 单独同步看图器窗口的通用圆角双保险（必须在 `SetWindowPos` / `ShowWindow(SW_MAXIMIZE)`
+/// 与 `WM_SIZE` / `WM_DPICHANGED` 之后调用，确保 `GetWindowRect` 与 `IsZoomed` 均为最新状态）。
+pub fn sync_viewer_window_rounded_corners(
     hwnd: HWND,
     is_windowed: bool,
     theme: &ViewerThemeTracker,
@@ -1066,7 +1067,6 @@ pub fn apply_viewer_window_theme_and_corners(
     if hwnd.is_invalid() {
         return;
     }
-    apply_window_dwm_theme(hwnd, &theme.visual, is_windowed);
     let mut rc = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut rc).is_ok() } {
         let radius = if is_windowed && unsafe { !IsZoomed(hwnd).as_bool() } {
@@ -1082,6 +1082,19 @@ pub fn apply_viewer_window_theme_and_corners(
             &theme.caps,
         );
     }
+}
+
+/// 统一为看图器窗口施加 DWM 主题材质与通用圆角双保险。
+pub fn apply_viewer_window_theme_and_corners(
+    hwnd: HWND,
+    is_windowed: bool,
+    theme: &ViewerThemeTracker,
+) {
+    if hwnd.is_invalid() {
+        return;
+    }
+    apply_window_dwm_theme(hwnd, &theme.visual, is_windowed);
+    sync_viewer_window_rounded_corners(hwnd, is_windowed, theme);
 }
 
 /// 首次启动安全置前策略：先显现窗口，在 `--windowed` 模式下通过短暂 `TOPMOST -> NOTOPMOST`
@@ -1150,12 +1163,22 @@ impl ConfigDirWatch {
         self.0
     }
 
-    pub fn arm_next(&self) {
-        if let Some(h) = self.0 {
-            unsafe {
-                let _ = FindNextChangeNotification(h);
+    /// 重新挂起下一轮变更通知；若目录失效导致 `FindNextChangeNotification` 失败，
+    /// 立即关闭并清空句柄停止监控，防止静止消息循环 `MsgWaitForMultipleObjectsEx` 100% CPU 空转。
+    pub fn arm_next(&mut self) -> bool {
+        let Some(h) = self.0 else {
+            return false;
+        };
+        let ok = unsafe { FindNextChangeNotification(h).is_ok() };
+        if !ok {
+            if let Some(stale) = self.0.take() {
+                unsafe {
+                    let _ = FindCloseChangeNotification(stale);
+                }
             }
+            return false;
         }
+        true
     }
 }
 
@@ -2013,5 +2036,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, PathBuf::from(r"D:\T3K_Sandbox\config\config.json"));
+    }
+
+    #[test]
+    fn config_dir_watch_stops_cleanly_when_empty_or_unarmed() {
+        let mut watch = ConfigDirWatch::open(None);
+        assert!(watch.raw_handle().is_none());
+        assert!(!watch.arm_next());
+        assert!(watch.raw_handle().is_none());
     }
 }

@@ -17,8 +17,9 @@ use crate::integration::{
     register_selected_file_associations, unregister_user_file_associations, ExtAssocStatus,
 };
 use crate::theme::{
-    apply_universal_rounded_corners, apply_window_dwm_theme, effective_ui_font_size,
-    DwmBackdropKind, SurfaceMaterial, ViewerThemeTracker, ViewerVisualTheme,
+    apply_universal_rounded_corners, apply_window_dwm_theme, contrasting_ink,
+    effective_ui_font_size, DwmBackdropKind, SurfaceMaterial, ViewerThemeTracker,
+    ViewerVisualTheme,
 };
 use std::fs::File;
 use std::io::BufWriter;
@@ -256,6 +257,7 @@ fn palette_for_visual(visual: &ViewerVisualTheme) -> Palette {
     let mut p = palette_for(visual.is_dark);
     let ac = d2d_from_arr(visual.accent);
     p.accent = ac;
+    p.on_accent = d2d_from_arr(contrasting_ink(visual.accent));
     p.accent_hover = D2D1_COLOR_F {
         r: (ac.r * 1.12).min(1.0),
         g: (ac.g * 1.12).min(1.0),
@@ -2141,6 +2143,24 @@ unsafe extern "system" fn assoc_wnd_proc(
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                let mut wnd_rc = RECT::default();
+                if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wnd_rc).is_ok()
+                {
+                    let radius = if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd)
+                        .as_bool()
+                    {
+                        0
+                    } else {
+                        8
+                    };
+                    let _ = apply_universal_rounded_corners(
+                        hwnd,
+                        wnd_rc.right - wnd_rc.left,
+                        wnd_rc.bottom - wnd_rc.top,
+                        radius,
+                        &st.theme.caps,
+                    );
+                }
                 if let Some(rt) = st.rt.as_ref() {
                     rt.SetDpi(new_dpi as f32, new_dpi as f32);
                     let mut cli = RECT::default();
@@ -2159,6 +2179,25 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let pw = (lparam.0 & 0xFFFF) as u32;
                 let ph = ((lparam.0 >> 16) & 0xFFFF) as u32;
                 if pw > 0 && ph > 0 {
+                    let mut wnd_rc = RECT::default();
+                    if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wnd_rc)
+                        .is_ok()
+                    {
+                        let radius = if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd)
+                            .as_bool()
+                        {
+                            0
+                        } else {
+                            8
+                        };
+                        let _ = apply_universal_rounded_corners(
+                            hwnd,
+                            wnd_rc.right - wnd_rc.left,
+                            wnd_rc.bottom - wnd_rc.top,
+                            radius,
+                            &st.theme.caps,
+                        );
+                    }
                     if let Some(rt) = st.rt.as_ref() {
                         let _ = rt.Resize(&D2D_SIZE_U {
                             width: pw,
@@ -2318,6 +2357,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                         st.theme.visual.text_scale_factor,
                     ) {
                         st.formats = new_fmts;
+                        st.layout = compute_layout(&st.dwrite_factory, &st.formats, st.lang);
                     }
                     st.solid_brush = None;
                     st.rt = None;
@@ -2479,6 +2519,25 @@ mod tests {
                     assert_eq!(formats.count_badge.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dark_bright_accents_use_contrasting_ink_for_wcag_readability() {
+        use crate::theme::{resolve_accent_color, wcag_contrast_ratio, ViewerVisualTheme};
+
+        for accent_id in ["amber", "cyan", "mint", "blue", "violet", "coral"] {
+            let mut visual = ViewerVisualTheme::default();
+            visual.is_dark = true;
+            visual.high_contrast = false;
+            visual.accent = resolve_accent_color(accent_id, true);
+            let p = palette_for_visual(&visual);
+            let on_ac = [p.on_accent.r, p.on_accent.g, p.on_accent.b, p.on_accent.a];
+            let ratio = wcag_contrast_ratio(on_ac, visual.accent);
+            assert!(
+                ratio >= 4.5,
+                "dark mode accent {accent_id} on_accent contrast ratio {ratio:.2} < 4.5"
+            );
         }
     }
 }
