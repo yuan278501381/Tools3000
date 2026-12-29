@@ -1,19 +1,29 @@
 #![allow(dead_code)]
-//! Phase 4 Dialog Ribbon, Quick Translate Popup & Selection Badge,
+//! Phase 4 Dialog Ribbon, Dialog Search Popup, Quick Translate Popup & Selection Badge,
 //! File Locksmith, Window Picker & QuickLook Native Host overlays.
 
 #[allow(dead_code)]
 pub mod dialog_ribbon;
 #[allow(dead_code)]
+pub mod dialog_search_popup;
+#[allow(dead_code)]
 pub mod file_locksmith;
 #[allow(dead_code)]
 pub mod quick_translate;
 #[allow(dead_code)]
+pub mod quick_translate_ui;
+#[allow(dead_code)]
+pub mod quicklook_native_preview;
+#[allow(dead_code)]
 pub mod window_picker_ql;
 
 pub use dialog_ribbon::*;
+#[allow(unused_imports)]
+pub use dialog_search_popup::*;
 pub use file_locksmith::*;
 pub use quick_translate::*;
+#[allow(unused_imports)]
+pub use quicklook_native_preview::*;
 pub use window_picker_ql::*;
 
 use std::sync::{Mutex, OnceLock};
@@ -52,9 +62,9 @@ pub fn global_quicklook_host() -> &'static Mutex<QuickLookNativeHost> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3k_graphics::RectI;
     use t3k_overlays::{QuickTranslatePopup, SANDBOXED_HTML_CSP_HEADER};
     use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
-    use t3k_graphics::RectI;
 
     #[test]
     fn quick_translate_and_quicklook_cloud_placeholder_never_block() {

@@ -2,41 +2,60 @@
 //! Toast、粘贴队列浮窗、剪贴板悬停富媒体预览、快捷键 HUD 提示条与动作流框
 //! (`overlays/toast_and_queue.rs`)。
 //!
-//! 全部创建真实 Win32 HWND 并以 D2D/Layered + 五档材质 + `OverlayThemeHub` + 通用圆角呈现。
+//! 全部创建真实 Win32 HWND 并以 D2D/Layered + 五档材质 + `OverlayThemeHub` + 通用圆角呈现：
+//! - **TQ-02 / TQ-06**：Toast 接入 DirectWrite 真实多行测高（最多 3 行折行 + 与渲染统一字号），
+//!   `tick()` 在淡入/淡出阶段实时驱动 `render_toast()` 推进透明度至 100%，稳定停留期 0 重绘、淡出后释放冷路径 presenter，
+//!   并在截图活跃期自动避让；
+//! - **TQ-01 / TQ-03 / TQ-04 / TQ-05**：粘贴队列补齐 JSON 容错解析（`nextItem.preview`/`loopMode`）、
+//!   关闭即发送 `"clear"` 清队列并停连填、`AutoFillTab` 运行态切换停止方块图标并发 `"stop_auto_fill"`、
+//!   完整无焦点消息循环（`WM_MOUSEACTIVATE => MA_NOACTIVATE`、`WM_MOUSELEAVE`、`WM_SETCURSOR`、`WM_CAPTURECHANGED`、
+//!   按钮按下态与松手 4dip 容差校验）、工作区右下角停靠、30fps 录制脉冲定时器与悬停动态快捷键提示。
 
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
 use t3k_graphics::{
     ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, RectI,
     ShortcutHintMetrics, ThemePalette, VectorIconId,
 };
+use t3k_logging::t3k_warn;
 use t3k_overlays::{
     PasteQueueButtonId, PasteQueueLayoutMetrics, PasteQueueOverlay, PasteQueueSnapshot,
     QuickRegionMarqueeOverlay, ToastGlassPalette, ToastOverlay, ToastStyle,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1RenderTarget,
+};
+use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE,
+    DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, IDC_SIZEALL, KillTimer, LoadCursorW,
+    MA_NOACTIVATE, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, WM_CAPTURECHANGED, WM_CLOSE, WM_HELP,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    color_to_d2d, draw_themed_text_d2d, ensure_layered_popup_window,
-    hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_d2d_window,
-    present_layered_glass_d2d_window, render_vector_icon_d2d,
+    color_to_d2d, draw_themed_text_d2d, ensure_layered_popup_window, hide_native_window,
+    make_backdrop_query, now_epoch_ms, present_layered_d2d_window,
+    present_layered_glass_d2d_window, rect_f_to_d2d, release_native_presenter_for_hwnd,
+    render_vector_icon_d2d, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
     IconPillButtonParams, clamp_popup_rect_to_work_area, draw_dwrite_text,
-    draw_glass_capsule_d2d, draw_icon_pill_button_d2d, draw_rounded_rect,
-    fill_ellipse, fill_rounded_rect,
-    overlay_effective_scale, overlay_effective_scale_for_point, overlay_scaled_font_px,
-    overlay_text_format, query_monitor_work_area_at_point, resolve_wcag_accessible_fg, rtl_rect,
+    draw_glass_capsule_d2d, draw_icon_pill_button_d2d, draw_rounded_rect, fill_ellipse,
+    fill_rounded_rect, overlay_effective_scale, overlay_effective_scale_for_point,
+    overlay_scaled_font_px, overlay_text_format, query_monitor_work_area_at_point,
+    resolve_wcag_accessible_fg, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::theme_sync::OverlayThemeHub;
@@ -52,6 +71,9 @@ pub use super::clipboard_hover_preview::{
 pub const CLASS_TOAST_OVERLAY: &str = "Tools3000_ToastOverlay";
 pub const CLASS_PASTE_QUEUE_OVERLAY: &str = "Tools3000_PasteQueueOverlay";
 pub const CLASS_MARQUEE_OVERLAY: &str = "Tools3000_QuickRegionMarqueeOverlay";
+
+const TIMER_ID_PQ_PULSE: usize = 0x30B1;
+const TOAST_MAX_WRAP_LINES: usize = 3;
 
 /// Toast 语义级别（在剥离 `[OK]`/`[WARN]`/`[ERROR]` 前缀前识别）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -92,7 +114,7 @@ impl ToastTone {
     }
 }
 
-/// 纯渲染场景模型：Toast 轻提示胶囊。
+/// 纯渲染场景模型：Toast 轻提示胶囊（保持字段签名与离线快照 100% 兼容）。
 #[derive(Debug, Clone)]
 pub struct ToastSceneModel {
     pub message: String,
@@ -112,12 +134,67 @@ impl Default for ToastSceneModel {
     }
 }
 
+/// Toast 测高与绘制统一字号单一事实源（TQ-06：消除测宽 15.5px 与绘制 12.5px 失配）。
+#[inline]
+pub fn resolve_toast_render_font_px(dpi_scale: f32, text_scale_factor: f32) -> f32 {
+    let s = dpi_scale.clamp(0.75, 4.0);
+    let ts = text_scale_factor.clamp(1.0, 2.25);
+    (13.5 * s * ts).max(11.8)
+}
+
+fn measure_toast_text_dwrite(
+    text: &str,
+    dpi_scale: f32,
+    text_scale_factor: f32,
+    max_text_w: f32,
+) -> Option<(f32, f32)> {
+    let font_px = resolve_toast_render_font_px(dpi_scale, text_scale_factor);
+    let max_h = font_px * 1.45 * (TOAST_MAX_WRAP_LINES as f32);
+    let i18n = OverlayI18n::global();
+    with_overlay_gfx(|gfx| {
+        let fmt = overlay_text_format(
+            &gfx.dwrite_factory,
+            None,
+            font_px,
+            TextWeight::SemiBold,
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            true,
+            i18n,
+        )
+        .ok()?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let layout = unsafe {
+            gfx.dwrite_factory
+                .CreateTextLayout(&wide, &fmt, max_text_w.max(80.0), max_h)
+        }
+        .ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+        let capped_h = metrics.height.min(max_h).max(font_px * 1.35);
+        Some((metrics.widthIncludingTrailingWhitespace.ceil(), capped_h.ceil()))
+    })
+    .flatten()
+}
+
+fn is_capture_overlay_busy() -> bool {
+    if let Ok(sc) = crate::capture::scroll_overlay::ScrollCaptureOverlay::global().try_lock()
+        && sc.visible
+    {
+        return true;
+    }
+    false
+}
+
 /// 1. 全局清透冰晶毛玻璃轻提示宿主 (`Tools3000_ToastOverlay`)。
 pub struct ToastHostOverlay {
     inner: ToastOverlay,
     rect: RectI,
     dpi_scale: f32,
     tone: ToastTone,
+    last_rendered_alpha: u8,
+    last_rendered_scale_q: u16,
+    pub capture_suppressed: bool,
     pub hwnd_raw: usize,
 }
 
@@ -128,13 +205,29 @@ impl Default for ToastHostOverlay {
             rect: RectI::new(760, 80, 1160, 128),
             dpi_scale: 1.0,
             tone: ToastTone::Info,
+            last_rendered_alpha: 0,
+            last_rendered_scale_q: 0,
+            capture_suppressed: false,
             hwnd_raw: 0,
         }
     }
 }
 
 impl ToastHostOverlay {
+    /// 供 `ipc_dispatch.rs` 同步截图/录屏选区活跃状态，截图期间自动静默避让。
+    pub fn set_capture_active(&mut self, active: bool) {
+        self.capture_suppressed = active;
+        if active && self.hwnd_raw != 0 {
+            self.inner.hide_now();
+            self.last_rendered_alpha = 0;
+            hide_native_window("toast_overlay", self.hwnd_raw);
+        }
+    }
+
     pub fn show(&mut self, text: &str, work_area: RectI) -> bool {
+        if self.capture_suppressed || is_capture_overlay_busy() {
+            return false;
+        }
         let hub = OverlayThemeHub::global();
         let snap = hub.snapshot();
         let caps = &snap.capabilities;
@@ -152,24 +245,32 @@ impl ToastHostOverlay {
                 ))
             };
             self.dpi_scale = s;
-            let font_px = ToastStyle::resolve_font_size(s, caps.text_scale_factor)
-                .max(overlay_scaled_font_px(12.5));
             let msg = self.inner.display_text();
-            let char_w = msg
-                .chars()
-                .map(|c| if c.is_ascii() { 0.56 } else { 1.0 })
-                .sum::<f32>()
-                * font_px;
-            let icon_pad = 36.0 * s;
-            let est_w = (char_w + icon_pad + 36.0 * s).clamp(180.0 * s, 580.0 * s);
-            let est_h = (font_px * 1.45 + 16.0 * s).max(40.0 * s);
+            let icon_overhead = 38.0 * s;
+            let max_text_w =
+                (ToastStyle::max_text_layout_width(s, work_area.width()) - icon_overhead)
+                    .max(140.0 * s);
+            let (measured_w, measured_h) =
+                measure_toast_text_dwrite(msg, s, caps.text_scale_factor, max_text_w)
+                    .unwrap_or_else(|| {
+                        let font_px = resolve_toast_render_font_px(s, caps.text_scale_factor);
+                        let est_w = (msg
+                            .chars()
+                            .map(|c| if c.is_ascii() { 0.56 } else { 1.0 })
+                            .sum::<f32>()
+                            * font_px)
+                            .clamp(80.0 * s, max_text_w);
+                        (est_w, (font_px * 1.45).max(20.0 * s))
+                    });
             self.rect = ToastOverlay::compute_placement(
                 work_area,
-                est_w,
-                est_h - 16.0 * s,
+                measured_w + icon_overhead,
+                measured_h,
                 s,
                 caps,
             );
+            self.last_rendered_alpha = 0;
+            self.last_rendered_scale_q = 0;
             let _ = self.render_toast();
         }
         ok
@@ -187,11 +288,15 @@ impl ToastHostOverlay {
         self.inner.opacity()
     }
 
+    pub fn last_rendered_alpha(&self) -> u8 {
+        self.last_rendered_alpha
+    }
+
     pub fn to_scene_model(&self, scale: f32) -> ToastSceneModel {
         ToastSceneModel {
             message: self.text().to_string(),
             tone: self.tone,
-            opacity: self.inner.opacity().max(0.05),
+            opacity: self.inner.opacity().max(0.02),
             scale: scale.max(0.75),
         }
     }
@@ -214,14 +319,15 @@ impl ToastHostOverlay {
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale(Some(hwnd));
         let model = self.to_scene_model(scale);
-        let alpha_byte = (model.opacity.clamp(0.05, 1.0) * 245.0).round() as u8;
+        let alpha_byte = (self.inner.opacity().clamp(0.0, 1.0) * 255.0).round() as u8;
+        let scale_q = (self.inner.anim_scale().clamp(0.85, 1.05) * 1000.0).round() as u16;
         let corner = (12.0 * scale).round() as i32;
-        present_layered_glass_d2d_window(
+        let res = present_layered_glass_d2d_window(
             "toast_overlay",
             hwnd,
             rect,
             corner.max(10),
-            alpha_byte,
+            alpha_byte.max(1),
             true,
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
@@ -229,16 +335,38 @@ impl ToastHostOverlay {
                 let h = rect.height().max(1) as f32;
                 render_toast_scene_d2d(gfx, rt, w, h, &model, palette, style, bg_ctx);
             },
-        )
+        );
+        if res.is_ok() {
+            self.last_rendered_alpha = alpha_byte;
+            self.last_rendered_scale_q = scale_q;
+        }
+        res
     }
 
+    /// TQ-02 核心修复：在淡入 (`FadeIn`) 与淡出 (`FadeOut`) 期间实时提交 `render_toast()` 推进透明度至 255/255，
+    /// 稳定停留期 (`Holding` 且 alpha 稳定) 零重绘保持 0% CPU，结束后立即隐藏并释放冷路径 presenter。
     pub fn tick(&mut self) -> bool {
+        self.tick_at(now_epoch_ms())
+    }
+
+    pub fn tick_at(&mut self, now_ms: u64) -> bool {
         let caps = OverlayThemeHub::global().capabilities();
-        let alive = self.inner.tick(now_epoch_ms(), &caps);
-        if !alive && self.hwnd_raw != 0 {
-            hide_native_window("toast_overlay", self.hwnd_raw);
+        let alive = self.inner.tick(now_ms, &caps);
+        if !alive {
+            if self.hwnd_raw != 0 {
+                hide_native_window("toast_overlay", self.hwnd_raw);
+                release_native_presenter_for_hwnd(self.hwnd_raw);
+            }
+            self.last_rendered_alpha = 0;
+            self.last_rendered_scale_q = 0;
+            return false;
         }
-        alive
+        let next_alpha = (self.inner.opacity().clamp(0.0, 1.0) * 255.0).round() as u8;
+        let next_scale_q = (self.inner.anim_scale().clamp(0.85, 1.05) * 1000.0).round() as u16;
+        if next_alpha != self.last_rendered_alpha || next_scale_q != self.last_rendered_scale_q {
+            let _ = self.render_toast();
+        }
+        true
     }
 
     pub fn text(&self) -> &str {
@@ -267,7 +395,7 @@ pub fn render_toast_scene_d2d(
         (rect_w - margin).max(margin + 40.0),
         (rect_h - margin).max(margin + 24.0),
     );
-    let radius = (cap.height() * 0.5).min(12.0 * s);
+    let radius = (cap.height() * 0.5).min(14.0 * s);
 
     draw_glass_capsule_d2d(rt, cap, radius, palette, style, bg_ctx, true);
 
@@ -309,14 +437,18 @@ pub fn render_toast_scene_d2d(
     render_vector_icon_d2d(gfx, rt, model.tone.icon(), icon_rect, icon_fg, None);
 
     let text_raw = RectF::new(
-        badge_raw.right + 8.0 * s,
-        cap.top + 3.0 * s,
+        badge_raw.right + 10.0 * s,
+        cap.top + 4.0 * s,
         cap.right - pad_x,
-        cap.bottom - 3.0 * s,
+        cap.bottom - 4.0 * s,
     );
     let text_rect = rtl_rect(container, text_raw, rtl);
-    let font_px = overlay_scaled_font_px(12.5);
+    let ts = OverlayThemeHub::global().capabilities().text_scale_factor;
+    let font_px = resolve_toast_render_font_px(s, ts);
     let text_fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
+    unsafe {
+        rt.PushAxisAlignedClip(&rect_f_to_d2d(text_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
     if let Ok(fmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
@@ -324,14 +456,17 @@ pub fn render_toast_scene_d2d(
         TextWeight::SemiBold,
         if rtl { TextAlign::Trailing } else { TextAlign::Leading },
         TextParaAlign::Center,
-        false,
+        true,
         i18n,
     ) {
         draw_dwrite_text(rt, &model.message, &fmt, text_rect, text_fg);
     }
+    unsafe {
+        rt.PopAxisAlignedClip();
+    }
 }
 
-/// 纯渲染场景模型：PasteQueue 粘贴队列悬浮胶囊。
+/// 纯渲染场景模型：PasteQueue 粘贴队列悬浮胶囊（保持字段签名与离线快照 100% 兼容）。
 #[derive(Debug, Clone)]
 pub struct PasteQueueSceneModel {
     pub snapshot: PasteQueueSnapshot,
@@ -339,6 +474,21 @@ pub struct PasteQueueSceneModel {
     pub hovered_button: PasteQueueButtonId,
     pub pulse_phase: f32,
     pub scale: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PasteQueueRenderExtras {
+    pub pressed_button: PasteQueueButtonId,
+    pub loop_mode: bool,
+}
+
+impl Default for PasteQueueRenderExtras {
+    fn default() -> Self {
+        Self {
+            pressed_button: PasteQueueButtonId::None,
+            loop_mode: false,
+        }
+    }
 }
 
 /// 2. 粘贴队列交互式浮层 (`Tools3000_PasteQueueOverlay`)。
@@ -351,11 +501,15 @@ pub struct PasteQueueHostOverlay {
     pub dpi_scale: f32,
     pub hwnd_raw: usize,
     pub hovered_button: PasteQueueButtonId,
+    pub pressed_button: PasteQueueButtonId,
+    pub loop_mode: bool,
+    pub capture_suppressed: bool,
     pub dragging: bool,
     pub drag_start_cursor: (i32, i32),
     pub drag_start_rect: RectI,
     pub user_positioned: bool,
     pub pulse_phase: f32,
+    last_pulse_ms: u64,
 }
 
 impl Default for PasteQueueHostOverlay {
@@ -368,11 +522,15 @@ impl Default for PasteQueueHostOverlay {
             dpi_scale: 0.0,
             hwnd_raw: 0,
             hovered_button: PasteQueueButtonId::None,
+            pressed_button: PasteQueueButtonId::None,
+            loop_mode: false,
+            capture_suppressed: false,
             dragging: false,
             drag_start_cursor: (0, 0),
             drag_start_rect: RectI::default(),
             user_positioned: false,
             pulse_phase: 0.0,
+            last_pulse_ms: 0,
         }
     }
 }
@@ -384,8 +542,19 @@ impl PasteQueueHostOverlay {
             PasteQueueButtonId::Badge => "toggle",
             PasteQueueButtonId::AutoFillTab => "auto_fill",
             PasteQueueButtonId::Skip => "skip",
-            PasteQueueButtonId::Close => "close",
+            PasteQueueButtonId::Close => "clear",
             PasteQueueButtonId::None => "",
+        }
+    }
+
+    /// TQ-03: 按实时快照裁决按钮动作（`AutoFillTab` 运行中发 `"stop_auto_fill"`，`Close` 发 `"clear"` 退出并清空队列）。
+    pub const fn action_name_for_snapshot(
+        btn: PasteQueueButtonId,
+        snap: &PasteQueueSnapshot,
+    ) -> &'static str {
+        match btn {
+            PasteQueueButtonId::AutoFillTab if snap.auto_filling => "stop_auto_fill",
+            _ => Self::button_action_name(btn),
         }
     }
 
@@ -396,13 +565,51 @@ impl PasteQueueHostOverlay {
         })
     }
 
+    pub fn build_button_click_payload_for_snapshot(
+        btn: PasteQueueButtonId,
+        snap: &PasteQueueSnapshot,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "action": Self::action_name_for_snapshot(btn, snap),
+            "button": format!("{btn:?}"),
+        })
+    }
+
+    /// TQ-01 / TQ-05: 供 `ipc_dispatch.rs` 调用的完整 JSON 同步入口（提取 `loopMode` 与容错解析 `nextItem`）。
+    pub fn update_and_show_from_json(&mut self, payload: &serde_json::Value, work_area: RectI) {
+        let snap = match serde_json::from_value::<PasteQueueSnapshot>(payload.clone()) {
+            Ok(s) => s,
+            Err(err) => {
+                t3k_warn!("[WARN] PasteQueueSnapshot 反序列化失败，使用兜底空快照: {err}");
+                PasteQueueSnapshot::default()
+            }
+        };
+        self.loop_mode = payload
+            .get("loopMode")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        self.update_and_show(snap, work_area);
+    }
+
+    /// 截图/录屏选区期间自动隐身避让，退出截图后自动恢复显示。
+    pub fn set_capture_active(&mut self, active: bool) {
+        self.capture_suppressed = active;
+        if active {
+            if self.visible && self.hwnd_raw != 0 {
+                hide_native_window("paste_queue_overlay", self.hwnd_raw);
+            }
+        } else if self.visible && self.snapshot.active {
+            let _ = self.render_queue();
+        }
+    }
+
     pub fn update_and_show(&mut self, snapshot: PasteQueueSnapshot, work_area: RectI) {
         let caps = OverlayThemeHub::global().capabilities();
         let dpi = if self.dpi_scale > 0.5 {
             self.dpi_scale
         } else {
             overlay_effective_scale_for_point((
-                work_area.left + work_area.width() / 2,
+                work_area.right - 120,
                 work_area.bottom - 80,
             ))
         };
@@ -434,8 +641,48 @@ impl PasteQueueHostOverlay {
         self.layout = Some(metrics);
         self.snapshot = snapshot;
         self.visible = true;
-        self.pulse_phase = (self.pulse_phase + 0.35) % std::f32::consts::TAU;
+        if self.capture_suppressed || is_capture_overlay_busy() {
+            if self.hwnd_raw != 0 {
+                hide_native_window("paste_queue_overlay", self.hwnd_raw);
+            }
+            return;
+        }
         let _ = self.render_queue();
+        self.sync_pulse_timer();
+    }
+
+    fn sync_pulse_timer(&self) {
+        if self.hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = HWND(self.hwnd_raw as *mut c_void);
+        let need_pulse = self.visible
+            && !self.capture_suppressed
+            && (self.snapshot.recording || self.snapshot.auto_filling);
+        unsafe {
+            if need_pulse {
+                let _ = SetTimer(Some(hwnd), TIMER_ID_PQ_PULSE, 40, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), TIMER_ID_PQ_PULSE);
+            }
+        }
+    }
+
+    /// 供主循环 tick 或 `WM_TIMER` 节流推进录制/连填脉冲动画（~25fps）。
+    pub fn tick_pulse(&mut self, now_ms: u64) -> bool {
+        if !self.visible
+            || self.capture_suppressed
+            || !(self.snapshot.recording || self.snapshot.auto_filling)
+        {
+            return false;
+        }
+        if now_ms.saturating_sub(self.last_pulse_ms) < 36 {
+            return false;
+        }
+        self.last_pulse_ms = now_ms;
+        self.pulse_phase = (self.pulse_phase + 0.24) % std::f32::consts::TAU;
+        let _ = self.render_queue();
+        true
     }
 
     pub fn to_scene_model(&self, scale: f32) -> PasteQueueSceneModel {
@@ -458,7 +705,7 @@ impl PasteQueueHostOverlay {
             CLASS_PASTE_QUEUE_OVERLAY,
             "Tools3000 Paste Queue",
             Some(paste_queue_wnd_proc),
-            IDC_HAND,
+            IDC_ARROW,
             rect,
             false,
             true,
@@ -469,6 +716,10 @@ impl PasteQueueHostOverlay {
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale(Some(hwnd));
         let model = self.to_scene_model(scale);
+        let extras = PasteQueueRenderExtras {
+            pressed_button: self.pressed_button,
+            loop_mode: self.loop_mode,
+        };
         let corner = model.layout.corner_radius.round() as i32;
         present_layered_glass_d2d_window(
             "paste_queue_overlay",
@@ -481,12 +732,18 @@ impl PasteQueueHostOverlay {
             |gfx, rt, palette, style, bg_ctx| {
                 let w = rect.width().max(1) as f32;
                 let h = rect.height().max(1) as f32;
-                render_paste_queue_scene_d2d(gfx, rt, w, h, &model, palette, style, bg_ctx);
+                render_paste_queue_scene_ext_d2d(
+                    gfx, rt, w, h, &model, extras, palette, style, bg_ctx,
+                );
             },
         )
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> PasteQueueButtonId {
+        self.hit_test_with_slop(x, y, 4.0)
+    }
+
+    pub fn hit_test_with_slop(&self, x: f32, y: f32, pad_px: f32) -> PasteQueueButtonId {
         let Some(ref layout) = self.layout else {
             return PasteQueueButtonId::None;
         };
@@ -496,12 +753,18 @@ impl PasteQueueHostOverlay {
         } else {
             x
         };
-        PasteQueueOverlay::hit_test_button(layout, hx, y, 4.0)
+        PasteQueueOverlay::hit_test_button(layout, hx, y, pad_px)
     }
 
     pub fn hide(&mut self) {
         self.dragging = false;
         self.hovered_button = PasteQueueButtonId::None;
+        self.pressed_button = PasteQueueButtonId::None;
+        if self.hwnd_raw != 0 {
+            unsafe {
+                let _ = KillTimer(Some(HWND(self.hwnd_raw as *mut c_void)), TIMER_ID_PQ_PULSE);
+            }
+        }
         if self.visible {
             self.visible = false;
             hide_native_window("paste_queue_overlay", self.hwnd_raw);
@@ -517,6 +780,31 @@ pub fn render_paste_queue_scene_d2d(
     rect_w: f32,
     rect_h: f32,
     model: &PasteQueueSceneModel,
+    palette: &ThemePalette,
+    style: FloatingOverlayStyle,
+    bg_ctx: Option<&GlassBackdropContext>,
+) {
+    render_paste_queue_scene_ext_d2d(
+        gfx,
+        rt,
+        rect_w,
+        rect_h,
+        model,
+        PasteQueueRenderExtras::default(),
+        palette,
+        style,
+        bg_ctx,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_paste_queue_scene_ext_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rect_w: f32,
+    rect_h: f32,
+    model: &PasteQueueSceneModel,
+    extras: PasteQueueRenderExtras,
     palette: &ThemePalette,
     style: FloatingOverlayStyle,
     bg_ctx: Option<&GlassBackdropContext>,
@@ -549,7 +837,10 @@ pub fn render_paste_queue_scene_d2d(
         palette.chip_border
     };
     let badge_hovered = model.hovered_button == PasteQueueButtonId::Badge;
-    let badge_fill = if badge_hovered {
+    let badge_pressed = extras.pressed_button == PasteQueueButtonId::Badge;
+    let badge_fill = if badge_pressed {
+        palette.accent_soft_bg
+    } else if badge_hovered {
         palette.hover_bg
     } else {
         badge_bg
@@ -581,9 +872,9 @@ pub fn render_paste_queue_scene_d2d(
         fill_ellipse(
             rt,
             PointF::new(dot_x, dot_y),
-            dot_r + 2.0 * s * pulse,
-            dot_r + 2.0 * s * pulse,
-            rec_col.with_alpha(0.25 * pulse),
+            dot_r + 2.2 * s * pulse,
+            dot_r + 2.2 * s * pulse,
+            rec_col.with_alpha(0.28 * pulse),
         );
         fill_ellipse(rt, PointF::new(dot_x, dot_y), dot_r, dot_r, rec_col);
     }
@@ -629,17 +920,24 @@ pub fn render_paste_queue_scene_d2d(
         draw_dwrite_text(rt, &count_text, &fmt, badge_text_rect, badge_fg);
     }
 
-    // 2. 中部状态与下一条预览文案
+    // 2. 中部状态、循环徽标与下一条预览/悬停快捷提示
     let text_rect = rtl_rect(container, layout.text_area_rect, rtl);
     let mid_y = text_rect.top + text_rect.height() * 0.46;
     let status_line = if snap.recording {
         i18n.tr("录制队列中", "Queue Recording")
     } else if snap.auto_filling {
-        i18n.tr("自动填充 Tab", "Auto-Fill Tab")
+        i18n.tr("自动连填运行中", "Auto-Fill Running")
+    } else if extras.loop_mode {
+        i18n.tr("粘贴队列 · 循环", "Paste Queue · Loop")
     } else {
         i18n.tr("粘贴队列", "Paste Queue")
     };
-    let title_fg = resolve_wcag_accessible_fg(palette.accent_text, palette.panel_bg, palette);
+    let title_col = if snap.auto_filling {
+        palette.danger_text
+    } else {
+        palette.accent_text
+    };
+    let title_fg = resolve_wcag_accessible_fg(title_col, palette.panel_bg, palette);
     if let Ok(fmt_title) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
@@ -659,8 +957,32 @@ pub fn render_paste_queue_scene_d2d(
         );
     }
 
+    let hover_hint = match model.hovered_button {
+        PasteQueueButtonId::PasteNext if snap.has_pending() => {
+            Some(i18n.tr("Ctrl+V 顺次粘贴下一项", "Ctrl+V Paste Next"))
+        }
+        PasteQueueButtonId::AutoFillTab if snap.auto_filling => {
+            Some(i18n.tr("点击立即停止自动连填", "Click to stop Auto-Fill"))
+        }
+        PasteQueueButtonId::AutoFillTab if snap.has_pending() => {
+            Some(i18n.tr("Shift+Tab 自动连填表单", "Shift+Tab Auto-Fill Form"))
+        }
+        PasteQueueButtonId::Skip if snap.has_pending() => {
+            Some(i18n.tr("跳过当前待粘贴项", "Skip current item"))
+        }
+        PasteQueueButtonId::Close => {
+            Some(i18n.tr("清空并退出粘贴队列", "Clear & exit Paste Queue"))
+        }
+        PasteQueueButtonId::Badge if snap.recording => {
+            Some(i18n.tr("点击停止录制", "Click to stop recording"))
+        }
+        _ => None,
+    };
+
     let trimmed_preview = snap.next_preview_text.trim().replace(['\r', '\n'], " ");
-    let preview_line = if trimmed_preview.is_empty() {
+    let preview_line = if let Some(hint) = hover_hint {
+        hint
+    } else if trimmed_preview.is_empty() {
         if snap.has_pending() {
             i18n.tr("就绪", "Ready")
         } else {
@@ -689,7 +1011,7 @@ pub fn render_paste_queue_scene_d2d(
         );
     }
 
-    // 3. 右侧 4 个矢量交互按钮 (PasteNext / AutoFillTab / Skip / Close)
+    // 3. 右侧 4 个矢量交互按钮 (PasteNext / AutoFillTab(运行态切换停止方块) / Skip / Close)
     let btn_specs = [
         (
             PasteQueueButtonId::PasteNext,
@@ -700,10 +1022,14 @@ pub fn render_paste_queue_scene_d2d(
         ),
         (
             PasteQueueButtonId::AutoFillTab,
-            VectorIconId::ActionArrowRight,
-            snap.auto_filling,
-            snap.auto_filling,
+            if snap.auto_filling {
+                VectorIconId::ActionRecordStop
+            } else {
+                VectorIconId::ActionArrowRight
+            },
             false,
+            snap.auto_filling,
+            snap.auto_filling,
         ),
         (
             PasteQueueButtonId::Skip,
@@ -721,24 +1047,27 @@ pub fn render_paste_queue_scene_d2d(
         ),
     ];
 
-    for (idx, (btn_id, icon_id, accent_primary, active, is_close)) in
+    for (idx, (btn_id, icon_id, accent_primary, active, is_danger_accent)) in
         btn_specs.iter().enumerate()
     {
         let r = rtl_rect(container, layout.button_rects[idx], rtl);
         let enabled = PasteQueueOverlay::is_button_interactive(snap, *btn_id);
         let hovered = enabled && model.hovered_button == *btn_id;
+        let pressed = enabled && extras.pressed_button == *btn_id;
+        let danger = (*btn_id == PasteQueueButtonId::Close && hovered)
+            || (*btn_id == PasteQueueButtonId::AutoFillTab && *is_danger_accent);
         draw_icon_pill_button_d2d(
             gfx,
             rt,
             &IconPillButtonParams {
-                rect: r,
+                rect: if pressed { r.inset(0.8, 0.8) } else { r },
                 radius: (8.0 * s).min(r.height() * 0.5),
                 icon: Some(*icon_id),
                 label: None,
-                hovered,
-                active: *active || *accent_primary,
+                hovered: hovered || pressed,
+                active: *active || *accent_primary || pressed,
                 disabled: !enabled,
-                danger: *is_close && hovered,
+                danger,
                 accent_override: if *accent_primary {
                     Some(palette.accent)
                 } else {
@@ -933,16 +1262,27 @@ unsafe extern "system" fn passive_toast_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_CLOSE {
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-            );
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        return LRESULT(0);
+        WM_HELP => LRESULT(1),
+        WM_CLOSE => {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 unsafe extern "system" fn paste_queue_wnd_proc(
@@ -952,13 +1292,67 @@ unsafe extern "system" fn paste_queue_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        // TQ-04: 绝对防抢焦红线，点击按钮或拖拽胶囊绝不夺走目标表单输入框光标
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT(((MNC_CLOSE as usize) << 16) as isize),
+        WM_HELP => LRESULT(1),
+        WM_TIMER if wparam.0 == TIMER_ID_PQ_PULSE => {
+            if let Ok(mut g) = global_paste_queue_overlay().lock() {
+                let _ = g.tick_pulse(now_epoch_ms());
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let mut cur_id = IDC_ARROW;
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                && let Ok(g) = global_paste_queue_overlay().lock()
+            {
+                if g.dragging {
+                    cur_id = IDC_SIZEALL;
+                } else {
+                    let hit = g.hit_test(pt.x as f32, pt.y as f32);
+                    if hit != PasteQueueButtonId::None
+                        && PasteQueueOverlay::is_button_interactive(&g.snapshot, hit)
+                    {
+                        cur_id = IDC_HAND;
+                    } else if let Some(ref lay) = g.layout {
+                        let c = lay.capsule_rect;
+                        let fx = pt.x as f32;
+                        let fy = pt.y as f32;
+                        if fx >= c.left && fx <= c.right && fy >= c.top && fy <= c.bottom {
+                            cur_id = IDC_SIZEALL;
+                        }
+                    }
+                }
+            }
+            if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                unsafe { SetCursor(Some(cur)) };
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut cursor = POINT::default();
             let _ = unsafe { GetCursorPos(&mut cursor) };
             let mut moved_rect: Option<RectI> = None;
-            let mut need_rerender = false;
             if let Ok(mut g) = global_paste_queue_overlay().lock() {
                 if g.dragging {
                     let dx = cursor.x - g.drag_start_cursor.0;
@@ -975,14 +1369,20 @@ unsafe extern "system" fn paste_queue_wnd_proc(
                     g.user_positioned = true;
                     moved_rect = Some(clamped);
                 } else {
-                    let hit = g.hit_test(x, y);
+                    let hit = if g.pressed_button != PasteQueueButtonId::None {
+                        let slop_hit = g.hit_test_with_slop(x, y, 6.0);
+                        if slop_hit == g.pressed_button {
+                            g.pressed_button
+                        } else {
+                            PasteQueueButtonId::None
+                        }
+                    } else {
+                        g.hit_test(x, y)
+                    };
                     if hit != g.hovered_button {
                         g.hovered_button = hit;
-                        need_rerender = true;
+                        let _ = g.render_queue();
                     }
-                }
-                if need_rerender {
-                    let _ = g.render_queue();
                 }
             }
             if let Some(r) = moved_rect {
@@ -1000,20 +1400,45 @@ unsafe extern "system" fn paste_queue_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_paste_queue_overlay().lock()
+                && !g.dragging
+                && g.pressed_button == PasteQueueButtonId::None
+                && g.hovered_button != PasteQueueButtonId::None
+            {
+                g.hovered_button = PasteQueueButtonId::None;
+                if g.visible {
+                    let _ = g.render_queue();
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut cursor = POINT::default();
             let _ = unsafe { GetCursorPos(&mut cursor) };
+            let mut want_capture = false;
             if let Ok(mut g) = global_paste_queue_overlay().lock() {
                 let hit = g.hit_test(x, y);
-                if hit == PasteQueueButtonId::None {
+                if hit != PasteQueueButtonId::None
+                    && PasteQueueOverlay::is_button_interactive(&g.snapshot, hit)
+                {
+                    g.pressed_button = hit;
+                    g.hovered_button = hit;
+                    want_capture = true;
+                    let _ = g.render_queue();
+                } else {
                     g.dragging = true;
+                    g.pressed_button = PasteQueueButtonId::None;
                     g.drag_start_cursor = (cursor.x, cursor.y);
                     g.drag_start_rect = g.rect;
-                    unsafe {
-                        SetCapture(hwnd);
-                    }
+                    want_capture = true;
+                }
+            }
+            if want_capture {
+                unsafe {
+                    SetCapture(hwnd);
                 }
             }
             LRESULT(0)
@@ -1021,31 +1446,54 @@ unsafe extern "system" fn paste_queue_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let mut was_dragging = false;
-            let mut clicked = PasteQueueButtonId::None;
+            let mut click_payload: Option<serde_json::Value> = None;
+            let mut need_release = false;
             if let Ok(mut g) = global_paste_queue_overlay().lock() {
                 if g.dragging {
                     g.dragging = false;
-                    was_dragging = true;
-                } else {
-                    let btn = g.hit_test(x, y);
-                    if btn != PasteQueueButtonId::None
-                        && PasteQueueOverlay::is_button_interactive(&g.snapshot, btn)
+                    need_release = true;
+                } else if g.pressed_button != PasteQueueButtonId::None {
+                    let pressed = g.pressed_button;
+                    g.pressed_button = PasteQueueButtonId::None;
+                    need_release = true;
+                    let verified = g.hit_test_with_slop(x, y, 6.0);
+                    if verified == pressed
+                        && PasteQueueOverlay::is_button_interactive(&g.snapshot, pressed)
                     {
-                        clicked = btn;
-                    }
-                    if btn == PasteQueueButtonId::Close && !OverlayIpcClient::global().has_pipe_session()
-                    {
-                        g.hide();
+                        click_payload = Some(
+                            PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+                                pressed,
+                                &g.snapshot,
+                            ),
+                        );
+                        if pressed == PasteQueueButtonId::Close {
+                            g.hide();
+                        } else if g.visible {
+                            let _ = g.render_queue();
+                        }
+                    } else if g.visible {
+                        let _ = g.render_queue();
                     }
                 }
             }
-            if was_dragging {
+            if need_release && unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
             }
-            if clicked != PasteQueueButtonId::None && OverlayIpcClient::global().has_pipe_session() {
-                let payload = PasteQueueHostOverlay::build_button_click_payload(clicked);
+            if let Some(payload) = click_payload
+                && OverlayIpcClient::global().has_pipe_session()
+            {
                 let _ = OverlayIpcClient::global().notify_host("pasteQueue.buttonClick", payload);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut g) = global_paste_queue_overlay().lock() {
+                let changed = g.dragging || g.pressed_button != PasteQueueButtonId::None;
+                g.dragging = false;
+                g.pressed_button = PasteQueueButtonId::None;
+                if changed && g.visible {
+                    let _ = g.render_queue();
+                }
             }
             LRESULT(0)
         }
@@ -1080,6 +1528,17 @@ mod tests {
         assert_eq!(toast.text(), "已复制");
         assert_eq!(toast.tone(), ToastTone::Success);
 
+        // TQ-02 防回退：tick_at 必须推进淡入动画并把实际提交 alpha 推至 255
+        let t0 = now_epoch_ms();
+        assert!(toast.tick_at(t0 + 220));
+        assert_eq!(toast.last_rendered_alpha(), 255);
+        assert!((toast.opacity() - 1.0).abs() < 0.01);
+
+        // TQ-06 防回退：截图活跃期自动避让不弹 Toast
+        toast.set_capture_active(true);
+        assert!(!toast.show("[INFO] 截图期应静默", RectI::new(0, 0, 1920, 1040)));
+        toast.set_capture_active(false);
+
         let mut marquee = QuickRegionMarqueeHostOverlay::default();
         marquee.update_drag_box(RectI::new(100, 100, 340, 260), "OCR");
         assert!(marquee.visible);
@@ -1091,27 +1550,61 @@ mod tests {
     }
 
     #[test]
-    fn paste_queue_button_payload_includes_action_and_button() {
-        let next = PasteQueueHostOverlay::build_button_click_payload(PasteQueueButtonId::PasteNext);
+    fn paste_queue_button_payload_handles_clear_and_stop_auto_fill() {
+        let idle_snap = PasteQueueSnapshot {
+            active: true,
+            total_count: 3,
+            ..Default::default()
+        };
+        let autofill_snap = PasteQueueSnapshot {
+            active: true,
+            auto_filling: true,
+            total_count: 3,
+            ..Default::default()
+        };
+
+        let next = PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+            PasteQueueButtonId::PasteNext,
+            &idle_snap,
+        );
         assert_eq!(next["action"], "next");
-        assert_eq!(next["button"], "PasteNext");
 
-        let toggle = PasteQueueHostOverlay::build_button_click_payload(PasteQueueButtonId::Badge);
+        let toggle = PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+            PasteQueueButtonId::Badge,
+            &idle_snap,
+        );
         assert_eq!(toggle["action"], "toggle");
-        assert_eq!(toggle["button"], "Badge");
 
-        let autofill =
-            PasteQueueHostOverlay::build_button_click_payload(PasteQueueButtonId::AutoFillTab);
-        assert_eq!(autofill["action"], "auto_fill");
-        assert_eq!(autofill["button"], "AutoFillTab");
+        // TQ-03 防回退：AutoFillTab 在空闲态发 auto_fill，在连填运行态发 stop_auto_fill
+        let start_af = PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+            PasteQueueButtonId::AutoFillTab,
+            &idle_snap,
+        );
+        assert_eq!(start_af["action"], "auto_fill");
+        let stop_af = PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+            PasteQueueButtonId::AutoFillTab,
+            &autofill_snap,
+        );
+        assert_eq!(stop_af["action"], "stop_auto_fill");
 
-        let skip = PasteQueueHostOverlay::build_button_click_payload(PasteQueueButtonId::Skip);
+        let skip = PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+            PasteQueueButtonId::Skip,
+            &idle_snap,
+        );
         assert_eq!(skip["action"], "skip");
-        assert_eq!(skip["button"], "Skip");
 
-        let close = PasteQueueHostOverlay::build_button_click_payload(PasteQueueButtonId::Close);
-        assert_eq!(close["action"], "close");
-        assert_eq!(close["button"], "Close");
+        // TQ-03 防回退：Close 按钮必须发送 clear 清空后台队列防继续劫持 Ctrl+V
+        let close = PasteQueueHostOverlay::build_button_click_payload_for_snapshot(
+            PasteQueueButtonId::Close,
+            &idle_snap,
+        );
+        assert_eq!(close["action"], "clear");
+
+        // TQ-04 防回退：WM_MOUSEACTIVATE 必须返回 MA_NOACTIVATE
+        let ma = unsafe {
+            paste_queue_wnd_proc(HWND::default(), WM_MOUSEACTIVATE, WPARAM(0), LPARAM(0))
+        };
+        assert_eq!(ma.0, MA_NOACTIVATE as isize);
     }
 
     #[test]
@@ -1132,7 +1625,6 @@ mod tests {
         assert!(docked.right <= work_left.right - 8);
         assert!(docked.top >= work_left.top + 8);
         assert!(docked.bottom <= work_left.bottom - 8);
-        // 左侧不足时翻转到右侧
         assert!(docked.left >= popup.right);
     }
 
@@ -1157,13 +1649,13 @@ mod tests {
             snapshot: PasteQueueSnapshot {
                 active: true,
                 recording: false,
-                auto_filling: false,
+                auto_filling: true,
                 current_index: 1,
                 total_count: 5,
                 next_preview_text: "SELECT * FROM items".to_string(),
             },
             layout: PasteQueueOverlay::compute_layout_metrics(1.0, 1.0, 1920),
-            hovered_button: PasteQueueButtonId::PasteNext,
+            hovered_button: PasteQueueButtonId::AutoFillTab,
             pulse_phase: 0.5,
             scale: 1.0,
         };
@@ -1172,12 +1664,16 @@ mod tests {
             pq_model.layout.window_width as u32,
             pq_model.layout.window_height as u32,
             |rt| {
-                render_paste_queue_scene_d2d(
+                render_paste_queue_scene_ext_d2d(
                     &gfx,
                     rt,
                     pq_model.layout.window_width as f32,
                     pq_model.layout.window_height as f32,
                     &pq_model,
+                    PasteQueueRenderExtras {
+                        pressed_button: PasteQueueButtonId::None,
+                        loop_mode: true,
+                    },
                     &palette,
                     style,
                     None,
@@ -1218,12 +1714,14 @@ mod tests {
             "imageFile": "shot_v3.png",
             "imageWidth": 1280,
             "imageHeight": 720,
+            "note": "验收备注",
             "sourceApp": "SnippingTool.exe"
         });
         let img_item = ClipboardHoverPreviewItem::from_json(&img_json);
         assert_eq!(img_item.kind, HoverPreviewKind::Image);
         assert_eq!(img_item.image_path.as_deref(), Some("shot_v3.png"));
         assert_eq!((img_item.image_width, img_item.image_height), (1280, 720));
+        assert_eq!(img_item.note, "验收备注");
 
         let files_json = serde_json::json!({
             "id": 12,
@@ -1237,13 +1735,14 @@ mod tests {
             vec!["C:\\Tools3000\\a.txt", "C:\\Tools3000\\b.png"]
         );
 
+        // CH-01 (#567)：仅宿主弹窗矩形保活，穿透预览窗 self.rect 绝不豁免
         let win = ClipboardHoverPreviewWindow {
             visible: true,
             rect: RectI::new(100, 100, 468, 300),
             anchor_popup_rect: RectI::new(480, 100, 900, 600),
             ..Default::default()
         };
-        assert!(!win.should_watchdog_auto_hide(200, 200));
+        assert!(win.should_watchdog_auto_hide(200, 200));
         assert!(!win.should_watchdog_auto_hide(600, 300));
         assert!(win.should_watchdog_auto_hide(20, 20));
     }

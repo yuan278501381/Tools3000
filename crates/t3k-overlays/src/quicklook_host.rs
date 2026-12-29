@@ -643,6 +643,62 @@ pub fn format_file_size_human(bytes: u64) -> String {
     format!("{val:.1} {}", UNITS[idx])
 }
 
+/// 判断扩展名（小写无点号）是否纳入 Office 原生外壳 `IPreviewHandler` 预览支持范围。
+pub fn is_native_office_preview_extension(lower_ext_no_dot: &str) -> bool {
+    matches!(
+        lower_ext_no_dot,
+        "doc"
+            | "docx"
+            | "docm"
+            | "xls"
+            | "xlsx"
+            | "xlsm"
+            | "ppt"
+            | "pptx"
+            | "pptm"
+            | "ppsx"
+            | "rtf"
+            | "wps"
+            | "et"
+            | "dps"
+    )
+}
+
+/// 判断扩展名（小写无点号）是否纳入 CAD 原生外壳 `IPreviewHandler` 预览支持范围。
+pub fn is_native_cad_preview_extension(lower_ext_no_dot: &str) -> bool {
+    matches!(
+        lower_ext_no_dot,
+        "dwg" | "dwt" | "dws" | "dxf" | "dwf" | "dwfx" | "sldprt" | "sldasm" | "slddrw" | "skp"
+    )
+}
+
+/// 判断扩展名（小写无点号）是否纳入 Windows Shell `IPreviewHandler` 隔离原生预览支持范围（Office + CAD）。
+pub fn is_native_shell_preview_extension(lower_ext_no_dot: &str) -> bool {
+    is_native_office_preview_extension(lower_ext_no_dot)
+        || is_native_cad_preview_extension(lower_ext_no_dot)
+}
+
+/// 判断扩展名（小写无点号）是否支持优先尝试 Windows 原生 MFPlay 硬件解码播放。
+pub fn is_native_video_playable_extension(lower_ext_no_dot: &str) -> bool {
+    matches!(
+        lower_ext_no_dot,
+        "mp4"
+            | "m4v"
+            | "mov"
+            | "wmv"
+            | "avi"
+            | "asf"
+            | "3gp"
+            | "mpg"
+            | "mpeg"
+            | "mkv"
+            | "webm"
+            | "ts"
+            | "m2ts"
+            | "mts"
+    )
+}
+
 pub fn detect_quicklook_file_type(path: &str, is_dir: bool) -> &'static str {
     if is_dir {
         return "folder";
@@ -1098,5 +1154,20 @@ mod tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn native_shell_preview_and_video_extension_predicates_match_main() {
+        assert!(is_native_office_preview_extension("docx"));
+        assert!(is_native_office_preview_extension("wps"));
+        assert!(is_native_cad_preview_extension("dwg"));
+        assert!(is_native_shell_preview_extension("pptx"));
+        assert!(is_native_shell_preview_extension("dxf"));
+        assert!(!is_native_shell_preview_extension("png"));
+
+        assert!(is_native_video_playable_extension("mp4"));
+        assert!(is_native_video_playable_extension("mkv"));
+        assert!(is_native_video_playable_extension("webm"));
+        assert!(!is_native_video_playable_extension("mp3"));
     }
 }
