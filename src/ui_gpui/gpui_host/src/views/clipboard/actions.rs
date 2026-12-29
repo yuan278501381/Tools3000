@@ -716,8 +716,8 @@ impl ClipboardAppView {
         }
         let (show_po, can_top, can_up, can_down) =
             context_menu_pin_order_flags(&self.items, row, self.trash.trash_mode);
-        let menu_w = self.sc(204.0);
-        let menu_h = self.sc(if show_po { 324.0 } else { 236.0 });
+        let menu_w = self.sc(236.0);
+        let menu_h = self.sc(if show_po { 340.0 } else { 252.0 });
         let clamped_x = x.clamp(8.0, (self.window_width - menu_w - 8.0).max(8.0));
         let clamped_y = y.clamp(8.0, (self.window_height - menu_h - 8.0).max(8.0));
         self.ctx_menu = ContextMenuState {

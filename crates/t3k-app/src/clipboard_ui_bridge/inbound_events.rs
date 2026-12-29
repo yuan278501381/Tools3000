@@ -613,11 +613,17 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         // ── 8. 窗口生命周期 / 失焦隐藏 / 位置尺寸记忆 / 固定落位 / 分栏比例 ──
         "windowActivated" => {
             let prev_hwnd = p.get("prevHwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
+            let validated_prev = if prev_hwnd != 0 {
+                normalize_valid_target_hwnd(HWND(prev_hwnd as *mut c_void), None)
+                    .map(|h| h.0 as isize)
+            } else {
+                None
+            };
             if let Ok(mut g) = bridge_ui_state().lock() {
                 g.focused = true;
                 g.pending_reveal = false;
-                if prev_hwnd != 0 {
-                    g.previous_foreground_hwnd = prev_hwnd;
+                if let Some(valid) = validated_prev {
+                    g.previous_foreground_hwnd = valid;
                 }
             }
             // 窗口已真正获焦，解除无焦点导航钩子防止干扰输入框键入或 Esc
@@ -922,6 +928,14 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
         }
         "windowReady" => {
+            if let Some(hwnd_raw) = p
+                .get("hwnd")
+                .and_then(Value::as_i64)
+                .filter(|&v| v != 0)
+                .map(|v| v as isize)
+            {
+                set_active_clipboard_popup_hwnd(hwnd_raw);
+            }
             clear_clipboard_pending_reveal(None);
         }
         "requestFocus" | "requestInteractiveFocus" => {
@@ -1439,6 +1453,55 @@ mod tests {
         hide_clipboard_window_and_mark(&coord, "testCleanup");
         assert!(!overlay_nav::is_keyboard_nav_armed());
         assert!(!overlay_nav::is_interactive_focus_grace_active(monotonic_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paste_target_priority_and_window_ready_guard_prevent_stale_or_invalid_hwnd() {
+        let _guard = overlay_nav::test_global_focus_state_lock();
+
+        // 1. 显式 targetHwnd 始终最优先
+        assert_eq!(resolve_clipboard_paste_target_priority(100, true, 200, 300), 100);
+        // 2. 剪贴板此前持焦 (was_focused=true) 且前序外部窗有效非最小化 -> 优先归焦前序目标窗
+        assert_eq!(resolve_clipboard_paste_target_priority(0, true, 200, 300), 200);
+        // 3. 无焦悬浮态 (was_focused=false) -> 采用实时/兜底解析结果
+        assert_eq!(resolve_clipboard_paste_target_priority(0, false, 200, 300), 300);
+        // 4. 持焦但前序窗失效 (0) -> 平滑回落至 fallback
+        assert_eq!(resolve_clipboard_paste_target_priority(0, true, 0, 300), 300);
+
+        // 5. windowActivated 收到伪造非法句柄时绝不覆写已有 previous_foreground_hwnd
+        let dir = std::env::temp_dir().join(format!("t3k_win_ready_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kWinReady_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, dir.clone()))
+            .expect("bootstrap");
+        let coord = root.coordinator();
+
+        let prev_saved = active_clipboard_popup_hwnd();
+        {
+            let mut g = bridge_ui_state().lock().unwrap();
+            g.previous_foreground_hwnd = 0x12345;
+        }
+        handle_gpui_inbound_event(
+            &coord,
+            &HostEnvelope::event("clipboard", "windowActivated", json!({ "prevHwnd": 0xDEAD })),
+        );
+        assert_eq!(
+            bridge_ui_state().lock().unwrap().previous_foreground_hwnd,
+            0x12345,
+            "invalid prevHwnd must not overwrite previously captured valid target HWND"
+        );
+
+        handle_gpui_inbound_event(
+            &coord,
+            &HostEnvelope::event("clipboard", "windowReady", json!({ "hwnd": 0x5678 })),
+        );
+        assert_eq!(active_clipboard_popup_hwnd(), 0x5678);
+        set_active_clipboard_popup_hwnd(prev_saved);
+        hide_clipboard_window_and_mark(&coord, "testCleanup");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

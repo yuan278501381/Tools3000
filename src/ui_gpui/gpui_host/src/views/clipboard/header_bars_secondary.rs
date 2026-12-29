@@ -139,6 +139,7 @@ pub fn render_batch_selection_bar(
     });
     let delete_lbl = view.tr_fmt("batchDelete", &[("count", &count.to_string())]);
     let tip_clear_sel = view.tr("clearSelection");
+    let tip_sep = format!("{} · {}", view.tr("batchMergePaste"), sep_lbl);
 
     h_dir()
         .w_full()
@@ -221,6 +222,7 @@ pub fn render_batch_selection_bar(
                 .items_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(pal.card_hover_bg).text_color(pal.text_primary))
+                .tooltip(move |w, cx| Tooltip::new(tip_sep.clone()).build(w, cx))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.merge_sep_index = (this.merge_sep_index + 1) % MERGE_SEPARATORS.len();
                     cx.notify();
@@ -316,29 +318,62 @@ pub fn render_footer_hints(
     hints.push(("Esc".to_string(), view.tr("hintClose")));
 
     let persisted = view.tr("persistedBadge");
+    let keycap_h = view.sc(19.0);
+    let render_single_keycap = |tok: &str, mono: &gpui_kit::SharedString| {
+        div()
+            .h(px(keycap_h))
+            .px(spx(5.5))
+            .rounded(px(5.0))
+            .bg(pal.card_bg)
+            .border_t_1()
+            .border_l_1()
+            .border_r_1()
+            .border_b(px(2.0))
+            .border_color(if pal.high_contrast {
+                pal.border_strong
+            } else {
+                pal.border_subtle
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(mono.clone())
+            .text_size(fpx(TYPE_CAPTION))
+            .font_weight(WEIGHT_STRONG)
+            .tabular_nums()
+            .text_color(pal.text_primary)
+            .child(tok.to_string())
+    };
     let build_hint_pairs = |items: Vec<(String, String)>| {
         h_dir()
-            .gap(spx(if wide { 8.0 } else { 5.0 }))
+            .gap(spx(if wide { 9.0 } else { 6.0 }))
             .items_center()
             .overflow_hidden()
             .children(items.into_iter().map(|(k, desc)| {
+                let split_combo = k.contains('+') && !k.contains('/');
+                let key_el = if split_combo {
+                    let parts: Vec<&str> = k.split('+').filter(|s| !s.is_empty()).collect();
+                    let mut row = h_dir().gap(px(2.0)).items_center();
+                    for (i, part) in parts.into_iter().enumerate() {
+                        if i > 0 {
+                            row = row.child(
+                                div()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(WEIGHT_BODY)
+                                    .text_color(pal.text_muted)
+                                    .child("+"),
+                            );
+                        }
+                        row = row.child(render_single_keycap(part, &mono));
+                    }
+                    row
+                } else {
+                    h_dir().items_center().child(render_single_keycap(&k, &mono))
+                };
                 h_dir()
-                    .gap(spx(4.0))
+                    .gap(spx(4.5))
                     .items_center()
-                    .child(
-                        div()
-                            .px(spx(5.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(pal.bg_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .font_family(mono.clone())
-                            .text_size(fpx(TYPE_CAPTION))
-                            .font_weight(WEIGHT_STRONG)
-                            .text_color(pal.text_secondary)
-                            .child(k),
-                    )
+                    .child(key_el)
                     .child(
                         div()
                             .text_size(fpx(TYPE_CAPTION))

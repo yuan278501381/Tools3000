@@ -20,10 +20,13 @@ use gpui_kit::{
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
+use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
     fpx, spx, TYPE_BODY, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY, WEIGHT_STRONG,
 };
-use crate::ui_primitives::{t3k_input, BTN_H_STANDARD, R_CARD, R_CONTROL, R_OVERLAY};
+use crate::ui_primitives::{
+    floating_shadows, t3k_input, BTN_H_STANDARD, R_CARD, R_CONTROL, R_OVERLAY,
+};
 
 use super::{win32_bridge, ClipPalette, ClipboardAppView};
 
@@ -62,21 +65,58 @@ pub fn render_all_overlays(
     layers
 }
 
+/// 若本地化菜单文案末尾已携带短快捷键括号（如 `"编辑备注 (F2)"` / `"移至最顶 (Alt+Home)"`），
+/// 拆分为纯动作标题与右侧独立快捷键提示，消除双份重复并对齐专业桌面菜单秩序。
+fn split_trailing_shortcut_hint(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    let Some(body) = trimmed.strip_suffix(')') else {
+        return (trimmed.to_string(), None);
+    };
+    let Some(open_idx) = body.rfind('(') else {
+        return (trimmed.to_string(), None);
+    };
+    let inside = body[open_idx + 1..].trim();
+    let prefix = body[..open_idx].trim();
+    if prefix.is_empty() || inside.is_empty() || inside.chars().count() > 16 {
+        return (trimmed.to_string(), None);
+    }
+    let looks_like_shortcut = inside.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '/' | ' ' | '↑' | '↓' | '←' | '→')
+    });
+    if !looks_like_shortcut {
+        return (trimmed.to_string(), None);
+    }
+    (prefix.to_string(), Some(inside.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn ctx_menu_row(
     id: impl Into<SharedString>,
     icon: &str,
     label: String,
+    shortcut: Option<&str>,
     danger: bool,
     disabled: bool,
     pal: ClipPalette,
     row_h: f32,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let (display_label, extracted_kbd) = split_trailing_shortcut_hint(&label);
+    let kbd_hint = shortcut
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(extracted_kbd);
     let fg = if disabled {
         pal.text_muted
     } else if danger {
         pal.danger
     } else {
         pal.text_primary
+    };
+    let kbd_fg = if !disabled && danger {
+        pal.danger
+    } else {
+        pal.text_muted
     };
     h_dir()
         .id(id.into())
@@ -111,7 +151,18 @@ fn ctx_menu_row(
                     }),
                 ),
         )
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().flex_1().min_w_0().truncate().child(display_label))
+        .when_some(kbd_hint, |row, kbd| {
+            row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(cached_mono_font_family())
+                    .text_size(fpx(TYPE_CAPTION))
+                    .font_weight(WEIGHT_STRONG)
+                    .text_color(kbd_fg)
+                    .child(kbd),
+            )
+        })
 }
 
 fn render_context_menu(
@@ -120,8 +171,8 @@ fn render_context_menu(
     cx: &mut Context<ClipboardAppView>,
 ) -> AnyElement {
     let cm = &view.ctx_menu;
-    let menu_w = view.sc(204.0);
-    let row_h = view.sc(28.0);
+    let menu_w = view.sc(236.0);
+    let row_h = view.sc(29.0);
 
     div()
         .id("clip-ctx-backdrop")
@@ -174,6 +225,7 @@ fn render_context_menu(
                 .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.border_strong)
+                .shadow(floating_shadows(pal.dark))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -187,6 +239,7 @@ fn render_context_menu(
                                     "ctx-restore",
                                     "rotate-ccw",
                                     view.tr("trashRestoreBtn"),
+                                    Some("Enter"),
                                     false,
                                     false,
                                     pal,
@@ -201,6 +254,7 @@ fn render_context_menu(
                                     "ctx-purge",
                                     "trash-2",
                                     view.tr("trashPurgeBtn"),
+                                    Some("Del"),
                                     true,
                                     false,
                                     pal,
@@ -217,6 +271,7 @@ fn render_context_menu(
                                     "ctx-paste",
                                     "clipboard",
                                     view.tr("actionPaste"),
+                                    Some("Enter"),
                                     false,
                                     false,
                                     pal,
@@ -232,6 +287,7 @@ fn render_context_menu(
                                         "ctx-paste-plain",
                                         "file-text",
                                         view.tr("actionPastePlain"),
+                                        Some("Shift+Enter"),
                                         false,
                                         false,
                                         pal,
@@ -247,6 +303,7 @@ fn render_context_menu(
                                     "ctx-copy",
                                     "copy",
                                     view.tr("actionCopyOnly"),
+                                    Some("Ctrl+C"),
                                     false,
                                     false,
                                     pal,
@@ -262,6 +319,7 @@ fn render_context_menu(
                                         "ctx-pin-screen",
                                         "sticky-note",
                                         view.tr("actionPinToScreen"),
+                                        None,
                                         false,
                                         false,
                                         pal,
@@ -279,6 +337,7 @@ fn render_context_menu(
                                         "ctx-reannotate",
                                         "pencil",
                                         view.tr("reannotateImageBtn"),
+                                        None,
                                         false,
                                         false,
                                         pal,
@@ -294,6 +353,7 @@ fn render_context_menu(
                                     "ctx-queue",
                                     "list-ordered",
                                     view.tr("actionAddToQueue"),
+                                    Some("Q"),
                                     false,
                                     false,
                                     pal,
@@ -304,12 +364,13 @@ fn render_context_menu(
                                 })),
                             )
                             .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
-                            // #464 编辑备注入口：严格使用 "file-pen-line"
+                            // #464 编辑备注入口：严格使用 "file-pen-line"（自动从译文提取 F2 至右侧快捷键列）
                             .child(
                                 ctx_menu_row(
                                     "ctx-edit-note",
                                     "file-pen-line",
                                     view.tr("actionEditNote"),
+                                    None,
                                     false,
                                     false,
                                     pal,
@@ -328,6 +389,7 @@ fn render_context_menu(
                                     } else {
                                         "actionPin"
                                     }),
+                                    None,
                                     false,
                                     false,
                                     pal,
@@ -337,13 +399,14 @@ fn render_context_menu(
                                     this.execute_context_menu_action("pin", win, cx);
                                 })),
                             )
-                            // 置顶调序三连项
+                            // 置顶调序三连项（自动从译文提取 Alt+Home / Alt+↑ / Alt+↓ 至右侧快捷键列）
                             .when(cm.show_pin_order, |c| {
                                 c.child(
                                     ctx_menu_row(
                                         "ctx-pin-top",
                                         "arrow-up-to-line",
                                         view.tr("actionPinMoveTop"),
+                                        None,
                                         false,
                                         !cm.can_pin_top,
                                         pal,
@@ -360,6 +423,7 @@ fn render_context_menu(
                                         "ctx-pin-up",
                                         "arrow-up",
                                         view.tr("actionPinMoveUp"),
+                                        None,
                                         false,
                                         !cm.can_pin_up,
                                         pal,
@@ -376,6 +440,7 @@ fn render_context_menu(
                                         "ctx-pin-down",
                                         "arrow-down",
                                         view.tr("actionPinMoveDown"),
+                                        None,
                                         false,
                                         !cm.can_pin_down,
                                         pal,
@@ -398,6 +463,7 @@ fn render_context_menu(
                                     "ctx-delete",
                                     "trash-2",
                                     view.tr("actionDelete"),
+                                    Some("Del"),
                                     true,
                                     false,
                                     pal,
@@ -448,6 +514,7 @@ fn render_note_editor_modal(
                 .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.border_strong)
+                .shadow(floating_shadows(pal.dark))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -557,6 +624,7 @@ fn render_undo_toast(
                 .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.accent)
+                .shadow(floating_shadows(pal.dark))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
@@ -624,6 +692,7 @@ fn render_transient_toast(view: &ClipboardAppView, pal: ClipPalette) -> AnyEleme
                 .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.border_strong)
+                .shadow(floating_shadows(pal.dark))
                 .text_size(fpx(TYPE_CAPTION))
                 .font_weight(WEIGHT_STRONG)
                 .text_color(pal.text_primary)
@@ -639,22 +708,28 @@ fn render_hover_tooltip(
     y: f32,
     pal: ClipPalette,
 ) -> AnyElement {
-    let clamped_x = x.clamp(8.0, (view.window_width - 180.0).max(8.0));
-    let clamped_y = y.clamp(8.0, (view.window_height - 32.0).max(8.0));
+    let max_w = (view.window_width - 16.0).max(120.0);
+    let est_chars = text.chars().count() as f32;
+    let est_w = (est_chars * view.sc(8.0) + view.sc(24.0)).clamp(view.sc(64.0), max_w);
+    let clamped_x = (x - est_w * 0.5).clamp(8.0, (view.window_width - est_w - 8.0).max(8.0));
+    let clamped_y = y.clamp(8.0, (view.window_height - view.sc(34.0)).max(8.0));
     div()
         .id("clip-tooltip")
         .absolute()
         .left(px(clamped_x))
         .top(px(clamped_y))
-        .px(spx(8.0))
-        .py(px(3.0))
+        .max_w(px(max_w))
+        .px(spx(10.0))
+        .py(spx(5.0))
         .rounded(px(R_CONTROL))
         .bg(pal.overlay_bg)
         .border_1()
         .border_color(pal.border_strong)
+        .shadow(floating_shadows(pal.dark))
         .text_size(fpx(TYPE_CAPTION))
-        .font_weight(WEIGHT_BODY)
+        .font_weight(WEIGHT_STRONG)
         .text_color(pal.text_primary)
+        .truncate()
         .child(text.to_string())
         .into_any_element()
 }
@@ -750,4 +825,33 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_SE))
             .into_any_element(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_trailing_shortcut_hint_extracts_embedded_key_without_duplication() {
+        assert_eq!(
+            split_trailing_shortcut_hint("编辑备注 (F2)"),
+            ("编辑备注".to_string(), Some("F2".to_string()))
+        );
+        assert_eq!(
+            split_trailing_shortcut_hint("Move to Top (Alt+Home)"),
+            ("Move to Top".to_string(), Some("Alt+Home".to_string()))
+        );
+        assert_eq!(
+            split_trailing_shortcut_hint("上移一位 (Alt+↑)"),
+            ("上移一位".to_string(), Some("Alt+↑".to_string()))
+        );
+        assert_eq!(
+            split_trailing_shortcut_hint("粘贴"),
+            ("粘贴".to_string(), None)
+        );
+        assert_eq!(
+            split_trailing_shortcut_hint("备注 (包含中文说明)"),
+            ("备注 (包含中文说明)".to_string(), None)
+        );
+    }
 }

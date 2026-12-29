@@ -47,6 +47,31 @@ fn detail_action_pill(
     pal: ClipPalette,
     h_px: f32,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    detail_action_pill_with_shortcut(
+        id,
+        icon,
+        label,
+        None,
+        primary,
+        danger,
+        compact_icon_only,
+        pal,
+        h_px,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detail_action_pill_with_shortcut(
+    id: impl Into<SharedString>,
+    icon: &str,
+    label: &str,
+    shortcut: Option<&str>,
+    primary: bool,
+    danger: bool,
+    compact_icon_only: bool,
+    pal: ClipPalette,
+    h_px: f32,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let bg = if primary {
         pal.accent
     } else if danger {
@@ -62,7 +87,12 @@ fn detail_action_pill(
         pal.text_primary
     };
     let lbl = label.to_string();
-    let tip = lbl.clone();
+    let tip = match shortcut.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sc) if !lbl.is_empty() => format!("{lbl} ({sc})"),
+        Some(sc) => sc.to_string(),
+        None => lbl.clone(),
+    };
+    let show_tip = (compact_icon_only || shortcut.is_some()) && !tip.is_empty();
     div()
         .id(id.into())
         .h(px(h_px))
@@ -94,7 +124,7 @@ fn detail_action_pill(
                 pal.card_hover_bg
             })
         })
-        .when(compact_icon_only && !tip.is_empty(), |el| {
+        .when(show_tip, |el| {
             el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         })
         .child(lucide_svg(icon, (h_px * 0.50).round()).text_color(fg))
@@ -224,9 +254,14 @@ fn render_detail_header(
                         }),
                 ),
         )
-        // 备注芯片（#464 严格使用 "file-pen-line"）
+        // 备注芯片（#464 严格使用 "file-pen-line"，悬停展示完整备注或编辑备注快捷键）
         .when(!view.trash.trash_mode, |col| {
             let has_note = !note_trimmed.is_empty();
+            let note_tip = if has_note {
+                format!("{} · {}", note_trimmed, view.tr("actionEditNote"))
+            } else {
+                view.tr("actionEditNote")
+            };
             let note_label = if has_note {
                 note_trimmed
             } else {
@@ -255,6 +290,7 @@ fn render_detail_header(
                     })
                     .cursor_pointer()
                     .hover(move |s| s.bg(pal.card_hover_bg))
+                    .tooltip(move |w, cx| Tooltip::new(note_tip.clone()).build(w, cx))
                     .on_click(cx.listener(move |this, _, win, cx| {
                         this.open_note_editor_for_item(item_id, win, cx);
                     }))
@@ -336,6 +372,7 @@ fn render_image_detail(
         item.image_height,
         format_bytes_compact(item.byte_size)
     );
+    let viewer_tip = format!("{} (Space)", view.tr("openViewerBtn"));
 
     v_flex()
         .w_full()
@@ -356,6 +393,7 @@ fn render_image_detail(
                 .flex()
                 .items_center()
                 .justify_center()
+                .tooltip(move |w, cx| Tooltip::new(viewer_tip.clone()).build(w, cx))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, ev: &MouseDownEvent, _, _| {
@@ -576,6 +614,7 @@ fn render_color_detail(
         .children(formats.into_iter().enumerate().map(|(idx, (tag, val))| {
             let copy_val = val.clone();
             let toast_tpl = view.tr_fmt("colorCopied", &[("value", &val)]);
+            let copy_tip = format!("{} · {}", view.tr("actionCopyOnly"), val);
             h_dir()
                 .id(SharedString::from(format!("clip-color-fmt-{idx}")))
                 .w_full()
@@ -589,6 +628,7 @@ fn render_color_detail(
                 .border_color(pal.border_subtle)
                 .cursor_pointer()
                 .hover(move |s| s.bg(pal.card_hover_bg).border_color(pal.accent))
+                .tooltip(move |w, cx| Tooltip::new(copy_tip.clone()).build(w, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     emit_clipboard_action("copyRawText", json!({ "text": copy_val }));
                     this.show_toast(toast_tpl.clone(), cx);
@@ -701,6 +741,7 @@ fn render_files_detail(
         )
         .children(entries.iter().enumerate().map(|(idx, f)| {
             let f_path = f.full_path.clone();
+            let f_tip = f.full_path.clone();
             let missing = !f.exists;
             h_dir()
                 .id(SharedString::from(format!("clip-file-entry-{idx}")))
@@ -719,6 +760,7 @@ fn render_files_detail(
                 })
                 .cursor_pointer()
                 .hover(move |s| s.bg(pal.card_hover_bg))
+                .tooltip(move |w, cx| Tooltip::new(f_tip.clone()).build(w, cx))
                 .on_click(cx.listener(move |_, _, _, _| {
                     emit_clipboard_action("openFolder", json!({ "path": f_path }));
                 }))
@@ -1020,10 +1062,11 @@ fn render_detail_footer(
         })
         .when(!view.trash.trash_mode, |row| {
             row.child(
-                detail_action_pill(
+                detail_action_pill_with_shortcut(
                     "clip-foot-paste",
                     "clipboard",
                     &view.tr("actionPaste"),
+                    Some("Enter"),
                     true,
                     false,
                     false,
@@ -1036,10 +1079,11 @@ fn render_detail_footer(
             )
             .when(item.has_rich_text, |r| {
                 r.child(
-                    detail_action_pill(
+                    detail_action_pill_with_shortcut(
                         "clip-foot-plain",
                         "file-text",
                         &view.tr("actionPastePlain"),
+                        Some("Shift+Enter"),
                         false,
                         false,
                         compact_icon_only,
@@ -1052,10 +1096,11 @@ fn render_detail_footer(
                 )
             })
             .child(
-                detail_action_pill(
+                detail_action_pill_with_shortcut(
                     "clip-foot-copy",
                     "copy",
                     &view.tr("actionCopyOnly"),
+                    Some("Ctrl+C"),
                     false,
                     false,
                     compact_icon_only,
@@ -1087,10 +1132,11 @@ fn render_detail_footer(
                 )
             })
             .child(
-                detail_action_pill(
+                detail_action_pill_with_shortcut(
                     "clip-foot-queue",
                     "list-ordered",
                     &view.tr("actionAddToQueue"),
+                    Some("Q"),
                     false,
                     false,
                     compact_icon_only,
@@ -1130,10 +1176,11 @@ fn render_detail_footer(
                 } else {
                     view.tr("actionDelete")
                 };
-                detail_action_pill(
+                detail_action_pill_with_shortcut(
                     "clip-foot-del",
                     "trash-2",
                     &del_lbl,
+                    Some("Del"),
                     false,
                     true,
                     compact_icon_only,

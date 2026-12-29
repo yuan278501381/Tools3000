@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::caption_pill::{
-    draw_bottom_caption_pill, draw_obsidian_pill, draw_overlay_drag_handle_pill,
+    draw_bottom_caption_pill, draw_hud_pill_surface, draw_overlay_drag_handle_pill,
     draw_rounded_card_shadow, draw_toast_pill, draw_zoom_badge_pill, BottomCaptionDrawContext,
 };
 #[cfg(test)]
@@ -1853,6 +1853,7 @@ impl ViewerRenderer {
                         compass_rc,
                         params.panorama_camera,
                         params.hovered == HitTarget::PanoramaCompass,
+                        &params.visual_theme,
                         reg_hud_alpha,
                     );
                 }
@@ -1886,6 +1887,7 @@ impl ViewerRenderer {
                     params.view_w,
                     params.view_h,
                     &badge_label,
+                    &params.visual_theme,
                     (params.zoom_badge_alpha * reg_hud_alpha).clamp(0.0, 1.0),
                 );
             }
@@ -1915,7 +1917,7 @@ impl ViewerRenderer {
             // ─── 图层 7：瞬态提示条 Toast
             if !is_closing
                 && let Some(toast) = params.toast_text {
-                    self.draw_toast(params.view_w, params.view_h, toast);
+                    self.draw_toast(params.view_w, params.view_h, toast, &params.visual_theme);
                 }
 
             self.finish_and_present()
@@ -2244,7 +2246,14 @@ impl ViewerRenderer {
     }
 
     /// 原版 Picasa 招牌正中央缩放倍率 / 360° 视场角全天候暗曜石微晶药丸胶囊（停止缩放后柔和淡出）
-    unsafe fn draw_zoom_badge(&self, view_w: f32, view_h: f32, label: &str, alpha: f32) { unsafe {
+    unsafe fn draw_zoom_badge(
+        &self,
+        view_w: f32,
+        view_h: f32,
+        label: &str,
+        visual: &ViewerVisualTheme,
+        alpha: f32,
+    ) { unsafe {
         draw_zoom_badge_pill(
             &self.d2d_ctx,
             &self.dwrite,
@@ -2254,6 +2263,8 @@ impl ViewerRenderer {
             view_h,
             label,
             alpha,
+            self.text_scale_factor,
+            visual,
         );
     }}
 
@@ -2263,9 +2274,17 @@ impl ViewerRenderer {
         rc: RectF,
         cam: &PanoramaCamera,
         is_hover: bool,
+        visual: &ViewerVisualTheme,
         alpha: f32,
     ) { unsafe {
-        draw_obsidian_pill(&self.d2d_ctx, &self.brush, rc, alpha, is_hover);
+        draw_hud_pill_surface(
+            &self.d2d_ctx,
+            &self.brush,
+            rc,
+            alpha,
+            is_hover,
+            Some(visual),
+        );
 
         // 左侧实时旋转矢量罗盘
         let cx = rc.left + 19.0;
@@ -2457,6 +2476,7 @@ impl ViewerRenderer {
             sep_brush: &self.pill_sep_brush,
             fmt_tip: &self.fmt_status_bold,
             fmt_ltr: &self.fmt_status_bold_ltr,
+            fmt_mono: &self.fmt_mono_center,
             caption_bounds: params.layout.caption_rect,
             hovered_tip,
             hovered: params.hovered,
@@ -2465,6 +2485,9 @@ impl ViewerRenderer {
             image: params.image,
             camera: params.camera,
             alpha,
+            is_rtl: params.lang.is_rtl(),
+            text_scale_factor: self.text_scale_factor,
+            visual_theme: &params.visual_theme,
         });
     }}
 
@@ -3477,7 +3500,13 @@ impl ViewerRenderer {
         }
     }}
 
-    unsafe fn draw_toast(&self, view_w: f32, _view_h: f32, text: &str) { unsafe {
+    unsafe fn draw_toast(
+        &self,
+        view_w: f32,
+        _view_h: f32,
+        text: &str,
+        visual: &ViewerVisualTheme,
+    ) { unsafe {
         draw_toast_pill(
             &self.d2d_ctx,
             &self.dwrite,
@@ -3485,6 +3514,8 @@ impl ViewerRenderer {
             &self.fmt_ui_center,
             view_w,
             text,
+            self.text_scale_factor,
+            visual,
         );
     }}
 
