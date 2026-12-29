@@ -140,6 +140,7 @@ function Invoke-T3kE2ESpec {
             $ocrResultClass = "Tools3000_TransientResultOverlay"
         }
         Assert-T3kCondition -Condition ($ocrResultWnd -ne [IntPtr]::Zero) -Message "[4/5] 独立 OCR 热键框选后未弹出 Tools3000_OcrResultWindow 或 Tools3000_TransientResultOverlay"
+        Start-Sleep -Milliseconds 350
         [void](Save-T3kWindowScreenshot -Hwnd $ocrResultWnd -OutPngPath (Join-Path $artDir "ocr_result_window.png"))
         [void][T3kE2EWin32]::PostMessageW($ocrResultWnd, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
         $ocrClosed = Wait-T3kWindowGone -Session $Session -ClassName $ocrResultClass -TimeoutMs 2000
@@ -174,13 +175,12 @@ function Invoke-T3kE2ESpec {
         [void][T3kE2EWin32]::GetWindowRect($pinHwnd, [ref]$pRc)
         [T3kE2EWin32]::ClickScreen([int](($pRc.Left + $pRc.Right) / 2), [int](($pRc.Top + $pRc.Bottom) / 2))
         Start-Sleep -Milliseconds 100
-        # Tab (VK_TAB = 0x09) 绑定 PinShortcutAction::ToggleTranslationOverlay 触发 Tools3000_PinTranslateBarWindow
-        [void][T3kE2EWin32]::PostMessageW($pinHwnd, [T3kE2EWin32]::WM_KEYDOWN, [IntPtr]0x09, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 30
-        [void][T3kE2EWin32]::PostMessageW($pinHwnd, [T3kE2EWin32]::WM_KEYUP, [IntPtr]0x09, [IntPtr]::Zero)
+        # Ctrl+Shift+T 绑定 PinShortcutAction::TranslateInPlace 触发贴图原位翻译并弹出 Tools3000_PinTranslateBarWindow
+        # （1:1 对齐 main：Tab 仅在已有译图结果时切换译图/原图，无译图时不乱弹窗）
+        Send-T3kKeyChord -Modifiers @([uint16]0xA2, [uint16]0xA0) -Key ([uint16]0x54) -Session $Session
 
-        $trBar = Wait-T3kWindow -Session $Session -ClassName "Tools3000_PinTranslateBarWindow" -TimeoutMs 3500
-        Assert-T3kCondition -Condition ($trBar -ne [IntPtr]::Zero) -Message "[5/5] 按 T 后未出现贴图翻译条 Tools3000_PinTranslateBarWindow！"
+        $trBar = Wait-T3kWindow -Session $Session -ClassName "Tools3000_PinTranslateBarWindow" -TimeoutMs 5000
+        Assert-T3kCondition -Condition ($trBar -ne [IntPtr]::Zero) -Message "[5/5] 按 Ctrl+Shift+T 后未出现贴图翻译条 Tools3000_PinTranslateBarWindow！"
         [void](Save-T3kWindowScreenshot -Hwnd $trBar -OutPngPath (Join-Path $artDir "pin_translate_bar.png"))
         [void][T3kE2EWin32]::PostMessageW($pinHwnd, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
         $null = Wait-T3kWindowGone -Session $Session -ClassName "Tools3000_PinWindow" -TimeoutMs 3000

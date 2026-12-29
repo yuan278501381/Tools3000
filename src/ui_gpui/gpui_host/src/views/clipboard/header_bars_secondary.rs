@@ -345,12 +345,13 @@ pub fn render_footer_hints(
             .child(tok.to_string())
     };
     let build_hint_pairs = |items: Vec<(String, String)>| {
+        let split_multi_caps = view.window_width >= 820.0;
         h_dir()
-            .gap(spx(if wide { 9.0 } else { 6.0 }))
+            .gap(spx(if wide { 8.0 } else { 6.0 }))
             .items_center()
             .overflow_hidden()
             .children(items.into_iter().map(|(k, desc)| {
-                let split_combo = k.contains('+') && !k.contains('/');
+                let split_combo = split_multi_caps && k.contains('+') && !k.contains('/');
                 let key_el = if split_combo {
                     let parts: Vec<&str> = k.split('+').filter(|s| !s.is_empty()).collect();
                     let mut row = h_dir().gap(px(2.0)).items_center();

@@ -319,6 +319,21 @@ impl ClipboardDebounceGate {
         self.last_event_tick_ms.store(now_ms, Ordering::Release);
         DebounceDecision::Accept
     }
+
+    /// 当 `OpenClipboard` 因被外部进程瞬时占用返回 `BusyRetryNeeded` 时，
+    /// 必须回滚本次刚写入的序列号与时间戳，确保后续 5 级退避定时重试 (`{45,90,160,260,420}ms`)
+    /// 既不被 `DuplicateSequence` 误吞，也不被 `85ms` 去抖窗口再次弹回，彻底防止用户剪贴板条目静默丢失。
+    pub fn rollback_busy_retry(&self, seq: u32) {
+        if seq != 0 {
+            let _ = self.last_processed_seq.compare_exchange(
+                seq,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+        self.last_event_tick_ms.store(0, Ordering::Release);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,6 +581,26 @@ mod tests {
                 focus_preserving: false,
             }),
             ClipboardToggleAction::RaiseAndShow
+        );
+    }
+
+    #[test]
+    fn debounce_gate_rollback_busy_retry_allows_45ms_retry_of_same_seq() {
+        let gate = ClipboardDebounceGate::new(CLIPBOARD_DEBOUNCE_MS);
+        // 首次收到 seq=42 放行采集
+        assert_eq!(gate.evaluate_update(42, 1000), DebounceDecision::Accept);
+        // 若未回滚，45ms 后同一 seq=42 会被 DuplicateSequence 永久吞掉
+        assert_eq!(
+            gate.evaluate_update(42, 1045),
+            DebounceDecision::DuplicateSequence
+        );
+        // OpenClipboard 占锁返回 BusyRetryNeeded 时回滚，45ms 后同一 seq 必须立刻再次 Accept
+        gate.rollback_busy_retry(42);
+        assert_eq!(gate.evaluate_update(42, 1045), DebounceDecision::Accept);
+        // 真正采集成功后不再回滚，后续同 seq 正常去重
+        assert_eq!(
+            gate.evaluate_update(42, 1200),
+            DebounceDecision::DuplicateSequence
         );
     }
 }

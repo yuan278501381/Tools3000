@@ -75,6 +75,7 @@ $r7Batches = @(
         Profile     = "r7-capture"
         Specs       = @(
             "scripts\e2e\specs\r7-capture-toolbar-cursor-arrow.e2e.ps1",
+            "scripts\e2e\specs\r7-capture-toolbar-popovers-and-tools.e2e.ps1",
             "scripts\e2e\specs\r7-recording-scroll-pin-parity.e2e.ps1",
             "scripts\e2e\specs\r7-translate-ocr-qr.e2e.ps1",
             "scripts\e2e\specs\r7-keycast-wda-ellipsis-memory.e2e.ps1"
@@ -85,6 +86,7 @@ $r7Batches = @(
         Profile     = "r7-desktop"
         Specs       = @(
             "scripts\e2e\specs\r7-clipboard-topmost-layout.e2e.ps1",
+            "scripts\e2e\specs\r7-clipboard-interactions.e2e.ps1",
             "scripts\e2e\specs\r7-hardware-tier-release.e2e.ps1",
             "scripts\e2e\specs\r7-desktop-apps-and-cli.e2e.ps1"
         )
@@ -163,21 +165,31 @@ try {
     [void](Stop-T3kRepoSandboxProcessesOnly -ProjectRoot $ProjectRoot)
 }
 
+Start-Sleep -Milliseconds 300
+$repoSandboxProcessCount = Get-T3kRepoSandboxProcessCount -ProjectRoot $ProjectRoot
+if ($repoSandboxProcessCount -ne 0) {
+    Write-Host ("[ERROR] 本仓沙箱进程未归零: RepoSandboxProcessCount={0}" -f $repoSandboxProcessCount) -ForegroundColor Red
+    $anyFailed = $true
+} else {
+    Write-Host "[OK] 沙箱零残留验证通过: RepoSandboxProcessCount=0" -ForegroundColor Green
+}
+
 $overallSw.Stop()
 $passCount = @($allResults | Where-Object { $_.passed }).Count
 $totalCount = $allResults.Count
 $pngArtifacts = @(Get-ChildItem -LiteralPath $ArtifactsDir -Filter "*.png" -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
 
 $summaryObj = [pscustomobject]@{
-    timestampUtc   = (Get-Date).ToUniversalTime().ToString("o")
-    exePath        = $ExePath
-    namespace      = $Namespace
-    totalSpecs     = $totalCount
-    passedSpecs    = $passCount
-    failedSpecs    = ($totalCount - $passCount)
-    durationSec    = [Math]::Round($overallSw.Elapsed.TotalSeconds, 2)
-    screenshots    = $pngArtifacts
-    results        = $allResults.ToArray()
+    timestampUtc            = (Get-Date).ToUniversalTime().ToString("o")
+    exePath                 = $ExePath
+    namespace               = $Namespace
+    repoSandboxProcessCount = $repoSandboxProcessCount
+    totalSpecs              = $totalCount
+    passedSpecs             = $passCount
+    failedSpecs             = ($totalCount - $passCount)
+    durationSec             = [Math]::Round($overallSw.Elapsed.TotalSeconds, 2)
+    screenshots             = $pngArtifacts
+    results                 = $allResults.ToArray()
 }
 $summaryJsonPath = Join-Path $ArtifactsDir "r7_e2e_summary.json"
 [System.IO.File]::WriteAllText($summaryJsonPath, ($summaryObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))

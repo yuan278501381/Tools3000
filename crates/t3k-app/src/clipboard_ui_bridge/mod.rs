@@ -901,6 +901,9 @@ pub fn handle_clipboard_update_with_retry(coord: &Arc<P1RuntimeCoordinator>, fro
     );
     match outcome {
         ClipboardCaptureOutcome::BusyRetryNeeded => {
+            // 关键：OpenClipboard 瞬时被占时必须回滚刚才登记的 seq 与时间戳，
+            // 否则 45ms 后定时器重入会命中 DuplicateSequence 永久吞掉该条剪贴板记录！
+            coord.clipboard_mgr().rollback_clipboard_update_for_retry(seq);
             let idx = CLIPBOARD_OPEN_RETRY_COUNT.fetch_add(1, Ordering::AcqRel) as usize;
             if idx < CLIPBOARD_OPEN_RETRY_DELAYS_MS.len() && hwnd_raw != 0 {
                 unsafe {

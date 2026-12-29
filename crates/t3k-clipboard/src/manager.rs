@@ -244,6 +244,11 @@ impl ClipboardManager {
         self.debounce_gate.evaluate_update(seq, now_ms)
     }
 
+    /// 在 `OpenClipboard` 瞬时占锁 (`BusyRetryNeeded`) 后回滚序列号与去抖戳，放行 5 级退避重试。
+    pub fn rollback_clipboard_update_for_retry(&self, seq: u32) {
+        self.debounce_gate.rollback_busy_retry(seq);
+    }
+
     pub fn begin_internal_clipboard_bypass(&self) {
         self.debounce_gate.begin_internal_bypass();
     }

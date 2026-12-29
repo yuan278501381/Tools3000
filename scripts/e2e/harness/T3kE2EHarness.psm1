@@ -453,6 +453,69 @@ public static class T3kE2EWin32 {
         Thread.Sleep(65);
     }
 
+    public static void DoubleClickScreen(int x, int y) {
+        SetCursorPos(x, y);
+        Thread.Sleep(45);
+        int cbSize = Marshal.SizeOf(typeof(INPUT));
+        for (int i = 0; i < 2; i++) {
+            INPUT[] down = new INPUT[1];
+            down[0].type = INPUT_MOUSE;
+            down[0].u.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+            SendInput(1, down, cbSize);
+            Thread.Sleep(18);
+            INPUT[] up = new INPUT[1];
+            up[0].type = INPUT_MOUSE;
+            up[0].u.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            SendInput(1, up, cbSize);
+            if (i == 0) Thread.Sleep(55);
+        }
+        Thread.Sleep(65);
+    }
+
+    public static void MouseDownScreen(int x, int y) {
+        SetCursorPos(x, y);
+        Thread.Sleep(35);
+        INPUT[] down = new INPUT[1];
+        down[0].type = INPUT_MOUSE;
+        down[0].u.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        SendInput(1, down, Marshal.SizeOf(typeof(INPUT)));
+        Thread.Sleep(30);
+    }
+
+    public static void MouseUpScreen(int x, int y) {
+        SetCursorPos(x, y);
+        Thread.Sleep(25);
+        INPUT[] up = new INPUT[1];
+        up[0].type = INPUT_MOUSE;
+        up[0].u.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        SendInput(1, up, Marshal.SizeOf(typeof(INPUT)));
+        Thread.Sleep(45);
+    }
+
+    public static void MoveCursorScreenSmooth(int x1, int y1, int x2, int y2, int steps, int stepDelayMs) {
+        int safeSteps = Math.Max(1, steps);
+        int safeDelay = Math.Max(5, stepDelayMs);
+        SetCursorPos(x1, y1);
+        Thread.Sleep(safeDelay);
+        for (int i = 1; i <= safeSteps; i++) {
+            int cx = x1 + ((x2 - x1) * i) / safeSteps;
+            int cy = y1 + ((y2 - y1) * i) / safeSteps;
+            SetCursorPos(cx, cy);
+            Thread.Sleep(safeDelay);
+        }
+    }
+
+    public static void SendKeyChordHoldMod(ushort modVk, ushort keyVk, int holdAfterMs, IntPtr fallbackMsgWnd) {
+        EmitKeyStep(fallbackMsgWnd, modVk, false);
+        Thread.Sleep(25);
+        EmitKeyStep(fallbackMsgWnd, keyVk, false);
+        Thread.Sleep(24);
+        EmitKeyStep(fallbackMsgWnd, keyVk, true);
+        if (holdAfterMs > 0) Thread.Sleep(holdAfterMs);
+        EmitKeyStep(fallbackMsgWnd, modVk, true);
+        Thread.Sleep(24);
+    }
+
     public static void SendMouseWheel(int delta) {
         INPUT[] inp = new INPUT[1];
         inp[0].type = INPUT_MOUSE;
@@ -876,8 +939,12 @@ function New-T3kE2ESessionProfileConfig {
     $envOverrides = @{}
     $cfg = @{
         general = @{
-            runAsAdmin = $false
-            logLevel   = "debug"
+            runAsAdmin     = $false
+            logLevel       = "debug"
+            fullscreenMode = "off"
+        }
+        remote_boost = @{
+            enabled = $false
         }
         plugins = @{
             capture      = @{ enabled = $true }
@@ -1946,6 +2013,74 @@ function Invoke-T3kActivateAction {
     [void][T3kE2EWin32]::PostMessageW($Session.MessageHwnd, [T3kE2EWin32]::WM_TOOLS3000_ACTIVATE, [IntPtr]$ActionCode, [IntPtr]::Zero)
 }
 
+function Measure-T3kPngRegionDiff {
+    <#
+    .SYNOPSIS
+        计算两张同尺寸 PNG 图像在指定区域内的像素差异计数与差异占比（用于断言实时绘制预览/弹窗展开/撤销重做生效）。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$PngPathA,
+        [Parameter(Mandatory = $true)][string]$PngPathB,
+        [int]$X = 0,
+        [int]$Y = 0,
+        [int]$Width = -1,
+        [int]$Height = -1,
+        [int]$ChannelThreshold = 20,
+        [int]$Stride = 2
+    )
+    $bmpA = [System.Drawing.Bitmap]::new($PngPathA)
+    $bmpB = [System.Drawing.Bitmap]::new($PngPathB)
+    try {
+        $maxW = [Math]::Min($bmpA.Width, $bmpB.Width)
+        $maxH = [Math]::Min($bmpA.Height, $bmpB.Height)
+        $x0 = [Math]::Max(0, [Math]::Min($X, $maxW - 1))
+        $y0 = [Math]::Max(0, [Math]::Min($Y, $maxH - 1))
+        $x1 = if ($Width -gt 0) { [Math]::Min($maxW, $x0 + $Width) } else { $maxW }
+        $y1 = if ($Height -gt 0) { [Math]::Min($maxH, $y0 + $Height) } else { $maxH }
+        $step = [Math]::Max(1, $Stride)
+        $diff = 0
+        $total = 0
+        for ($py = $y0; $py -lt $y1; $py += $step) {
+            for ($px = $x0; $px -lt $x1; $px += $step) {
+                $ca = $bmpA.GetPixel($px, $py)
+                $cb = $bmpB.GetPixel($px, $py)
+                $total++
+                if ([Math]::Abs([int]$ca.R - [int]$cb.R) -ge $ChannelThreshold -or
+                    [Math]::Abs([int]$ca.G - [int]$cb.G) -ge $ChannelThreshold -or
+                    [Math]::Abs([int]$ca.B - [int]$cb.B) -ge $ChannelThreshold) {
+                    $diff++
+                }
+            }
+        }
+        $ratio = if ($total -gt 0) { [Math]::Round([double]$diff / [double]$total, 5) } else { 0.0 }
+        return [pscustomobject]@{
+            DiffPixels   = $diff
+            SampledCount = $total
+            DiffRatio    = $ratio
+        }
+    } finally {
+        $bmpA.Dispose()
+        $bmpB.Dispose()
+    }
+}
+
+function Get-T3kRepoSandboxProcessCount {
+    <#
+    .SYNOPSIS
+        只读统计当前位于本仓库目录树下的 Tools3000 沙箱进程数（绝不触碰宿主机进程）。
+    #>
+    [CmdletBinding()]
+    param([string]$ProjectRoot = "")
+    $root = Resolve-T3kProjectRoot -HintPath $ProjectRoot
+    $normRoot = $root.Replace('/', '\').TrimEnd('\') + '\'
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'Tools3000%' OR Name = 'tools3000-cli.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $ep = [string]$_.ExecutablePath
+        (-not [string]::IsNullOrWhiteSpace($ep)) -and $ep.Replace('/', '\').StartsWith($normRoot, [System.StringComparison]::OrdinalIgnoreCase)
+    })
+    return $procs.Count
+}
+
 function Stop-T3kRepoSandboxProcessesOnly {
     <#
     .SYNOPSIS
@@ -2007,6 +2142,8 @@ Export-ModuleMember -Function @(
     'Test-T3kPngHasLargeBlackRectangle',
     'Get-T3kWindowDisplayAffinity',
     'Get-T3kProcessTreeMemoryMb',
+    'Measure-T3kPngRegionDiff',
+    'Get-T3kRepoSandboxProcessCount',
     'Stop-T3kRepoSandboxProcessesOnly',
     'Assert-T3kCondition'
 )

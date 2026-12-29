@@ -498,3 +498,21 @@
 6. **Final Gate 1 全绿实测与本地 8/8 签名交付**：
    - Gate 1 全量验证（8/8 PASS）：16 重静态门禁 `16/16` (`2940 ms`)、全仓 `cargo clippy --workspace --all-targets -- -D warnings` 0 警告、全仓单测 `1954 passed / 0 failed / 1 ignored` (`105 suites`)、Release 7 二进制版本 `1.7.25` 一致性、`verify-packaged-smoke.ps1` (`maxStall=0ms, closeMs=313ms, forbiddenDlls=0, DEMAND_START=OK`)、R7 18 域沙箱 E2E `7/7 PASS`（`179.68 s`，29 张 PNG，0 熔断重启）、长截图 4 模式 E2E `4/4 PASS`、WindowKit Live E2E `100% PASS`（`16.29 s`）、`test_v1_7_21_e2e.ps1` `4/4 PASS`（`61.97 s`，`records=3504810`）及零孤儿进程（`RepoSandboxProcessCount=0`）；
    - 本地生产命名空间签名打包（`deploy.ps1 -Configuration Release -Arch x64 -ProdNamespace -RequireSigning -SkipSymbolsArchive -Quick`）：`deploy_dist\*.exe`（7 个）与 `release_assets\Tools3000-v1.7.25-Setup.exe`（1 个）**8/8 全部 `Valid`**；同步产出 `release_assets\{Tools3000-v1.7.25-Setup.exe, Tools3000-v1.7.25-win-x64-portable.zip, SHA256SUMS.txt}`（具体实测证据见协作态 `GATE_RESULT.md`）。
+
+### 11. 全仓 22 目录深度逐项审计、全域微晶 Tooltip / 高 DPI 字体根治、零 `dxgi.dll` 污染与 9/9 全功能 E2E 闭环（2026-12-29 `feat/rust-full-rewrite`）
+1. **P1 主进程零 `dxgi.dll` 延迟加载卫生根治 (`t3k-search`, `t3k-system`)**：
+   - `SHGetKnownFolderItem(&FOLDERID_AppsFolder)` / `SHLoadIndirectString` 会隐式拉入 `mrmcorer.dll -> Windows.UI.dll -> dxgi.dll`，`LoadLibraryExW("dxgi.dll")` 探测 GPU 亦违反冷启 0 GPU DLL 铁律；
+   - 根治：`t3k-search/src/scanner.rs` 改用纯 `advapi32` 注册表枚举（`AppModel\Repository\Packages` + 本地 `AppxManifest.xml` + `MrtCache` 纯文本映射）；`t3k-system/src/resource_profile.rs` 改用纯注册表 WDDM Display Class (`{4d36e968-e325-11ce-bfc1-08002be10318}`) 探测显存，并附 `GetModuleHandleW("dxgi.dll").is_err()` 单测永久守护。
+2. **原生 Direct2D 物理像素渲染靶标 High-DPI 字体规则 (`t3k-overlay-host`)**：
+   - `draw_themed_text_with_options_d2d(..., base_font_px, ...)` 仅在 `respect_text_scale=true` 时乘系统 `TextScaleFactor`，**不自动乘显示器 `dpi_scale * user_scale`**；
+   - 凡 96 DPI 物理像素 RT（`live_window/` 截图/录屏栏与弹窗、`pin_window_native/`、`scroll_overlay/`、`collage_editor/`、`transient_overlay/`、`overlays/`）必须显式传入 `(base * scale).max(11.8)`；唯有已通过 `rt.SetTransform(&panel_xf)`（`m11 = ui_scale`）切至逻辑 DIP 坐标系的渲染器（如 `recording_indicator/render.rs`）及硬件 DIP `HwndRenderSurface`（`studio_preview`）保持逻辑字号，严禁二次放大。
+3. **全域微晶玻璃 Tooltip 与快捷键键帽 1:1 对齐 `main`**：
+   - 截图工具栏（`live_window/{toolbar_render,toolbar_layout,hover_menu,mod}.rs`）1:1 复刻 `main:CaptureRendererToolbar.cpp`：DirectWrite `CreateTextLayout`/`GetMetrics` 精确测宽、`draw_glass_panel`（`8.5*scale` 圆角 + 柔影 + 顶部高光）、`looks_like_shortcut_keycap` 独立圆角键帽、`save`「另存为 · 右键快速保存 + `Ctrl+S`」、零重叠避让、子菜单/色板/握把提示与 `last_tooltip_rect` 脏区追踪；
+   - 贴图/滚屏/拼图/Studio/OCR/无痕浮层收敛至 `studio_ocr/glass_tooltip.rs` SSOT（同时修复贴图翻译条与常规悬浮条重叠重影及 `▾`/`→` 符号）；工具浮层收敛至 `overlays/shared_ui.rs`（移除未初始化 `TOOLTIPS_CLASSW` 改为纯 D2D 微晶 Tooltip）；GPUI 7 窗与 Picasa 看图器同步补齐立体快捷键键帽与 16 语种拆分。
+4. **Win32 同步重入 WndProc 死锁与托盘/剪贴板 3 项隐藏 P0 根治**：
+   - **WndProc 自锁**：`CreateWindowExW(..., WS_THICKFRAME)` / `SetWindowPos` 同步派发 `WM_GETMINMAXINFO`/`WM_NCCALCSIZE`/`WM_SIZE`；已将 `FileLocksmithWindow` 及全部 18 个 `overlays/` WndProc 同步消息中的全局 `Mutex::lock()` 统一改为 `.try_lock()` 并移出 `SetCapture`/`ReleaseCapture`/`SetWindowPos` 至锁外；
+   - **剪贴板 `BusyRetryNeeded` 丢条目 + `Alt+1` 软释放**：`ClipboardDebounceGate` 新增 `rollback_busy_retry(seq)`，在 `OpenClipboard` 瞬时占锁时回滚 `last_processed_seq` 与去抖戳，避免 45ms 定时重试误命 `DuplicateSequence` 吞条目；`clipboard_win32_focus.rs` 升级侧别精准修饰键软释放（`VK_LMENU`/`VK_RMENU`/`VK_LSHIFT`/`VK_RSHIFT` + `0xFC` 中和脉冲 + 10ms 二阶段投递纯净 `Ctrl+V`），并移除 `activate_window_foreground` 对外部顶层窗强抢 `SetFocus` 保护子控件焦点；
+   - **托盘菜单底部 49px 偶现空白**：`TrayMenuView::new()` 修正 `remote_boost_enabled: false` 与 `last_synced_height_dip: 0.0`，`maybe_sync_tray_height()` 在 `!IsWindowVisible` 时绝不提前投毒缓存且缩放返回 `false` 时自动复位重试，彻底消除「正式版偶现底部留白」。
+5. **全量验证基线（2026-12-29 最终实测）**：
+   - 49/49 Crate `cargo clippy --workspace --all-targets -- -D warnings` 0 告警、16/16 静态门禁全绿、全仓单测 `2,111+ passed / 0 failed`、`verify-version.ps1` 7/7=`1.7.25`、Authenticode `8/8 Valid`、`verify-packaged-smoke.ps1` 100% PASS（`forbiddenDlls=0, maxStall=0ms, DEMAND_START=OK`）、**R7 全功能 18 域隔离沙箱 E2E `9/9 PASS`（`197.18s`，0 次熔断重启，59 张高清截屏逐图验真，`RepoSandboxProcessCount=0`）**。
+

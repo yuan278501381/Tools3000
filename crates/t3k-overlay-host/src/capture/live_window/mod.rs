@@ -671,6 +671,20 @@ pub fn switch_capture_to_recording_live() -> Result<(), String> {
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.switch_to_recording_live_passthrough()?;
         guard.scene.mode = OverlayModeKind::RecordRegion;
+        guard.active_tool = None;
+        guard.selected_element_id = None;
+        guard.hover_menu.reset();
+        guard.close_all_popups(true);
+    }
+    INTERACTION_STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.pressed_toolbar_cmd = None;
+    });
+    let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
+    if cap_raw != 0 {
+        unsafe {
+            let _ = KillTimer(Some(HWND(cap_raw as *mut _)), HOVER_MENU_TIMER_ID);
+        }
     }
     render_capture_overlay_frame();
     sync_shortcut_hint_for_current_state();

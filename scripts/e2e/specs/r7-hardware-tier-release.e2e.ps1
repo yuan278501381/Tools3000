@@ -151,36 +151,55 @@ function Invoke-T3kE2ESpec {
             Assert-T3kCondition -Condition ($overlayPid -gt 0) -Message "[3/3] RAM=$($spec.RamGb)GB 未找到沙箱 P3 Tools3000_Overlay.exe 子进程"
 
             $memActive = [T3kE2EWin32]::GetProcessMemoryMb([uint32]$overlayPid)
-            Write-Host ("[INFO] [Tier {0}GB] P3 PID={1} Active Priv={2}MB，等待 {3}s 验证分档释放 (阈值={4}s)..." -f $spec.RamGb, $overlayPid, $memActive[0], $spec.WaitSec, $spec.ExpectedSec)
+            Write-Host ("[INFO] [Tier {0}GB] P3 PID={1} Active Priv={2}MB，等待 Keycast 淡出后验证分档释放 (阈值={3}s)..." -f $spec.RamGb, $overlayPid, $memActive[0], $spec.ExpectedSec)
 
-            Start-Sleep -Seconds $spec.WaitSec
+            # 先等待 Keycast 淡出与清理彻底隐藏（空闲计时自全部浮层隐藏后起算），再按硬件分档窗口轮询校验
+            $kcGoneSw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($kcGoneSw.ElapsedMilliseconds -lt 8500) {
+                $stillVis = [T3kE2EWin32]::IsWindow($kc) -and [T3kE2EWin32]::IsWindowVisible($kc)
+                if (-not $stillVis) { break }
+                Start-Sleep -Milliseconds 150
+            }
+
+            $readCombinedTierLogs = {
+                $overlayLogs = Get-ChildItem -LiteralPath $tSession.LogDir -Filter "*_overlay.log" -File -ErrorAction SilentlyContinue
+                $ovLogTxt = ""
+                foreach ($lf in $overlayLogs) {
+                    try {
+                        $fs = [System.IO.FileStream]::new($lf.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                        $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
+                        $ovLogTxt += $sr.ReadToEnd() + "`n"
+                        $sr.Dispose(); $fs.Dispose()
+                    } catch {}
+                }
+                return ((Read-T3kLogText -Session $tSession) + "`n" + $ovLogTxt)
+            }
+
+            $expectedMs = $spec.ExpectedSec * 1000
+            $maxPollSec = $spec.ExpectedSec + 10
+            $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
+            $hasTierMatch = $false
+            $hasZeroRefProbe = $false
+            $combinedTxt = ""
+            # 先等待至预期阈值时间附近（避免无效高频读盘），再在 +10s 宽限窗口内每 400ms 轮询确认释放探针
+            $preWaitSec = [Math]::Max(1, $spec.ExpectedSec - 1)
+            Start-Sleep -Seconds $preWaitSec
+            while ($pollSw.Elapsed.TotalSeconds -le $maxPollSec) {
+                $combinedTxt = & $readCombinedTierLogs
+                $hasTierMatch = $combinedTxt -match ("(?i)tier=" + $spec.ExpectedTier + "\s+overlay_idle_release_ms=" + $expectedMs)
+                $hasZeroRefProbe = ($combinedTxt -match "SharedGpuContext released devices.*has_live_devices=false.*all_zero=true") -and ($combinedTxt -match "GestureRenderEngine stage-2 release:.*gpu_devices_zeroed=true")
+                if ($hasTierMatch -and $hasZeroRefProbe) { break }
+                Start-Sleep -Milliseconds 400
+            }
 
             # 1) 验证进程壳 keep_warm 依然存活
             $aliveAfter = Get-Process -Id $overlayPid -ErrorAction SilentlyContinue
             Assert-T3kCondition -Condition ($null -ne $aliveAfter -and -not $aliveAfter.HasExited) -Message "[3/3] RAM=$($spec.RamGb)GB 超时后 Tools3000_Overlay.exe 意外退出（违反 keep_warm 进程壳常驻契约）！"
 
             $memAfter = [T3kE2EWin32]::GetProcessMemoryMb([uint32]$overlayPid)
-
-            # 2) 读取 Overlay 与 Host 日志校验硬件分档与设备释放/归0探针
-            $overlayLogs = Get-ChildItem -LiteralPath $tSession.LogDir -Filter "*_overlay.log" -File -ErrorAction SilentlyContinue
-            $ovLogTxt = ""
-            foreach ($lf in $overlayLogs) {
-                try {
-                    $fs = [System.IO.FileStream]::new($lf.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-                    $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
-                    $ovLogTxt += $sr.ReadToEnd() + "`n"
-                    $sr.Dispose(); $fs.Dispose()
-                } catch {}
-            }
-            $hostLogTxt = Read-T3kLogText -Session $tSession
-            $combinedTxt = $hostLogTxt + "`n" + $ovLogTxt
-
-            $expectedMs = $spec.ExpectedSec * 1000
-            $hasTierMatch = $combinedTxt -match ("(?i)tier=" + $spec.ExpectedTier + "\s+overlay_idle_release_ms=" + $expectedMs)
-            $hasZeroRefProbe = ($combinedTxt -match "SharedGpuContext released devices.*has_live_devices=false.*all_zero=true") -and ($combinedTxt -match "GestureRenderEngine stage-2 release:.*gpu_devices_zeroed=true")
-            Write-Host ("[INFO] [Tier {0}GB] After Priv={1}MB | tierMatch={2} | zeroRefProbe={3}" -f $spec.RamGb, $memAfter[0], $hasTierMatch, $hasZeroRefProbe)
+            Write-Host ("[INFO] [Tier {0}GB] After Priv={1}MB (elapsed={2:N1}s after fade) | tierMatch={3} | zeroRefProbe={4}" -f $spec.RamGb, $memAfter[0], $pollSw.Elapsed.TotalSeconds, $hasTierMatch, $hasZeroRefProbe)
             Assert-T3kCondition -Condition ($hasTierMatch) -Message "[3/3] RAM=$($spec.RamGb)GB 未命中预期硬件分档参数 (tier=$($spec.ExpectedTier), ms=$expectedMs)！"
-            Assert-T3kCondition -Condition ($hasZeroRefProbe) -Message "[3/3] RAM=$($spec.RamGb)GB 在 $($spec.WaitSec)s 后未观测到 SharedGpuContext all_zero=true 与 GestureRenderEngine stage-2 gpu_devices_zeroed=true 探针日志！"
+            Assert-T3kCondition -Condition ($hasZeroRefProbe) -Message "[3/3] RAM=$($spec.RamGb)GB 在 $($maxPollSec)s 内未观测到 SharedGpuContext all_zero=true 与 GestureRenderEngine stage-2 gpu_devices_zeroed=true 探针日志！"
 
             $tierReport.Add([pscustomobject]@{
                 ramGb        = [int]$spec.RamGb

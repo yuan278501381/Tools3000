@@ -48,7 +48,11 @@ function Invoke-T3kE2ESpec {
     Assert-T3kCondition -Condition ($searchHwnd -ne [IntPtr]::Zero) -Message "[1/8] 触发 Toggle Search 后未出现 Tools3000 搜索 窗口"
     [void](Save-T3kWindowScreenshot -Hwnd $searchHwnd -OutPngPath (Join-Path $artDir "search_window.png"))
     Send-T3kKeyChord -Key 0x1B -Session $Session
-    Start-Sleep -Milliseconds 180
+    Start-Sleep -Milliseconds 160
+    if ([T3kE2EWin32]::IsWindow($searchHwnd) -and [T3kE2EWin32]::IsWindowVisible($searchHwnd)) {
+        [void][T3kE2EWin32]::PostMessageW($searchHwnd, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 180
+    }
     Write-Host "[OK] 域11 搜索 DEMAND_START 验证通过"
 
     # 2. 域 13：To Do 待办清单唤起与截图 + CLI todo 持久化
@@ -136,11 +140,21 @@ function Invoke-T3kE2ESpec {
     }
     Write-Host "[OK] 域15 WindowKit 窗口与图标断言通过 (pngIcons=$($pngIcons.Count))"
 
-    # 5. 域 16：DialogRibbon 探针 & FileLocksmith 真实文件句柄锁定枚举
-    Write-Host "[5/8] 域16：验证 DialogRibbon 探针与 FileLocksmith 真实文件锁定句柄检测..."
-    $probeDr = Start-Process -FilePath $overlayExe -ArgumentList "--probe-window dialog_ribbon" -PassThru -WindowStyle Hidden
-    [void]$probeDr.WaitForExit(8000)
-    Assert-T3kCondition -Condition ($probeDr.ExitCode -eq 0) -Message "[5/8] --probe-window dialog_ribbon 失败"
+    # 5. 域 16：全量 28 类原生窗口 --headless-smoke + Phase 3/4 高清视觉快照 + FileLocksmith 真实文件句柄锁定枚举
+    Write-Host "[5/8] 域16：验证 28 类原生窗口 --headless-smoke、Phase 3/4 视觉快照与 FileLocksmith 真实文件锁定句柄检测..."
+    $hsProc = Start-Process -FilePath $overlayExe -ArgumentList "--headless-smoke" -PassThru -WindowStyle Hidden
+    [void]$hsProc.WaitForExit(15000)
+    Assert-T3kCondition -Condition ($hsProc.ExitCode -eq 0) -Message "[5/8] Tools3000_Overlay.exe --headless-smoke (28类原生窗全检) 失败 (exit=$($hsProc.ExitCode))"
+
+    foreach ($pTag in @(@{ Arg = "--snapshot-phase3"; Prefix = "p3_"; Sub = "snap_p3" }, @{ Arg = "--snapshot-phase4"; Prefix = "p4_"; Sub = "snap_p4" })) {
+        $snapDir = Join-Path $Session.SandboxRoot $pTag.Sub
+        $sp = Start-Process -FilePath $overlayExe -ArgumentList ("{0} `"{1}`"" -f $pTag.Arg, $snapDir) -PassThru -WindowStyle Hidden
+        [void]$sp.WaitForExit(20000)
+        Assert-T3kCondition -Condition ($sp.ExitCode -eq 0) -Message "[5/8] Tools3000_Overlay.exe $($pTag.Arg) 失败 (exit=$($sp.ExitCode))"
+        foreach ($png in (Get-ChildItem -LiteralPath $snapDir -Filter "*.png" -File -ErrorAction SilentlyContinue)) {
+            Copy-Item -LiteralPath $png.FullName -Destination (Join-Path $artDir ($pTag.Prefix + $png.Name)) -Force
+        }
+    }
 
     $lockedFile = Join-Path $Session.SandboxRoot "r7_locked_sample.txt"
     [System.IO.File]::WriteAllText($lockedFile, "Locked by E2E harness", [System.Text.UTF8Encoding]::new($false))
@@ -178,7 +192,8 @@ function Invoke-T3kE2ESpec {
             Start-Sleep -Milliseconds 120
         }
         Assert-T3kCondition -Condition ($flHwnd -ne [IntPtr]::Zero) -Message "[5/8] Tools3000.exe --unlock 未弹出 Tools3000_FileLocksmithWindow"
-        Start-Sleep -Milliseconds 900
+        # 等待 RestartManager + NtQuerySystemInformation 双引擎扫描完成，截出真实锁定进程行
+        Start-Sleep -Milliseconds 2600
         [void](Save-T3kWindowScreenshot -Hwnd $flHwnd -OutPngPath (Join-Path $artDir "file_locksmith_direct.png"))
     } finally {
         $lockStream.Dispose()
@@ -228,14 +243,29 @@ function Invoke-T3kE2ESpec {
     [void](Invoke-T3kHotkeyByLogName -Session $Session -HotkeyName "Super Panel")
     $spHwnd = Wait-T3kWindowByTitleContains -Session $Session -TitleSubstring "Tools3000 超级面板" -TimeoutMs 5000
     Assert-T3kCondition -Condition ($spHwnd -ne [IntPtr]::Zero) -Message "[7/8] 触发 Super Panel 后未弹出 Tools3000 超级面板 窗口"
-    Start-Sleep -Milliseconds 250
+    Start-Sleep -Milliseconds 480
     [void](Save-T3kWindowScreenshot -Hwnd $spHwnd -OutPngPath (Join-Path $artDir "superpanel.png"))
     [void][T3kE2EWin32]::PostMessageW($spHwnd, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 120
     Write-Host "[OK] 域17 超级面板验证完成"
 
-    # 8. 域 18：CLI JSON 与托盘/优雅退出验证（确保退出后不残留本仓服务）
-    Write-Host "[8/8] 域18：验证 tools3000-cli.exe JSON 输出与安全清扫沙箱搜索服务..."
+    # 8. 域 18：托盘右键菜单实机唤起截图 + CLI JSON 与优雅清扫沙箱搜索服务
+    Write-Host "[8/8] 域18：验证托盘右键菜单唤起截图、tools3000-cli.exe JSON 与沙箱零残留..."
+    $WM_TRAYICON = [uint32]0x0464
+    $WM_RBUTTONUP_MSG = [IntPtr]0x0205
+    if ($Session.MessageHwnd -ne [IntPtr]::Zero -and [T3kE2EWin32]::IsWindow($Session.MessageHwnd)) {
+        [T3kE2EWin32]::MoveCursorScreen(900, 620)
+        Start-Sleep -Milliseconds 40
+        [void][T3kE2EWin32]::PostMessageW($Session.MessageHwnd, $WM_TRAYICON, [IntPtr]::Zero, $WM_RBUTTONUP_MSG)
+        $trayHwnd = Wait-T3kWindowByTitleContains -Session $Session -TitleSubstring "Tools3000 托盘菜单" -TimeoutMs 4500
+        Assert-T3kCondition -Condition ($trayHwnd -ne [IntPtr]::Zero) -Message "[8/8] 发送托盘右键消息后未弹出 Tools3000 托盘菜单 窗口"
+        Start-Sleep -Milliseconds 260
+        [void](Save-T3kWindowScreenshot -Hwnd $trayHwnd -OutPngPath (Join-Path $artDir "tray_menu.png"))
+        [void][T3kE2EWin32]::PostMessageW($trayHwnd, [T3kE2EWin32]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 140
+        Write-Host "[OK] 托盘右键菜单唤起与高清截图通过"
+    }
+
     Assert-T3kCondition -Condition (Test-Path -LiteralPath $cliExe) -Message "[8/8] 缺少 tools3000-cli.exe: $cliExe"
     $cliPsi = [System.Diagnostics.ProcessStartInfo]::new()
     $cliPsi.FileName = $cliExe
