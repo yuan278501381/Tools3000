@@ -41,8 +41,8 @@ use crate::print::{
 };
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
 use crate::theme::{
-    apply_viewer_window_theme_and_corners, raise_viewer_window_on_launch, ConfigDirWatch,
-    ViewerThemeTracker,
+    apply_viewer_window_theme_and_corners, apply_window_dwm_theme, raise_viewer_window_on_launch,
+    sync_viewer_window_rounded_corners, ConfigDirWatch, ViewerThemeTracker,
 };
 use crate::types::{
     BackdropMode, CloseImplodeSnapshot, DecodeError, DefaultWindowMode, DefaultZoomMode,
@@ -759,7 +759,7 @@ impl ViewerApp {
         app.ensure_anim_timer();
         app.render_now();
 
-        let config_watch = ConfigDirWatch::open(app.theme.config_dir());
+        let mut config_watch = ConfigDirWatch::open(app.theme.config_dir());
         let raw_ptr = Box::into_raw(app);
         unsafe {
             let mut msg = MSG::default();
@@ -794,7 +794,7 @@ impl ViewerApp {
                         MWMO_INPUTAVAILABLE,
                     );
                     if wait == WAIT_OBJECT_0 {
-                        config_watch.arm_next();
+                        let _ = config_watch.arm_next();
                         (*raw_ptr).refresh_theme_from_system_or_config(false);
                         continue;
                     }
@@ -1053,6 +1053,10 @@ impl ViewerApp {
         apply_viewer_window_theme_and_corners(hwnd, self.is_windowed(), &self.theme);
     }
 
+    fn sync_window_rounded_corners(&self, hwnd: HWND) {
+        sync_viewer_window_rounded_corners(hwnd, self.is_windowed(), &self.theme);
+    }
+
     fn refresh_theme_from_system_or_config(&mut self, force_system_probe: bool) {
         let is_warp = self.renderer.as_ref().map(|r| r.is_warp()).unwrap_or(false);
         if !self.theme.refresh(force_system_probe, is_warp) {
@@ -1191,7 +1195,9 @@ impl ViewerApp {
         unsafe {
             self.suppress_size_render = true;
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
-            self.apply_window_dark_titlebar(hwnd);
+            // 先设置暗色标题栏与材质防止窗口帧闪烁，但圆角/RGN 必须延后至 SetWindowPos /
+            // ShowWindow(SW_MAXIMIZE) 确定最终尺寸与 IsZoomed 状态后再同步！
+            apply_window_dwm_theme(hwnd, &self.theme.visual, true);
             self.update_window_title();
             let flags = SWP_FRAMECHANGED
                 | if preserve_inactive {
@@ -1211,6 +1217,7 @@ impl ViewerApp {
             if maximize && !preserve_inactive {
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
             }
+            self.sync_window_rounded_corners(hwnd);
             self.suppress_size_render = false;
 
             let cur_dpi = GetDpiForWindow(hwnd).max(96) as f32;
@@ -2975,8 +2982,14 @@ impl ViewerApp {
             ViewerRenderer::new(self.hwnd, phys_w, phys_h, dpi, self.lang).ok()
         };
         self.recreating_renderer = false;
-        if let Some(r) = rebuilt {
+        if let Some(mut r) = rebuilt {
+            let is_warp = r.is_warp();
+            let theme_changed = self.theme.refresh(true, is_warp);
+            r.set_text_scale_factor(self.lang, self.theme.visual.text_scale_factor);
             self.renderer = Some(r);
+            if theme_changed && !self.hwnd.is_invalid() {
+                self.apply_window_dark_titlebar(self.hwnd);
+            }
             // 若当前静态图此前已在 GPU 上传后释放 CPU 像素缓冲，设备丢失重建后立即按需重解，绝不黑屏！
             let needs_reload = self
                 .current_image
@@ -3450,6 +3463,7 @@ impl ViewerApp {
                             }
                         }
                     }
+                    self.sync_window_rounded_corners(hwnd);
                     let mut need_recreate = false;
                     if let Some(r) = self.renderer.as_mut()
                         && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi)
@@ -3557,6 +3571,7 @@ impl ViewerApp {
                             );
                         }
                     }
+                    self.sync_window_rounded_corners(hwnd);
                 } else {
                     if lparam.0 != 0 {
                         unsafe {
@@ -3573,6 +3588,7 @@ impl ViewerApp {
                         }
                     }
                     self.sync_monitor_bounds_and_dpi(hwnd, new_dpi, true);
+                    self.sync_window_rounded_corners(hwnd);
                 }
                 Some(LRESULT(0))
             }

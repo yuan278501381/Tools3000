@@ -57,8 +57,8 @@ use crate::overlays::shared_ui::overlay_effective_scale_for_point;
 
 #[allow(unused_imports)]
 pub use hotzone_render::{
-    HotZoneRenderParams, MAX_HOTZONE_INDICATOR_THICKNESS_PX, compute_clamped_zone_indicator_rect,
-    localized_hotzone_name, render_hotzone_scene_d2d,
+    HotZoneRenderParams, MAX_HOTZONE_CORNER_SIZE_PX, MAX_HOTZONE_INDICATOR_THICKNESS_PX,
+    compute_clamped_zone_indicator_rect, localized_hotzone_name, render_hotzone_scene_d2d,
 };
 
 pub const CLASS_GESTURE_TRAIL: &str = "Tools3000_GestureTrailOverlay";
@@ -1009,11 +1009,25 @@ mod tests {
                 assert!(zr.left >= mon.rc_monitor.left && zr.right <= mon.rc_monitor.right);
                 assert!(zr.top >= mon.rc_monitor.top && zr.bottom <= mon.rc_monitor.bottom);
                 if zone.is_corner() {
-                    assert!(zr.width() <= 24 && zr.height() <= 24);
+                    let expected_corner = (14.0 * dpi_scale).round() as i32;
+                    assert_eq!(zr.width(), expected_corner);
+                    assert_eq!(zr.height(), expected_corner);
+                    assert!(
+                        zr.width() <= MAX_HOTZONE_CORNER_SIZE_PX
+                            && zr.height() <= MAX_HOTZONE_CORNER_SIZE_PX
+                    );
                 } else if matches!(zone, HotZone::LeftEdge | HotZone::RightEdge) {
-                    assert!(zr.width() <= 24, "edge width {} > 24 for {zone:?}", zr.width());
+                    assert!(
+                        zr.width() <= MAX_HOTZONE_INDICATOR_THICKNESS_PX,
+                        "edge width {} > 24 for {zone:?}",
+                        zr.width()
+                    );
                 } else {
-                    assert!(zr.height() <= 24, "edge height {} > 24 for {zone:?}", zr.height());
+                    assert!(
+                        zr.height() <= MAX_HOTZONE_INDICATOR_THICKNESS_PX,
+                        "edge height {} > 24 for {zone:?}",
+                        zr.height()
+                    );
                 }
             }
         }
@@ -1199,12 +1213,13 @@ mod tests {
         assert_eq!(hz.dwell_progress, 0.0);
         assert!(!hz.is_pulse_active());
 
-        // 1. 传入 200% DPI 显示器尺寸，验证真实消费 dpi_scale 并放大角标尺寸（仍钳制 <= 24px）
+        // 1. 传入 200% DPI 显示器尺寸，验证真实消费 dpi_scale 并对齐 main 14 DIP = 28x28px
         hz.show_zone_with_dpi(HotZone::TopRight, RectI::new(0, 0, 3840, 2160), Some(2.0));
         assert!(hz.visible);
         assert_eq!(hz.dpi_scale, 2.0);
         assert_eq!(hz.dwell_progress, 0.0);
-        assert!(hz.indicator_rect.width() >= 20 && hz.indicator_rect.width() <= 24);
+        assert_eq!(hz.indicator_rect.width(), 28);
+        assert_eq!(hz.indicator_rect.height(), 28);
 
         // 2. 动态更新驻留进度
         hz.set_dwell_progress(0.35);

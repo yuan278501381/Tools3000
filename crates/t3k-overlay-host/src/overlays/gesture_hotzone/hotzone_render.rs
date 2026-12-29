@@ -1,9 +1,11 @@
-//! 8 触发角柔和发光弧线 / 微晶贴边指示条纯 Direct2D 渲染 (`overlays/gesture_hotzone/hotzone_render.rs`)。
+//! 8 触发角柔和发光微方框 / 微晶贴边指示胶囊纯 Direct2D 渲染 (`overlays/gesture_hotzone/hotzone_render.rs`)。
 //!
 //! 严格对齐原 C++ `HotZoneIndicatorOverlay.cpp` 与 `test_hotcorner_edges_e2e.ps1` 契约：
 //! - 支持全部 8 热区 (`TopLeft`, `TopEdge`, `TopRight`, `RightEdge`, `BottomRight`, `BottomEdge`, `BottomLeft`, `LeftEdge`)；
-//! - 严守非激活指示条厚度 `<= 24px`（含 4 角落尺寸 `<= 24x24` 与 4 贴边厚 `<= 24px`），零抢焦、零穿透、绝不触发 Focus Assist；
-//! - 渲染柔和发光角弧 / 磨砂发光边条 + 悬停驻留进度 (`dwell_progress`) 动画 + 可选微晶动作标签胶囊；
+//! - 4 角落按 `14 DIP * dpi_scale` 自然缩放（200% DPI = `28x28`，安全上限 `64px` 绝不触发 Focus Assist），
+//!   4 贴边严格保持厚度 `<= 24px`（`6 DIP * dpi_scale`），零抢焦、零穿透；
+//! - 角落渲染全铺饱满 SDF 等效圆角方框（`radius = min * 0.65`）、贴边渲染全幅饱满胶囊（`radius = min * 0.92`），
+//!   即使 `dwell_progress == 0` 常规悬停态亦保持与 `main` 1:1 一致的视觉饱满度 + 150ms 触发脉冲高亮；
 //! - 全文接入 `OverlayI18n::tr` (`SPEC.md` §4.2 Group B/C)、5 档材质、WCAG AAA 高对比度与 RTL 镜像。
 
 use t3k_gesture::{
@@ -11,31 +13,23 @@ use t3k_gesture::{
     compute_zone_indicator_rect,
 };
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, ThemePalette, VectorIconId,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, RectF, ThemePalette, VectorIconId,
 };
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Brush,
-    ID2D1PathGeometry, ID2D1RenderTarget,
-};
-use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F;
-use windows::core::Interface;
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 
 use crate::native_win::render_vector_icon_d2d;
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    create_solid_brush, draw_dwrite_text, draw_glass_capsule_d2d, draw_rounded_rect,
-    fill_rounded_rect, measure_text_width_dip, overlay_text_format, resolve_wcag_accessible_fg,
-    rtl_x,
+    draw_dwrite_text, draw_glass_capsule_d2d, draw_rounded_rect, fill_rounded_rect,
+    measure_text_width_dip, overlay_text_format, resolve_wcag_accessible_fg, rtl_x,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
-/// `test_hotcorner_edges_e2e.ps1` 硬性门禁：微光指示条/角标厚度上限 (`<= 24px`)。
+/// `test_hotcorner_edges_e2e.ps1` 硬性门禁：4 贴边微光指示条厚度上限 (`<= 24px`)。
 pub const MAX_HOTZONE_INDICATOR_THICKNESS_PX: i32 = 24;
+
+/// 4 角落指示器物理像素安全上限（对齐 `main` `14 DIP` 在 100%~400% DPI 下的自然缩放，杜绝 Focus Assist 全屏误判）。
+pub const MAX_HOTZONE_CORNER_SIZE_PX: i32 = 64;
 
 /// 热区渲染参数（供实机 `Tools3000_HotZoneIndicator` HWND 与 `--snapshot-phase4` 共用）。
 #[derive(Debug, Clone, Copy)]
@@ -65,7 +59,8 @@ impl<'a> HotZoneRenderParams<'a> {
     }
 }
 
-/// 计算并严格钳位热区微光条像素矩形（保证角落 `w,h <= 24px`，贴边厚度 `<= 24px`，贴合显示器物理外沿）。
+/// 计算热区微光指示器物理像素矩形（4 角落按 `14 DIP * dpi_scale` 自然缩放，200% DPI = `28x28`；
+/// 4 贴边厚度严守 `<= 24px`，均紧贴显示器物理外沿）。
 pub fn compute_clamped_zone_indicator_rect(
     mon: &MonitorRectInfo,
     zone: HotZone,
@@ -76,29 +71,30 @@ pub fn compute_clamped_zone_indicator_rect(
         return raw;
     }
     let rc = mon.rc_monitor;
-    let max_t = MAX_HOTZONE_INDICATOR_THICKNESS_PX;
+    let max_edge_t = MAX_HOTZONE_INDICATOR_THICKNESS_PX;
+    let max_corner = MAX_HOTZONE_CORNER_SIZE_PX;
     match zone {
         HotZone::TopLeft => GestureScreenRect::new(
             rc.left,
             rc.top,
-            rc.left + raw.width().clamp(4, max_t),
-            rc.top + raw.height().clamp(4, max_t),
+            rc.left + raw.width().clamp(4, max_corner),
+            rc.top + raw.height().clamp(4, max_corner),
         ),
         HotZone::TopRight => GestureScreenRect::new(
-            rc.right - raw.width().clamp(4, max_t),
+            rc.right - raw.width().clamp(4, max_corner),
             rc.top,
             rc.right,
-            rc.top + raw.height().clamp(4, max_t),
+            rc.top + raw.height().clamp(4, max_corner),
         ),
         HotZone::BottomLeft => GestureScreenRect::new(
             rc.left,
-            rc.bottom - raw.height().clamp(4, max_t),
-            rc.left + raw.width().clamp(4, max_t),
+            rc.bottom - raw.height().clamp(4, max_corner),
+            rc.left + raw.width().clamp(4, max_corner),
             rc.bottom,
         ),
         HotZone::BottomRight => GestureScreenRect::new(
-            rc.right - raw.width().clamp(4, max_t),
-            rc.bottom - raw.height().clamp(4, max_t),
+            rc.right - raw.width().clamp(4, max_corner),
+            rc.bottom - raw.height().clamp(4, max_corner),
             rc.right,
             rc.bottom,
         ),
@@ -106,22 +102,22 @@ pub fn compute_clamped_zone_indicator_rect(
             raw.left,
             rc.top,
             raw.right,
-            rc.top + raw.height().clamp(4, max_t),
+            rc.top + raw.height().clamp(4, max_edge_t),
         ),
         HotZone::BottomEdge => GestureScreenRect::new(
             raw.left,
-            rc.bottom - raw.height().clamp(4, max_t),
+            rc.bottom - raw.height().clamp(4, max_edge_t),
             raw.right,
             rc.bottom,
         ),
         HotZone::LeftEdge => GestureScreenRect::new(
             rc.left,
             raw.top,
-            rc.left + raw.width().clamp(4, max_t),
+            rc.left + raw.width().clamp(4, max_edge_t),
             raw.bottom,
         ),
         HotZone::RightEdge => GestureScreenRect::new(
-            rc.right - raw.width().clamp(4, max_t),
+            rc.right - raw.width().clamp(4, max_edge_t),
             raw.top,
             rc.right,
             raw.bottom,
@@ -145,105 +141,13 @@ pub fn localized_hotzone_name(zone: HotZone, i18n: &OverlayI18n) -> String {
     }
 }
 
-/// 构造紧贴角落顶点的扇形发光几何 (`ID2D1PathGeometry`)。
-fn build_corner_sector_geometry(
-    gfx: &SharedGraphics,
-    zone: HotZone,
-    rect: RectF,
-    radius: f32,
-) -> Option<ID2D1PathGeometry> {
-    let r = radius.max(2.0);
-    let (vertex, p_start, p_end) = match zone {
-        HotZone::TopLeft => (
-            PointF::new(rect.left, rect.top),
-            PointF::new(rect.left + r, rect.top),
-            PointF::new(rect.left, rect.top + r),
-        ),
-        HotZone::TopRight => (
-            PointF::new(rect.right, rect.top),
-            PointF::new(rect.right, rect.top + r),
-            PointF::new(rect.right - r, rect.top),
-        ),
-        HotZone::BottomRight => (
-            PointF::new(rect.right, rect.bottom),
-            PointF::new(rect.right - r, rect.bottom),
-            PointF::new(rect.right, rect.bottom - r),
-        ),
-        HotZone::BottomLeft => (
-            PointF::new(rect.left, rect.bottom),
-            PointF::new(rect.left, rect.bottom - r),
-            PointF::new(rect.left + r, rect.bottom),
-        ),
-        _ => return None,
-    };
-
-    unsafe {
-        let path = gfx.d2d_factory.CreatePathGeometry().ok()?;
-        let sink = path.Open().ok()?;
-        sink.BeginFigure(vertex.to_vector2(), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddLine(p_start.to_vector2());
-        sink.AddArc(&D2D1_ARC_SEGMENT {
-            point: p_end.to_vector2(),
-            size: D2D_SIZE_F { width: r, height: r },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close().ok()?;
-        Some(path)
-    }
-}
-
-/// 构造沿角落四分之一圆弧边界的高光描边几何 (`ID2D1PathGeometry`)。
-fn build_corner_arc_stroke_geometry(
-    gfx: &SharedGraphics,
-    zone: HotZone,
-    rect: RectF,
-    radius: f32,
-) -> Option<ID2D1PathGeometry> {
-    let r = radius.max(2.0);
-    let (p_start, p_end) = match zone {
-        HotZone::TopLeft => (
-            PointF::new(rect.left + r, rect.top),
-            PointF::new(rect.left, rect.top + r),
-        ),
-        HotZone::TopRight => (
-            PointF::new(rect.right, rect.top + r),
-            PointF::new(rect.right - r, rect.top),
-        ),
-        HotZone::BottomRight => (
-            PointF::new(rect.right - r, rect.bottom),
-            PointF::new(rect.right, rect.bottom - r),
-        ),
-        HotZone::BottomLeft => (
-            PointF::new(rect.left, rect.bottom - r),
-            PointF::new(rect.left + r, rect.bottom),
-        ),
-        _ => return None,
-    };
-
-    unsafe {
-        let path = gfx.d2d_factory.CreatePathGeometry().ok()?;
-        let sink = path.Open().ok()?;
-        sink.BeginFigure(p_start.to_vector2(), D2D1_FIGURE_BEGIN_HOLLOW);
-        sink.AddArc(&D2D1_ARC_SEGMENT {
-            point: p_end.to_vector2(),
-            size: D2D_SIZE_F { width: r, height: r },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-        sink.Close().ok()?;
-        Some(path)
-    }
-}
-
-/// 在给定边界矩形内绘制单个热区（角落柔和发光弧线 / 贴边微晶发光条 + 实时驻留进度 + 150ms 脉冲高亮）。
+/// 在给定边界矩形内绘制单个热区（1:1 复刻 `main:HotZoneIndicatorOverlay.cpp:307-350`）：
+/// - 角落：全铺 SDF 等效圆角方框（`radius = min(halfW, halfH) * 0.65`），即使 `dwell_progress == 0` 亦饱满清晰；
+/// - 贴边：全幅饱满微光胶囊（`radius = min(halfW, halfH) * 0.92`），配合 `edgeHighlightPx = max(1, scale)` 高光内缘；
+/// - 悬停驻留进度 (`dwell > 0`) 叠加柔和内核提亮，150ms 触发脉冲 (`pulsed`) 全幅增亮至 `0.92` + `0.48` 白边。
 #[allow(clippy::too_many_arguments)]
 fn draw_hotzone_indicator_shape(
-    gfx: &SharedGraphics,
+    _gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
     zone: HotZone,
     bounds: RectF,
@@ -261,176 +165,125 @@ fn draw_hotzone_indicator_shape(
     } else {
         dwell_progress.clamp(0.0, 1.0)
     };
-    let accent = palette.accent;
-    let boost = if pulsed { 0.30 } else { 0.08 + 0.20 * dwell };
-    let core_col = ColorF::rgba(
-        (accent.r + boost * (1.0 - accent.r)).clamp(0.0, 1.0),
-        (accent.g + boost * (1.0 - accent.g)).clamp(0.0, 1.0),
-        (accent.b + boost * (1.0 - accent.b)).clamp(0.0, 1.0),
-        if palette.is_high_contrast {
-            1.0
-        } else if pulsed {
-            0.94
-        } else {
-            0.64 + 0.28 * dwell
-        },
-    );
-    let halo_col = accent.with_alpha(if palette.is_high_contrast {
-        0.0
-    } else if pulsed {
-        0.44
+
+    // 对齐 main SDF 矩形边界 `(halfW - 0.5, halfH - 0.5)`，保留 0.5px 抗锯齿余量
+    let box_rc = if bounds.width() > 2.0 && bounds.height() > 2.0 {
+        bounds.inset(0.5, 0.5)
     } else {
-        0.22 + 0.20 * dwell
-    });
+        bounds
+    };
+    let half_w = box_rc.width() * 0.5;
+    let half_h = box_rc.height() * 0.5;
+    let min_half = half_w.min(half_h).max(1.0);
+    let radius = if zone.is_corner() {
+        (min_half * 0.65).max(1.5)
+    } else {
+        (min_half * 0.92).max(1.5)
+    };
+
+    // 对齐 main `HotZoneIndicatorOverlay.cpp:312-322`：常规悬停态（含 dwell == 0）保持 0.72/0.78 饱满不透明度
+    let base_alpha = if palette.is_high_contrast {
+        1.0
+    } else if pulsed {
+        0.92
+    } else if palette.is_dark {
+        (0.72 + 0.14 * dwell).min(0.88)
+    } else {
+        (0.78 + 0.12 * dwell).min(0.90)
+    };
+    let glow_boost = if pulsed {
+        0.28
+    } else {
+        0.08 + 0.14 * dwell
+    };
+    let accent = palette.accent;
+    let core_r = (accent.r + glow_boost * (1.0 - accent.r)).clamp(0.0, 1.0);
+    let core_g = (accent.g + glow_boost * (1.0 - accent.g)).clamp(0.0, 1.0);
+    let core_b = (accent.b + glow_boost * (1.0 - accent.b)).clamp(0.0, 1.0);
+    let core_col = ColorF::rgba(core_r, core_g, core_b, base_alpha);
+
+    let rim_mix = if pulsed {
+        0.48
+    } else {
+        0.26 + 0.14 * dwell
+    };
     let rim_col = if palette.is_high_contrast {
         palette.panel_outer_border
     } else {
-        ColorF::rgba(1.0, 1.0, 1.0, if pulsed { 0.88 } else { 0.50 + 0.22 * dwell })
+        ColorF::rgba(
+            (core_r + rim_mix * (1.0 - core_r)).clamp(0.0, 1.0),
+            (core_g + rim_mix * (1.0 - core_g)).clamp(0.0, 1.0),
+            (core_b + rim_mix * (1.0 - core_b)).clamp(0.0, 1.0),
+            base_alpha,
+        )
     };
 
-    if zone.is_corner() {
-        let max_r = bounds.width().min(bounds.height()).max(4.0);
-        let active_r = max_r * (0.58 + 0.42 * dwell);
-        if !palette.is_high_contrast
-            && let Some(halo_geo) = build_corner_sector_geometry(gfx, zone, bounds, max_r)
-            && let Some(halo_br) = create_solid_brush(rt, halo_col)
-        {
-            let b: ID2D1Brush = halo_br.cast().unwrap();
-            unsafe {
-                rt.FillGeometry(&halo_geo, &b, None);
-            }
-        }
-        if let Some(core_geo) = build_corner_sector_geometry(gfx, zone, bounds, active_r)
-            && let Some(core_br) = create_solid_brush(rt, core_col)
-        {
-            let b: ID2D1Brush = core_br.cast().unwrap();
-            unsafe {
-                rt.FillGeometry(&core_geo, &b, None);
-            }
-        }
-        let arc_inset = (0.75 * scale).min(active_r * 0.25);
-        if let Some(arc_geo) =
-            build_corner_arc_stroke_geometry(gfx, zone, bounds, (active_r - arc_inset).max(2.0))
-            && let Some(rim_br) = create_solid_brush(rt, rim_col)
-        {
-            let b: ID2D1Brush = rim_br.cast().unwrap();
-            let round = gfx.get_or_create_round_stroke_style();
-            let stroke_w = if palette.is_high_contrast {
-                (1.6 * scale).min(3.5)
-            } else if pulsed {
-                (1.5 * scale).min(3.2)
+    // 1. 全铺饱满主底形（角落圆角方框 / 贴边饱满胶囊）
+    fill_rounded_rect(rt, box_rc, radius, core_col);
+
+    // 2. 悬停驻留进度视觉增强：仅在 dwell > 0.02 时在饱满底形内叠加柔和进度核心（绝不削减常规悬停态饱满度）
+    if !palette.is_high_contrast && !pulsed && dwell > 0.02 {
+        let inset_px = (0.75 * scale).min(min_half * 0.45);
+        let prog_col = ColorF::rgba(1.0, 1.0, 1.0, (0.22 + 0.28 * dwell) * base_alpha);
+        if zone.is_corner() {
+            let inner = box_rc.inset(inset_px, inset_px);
+            let frac = 0.45 + 0.55 * dwell;
+            let pw = (inner.width() * frac).max(2.0);
+            let ph = (inner.height() * frac).max(2.0);
+            let prog_rc = RectF::from_xywh(
+                inner.left + (inner.width() - pw) * 0.5,
+                inner.top + (inner.height() - ph) * 0.5,
+                pw,
+                ph,
+            );
+            fill_rounded_rect(
+                rt,
+                prog_rc,
+                (prog_rc.width().min(prog_rc.height()) * 0.32).max(1.0),
+                prog_col,
+            );
+        } else {
+            let is_horiz = matches!(zone, HotZone::TopEdge | HotZone::BottomEdge);
+            let prog_rc = if is_horiz {
+                let pw = (box_rc.width() * (0.25 + 0.75 * dwell)).max(box_rc.height());
+                RectF::from_xywh(
+                    box_rc.left + (box_rc.width() - pw) * 0.5,
+                    box_rc.top + inset_px,
+                    pw,
+                    (box_rc.height() - inset_px * 2.0).max(1.5),
+                )
             } else {
-                (1.15 * scale).min(2.6)
+                let ph = (box_rc.height() * (0.25 + 0.75 * dwell)).max(box_rc.width());
+                RectF::from_xywh(
+                    box_rc.left + inset_px,
+                    box_rc.top + (box_rc.height() - ph) * 0.5,
+                    (box_rc.width() - inset_px * 2.0).max(1.5),
+                    ph,
+                )
             };
-            unsafe {
-                rt.DrawGeometry(&arc_geo, &b, stroke_w, round.as_ref());
-            }
-        }
-        return;
-    }
-
-    // 4 贴边指示条：柔和半透明底条 + 中心向外扩展的驻留进度高亮芯 + DPI 感知圆角/高光边线
-    let min_side = bounds.width().min(bounds.height());
-    let radius = (min_side * 0.5).min(3.2 * scale).max(1.5);
-    let is_horiz = matches!(zone, HotZone::TopEdge | HotZone::BottomEdge);
-
-    if palette.is_high_contrast {
-        fill_rounded_rect(rt, bounds, radius, core_col);
-        let inset = (0.6 * scale).min(min_side * 0.2);
-        draw_rounded_rect(
-            rt,
-            bounds.inset(inset, inset),
-            (radius - inset).max(0.5),
-            (1.4 * scale).min(3.0),
-            rim_col,
-        );
-        return;
-    }
-
-    // 线性渐变柔和淡入淡出边条底座
-    unsafe {
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: halo_col.with_alpha(0.08).to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.22,
-                color: core_col.scale_alpha(0.70).to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.50,
-                color: core_col.to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.78,
-                color: core_col.scale_alpha(0.70).to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: halo_col.with_alpha(0.08).to_d2d(),
-            },
-        ];
-        let props = if is_horiz {
-            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: PointF::new(bounds.left, bounds.top).to_vector2(),
-                endPoint: PointF::new(bounds.right, bounds.top).to_vector2(),
-            }
-        } else {
-            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: PointF::new(bounds.left, bounds.top).to_vector2(),
-                endPoint: PointF::new(bounds.left, bounds.bottom).to_vector2(),
-            }
-        };
-        if let Ok(sc) =
-            rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            && let Ok(grad) = rt.CreateLinearGradientBrush(&props, None, &sc)
-        {
-            let rr = crate::render::d2d::rounded_rect(bounds.to_d2d(), radius);
-            rt.FillRoundedRectangle(&rr, &grad);
-        } else {
-            fill_rounded_rect(rt, bounds, radius, core_col);
+            fill_rounded_rect(
+                rt,
+                prog_rc,
+                (prog_rc.width().min(prog_rc.height()) * 0.5).max(1.0),
+                prog_col,
+            );
         }
     }
 
-    // 驻留进度高光芯（从中心双向展开，直观提示热区悬停进度；150ms 触发脉冲时满幅增亮）
-    let prog_frac = if pulsed { 1.0 } else { 0.18 + 0.82 * dwell };
-    let inset_px = (0.6 * scale).min(min_side * 0.22);
-    let prog_rect = if is_horiz {
-        let pw = (bounds.width() * prog_frac).max(bounds.height());
-        let px = bounds.left + (bounds.width() - pw) * 0.5;
-        RectF::from_xywh(
-            px,
-            bounds.top + inset_px,
-            pw,
-            (bounds.height() - inset_px * 2.0).max(1.5),
-        )
+    // 3. 1:1 边缘高亮内缘描边（对齐 main `edgeHighlightPx = max(1.0f, dpiScale)`）
+    let edge_w = if palette.is_high_contrast {
+        (1.6 * scale).min(3.5)
     } else {
-        let ph = (bounds.height() * prog_frac).max(bounds.width());
-        let py = bounds.top + (bounds.height() - ph) * 0.5;
-        RectF::from_xywh(
-            bounds.left + inset_px,
-            py,
-            (bounds.width() - inset_px * 2.0).max(1.5),
-            ph,
-        )
+        scale.clamp(1.0, 3.0)
     };
-    fill_rounded_rect(
+    let stroke_inset = (edge_w * 0.5).min(min_half * 0.48);
+    draw_rounded_rect(
         rt,
-        prog_rect,
-        (prog_rect.width().min(prog_rect.height()) * 0.5).max(1.0),
-        rim_col.scale_alpha(if pulsed { 0.88 } else { 0.68 }),
+        box_rc.inset(stroke_inset, stroke_inset),
+        (radius - stroke_inset).max(0.5),
+        edge_w,
+        rim_col,
     );
-    if pulsed {
-        let border_inset = (0.5 * scale).min(min_side * 0.18);
-        draw_rounded_rect(
-            rt,
-            bounds.inset(border_inset, border_inset),
-            (radius - border_inset).max(0.5),
-            (1.1 * scale).min(2.4),
-            rim_col.scale_alpha(0.75),
-        );
-    }
 }
 
 /// 统一 D2D 8 热区指示器渲染入口（实机 `<= 24px` 指示条与 `--snapshot-phase4` 共用）。
@@ -468,7 +321,11 @@ pub fn render_hotzone_scene_d2d(
     }
 
     // 展示模式（`--snapshot-phase4` 或大区域预览）：先绘制贴边/角标微光条，再紧邻绘制本地化动作微晶胶囊
-    let strip_thick = (if params.zone.is_corner() { 18.0 * scale } else { 8.0 * scale }).min(22.0);
+    let strip_thick = if params.zone.is_corner() {
+        (14.0 * scale).clamp(14.0, MAX_HOTZONE_CORNER_SIZE_PX as f32)
+    } else {
+        (6.0 * scale).clamp(6.0, MAX_HOTZONE_INDICATOR_THICKNESS_PX as f32)
+    };
     let indicator_bounds = match params.zone {
         HotZone::TopLeft => RectF::from_xywh(ox, oy, strip_thick, strip_thick),
         HotZone::TopRight => RectF::from_xywh(ox + w - strip_thick, oy, strip_thick, strip_thick),
