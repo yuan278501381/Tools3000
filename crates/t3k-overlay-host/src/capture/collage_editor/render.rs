@@ -571,7 +571,8 @@ pub fn draw_collage_editor_scene_d2d(
                 }
                 CollageBackgroundStyle::White | CollageBackgroundStyle::Dark => {
                     let col = if editor.options.background == CollageBackgroundStyle::Dark {
-                        ColorF::rgba(26.0 / 255.0, 30.0 / 255.0, 38.0 / 255.0, 1.0)
+                        let [r, g, b] = super::export::collage_dark_bg_rgb();
+                        ColorF::rgba(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0)
                     } else {
                         ColorF::rgba(1.0, 1.0, 1.0, 1.0)
                     };
@@ -582,20 +583,20 @@ pub fn draw_collage_editor_scene_d2d(
                 CollageBackgroundStyle::GradientSky
                 | CollageBackgroundStyle::GradientSunset
                 | CollageBackgroundStyle::GradientEmerald => {
-                    let (c0, c1) = match editor.options.background {
-                        CollageBackgroundStyle::GradientSky => (
-                            ColorF::rgba(224.0 / 255.0, 236.0 / 255.0, 1.0, 1.0),
-                            ColorF::rgba(243.0 / 255.0, 232.0 / 255.0, 1.0, 1.0),
-                        ),
-                        CollageBackgroundStyle::GradientSunset => (
-                            ColorF::rgba(1.0, 234.0 / 255.0, 224.0 / 255.0, 1.0),
-                            ColorF::rgba(252.0 / 255.0, 224.0 / 255.0, 244.0 / 255.0, 1.0),
-                        ),
-                        _ => (
-                            ColorF::rgba(220.0 / 255.0, 252.0 / 255.0, 240.0 / 255.0, 1.0),
-                            ColorF::rgba(224.0 / 255.0, 242.0 / 255.0, 254.0 / 255.0, 1.0),
-                        ),
-                    };
+                    let (rgb0, rgb1) = super::export::collage_gradient_stops_rgb(editor.options.background)
+                        .unwrap_or(([255, 255, 255], [255, 255, 255]));
+                    let c0 = ColorF::rgba(
+                        f32::from(rgb0[0]) / 255.0,
+                        f32::from(rgb0[1]) / 255.0,
+                        f32::from(rgb0[2]) / 255.0,
+                        1.0,
+                    );
+                    let c1 = ColorF::rgba(
+                        f32::from(rgb1[0]) / 255.0,
+                        f32::from(rgb1[1]) / 255.0,
+                        f32::from(rgb1[2]) / 255.0,
+                        1.0,
+                    );
                     let stops = [
                         D2D1_GRADIENT_STOP { position: 0.0, color: color_to_d2d(c0) },
                         D2D1_GRADIENT_STOP { position: 1.0, color: color_to_d2d(c1) },
@@ -682,7 +683,31 @@ pub fn draw_collage_editor_scene_d2d(
                     draw_image_buf_d2d(rt, &rot_img, tr, 1.0);
                 }
 
-                if editor.selected_tile == Some(i) || editor.hover_tile == Some(i) {
+                let is_drop_target = editor.dragging_tile.is_some()
+                    && editor.options.mode != CollageLayoutMode::Freeform
+                    && editor.drag_hover_tile == Some(i)
+                    && editor.dragging_tile != Some(i);
+                if is_drop_target {
+                    let fill_col = ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.16);
+                    if let Ok(fbr) = rt.CreateSolidColorBrush(&color_to_d2d(fill_col), None) {
+                        let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
+                        rt.FillRoundedRectangle(&rr, &fbr);
+                    }
+                    if let Ok(bbr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) {
+                        let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
+                        rt.DrawRoundedRectangle(&rr, &bbr, 2.5 * s, None);
+                        // 插入落点边界引导线（纵排绘顶/底线，横排/网格绘左/右线）
+                        let src_i = editor.dragging_tile.unwrap_or(i);
+                        let after = i > src_i;
+                        if editor.options.mode == CollageLayoutMode::Vertical {
+                            let y = if after { tr.bottom + 2.0 * s } else { tr.top - 2.0 * s };
+                            rt.DrawLine(pt(tr.left, y), pt(tr.right, y), &bbr, 3.0 * s, None);
+                        } else {
+                            let x = if after { tr.right + 2.0 * s } else { tr.left - 2.0 * s };
+                            rt.DrawLine(pt(x, tr.top), pt(x, tr.bottom), &bbr, 3.0 * s, None);
+                        }
+                    }
+                } else if editor.selected_tile == Some(i) || editor.hover_tile == Some(i) {
                     let bcol = if editor.selected_tile == Some(i) {
                         palette.accent
                     } else {

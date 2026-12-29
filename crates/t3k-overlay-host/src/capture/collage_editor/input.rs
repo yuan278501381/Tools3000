@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use t3k_capture_scroll::{CollageLayoutEngine, CollageLayoutMode};
+use t3k_capture_scroll::{collage::MAX_COLLAGE_TILES, CollageLayoutEngine, CollageLayoutMode};
 use t3k_graphics::{RectF, RectI};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -21,8 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
     IDC_SIZENWSE, IsZoomed, KillTimer, LoadCursorW, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS,
     SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND,
+    SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
@@ -42,6 +43,7 @@ use super::{CollageEditorWindow, decode_image_file_wic, render_window_surface};
 
 pub const MIN_WIN_DIP_W: i32 = 680;
 pub const MIN_WIN_DIP_H: i32 = 480;
+pub const TIMER_ADD_CAPTURE_START: usize = 1001;
 pub const TIMER_ADD_CAPTURE_WATCH: usize = 1002;
 
 fn pt_in(r: RectF, x: f32, y: f32) -> bool {
@@ -154,12 +156,17 @@ fn handle_button_click(editor: &mut CollageEditorWindow, hwnd: HWND, id: Collage
             editor.set_background(bg_style_by_index(idx));
         }
         CollageBtnId::AddCapture => {
+            if editor.tiles.len() >= MAX_COLLAGE_TILES {
+                editor.show_limit_reached_toast();
+                invalidate(hwnd);
+                return;
+            }
             editor.waiting_capture_return = true;
             unsafe {
                 let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
-                let _ = SetTimer(Some(hwnd), TIMER_ADD_CAPTURE_WATCH, 120, None);
+                // 延迟 90ms 再唤起截屏覆盖层，确保编辑器窗口从 DWM 合成帧完全退场，杜绝自拍自身
+                let _ = SetTimer(Some(hwnd), TIMER_ADD_CAPTURE_START, 90, None);
             }
-            let _ = show_capture_overlay_live(false);
         }
         CollageBtnId::PasteClip => {
             editor.action_paste_clipboard();
@@ -434,10 +441,14 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             }
             unsafe { DragFinish(hdrop) };
             if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                let mut truncated = 0usize;
                 if !loaded.is_empty() {
-                    g.append_tiles(loaded);
+                    let (_added, tr) = g.append_tiles_with_report(loaded);
+                    truncated = tr;
                 }
-                if skipped > 0 {
+                if truncated > 0 || count as usize > MAX_COLLAGE_TILES {
+                    g.show_limit_reached_toast();
+                } else if skipped > 0 {
                     let msg = OverlayI18n::global().tr_fmt(
                         "已跳过 {0} 个损坏或不支持的文件",
                         "Skipped {0} invalid image file(s)",
@@ -563,16 +574,10 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                     if g.options.mode == CollageLayoutMode::Freeform
                         && pt_in(g.hover_action.free_resize_rect, fx, fy)
                     {
-                        let (sc, ox, oy) = compute_canvas_transform(&g, lay.stage_rect, g.dpi_scale);
-                        g.free_drag_locked = true;
-                        g.locked_scale = sc.max(0.05);
-                        g.locked_origin_x = ox;
-                        g.locked_origin_y = oy;
                         g.resizing_tile = Some(ti);
                         g.selected_tile = Some(ti);
-                        g.drag_start_x = fx;
-                        g.drag_start_y = fy;
                         g.drag_orig_scale = g.tiles[ti].free_scale;
+                        g.begin_locked_freeform_interaction(lay.stage_rect, fx, fy);
                         unsafe {
                             let _ = SetCapture(hwnd);
                         }
@@ -583,17 +588,14 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 if let Some(hit_i) = hit_test_tile(&g, lay.stage_rect, fx, fy) {
                     g.selected_tile = Some(hit_i);
                     g.dragging_tile = Some(hit_i);
+                    g.drag_hover_tile = Some(hit_i);
                     g.drag_start_x = fx;
                     g.drag_start_y = fy;
                     if g.options.mode == CollageLayoutMode::Freeform {
                         g.ensure_freeform_positions_initialized();
-                        let (sc, ox, oy) = compute_canvas_transform(&g, lay.stage_rect, g.dpi_scale);
-                        g.free_drag_locked = true;
-                        g.locked_scale = sc.max(0.05);
-                        g.locked_origin_x = ox;
-                        g.locked_origin_y = oy;
                         g.drag_orig_free_x = g.tiles[hit_i].free_x;
                         g.drag_orig_free_y = g.tiles[hit_i].free_y;
+                        g.begin_locked_freeform_interaction(lay.stage_rect, fx, fy);
                     }
                     unsafe {
                         let _ = SetCapture(hwnd);
@@ -643,51 +645,84 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 if let Some(ri) = g.resizing_tile
                     && ri < g.tiles.len()
                 {
-                    let delta = (fx - g.drag_start_x + fy - g.drag_start_y) / (260.0 * g.locked_scale.max(0.1));
-                    g.tiles[ri].free_scale = (g.drag_orig_scale + delta).clamp(0.2, 3.0);
-                    g.recompute_layout();
+                    let eff_scale = (g.locked_scale * (g.locked_down_scale as f32)).max(0.05);
+                    let dx_free = (fx - g.drag_start_x) / eff_scale;
+                    let (base_w, base_h) = CollageLayoutEngine::rotated_size(&g.tiles[ri]);
+                    let delta_scale = dx_free / (base_w.max(32) as f32);
+                    let new_scale = (g.drag_orig_scale + delta_scale).clamp(0.15, 3.0);
+                    g.tiles[ri].free_scale = new_scale;
+                    // 缩放期间锁定画布坐标基准，仅原地更新目标瓦片尺寸，绝不重算整体包络防抖动
+                    let ds = g.locked_down_scale as f32;
+                    if let Some(ref mut lay) = g.last_layout
+                        && let Some(rc) = lay.tile_rects.get_mut(ri)
+                    {
+                        let new_w = ((base_w as f32) * new_scale * ds).round().max(16.0) as i32;
+                        let new_h = ((base_h as f32) * new_scale * ds).round().max(16.0) as i32;
+                        *rc = RectI::from_xywh(rc.left, rc.top, new_w, new_h);
+                    }
                     invalidate(hwnd);
                     return LRESULT(0);
                 }
                 if let Some(di) = g.dragging_tile
                     && di < g.tiles.len()
-                    && g.options.mode == CollageLayoutMode::Freeform
                 {
-                    let ds = g
-                        .last_layout
-                        .as_ref()
-                        .map(|l| l.down_scale.max(0.05) as f32)
-                        .unwrap_or(1.0);
-                    let raw_x = g.drag_orig_free_x + (fx - g.drag_start_x) / (g.locked_scale * ds);
-                    let raw_y = g.drag_orig_free_y + (fy - g.drag_start_y) / (g.locked_scale * ds);
-                    let alt_held = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
-                    if alt_held {
-                        g.tiles[di].free_x = raw_x;
-                        g.tiles[di].free_y = raw_y;
-                        g.snap_guides.clear();
-                    } else if let Some(ref lay) = g.last_layout {
-                        let (rw, rh) = CollageLayoutEngine::rotated_size(&g.tiles[di]);
-                        let tw = (rw as f32) * g.tiles[di].free_scale;
-                        let th = (rh as f32) * g.tiles[di].free_scale;
-                        let outcome = CollageLayoutEngine::snap_freeform_position(
-                            raw_x,
-                            raw_y,
-                            tw,
-                            th,
-                            di,
-                            &lay.tile_rects,
-                            lay.free_shift_x,
-                            lay.free_shift_y,
-                            lay.down_scale,
-                            g.options.gap_px,
-                            8.0 / g.locked_scale.max(0.1),
+                    if g.options.mode == CollageLayoutMode::Freeform {
+                        let eff_scale = (g.locked_scale * (g.locked_down_scale as f32)).max(0.05);
+                        let raw_x = g.drag_orig_free_x + (fx - g.drag_start_x) / eff_scale;
+                        let raw_y = g.drag_orig_free_y + (fy - g.drag_start_y) / eff_scale;
+                        let alt_held = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+                        let (next_x, next_y) = if alt_held {
+                            g.snap_guides.clear();
+                            (raw_x, raw_y)
+                        } else if let Some(ref lay) = g.last_layout {
+                            let (rw, rh) = CollageLayoutEngine::rotated_size(&g.tiles[di]);
+                            let tw = (rw as f32) * g.tiles[di].free_scale.clamp(0.15, 3.0);
+                            let th = (rh as f32) * g.tiles[di].free_scale.clamp(0.15, 3.0);
+                            let outcome = CollageLayoutEngine::snap_freeform_position(
+                                raw_x,
+                                raw_y,
+                                tw,
+                                th,
+                                di,
+                                &lay.tile_rects,
+                                g.locked_free_shift_x,
+                                g.locked_free_shift_y,
+                                g.locked_down_scale,
+                                g.options.gap_px,
+                                (8.0 * g.dpi_scale.max(1.0)) / g.locked_scale.max(0.05),
+                            );
+                            g.snap_guides = outcome.guides;
+                            (outcome.x, outcome.y)
+                        } else {
+                            (raw_x, raw_y)
+                        };
+                        g.tiles[di].free_x = next_x;
+                        g.tiles[di].free_y = next_y;
+                        // 拖拽期间锁定 free_shift/down_scale，仅原地更新当前瓦片画布坐标防整体抖动
+                        let ds = g.locked_down_scale as f32;
+                        let sx = g.locked_free_shift_x as f32;
+                        let sy = g.locked_free_shift_y as f32;
+                        if let Some(ref mut lay) = g.last_layout
+                            && let Some(rc) = lay.tile_rects.get_mut(di)
+                        {
+                            let nx = ((next_x + sx) * ds).round() as i32;
+                            let ny = ((next_y + sy) * ds).round() as i32;
+                            *rc = RectI::from_xywh(nx, ny, rc.width(), rc.height());
+                        }
+                        invalidate(hwnd);
+                    } else {
+                        let lay = compute_stage_layout(
+                            g.window_rect.width().max(320) as f32,
+                            g.window_rect.height().max(240) as f32,
+                            g.dpi_scale,
+                            &g,
                         );
-                        g.tiles[di].free_x = outcome.x;
-                        g.tiles[di].free_y = outcome.y;
-                        g.snap_guides = outcome.guides;
+                        let nh = hit_test_tile(&g, lay.stage_rect, fx, fy);
+                        if nh != g.drag_hover_tile {
+                            g.drag_hover_tile = nh;
+                            invalidate(hwnd);
+                        }
                     }
-                    g.recompute_layout();
-                    invalidate(hwnd);
                     return LRESULT(0);
                 }
 
@@ -728,6 +763,29 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                let was_active = g.resizing_tile.is_some()
+                    || g.dragging_tile.is_some()
+                    || g.panning
+                    || g.pressed_btn.is_some();
+                g.resizing_tile = None;
+                g.dragging_tile = None;
+                g.drag_hover_tile = None;
+                g.panning = false;
+                g.pressed_btn = None;
+                if g.free_drag_locked {
+                    let is_free = g.options.mode == CollageLayoutMode::Freeform;
+                    g.end_locked_freeform_interaction(is_free);
+                } else {
+                    g.snap_guides.clear();
+                }
+                if was_active {
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let fx = (lparam.0 & 0xFFFF) as i16 as f32;
             let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
@@ -750,25 +808,21 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                     return LRESULT(0);
                 }
                 if g.resizing_tile.take().is_some() {
-                    g.free_drag_locked = false;
-                    g.snap_guides.clear();
-                    g.recompute_layout();
+                    g.end_locked_freeform_interaction(true);
                     invalidate(hwnd);
                     return LRESULT(0);
                 }
                 if let Some(src) = g.dragging_tile.take() {
-                    g.free_drag_locked = false;
-                    g.snap_guides.clear();
-                    if g.options.mode != CollageLayoutMode::Freeform
-                        && let Some(dst) = hit_test_tile(&g, lay.stage_rect, fx, fy)
-                        && src != dst
-                        && src < g.tiles.len()
-                        && dst < g.tiles.len()
-                    {
-                        g.tiles.swap(src, dst);
-                        g.selected_tile = Some(dst);
+                    let hover_dst = g.drag_hover_tile.take();
+                    if g.options.mode == CollageLayoutMode::Freeform {
+                        g.end_locked_freeform_interaction(true);
+                    } else {
+                        let dst_opt = hover_dst.or_else(|| hit_test_tile(&g, lay.stage_rect, fx, fy));
+                        if let Some(dst) = dst_opt {
+                            let _ = g.reorder_tile_insert(src, dst);
+                        }
+                        g.recompute_layout();
                     }
-                    g.recompute_layout();
                     invalidate(hwnd);
                 }
             }
@@ -805,6 +859,14 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                     invalidate(hwnd);
                 }
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_ADD_CAPTURE_START => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_ADD_CAPTURE_START);
+                let _ = SetTimer(Some(hwnd), TIMER_ADD_CAPTURE_WATCH, 120, None);
+            }
+            let _ = show_capture_overlay_live(false);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_ADD_CAPTURE_WATCH => {

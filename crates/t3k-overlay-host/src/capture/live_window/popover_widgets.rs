@@ -10,12 +10,13 @@ use std::cell::RefCell;
 
 use t3k_capture_grab::AspectRatioPreset;
 use t3k_capture_markup::{
-    ArrowStyle, BeautyBackgroundType, BeautyShellStyle, LineStyle, MagnifierCalloutStyle,
+    ArrowStyle, BeautyBackgroundType, BeautyShellStyle, LineCapStyle, LineStyle,
+    MagnifierCalloutStyle, MarkupColor, resolve_beauty_palette_rgb,
 };
 use t3k_graphics::{
     BACKDROP_MAX_LONG_EDGE, BackdropPreset, ColorF, GlassBackdropContext, ImageBuf, PixelFormat,
-    PointF, RectF, RectI, SizeF, ThemePalette, build_frosted_backdrop, d2d_ellipse,
-    upload_backdrop_bitmap,
+    PointF, RectF, RectI, SizeF, ThemePalette, VectorIconGeometryCache, VectorIconId,
+    build_frosted_backdrop, d2d_ellipse, upload_backdrop_bitmap,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
@@ -51,6 +52,328 @@ struct CachedFrozenCanvasBitmap {
 thread_local! {
     static CAPTURE_FROSTED_BACKDROP: RefCell<Option<CachedCaptureBackdrop>> = const { RefCell::new(None) };
     static CAPTURE_FROZEN_BITMAP: RefCell<Option<CachedFrozenCanvasBitmap>> = const { RefCell::new(None) };
+    static ACCENT_ICON_CACHE: RefCell<VectorIconGeometryCache> = RefCell::new(VectorIconGeometryCache::new());
+}
+
+/// 渲染支持双色装饰的矢量图标（真实接线 `VectorIconGeometryCache::render_icon_with_accent`）。
+#[allow(clippy::too_many_arguments)]
+pub fn render_vector_icon_with_accent_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    icon: VectorIconId,
+    target_rect: RectF,
+    primary_color: ColorF,
+    accent_color: ColorF,
+    stroke_override: Option<f32>,
+) {
+    let Ok(primary_solid) = (unsafe { rt.CreateSolidColorBrush(&color_to_d2d(primary_color), None) }) else {
+        return;
+    };
+    let Ok(accent_solid) = (unsafe { rt.CreateSolidColorBrush(&color_to_d2d(accent_color), None) }) else {
+        return;
+    };
+    let Ok(primary_brush): Result<windows::Win32::Graphics::Direct2D::ID2D1Brush, _> = primary_solid.cast() else {
+        return;
+    };
+    let Ok(accent_brush): Result<windows::Win32::Graphics::Direct2D::ID2D1Brush, _> = accent_solid.cast() else {
+        return;
+    };
+    ACCENT_ICON_CACHE.with(|cell| {
+        let _ = cell.borrow_mut().render_icon_with_accent(
+            rt,
+            &gfx.d2d_factory,
+            icon,
+            target_rect,
+            &primary_brush,
+            &accent_brush,
+            stroke_override,
+        );
+    });
+}
+
+/// 1:1 真实矢量绘制全部 10 种箭头/线段起终点端点样式 (`LineCapStyle`)。
+/// `is_start == true` 时端点朝左（轴线向右延伸）；`is_start == false` 时端点朝右（轴线向左延伸）。
+pub fn draw_line_cap_preview_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    cap: LineCapStyle,
+    is_start: bool,
+    scale: f32,
+    color: ColorF,
+) {
+    let Ok(br) = (unsafe { rt.CreateSolidColorBrush(&color_to_d2d(color), None) }) else {
+        return;
+    };
+    let stroke = gfx.get_or_create_round_stroke_style();
+    let cy = (rect.top + rect.bottom) * 0.5;
+    let pad = 4.0 * scale;
+    let left_x = rect.left + pad;
+    let right_x = rect.right - pad;
+    if right_x <= left_x + 4.0 * scale {
+        return;
+    }
+    let tip_x = if is_start { left_x + 2.0 * scale } else { right_x - 2.0 * scale };
+    let dir: f32 = if is_start { 1.0 } else { -1.0 }; // 指向轴线内侧的方向
+    let sw = (1.65 * scale).max(1.2);
+    let head_len = 6.2 * scale;
+    let half_w = 3.8 * scale;
+
+    let draw_poly = |pts: &[Vector2], fill: bool, stroke_w: f32| {
+        if let Ok(geo) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
+            && let Ok(sink) = unsafe { geo.Open() }
+        {
+            unsafe {
+                sink.BeginFigure(
+                    pts[0],
+                    if fill {
+                        D2D1_FIGURE_BEGIN_FILLED
+                    } else {
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW
+                    },
+                );
+                for &pt in &pts[1..] {
+                    sink.AddLine(pt);
+                }
+                sink.EndFigure(if fill || stroke_w > 0.0 && pts.len() >= 3 && cap != LineCapStyle::OpenArrow {
+                    D2D1_FIGURE_END_CLOSED
+                } else {
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN
+                });
+                if sink.Close().is_ok() {
+                    if fill {
+                        rt.FillGeometry(&geo, &br, None);
+                    }
+                    if stroke_w > 0.0 {
+                        rt.DrawGeometry(&geo, &br, stroke_w, stroke.as_ref());
+                    }
+                }
+            }
+        }
+    };
+
+    // 轴线（按端点类型精裁起点防穿帮）
+    let shaft_start = match cap {
+        LineCapStyle::None => tip_x,
+        LineCapStyle::OpenArrow => tip_x + dir * 1.2 * scale,
+        LineCapStyle::SolidTriangle | LineCapStyle::HollowTriangle => tip_x + dir * head_len,
+        LineCapStyle::StealthArrow => tip_x + dir * (head_len * 0.68),
+        LineCapStyle::SolidCircle | LineCapStyle::HollowCircle => tip_x + dir * (6.4 * scale),
+        LineCapStyle::SolidDiamond | LineCapStyle::HollowDiamond => tip_x + dir * (7.2 * scale),
+        LineCapStyle::BarStop => tip_x + dir * 1.0 * scale,
+    };
+    let shaft_end = if is_start { right_x } else { left_x };
+    unsafe {
+        rt.DrawLine(
+            Vector2 { x: shaft_start, y: cy },
+            Vector2 { x: shaft_end, y: cy },
+            &br,
+            sw,
+            stroke.as_ref(),
+        );
+    }
+
+    match cap {
+        LineCapStyle::None => {}
+        LineCapStyle::OpenArrow => {
+            draw_poly(
+                &[
+                    Vector2 { x: tip_x + dir * head_len, y: cy - half_w },
+                    Vector2 { x: tip_x, y: cy },
+                    Vector2 { x: tip_x + dir * head_len, y: cy + half_w },
+                ],
+                false,
+                sw,
+            );
+        }
+        LineCapStyle::SolidTriangle => {
+            draw_poly(
+                &[
+                    Vector2 { x: tip_x, y: cy },
+                    Vector2 { x: tip_x + dir * head_len, y: cy - half_w },
+                    Vector2 { x: tip_x + dir * head_len, y: cy + half_w },
+                ],
+                true,
+                0.0,
+            );
+        }
+        LineCapStyle::HollowTriangle => {
+            draw_poly(
+                &[
+                    Vector2 { x: tip_x, y: cy },
+                    Vector2 { x: tip_x + dir * head_len, y: cy - half_w },
+                    Vector2 { x: tip_x + dir * head_len, y: cy + half_w },
+                ],
+                false,
+                sw * 0.92,
+            );
+        }
+        LineCapStyle::StealthArrow => {
+            draw_poly(
+                &[
+                    Vector2 { x: tip_x, y: cy },
+                    Vector2 { x: tip_x + dir * (head_len * 1.12), y: cy - half_w },
+                    Vector2 { x: tip_x + dir * (head_len * 0.64), y: cy },
+                    Vector2 { x: tip_x + dir * (head_len * 1.12), y: cy + half_w },
+                ],
+                true,
+                0.0,
+            );
+        }
+        LineCapStyle::SolidCircle => {
+            let r = 3.2 * scale;
+            let cx = tip_x + dir * r;
+            unsafe {
+                rt.FillEllipse(&d2d_ellipse(PointF::new(cx, cy), r, r), &br);
+            }
+        }
+        LineCapStyle::HollowCircle => {
+            let r = 3.2 * scale;
+            let cx = tip_x + dir * r;
+            unsafe {
+                rt.DrawEllipse(&d2d_ellipse(PointF::new(cx, cy), r, r), &br, sw * 0.92, None);
+            }
+        }
+        LineCapStyle::SolidDiamond => {
+            let d = 3.6 * scale;
+            let cx = tip_x + dir * d;
+            draw_poly(
+                &[
+                    Vector2 { x: cx - d, y: cy },
+                    Vector2 { x: cx, y: cy - d },
+                    Vector2 { x: cx + d, y: cy },
+                    Vector2 { x: cx, y: cy + d },
+                ],
+                true,
+                0.0,
+            );
+        }
+        LineCapStyle::HollowDiamond => {
+            let d = 3.6 * scale;
+            let cx = tip_x + dir * d;
+            draw_poly(
+                &[
+                    Vector2 { x: cx - d, y: cy },
+                    Vector2 { x: cx, y: cy - d },
+                    Vector2 { x: cx + d, y: cy },
+                    Vector2 { x: cx, y: cy + d },
+                ],
+                false,
+                sw * 0.92,
+            );
+        }
+        LineCapStyle::BarStop => {
+            let bh = 4.6 * scale;
+            unsafe {
+                rt.DrawLine(
+                    Vector2 { x: tip_x, y: cy - bh },
+                    Vector2 { x: tip_x, y: cy + bh },
+                    &br,
+                    sw * 1.15,
+                    stroke.as_ref(),
+                );
+            }
+        }
+    }
+}
+
+/// 属性色卡底部指示条（支持常规真色、关闭态微缩棋盘格+醒目红斜杠、Auto 模式黑白双拼条）。
+pub fn draw_color_swatch_bar_d2d(
+    rt: &ID2D1RenderTarget,
+    bar_rc: RectF,
+    swatch: MarkupColor,
+    disabled: bool,
+    auto_dual_band: bool,
+    scale: f32,
+    palette: &ThemePalette,
+) {
+    let rad = 1.6 * scale;
+    if disabled {
+        // 关闭态：微缩透明棋盘格底纹 + 边框 + 清晰红斜杠
+        let light_c = if palette.is_dark {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.24)
+        } else {
+            ColorF::rgba(0.85, 0.88, 0.92, 0.95)
+        };
+        let dark_c = if palette.is_dark {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.08)
+        } else {
+            ColorF::rgba(0.65, 0.70, 0.78, 0.75)
+        };
+        if let (Ok(lb), Ok(db)) = unsafe {
+            (
+                rt.CreateSolidColorBrush(&color_to_d2d(light_c), None),
+                rt.CreateSolidColorBrush(&color_to_d2d(dark_c), None),
+            )
+        } {
+            let cell = (bar_rc.height() * 0.55).max(1.8 * scale);
+            let cols = ((bar_rc.width() / cell).ceil() as i32).clamp(2, 14);
+            for c in 0..cols {
+                let x0 = bar_rc.left + (c as f32) * cell;
+                let x1 = (x0 + cell).min(bar_rc.right);
+                let br = if c % 2 == 0 { &lb } else { &db };
+                unsafe {
+                    rt.FillRectangle(&rect_f(x0, bar_rc.top, x1, bar_rc.bottom), br);
+                }
+            }
+        }
+        if let Ok(slash_br) =
+            unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::from_hex(0xEF4444, 0.96)), None) }
+        {
+            unsafe {
+                rt.DrawLine(
+                    Vector2 { x: bar_rc.left + 0.8 * scale, y: bar_rc.bottom + 0.5 * scale },
+                    Vector2 { x: bar_rc.right - 0.8 * scale, y: bar_rc.top - 0.5 * scale },
+                    &slash_br,
+                    1.4 * scale,
+                    None,
+                );
+            }
+        }
+        return;
+    }
+
+    if auto_dual_band {
+        // Auto 描边双拼条：左黑右白，直观表达自适应反差描边
+        let mid = (bar_rc.left + bar_rc.right) * 0.5;
+        if let (Ok(b_br), Ok(w_br)) = unsafe {
+            (
+                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::from_hex(0x0F172A, 0.96)), None),
+                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::from_hex(0xFFFFFF, 0.98)), None),
+            )
+        } {
+            unsafe {
+                rt.FillRectangle(&rect_f(bar_rc.left, bar_rc.top, mid, bar_rc.bottom), &b_br);
+                rt.FillRectangle(&rect_f(mid, bar_rc.top, bar_rc.right, bar_rc.bottom), &w_br);
+            }
+        }
+        if let Ok(rim) =
+            unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.45, 0.52, 0.62, 0.58)), None) }
+        {
+            unsafe {
+                rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(bar_rc), rad), &rim, 0.75 * scale, None);
+            }
+        }
+        return;
+    }
+
+    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(swatch.to_color_f()), None) } {
+        unsafe {
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(bar_rc), rad), &br);
+        }
+        let luma = 0.299 * (swatch.r as f32 / 255.0)
+            + 0.587 * (swatch.g as f32 / 255.0)
+            + 0.114 * (swatch.b as f32 / 255.0);
+        if luma > 0.85
+            && let Ok(rim) = unsafe {
+                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.45, 0.52, 0.62, 0.55)), None)
+            }
+        {
+            unsafe {
+                rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(bar_rc), rad), &rim, 0.75 * scale, None);
+            }
+        }
+    }
 }
 
 fn compute_frozen_cache_key(img: &ImageBuf) -> u64 {
@@ -508,21 +831,16 @@ pub fn draw_polished_slider_d2d(
     }
 }
 
-/// 美化外壳 8 款主题渐变双色预览色板（1:1 对齐 `BeautyShell.cpp` 艺术渐变预设）。
+/// 美化外壳 8 款主题渐变双色预览色板（单一事实源 SSOT：直取 `t3k_capture_markup::resolve_beauty_palette_rgb`）。
 pub fn beauty_bg_swatch_colors(bg: BeautyBackgroundType) -> (ColorF, ColorF) {
-    match bg {
-        BeautyBackgroundType::StudioSlate => (ColorF::from_hex(0x334155, 1.0), ColorF::from_hex(0x0F172A, 1.0)),
-        BeautyBackgroundType::PaperChalk => (ColorF::from_hex(0xFFFFFF, 1.0), ColorF::from_hex(0xE2E8F0, 1.0)),
-        BeautyBackgroundType::SilkMist => (ColorF::from_hex(0xF5F3FF, 1.0), ColorF::from_hex(0xDBEAFE, 1.0)),
-        BeautyBackgroundType::MidnightGraphite => (ColorF::from_hex(0x1E293B, 1.0), ColorF::from_hex(0x090D16, 1.0)),
-        BeautyBackgroundType::PureMinimal => (ColorF::from_hex(0xF8FAFC, 1.0), ColorF::from_hex(0xCBD5E1, 1.0)),
-        BeautyBackgroundType::AiryGlacier => (ColorF::from_hex(0x38BDF8, 1.0), ColorF::from_hex(0x818CF8, 1.0)),
-        BeautyBackgroundType::DuskMountains => (ColorF::from_hex(0xF472B6, 1.0), ColorF::from_hex(0x6366F1, 1.0)),
-        BeautyBackgroundType::MistyLakeDawn => (ColorF::from_hex(0x34D399, 1.0), ColorF::from_hex(0x3B82F6, 1.0)),
-    }
+    let spec = resolve_beauty_palette_rgb(bg);
+    (
+        ColorF::rgb_u8(spec.c1[0], spec.c1[1], spec.c1[2], 1.0),
+        ColorF::rgb_u8(spec.c3[0], spec.c3[1], spec.c3[2], 1.0),
+    )
 }
 
-/// 绘制 12px 真实双色对角渐变圆球 Swatch（带微妙细描边）。
+/// 绘制 12px 真实三色对角渐变圆球 Swatch（严格与 `BeautyShell` 导出色板 1:1 零偏差）。
 pub fn draw_beauty_bg_swatch_d2d(
     rt: &ID2D1RenderTarget,
     cx: f32,
@@ -531,10 +849,14 @@ pub fn draw_beauty_bg_swatch_d2d(
     bg: BeautyBackgroundType,
     is_dark: bool,
 ) {
-    let (c1, c2) = beauty_bg_swatch_colors(bg);
+    let spec = resolve_beauty_palette_rgb(bg);
+    let c1 = ColorF::rgb_u8(spec.c1[0], spec.c1[1], spec.c1[2], 1.0);
+    let c2 = ColorF::rgb_u8(spec.c2[0], spec.c2[1], spec.c2[2], 1.0);
+    let c3 = ColorF::rgb_u8(spec.c3[0], spec.c3[1], spec.c3[2], 1.0);
     let stops = [
         D2D1_GRADIENT_STOP { position: 0.0, color: color_to_d2d(c1) },
-        D2D1_GRADIENT_STOP { position: 1.0, color: color_to_d2d(c2) },
+        D2D1_GRADIENT_STOP { position: 0.5, color: color_to_d2d(c2) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: color_to_d2d(c3) },
     ];
     let ellipse = d2d_ellipse(PointF::new(cx, cy), radius, radius);
     unsafe {

@@ -302,6 +302,10 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
     let floating_style = OverlayThemeHub::global().current_floating_style();
     let mut batch_ctx = PinBatchRestoreCtx::new(entries.len()).ok();
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if !reg.global_group_bar.mode_initialized {
+        reg.global_group_bar.mode = defaults.group_bar_mode;
+        reg.global_group_bar.mode_initialized = true;
+    }
 
     let mut cached_work: Option<(t3k_graphics::RectI, t3k_graphics::RectI)> = None;
     let mut visible_tags = Vec::with_capacity(entries.len());

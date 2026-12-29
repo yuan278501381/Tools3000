@@ -58,6 +58,32 @@ pub struct InlineTextEditState {
     pub blink_start_ms: u64,
 }
 
+/// 尺寸 HUD 原地行内编辑状态（双击尺寸胶囊或点击「自定义尺寸」激活，支持输入 `W x H`）。
+#[derive(Debug, Clone, Default)]
+pub struct SizeInlineEditState {
+    pub active: bool,
+    pub width_buf: String,
+    pub height_buf: String,
+    pub editing_height: bool,
+    pub replace_on_first_digit: bool,
+    pub last_input_ms: u64,
+}
+
+impl SizeInlineEditState {
+    pub fn begin(&mut self, cur_w: i32, cur_h: i32, now_ms: u64) {
+        self.active = true;
+        self.width_buf = cur_w.max(1).to_string();
+        self.height_buf = cur_h.max(1).to_string();
+        self.editing_height = false;
+        self.replace_on_first_digit = true;
+        self.last_input_ms = now_ms;
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// `#501/#464/#554` 统一多屏截屏取景与矢量标注覆盖层宿主状态机。
 pub struct CaptureOverlayMultiMonitor {
     pub selector: SelectorSessionState,
@@ -114,7 +140,33 @@ pub struct CaptureOverlayMultiMonitor {
     pub record_include_keycast: bool,
     pub record_mic: bool,
     pub record_sys: bool,
+    pub record_countdown_sec: u32,
+    pub record_hide_desktop_icons: bool,
+    pub record_hide_taskbar: bool,
+    pub record_typing_auto_zoom: bool,
+    pub record_voice_enhance: bool,
+    pub record_target_app_audio_only: bool,
+    pub record_mic_device_id: String,
+    pub record_mic_device_label: String,
     pub dropdown_scroll_offset: usize,
+    /// `ToolbarCustomizer` 当前模式：`true` = 2 列「更多工具」快捷面板，`false` = 3 列分组自定义面板。
+    pub customizer_more_mode: bool,
+    /// `DropdownMenu` 当前展开的级联二级子菜单父项索引。
+    pub dropdown_active_parent_idx: Option<usize>,
+    /// 当前活跃弹出层的精确触发按钮锚点矩形（SSOT，禁止退化为整条工具栏居中）。
+    pub popup_anchor_rect: RectF,
+    /// 锁定的主工具栏防跳动锚点 `(x, y, secondary_below)`，开关工具栏 0px 位移。
+    pub locked_toolbar_anchor: Option<(f32, f32, bool)>,
+    /// 侧边栏「全屏/还原」圆钮切换前的历史选区备份。
+    pub saved_selection_before_invert: Option<RectI>,
+    /// 尺寸 HUD 原地精确尺寸输入状态。
+    pub size_inline_edit: SizeInlineEditState,
+    /// 悬停预览美化外壳前的原配置快照（取消或移出弹窗时无损恢复）。
+    pub beauty_preview_backup: Option<BeautyShellOptions>,
+    /// 工具栏悬停自动展开 + 安全走廊状态机。
+    pub hover_menu: crate::capture::live_window::hover_menu::HoverMenuState,
+    /// 截图阶段多区拼图连续捕获状态（1:1 对照 `main:CaptureCollage`）。
+    pub collage: crate::capture::live_window::collage_capture::CaptureCollageState,
     pub active: bool,
     pub hwnd_raw: usize,
 }
@@ -199,7 +251,24 @@ impl Default for CaptureOverlayMultiMonitor {
             record_include_keycast: true,
             record_mic: true,
             record_sys: true,
+            record_countdown_sec: 0,
+            record_hide_desktop_icons: false,
+            record_hide_taskbar: false,
+            record_typing_auto_zoom: false,
+            record_voice_enhance: false,
+            record_target_app_audio_only: false,
+            record_mic_device_id: String::new(),
+            record_mic_device_label: String::new(),
             dropdown_scroll_offset: 0,
+            customizer_more_mode: false,
+            dropdown_active_parent_idx: None,
+            popup_anchor_rect: RectF::default(),
+            locked_toolbar_anchor: None,
+            saved_selection_before_invert: None,
+            size_inline_edit: SizeInlineEditState::default(),
+            beauty_preview_backup: None,
+            hover_menu: crate::capture::live_window::hover_menu::HoverMenuState::default(),
+            collage: crate::capture::live_window::collage_capture::CaptureCollageState::default(),
             active: false,
             hwnd_raw: 0,
         }
@@ -296,6 +365,13 @@ impl CaptureOverlayMultiMonitor {
         self.scene.is_markup_tool_active = false;
         self.scene.has_custom_toolbar_pos = false;
         self.scene.is_dragging_toolbar = false;
+        self.popup_anchor_rect = RectF::default();
+        self.locked_toolbar_anchor = None;
+        self.saved_selection_before_invert = None;
+        self.size_inline_edit.reset();
+        self.beauty_preview_backup = None;
+        self.hover_menu.reset();
+        self.collage.reset();
         self.set_active_popup(ActiveCapturePopup::None);
 
         match role {
@@ -353,6 +429,7 @@ impl CaptureOverlayMultiMonitor {
         self.active = true;
         self.scene.lifecycle = OverlayLifecycleState::Selected;
         self.scene.is_markup_tool_active = true;
+        self.collage.reset();
         self.set_active_popup(ActiveCapturePopup::None);
         mark_window_visible(
             "capture_overlay_pin_edit",
@@ -414,9 +491,36 @@ impl CaptureOverlayMultiMonitor {
     /// 9 分支互斥子弹窗开关（同一时刻至多展开 1 项，防止菜单重叠遮挡；同步 dirty_bounds SSOT）。
     pub fn set_active_popup(&mut self, next: ActiveCapturePopup) {
         self.dropdown_scroll_offset = 0;
+        self.dropdown_active_parent_idx = None;
+        if !next.is_open() {
+            self.popup_anchor_rect = RectF::default();
+            self.hover_menu.active = false;
+            self.hover_menu.target = None;
+            self.hover_menu.pending_close = false;
+        }
         self.toolbar.active_popup = next.clone();
         self.active_popup = next;
         self.sync_active_popups_dirty_ssot();
+    }
+
+    /// 打开弹出层并记录精确触发按钮锚点。
+    pub fn set_active_popup_with_anchor(&mut self, next: ActiveCapturePopup, anchor_rect: RectF) {
+        self.set_active_popup(next);
+        if self.active_popup.is_open() && anchor_rect.is_valid() {
+            self.popup_anchor_rect = anchor_rect;
+        }
+    }
+
+    /// 关闭所有弹窗；若 `restore_preview` 为 true 且存在美化外壳悬停预览备份，自动无损恢复原配置。
+    pub fn close_all_popups(&mut self, restore_preview: bool) {
+        if restore_preview && let Some(backup) = self.beauty_preview_backup.take() {
+            self.beauty_shell = backup;
+        } else {
+            self.beauty_preview_backup = None;
+        }
+        self.size_inline_edit.reset();
+        self.hover_menu.reset();
+        self.set_active_popup(ActiveCapturePopup::None);
     }
 
     /// 将 `ActiveCapturePopup` 同步至 `CaptureOverlaySceneState::active_popups` 单一事实源。
@@ -474,12 +578,30 @@ impl CaptureOverlayMultiMonitor {
         {
             self.selected_element_id = None;
         }
-        self.set_active_popup(ActiveCapturePopup::None);
+        self.close_all_popups(true);
         self.preferences.select_tool(tool);
         self.toolbar.preferences = self.preferences.clone();
         self.active_tool = Some(tool);
         self.scene.is_markup_tool_active = true;
         self.scene.lifecycle = OverlayLifecycleState::Selected;
+    }
+
+    /// 1:1 对照 `main:CaptureInput::toggleOrSetTool`：再次点击已激活标注工具退出至选区调整态。
+    pub fn toggle_or_set_markup_tool(&mut self, tool: MarkupTool) {
+        if self.active_tool == Some(tool) && self.scene.is_markup_tool_active {
+            self.deactivate_markup_tool();
+        } else {
+            self.select_markup_tool(tool);
+        }
+    }
+
+    /// 退出标注工具回到选区拖动态。
+    pub fn deactivate_markup_tool(&mut self) {
+        self.close_all_popups(true);
+        self.inline_text_edit = None;
+        self.selected_element_id = None;
+        self.active_tool = None;
+        self.scene.is_markup_tool_active = false;
     }
 
     /// 提交新图元到 `MarkupDocument`（自动分配 ID 与递增序号）。
@@ -611,6 +733,12 @@ impl CaptureOverlayMultiMonitor {
         self.text_replace_session = None;
         self.scene.modeless_pin_edit = false;
         self.modeless_base_rect = None;
+        self.locked_toolbar_anchor = None;
+        self.saved_selection_before_invert = None;
+        self.size_inline_edit.reset();
+        self.beauty_preview_backup = None;
+        self.hover_menu.reset();
+        self.collage.reset();
         self.drag_cache.release_on_drag_end();
         let hwnd = HWND(self.hwnd_raw as *mut _);
         mark_window_hidden("capture_overlay", hwnd, now_ms());

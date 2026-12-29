@@ -1,10 +1,15 @@
-//! `Tools3000_ScrollCaptureDock` — 自适应避让全景预览胶片舱。
+//! `Tools3000_ScrollCaptureDock` — 自适应避让 4 边全景预览胶片舱。
 //!
-//! 职责：
-//! - `WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`；
-//! - 禁用输入法 (`ImmAssociateContextEx(hwnd, None, 0)`) 并启用 `apply_display_affinity(hwnd, true)` 防自拍；
-//! - 顶栏：标题 (`Preview · {0}`)、撤回上段钮 (`Ctrl+Z`)、重置裁切钮、内存预算/尺寸徽标；
-//! - 可滚动全景缩略图视口 + 视口雷达框 + 4 边柔和裁剪遮罩与外凸裁切柄（支持鼠标拖拽 `Shift` 1/5 精细微调与激活边方向键 `1px`/`10px` 精调）。
+//! 1:1 对齐 `main:src/capture/{ScrollCaptureOverlayDock.cpp,ScrollFilmstripDockPolicy.h}`：
+//! - 实时视口雷达高亮框（含四角 L 型精密角标与反向扩展翠绿脉冲）；
+//! - 4 向越界回跳微胶囊（`JumpToTopCrop` / `JumpToBottomCrop` / `JumpToLeftCrop` / `JumpToRightCrop`）；
+//! - 拖拽裁切柄贴近视口边缘自动二次阻尼滚卷 (`TIMER_DOCK_AUTO_SCROLL`, 16ms)；
+//! - `WM_MOUSEWHEEL` + `WM_MOUSEHWHEEL` 双向滚轮卷动；
+//! - `Shift` 线性 `1/5` 虚拟坐标微调（彻底消除指数阻尼齿轮失真，松开无缝 1:1 跟手）；
+//! - 基于 `stitched_revision` 的缩略图纹理缓存（无增量变化时 0 CPU 重缩放）；
+//! - 所在显示器工作区停靠 + `WM_CAPTURECHANGED` 清理 + `SC_KEYMENU`/`SC_CONTEXTHELP`/`WM_HELP` 拦截。
+
+use std::ffi::c_void;
 
 use t3k_capture_scroll::PAN_DEFAULT_BUDGET_BYTES;
 use t3k_graphics::{
@@ -18,29 +23,35 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContextEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_DOWN, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE,
-    LoadCursorW, SetCursor, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR,
+    KillTimer, LoadCursorW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SetCursor, SetTimer,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCOMMAND,
+    WM_TIMER,
 };
 use windows_numerics::Vector2;
 
 use crate::native_win::{
     TextDrawOptions, apply_display_affinity, color_to_d2d, draw_image_buf_d2d,
     draw_themed_text_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, make_backdrop_query, present_layered_glass_d2d_window,
-    query_primary_work_area,
+    hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_glass_d2d_window,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::theme_sync::OverlayThemeHub;
 
+use super::auto_scroll::{ScrollViewportRadar, query_work_area_for_rect};
+use super::editor_overlay::{MIN_CROP_DIMENSION_PX, clamp_scroll_crop_range};
 use super::{
-    CLASS_SCROLL_DOCK, ScrollCaptureOverlay, ScrollCropRange, ScrollFinishAction,
-    ScrollOverlayMode, loupe, stop_scroll_capture_live,
+    CLASS_SCROLL_DOCK, ScrollCaptureOverlay, ScrollCropRange, ScrollOverlayMode,
+    ScrollRuntimeState, loupe, stop_scroll_capture_live,
 };
+
+pub const TIMER_DOCK_AUTO_SCROLL: usize = 2;
+const DOCK_AUTO_SCROLL_INTERVAL_MS: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScrollDockHitTarget {
@@ -52,6 +63,10 @@ pub enum ScrollDockHitTarget {
     CropBottomHandle,
     CropLeftHandle,
     CropRightHandle,
+    JumpToTopCrop,
+    JumpToBottomCrop,
+    JumpToLeftCrop,
+    JumpToRightCrop,
     Viewport,
 }
 
@@ -69,6 +84,8 @@ pub struct ScrollDockLayout {
     pub undo_enabled: bool,
     pub badge_rect: RectF,
     pub viewport_rect: RectF,
+    pub inner_pad_x: f32,
+    pub inner_pad_y: f32,
     pub image_rect: RectF,
     pub max_scroll_x: f32,
     pub max_scroll_y: f32,
@@ -82,6 +99,160 @@ pub struct ScrollDockLayout {
     pub bottom_handle_rect: RectF,
     pub left_handle_rect: RectF,
     pub right_handle_rect: RectF,
+    pub top_crop_out_of_view: bool,
+    pub bottom_crop_out_of_view: bool,
+    pub left_crop_out_of_view: bool,
+    pub right_crop_out_of_view: bool,
+    pub jump_to_top_rect: RectF,
+    pub jump_to_bottom_rect: RectF,
+    pub jump_to_left_rect: RectF,
+    pub jump_to_right_rect: RectF,
+}
+
+/// 纯函数：`Shift` 线性 `1/5` 虚拟坐标步进（1:1 对齐 `main:ScrollCaptureOverlayDock.cpp:958-961`，彻底消除齿轮失真）。
+#[inline]
+pub fn advance_dock_crop_drag_virtual(virtual_pos: f32, raw_delta: f32, shift_fine: bool) -> f32 {
+    let gain = if shift_fine { 0.20 } else { 1.0 };
+    virtual_pos + raw_delta * gain
+}
+
+/// 纯函数：将实时视口雷达像素矩形精确映射到胶片舱内容坐标。
+pub fn compute_dock_viewport_radar_rect(
+    layout: &ScrollDockLayout,
+    radar: ScrollViewportRadar,
+    now_ms: u64,
+) -> Option<(RectF, bool)> {
+    if !radar.valid
+        || radar.canvas_w <= 0
+        || radar.canvas_h <= 0
+        || radar.view_w <= 0
+        || radar.view_h <= 0
+    {
+        return None;
+    }
+    let content_w = layout.image_rect.width();
+    let content_h = layout.image_rect.height();
+    if content_w <= 1.0 || content_h <= 1.0 {
+        return None;
+    }
+    let sx = content_w / (radar.canvas_w as f32);
+    let sy = content_h / (radar.canvas_h as f32);
+    let rw = ((radar.view_w as f32) * sx).max(6.0).min(content_w);
+    let rh = ((radar.view_h as f32) * sy).max(6.0).min(content_h);
+    let rx0 = (layout.image_rect.left + (radar.view_x as f32) * sx)
+        .clamp(layout.image_rect.left, (layout.image_rect.right - rw).max(layout.image_rect.left));
+    let ry0 = (layout.image_rect.top + (radar.view_y as f32) * sy)
+        .clamp(layout.image_rect.top, (layout.image_rect.bottom - rh).max(layout.image_rect.top));
+    Some((
+        RectF::new(rx0, ry0, rx0 + rw, ry0 + rh),
+        radar.is_edge_flash_active(now_ms),
+    ))
+}
+
+/// 纯函数：拖拽裁切柄靠近视口上下边缘时的二次阻尼自动滚卷步长（px/16ms）。
+pub fn compute_dock_auto_scroll_step_y(pointer_y: f32, viewport_rect: RectF, dpi_scale: f32) -> f32 {
+    let s = dpi_scale.max(1.0);
+    let vp_h = viewport_rect.height();
+    if vp_h <= 4.0 {
+        return 0.0;
+    }
+    let edge_zone = (26.0 * s).min(vp_h * 0.25);
+    let top_th = viewport_rect.top + edge_zone;
+    let bot_th = viewport_rect.bottom - edge_zone;
+    let speed = |depth: f32| {
+        let norm = (depth / (edge_zone * 2.2)).clamp(0.0, 1.0);
+        (2.8 + 22.0 * norm * norm) * s
+    };
+    if pointer_y < top_th {
+        -speed(top_th - pointer_y)
+    } else if pointer_y > bot_th {
+        speed(pointer_y - bot_th)
+    } else {
+        0.0
+    }
+}
+
+/// 纯函数：拖拽裁切柄靠近视口左右边缘时的二次阻尼自动滚卷步长（px/16ms）。
+pub fn compute_dock_auto_scroll_step_x(pointer_x: f32, viewport_rect: RectF, dpi_scale: f32) -> f32 {
+    let s = dpi_scale.max(1.0);
+    let vp_w = viewport_rect.width();
+    if vp_w <= 4.0 {
+        return 0.0;
+    }
+    let edge_zone = (28.0 * s).min(vp_w * 0.25);
+    let left_th = viewport_rect.left + edge_zone;
+    let right_th = viewport_rect.right - edge_zone;
+    let speed = |depth: f32| {
+        let norm = (depth / (edge_zone * 2.2)).clamp(0.0, 1.0);
+        (2.8 + 22.0 * norm * norm) * s
+    };
+    if pointer_x < left_th {
+        -speed(left_th - pointer_x)
+    } else if pointer_x > right_th {
+        speed(pointer_x - right_th)
+    } else {
+        0.0
+    }
+}
+
+/// 纯函数：计算使目标原图行在 Dock 视口中清晰可见的 `scroll_y` 偏移。
+pub fn compute_dock_scroll_to_reveal_row(
+    target_row: i32,
+    full_h: i32,
+    layout: &ScrollDockLayout,
+    align_head: bool,
+    align_tail: bool,
+) -> f32 {
+    if layout.max_scroll_y <= 0.5 || full_h <= 0 || layout.image_rect.height() <= 0.5 {
+        return 0.0;
+    }
+    if align_head && target_row <= 0 {
+        return 0.0;
+    }
+    if align_tail && target_row >= full_h {
+        return layout.max_scroll_y;
+    }
+    let frac = (target_row as f32 / full_h as f32).clamp(0.0, 1.0);
+    let pos = frac * layout.image_rect.height();
+    let usable_h = (layout.viewport_rect.height() - layout.inner_pad_y * 2.0).max(16.0);
+    let anchor = if align_head {
+        0.28
+    } else if align_tail {
+        0.72
+    } else {
+        0.50
+    };
+    (pos - usable_h * anchor).clamp(0.0, layout.max_scroll_y)
+}
+
+/// 纯函数：计算使目标原图列在 Dock 视口中清晰可见的 `scroll_x` 偏移。
+pub fn compute_dock_scroll_to_reveal_col(
+    target_col: i32,
+    full_w: i32,
+    layout: &ScrollDockLayout,
+    align_head: bool,
+    align_tail: bool,
+) -> f32 {
+    if layout.max_scroll_x <= 0.5 || full_w <= 0 || layout.image_rect.width() <= 0.5 {
+        return 0.0;
+    }
+    if align_head && target_col <= 0 {
+        return 0.0;
+    }
+    if align_tail && target_col >= full_w {
+        return layout.max_scroll_x;
+    }
+    let frac = (target_col as f32 / full_w as f32).clamp(0.0, 1.0);
+    let pos = frac * layout.image_rect.width();
+    let usable_w = (layout.viewport_rect.width() - layout.inner_pad_x * 2.0).max(16.0);
+    let anchor = if align_head {
+        0.28
+    } else if align_tail {
+        0.72
+    } else {
+        0.50
+    };
+    (pos - usable_w * anchor).clamp(0.0, layout.max_scroll_x)
 }
 
 pub fn compute_dock_target_size(
@@ -96,21 +267,18 @@ pub fn compute_dock_target_size(
     let max_work_h = (work.height() - (24.0 * s).round() as i32).max(200);
     match orientation {
         1 => {
-            // 横向长图：宽幅胶片舱
             let w = ((work.width() as f32 * 0.56).clamp(320.0 * s, 680.0 * s)).round() as i32;
             let aspect = (full_h.max(1) as f32) / (full_w.max(1) as f32);
             let h = ((w as f32 * aspect + 68.0 * s).clamp(150.0 * s, 260.0 * s)).round() as i32;
             (w.min(max_work_w), h.min(max_work_h))
         }
         2 => {
-            // 全向 2D 平衡舱
             let w = (280.0 * s).round() as i32;
             let h = (340.0 * s).round() as i32;
             (w.min(max_work_w), h.min(max_work_h))
         }
         _ => {
-            // 纵向长图：右侧纤长胶片舱
-            let w = (224.0 * s).round() as i32;
+            let w = (244.0 * s).round() as i32;
             let aspect = (full_h.max(1) as f32) / (full_w.max(1) as f32);
             let ideal_h = ((w as f32 - 20.0 * s) * aspect + 72.0 * s).round() as i32;
             let h = ideal_h.clamp((260.0 * s).round() as i32, (work.height() as f32 * 0.78).round() as i32);
@@ -138,7 +306,12 @@ pub fn compute_dock_placement(
         RectI::from_xywh(cx, cy, dock_w, dock_h)
     };
     let overlaps = |a: RectI, b: RectI| -> bool {
-        b.width() > 0 && b.height() > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+        b.width() > 0
+            && b.height() > 0
+            && a.left < b.right
+            && a.right > b.left
+            && a.top < b.bottom
+            && a.bottom > b.top
     };
 
     let candidates = if orientation == 1 {
@@ -211,24 +384,43 @@ pub fn compute_scroll_dock_layout(
     let vp_bot = (badge_rect.top - 4.0 * s).max(vp_top + 40.0);
     let viewport_rect = RectF::new(pad, vp_top, (panel_w - pad).max(pad + 40.0), vp_bot);
 
-    let inner_pad = 10.0 * s;
-    let avail_w = (viewport_rect.width() - inner_pad * 2.0).max(16.0);
-    let avail_h = (viewport_rect.height() - inner_pad * 2.0).max(16.0);
+    let enable_v_crop = orientation == 0 || orientation == 2;
+    let enable_h_crop = orientation == 1 || orientation == 2;
+    let inner_pad_x = if enable_h_crop { 14.0 * s } else { 10.0 * s };
+    let inner_pad_y = if enable_v_crop { 14.0 * s } else { 10.0 * s };
+    let avail_w = (viewport_rect.width() - inner_pad_x * 2.0).max(16.0);
+    let avail_h = (viewport_rect.height() - inner_pad_y * 2.0).max(16.0);
     let fw = full_w.max(1) as f32;
     let fh = full_h.max(1) as f32;
 
     let (disp_w, disp_h) = match orientation {
         1 => {
-            let scale = (avail_h / fh).min(1.5 * s);
-            ((fw * scale).max(avail_w.min(fw * scale)), avail_h.min(fh * scale).max(24.0))
+            let aspect = fw / fh;
+            let dh = avail_h;
+            let dw = (dh * aspect).max(24.0 * s).min((avail_w * 5.0).max(2200.0 * s));
+            (dw, dh)
         }
         2 => {
-            let scale = (avail_w / fw).min(avail_h / fh);
-            ((fw * scale).max(24.0), (fh * scale).max(24.0))
+            let scale_fit = (avail_w / fw).min(avail_h / fh);
+            let min_read = scale_fit.max((avail_w.min(avail_h) / fw.min(fh).max(1.0)) * 0.42).min(1.0);
+            let eff = scale_fit.max(min_read);
+            let mut dw = (fw * eff).max(24.0 * s);
+            let mut dh = (fh * eff).max(24.0 * s);
+            let max_dim = (avail_w.max(avail_h) * 4.0).max(1800.0 * s);
+            if dw > max_dim {
+                dh *= max_dim / dw;
+                dw = max_dim;
+            }
+            if dh > max_dim {
+                dw *= max_dim / dh;
+                dh = max_dim;
+            }
+            (dw, dh)
         }
         _ => {
             let scale = avail_w / fw;
-            (avail_w, (fh * scale).max(24.0))
+            let dh = (fh * scale).max(24.0 * s).min((avail_h * 5.0).max(2200.0 * s));
+            (avail_w, dh)
         }
     };
 
@@ -237,8 +429,8 @@ pub fn compute_scroll_dock_layout(
     let clamped_x = if auto_follow { max_scroll_x } else { scroll_x.clamp(0.0, max_scroll_x) };
     let clamped_y = if auto_follow { max_scroll_y } else { scroll_y.clamp(0.0, max_scroll_y) };
 
-    let content_x = viewport_rect.left + inner_pad + (avail_w - disp_w).max(0.0) * 0.5 - clamped_x;
-    let content_y = viewport_rect.top + inner_pad + (avail_h - disp_h).max(0.0) * 0.5 - clamped_y;
+    let content_x = viewport_rect.left + inner_pad_x + (avail_w - disp_w).max(0.0) * 0.5 - clamped_x;
+    let content_y = viewport_rect.top + inner_pad_y + (avail_h - disp_h).max(0.0) * 0.5 - clamped_y;
     let image_rect = RectF::new(content_x, content_y, content_x + disp_w, content_y + disp_h);
 
     let eff_top = crop.top_row.clamp(0, full_h.max(1) - 1);
@@ -259,15 +451,54 @@ pub fn compute_scroll_dock_layout(
     let left_crop_x = image_rect.left + (eff_left as f32 / fw) * disp_w;
     let right_crop_x = image_rect.left + (eff_right as f32 / fw) * disp_w;
 
-    let h_pill_w = 34.0 * s;
-    let h_pill_h = 10.0 * s;
-    let v_pill_w = 10.0 * s;
-    let v_pill_h = 30.0 * s;
-    let mid_x = (image_rect.left + image_rect.right) * 0.5;
-    let mid_y = (image_rect.top + image_rect.bottom) * 0.5;
+    let h_pill_w = (44.0 * s).min(disp_w * 0.44);
+    let h_pill_h = 11.0 * s;
+    let v_pill_w = 11.0 * s;
+    let v_pill_h = (42.0 * s).min(disp_h * 0.44);
+    let mid_x = ((left_crop_x + right_crop_x) * 0.5).clamp(
+        viewport_rect.left + h_pill_w * 0.5 + 4.0 * s,
+        (viewport_rect.right - h_pill_w * 0.5 - 4.0 * s).max(viewport_rect.left + h_pill_w * 0.5 + 4.0 * s),
+    );
+    let mid_y = ((top_crop_y + bottom_crop_y) * 0.5).clamp(
+        viewport_rect.top + v_pill_h * 0.5 + 4.0 * s,
+        (viewport_rect.bottom - v_pill_h * 0.5 - 4.0 * s).max(viewport_rect.top + v_pill_h * 0.5 + 4.0 * s),
+    );
 
-    let enable_v_crop = orientation == 0 || orientation == 2;
-    let enable_h_crop = orientation == 1 || orientation == 2;
+    let top_crop_out_of_view = enable_v_crop && top_crop_y < viewport_rect.top + 4.0 * s;
+    let bottom_crop_out_of_view = enable_v_crop && bottom_crop_y > viewport_rect.bottom - 4.0 * s;
+    let left_crop_out_of_view = enable_h_crop && left_crop_x < viewport_rect.left + 4.0 * s;
+    let right_crop_out_of_view = enable_h_crop && right_crop_x > viewport_rect.right - 4.0 * s;
+
+    let vp_mid_x = (viewport_rect.left + viewport_rect.right) * 0.5;
+    let vp_mid_y = (viewport_rect.top + viewport_rect.bottom) * 0.5;
+    let jump_w = (viewport_rect.width() - 18.0 * s).min(176.0 * s).max(80.0 * s);
+    let jump_h = 22.0 * s;
+    let jump_to_top_rect = RectF::new(
+        vp_mid_x - jump_w * 0.5,
+        viewport_rect.top + 6.0 * s,
+        vp_mid_x + jump_w * 0.5,
+        viewport_rect.top + 6.0 * s + jump_h,
+    );
+    let jump_to_bottom_rect = RectF::new(
+        vp_mid_x - jump_w * 0.5,
+        viewport_rect.bottom - 6.0 * s - jump_h,
+        vp_mid_x + jump_w * 0.5,
+        viewport_rect.bottom - 6.0 * s,
+    );
+    let h_jump_w = 24.0 * s;
+    let h_jump_h = (viewport_rect.height() - 20.0 * s).min(64.0 * s).max(28.0 * s);
+    let jump_to_left_rect = RectF::new(
+        viewport_rect.left + 5.0 * s,
+        vp_mid_y - h_jump_h * 0.5,
+        viewport_rect.left + 5.0 * s + h_jump_w,
+        vp_mid_y + h_jump_h * 0.5,
+    );
+    let jump_to_right_rect = RectF::new(
+        viewport_rect.right - 5.0 * s - h_jump_w,
+        vp_mid_y - h_jump_h * 0.5,
+        viewport_rect.right - 5.0 * s,
+        vp_mid_y + h_jump_h * 0.5,
+    );
 
     ScrollDockLayout {
         panel_w,
@@ -282,6 +513,8 @@ pub fn compute_scroll_dock_layout(
         undo_enabled,
         badge_rect,
         viewport_rect,
+        inner_pad_x,
+        inner_pad_y,
         image_rect,
         max_scroll_x,
         max_scroll_y,
@@ -295,6 +528,14 @@ pub fn compute_scroll_dock_layout(
         bottom_handle_rect: RectF::new(mid_x - h_pill_w * 0.5, bottom_crop_y, mid_x + h_pill_w * 0.5, bottom_crop_y + h_pill_h),
         left_handle_rect: RectF::new(left_crop_x - v_pill_w, mid_y - v_pill_h * 0.5, left_crop_x, mid_y + v_pill_h * 0.5),
         right_handle_rect: RectF::new(right_crop_x, mid_y - v_pill_h * 0.5, right_crop_x + v_pill_w, mid_y + v_pill_h * 0.5),
+        top_crop_out_of_view,
+        bottom_crop_out_of_view,
+        left_crop_out_of_view,
+        right_crop_out_of_view,
+        jump_to_top_rect,
+        jump_to_bottom_rect,
+        jump_to_left_rect,
+        jump_to_right_rect,
     }
 }
 
@@ -320,20 +561,41 @@ pub fn hit_test_dock(layout: &ScrollDockLayout, x: f32, y: f32, dpi_scale: f32) 
         return ScrollDockHitTarget::ResetCrop;
     }
     if pt_in(layout.viewport_rect, x, y, 6.0 * s) {
+        if layout.top_crop_out_of_view && pt_in(layout.jump_to_top_rect, x, y, 2.0 * s) {
+            return ScrollDockHitTarget::JumpToTopCrop;
+        }
+        if layout.bottom_crop_out_of_view && pt_in(layout.jump_to_bottom_rect, x, y, 2.0 * s) {
+            return ScrollDockHitTarget::JumpToBottomCrop;
+        }
+        if layout.left_crop_out_of_view && pt_in(layout.jump_to_left_rect, x, y, 2.0 * s) {
+            return ScrollDockHitTarget::JumpToLeftCrop;
+        }
+        if layout.right_crop_out_of_view && pt_in(layout.jump_to_right_rect, x, y, 2.0 * s) {
+            return ScrollDockHitTarget::JumpToRightCrop;
+        }
+
         let hit_pad = 5.0 * s;
         if layout.enable_v_crop {
-            if pt_in(layout.top_handle_rect, x, y, hit_pad) || (y - layout.top_crop_y).abs() <= 7.0 * s {
+            if !layout.top_crop_out_of_view
+                && (pt_in(layout.top_handle_rect, x, y, hit_pad) || (y - layout.top_crop_y).abs() <= 8.0 * s)
+            {
                 return ScrollDockHitTarget::CropTopHandle;
             }
-            if pt_in(layout.bottom_handle_rect, x, y, hit_pad) || (y - layout.bottom_crop_y).abs() <= 7.0 * s {
+            if !layout.bottom_crop_out_of_view
+                && (pt_in(layout.bottom_handle_rect, x, y, hit_pad) || (y - layout.bottom_crop_y).abs() <= 8.0 * s)
+            {
                 return ScrollDockHitTarget::CropBottomHandle;
             }
         }
         if layout.enable_h_crop {
-            if pt_in(layout.left_handle_rect, x, y, hit_pad) || (x - layout.left_crop_x).abs() <= 7.0 * s {
+            if !layout.left_crop_out_of_view
+                && (pt_in(layout.left_handle_rect, x, y, hit_pad) || (x - layout.left_crop_x).abs() <= 8.0 * s)
+            {
                 return ScrollDockHitTarget::CropLeftHandle;
             }
-            if pt_in(layout.right_handle_rect, x, y, hit_pad) || (x - layout.right_crop_x).abs() <= 7.0 * s {
+            if !layout.right_crop_out_of_view
+                && (pt_in(layout.right_handle_rect, x, y, hit_pad) || (x - layout.right_crop_x).abs() <= 8.0 * s)
+            {
                 return ScrollDockHitTarget::CropRightHandle;
             }
         }
@@ -356,6 +618,47 @@ pub fn draw_scroll_dock_scene_d2d(
     est_bytes: usize,
     active_edge: u8,
     hovered: ScrollDockHitTarget,
+    dpi_scale: f32,
+    palette: &ThemePalette,
+    style: FloatingOverlayStyle,
+    backdrop: Option<&GlassBackdropContext>,
+) {
+    draw_scroll_dock_scene_d2d_ex(
+        gfx,
+        rt,
+        origin_x,
+        origin_y,
+        layout,
+        preview_img,
+        frame_count,
+        out_w,
+        out_h,
+        est_bytes,
+        active_edge,
+        hovered,
+        None,
+        dpi_scale,
+        palette,
+        style,
+        backdrop,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scroll_dock_scene_d2d_ex(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_x: f32,
+    origin_y: f32,
+    layout: &ScrollDockLayout,
+    preview_img: Option<&ImageBuf>,
+    frame_count: usize,
+    out_w: i32,
+    out_h: i32,
+    est_bytes: usize,
+    active_edge: u8,
+    hovered: ScrollDockHitTarget,
+    radar_overlay: Option<(RectF, bool)>,
     dpi_scale: f32,
     palette: &ThemePalette,
     style: FloatingOverlayStyle,
@@ -405,7 +708,6 @@ pub fn draw_scroll_dock_scene_d2d(
     );
 
     let stroke = gfx.get_or_create_round_stroke_style();
-    // 撤回上段按钮
     let undo_rc = sh(layout.undo_btn_rect);
     let undo_bg = if hovered == ScrollDockHitTarget::UndoSegment && layout.undo_enabled {
         palette.hover_bg
@@ -437,7 +739,6 @@ pub fn draw_scroll_dock_scene_d2d(
         }
     }
 
-    // 重置裁切微钮（仅裁切后出现）
     if layout.show_reset_btn {
         let rst_rc = sh(layout.reset_btn_rect);
         let rst_bg = if hovered == ScrollDockHitTarget::ResetCrop {
@@ -465,7 +766,6 @@ pub fn draw_scroll_dock_scene_d2d(
         }
     }
 
-    // 2. 视口底板与缩略图绘制
     let vp = sh(layout.viewport_rect);
     let vp_bg = if palette.is_dark {
         ColorF::rgba(0.06, 0.07, 0.10, 0.92)
@@ -480,7 +780,10 @@ pub fn draw_scroll_dock_scene_d2d(
 
     let img_rc = sh(layout.image_rect);
     unsafe {
-        rt.PushAxisAlignedClip(&rect_f(vp.left, vp.top, vp.right, vp.bottom), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        rt.PushAxisAlignedClip(
+            &rect_f(vp.left, vp.top, vp.right, vp.bottom),
+            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
     }
     if let Some(img) = preview_img {
         draw_image_buf_d2d(rt, img, img_rc, 1.0);
@@ -505,6 +808,41 @@ pub fn draw_scroll_dock_scene_d2d(
             }
             if layout.enable_h_crop && right_x < img_rc.right - 0.5 {
                 rt.FillRectangle(&rect_f(right_x, top_y, img_rc.right, bot_y), &sc_br);
+            }
+        }
+    }
+
+    // 实时视口雷达高亮框（含四角 L 型精密角标与反向扩展翠绿脉冲）
+    if let Some((radar_rc_local, edge_flash)) = radar_overlay {
+        let rr = sh(radar_rc_local);
+        let fill_col = if edge_flash {
+            ColorF::rgba(0.13, 0.80, 0.44, if palette.is_dark { 0.19 } else { 0.14 })
+        } else {
+            ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, if palette.is_dark { 0.14 } else { 0.11 })
+        };
+        let stroke_col = if edge_flash {
+            ColorF::rgba(0.13, 0.80, 0.44, 0.94)
+        } else {
+            ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.88)
+        };
+        if let Ok(fbr) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(fill_col), None) }
+            && let Ok(sbr) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(stroke_col), None) }
+        {
+            unsafe {
+                rt.FillRectangle(&rect_f(rr.left, rr.top, rr.right, rr.bottom), &fbr);
+                rt.DrawRectangle(&rect_f(rr.left, rr.top, rr.right, rr.bottom), &sbr, 1.1 * s, None);
+                let arm = (7.5 * s).min(rr.width() * 0.28).min(rr.height() * 0.28);
+                if arm >= 2.0 {
+                    let cs = 2.0 * s;
+                    rt.DrawLine(pt(rr.left, rr.top), pt(rr.left + arm, rr.top), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.left, rr.top), pt(rr.left, rr.top + arm), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.right, rr.top), pt(rr.right - arm, rr.top), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.right, rr.top), pt(rr.right, rr.top + arm), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.left, rr.bottom), pt(rr.left + arm, rr.bottom), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.left, rr.bottom), pt(rr.left, rr.bottom - arm), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.right, rr.bottom), pt(rr.right - arm, rr.bottom), &sbr, cs, stroke.as_ref());
+                    rt.DrawLine(pt(rr.right, rr.bottom), pt(rr.right, rr.bottom - arm), &sbr, cs, stroke.as_ref());
+                }
             }
         }
     }
@@ -538,47 +876,111 @@ pub fn draw_scroll_dock_scene_d2d(
         };
 
         if layout.enable_v_crop {
-            let ty = origin_y + layout.top_crop_y;
-            let by = origin_y + layout.bottom_crop_y;
-            draw_handle(
-                pt(img_rc.left, ty),
-                pt(img_rc.right, ty),
-                sh(layout.top_handle_rect),
-                active_edge == 1 || hovered == ScrollDockHitTarget::CropTopHandle,
-                true,
-            );
-            draw_handle(
-                pt(img_rc.left, by),
-                pt(img_rc.right, by),
-                sh(layout.bottom_handle_rect),
-                active_edge == 2 || hovered == ScrollDockHitTarget::CropBottomHandle,
-                true,
-            );
+            if !layout.top_crop_out_of_view {
+                let ty = origin_y + layout.top_crop_y;
+                draw_handle(
+                    pt(img_rc.left, ty),
+                    pt(img_rc.right, ty),
+                    sh(layout.top_handle_rect),
+                    active_edge == 1 || hovered == ScrollDockHitTarget::CropTopHandle,
+                    true,
+                );
+            }
+            if !layout.bottom_crop_out_of_view {
+                let by = origin_y + layout.bottom_crop_y;
+                draw_handle(
+                    pt(img_rc.left, by),
+                    pt(img_rc.right, by),
+                    sh(layout.bottom_handle_rect),
+                    active_edge == 2 || hovered == ScrollDockHitTarget::CropBottomHandle,
+                    true,
+                );
+            }
         }
         if layout.enable_h_crop {
-            let lx = origin_x + layout.left_crop_x;
-            let rx = origin_x + layout.right_crop_x;
-            draw_handle(
-                pt(lx, img_rc.top),
-                pt(lx, img_rc.bottom),
-                sh(layout.left_handle_rect),
-                active_edge == 3 || hovered == ScrollDockHitTarget::CropLeftHandle,
-                false,
-            );
-            draw_handle(
-                pt(rx, img_rc.top),
-                pt(rx, img_rc.bottom),
-                sh(layout.right_handle_rect),
-                active_edge == 4 || hovered == ScrollDockHitTarget::CropRightHandle,
-                false,
-            );
+            if !layout.left_crop_out_of_view {
+                let lx = origin_x + layout.left_crop_x;
+                draw_handle(
+                    pt(lx, img_rc.top),
+                    pt(lx, img_rc.bottom),
+                    sh(layout.left_handle_rect),
+                    active_edge == 3 || hovered == ScrollDockHitTarget::CropLeftHandle,
+                    false,
+                );
+            }
+            if !layout.right_crop_out_of_view {
+                let rx = origin_x + layout.right_crop_x;
+                draw_handle(
+                    pt(rx, img_rc.top),
+                    pt(rx, img_rc.bottom),
+                    sh(layout.right_handle_rect),
+                    active_edge == 4 || hovered == ScrollDockHitTarget::CropRightHandle,
+                    false,
+                );
+            }
         }
     }
+
+    // 越界回跳微胶囊
+    let i18n = OverlayI18n::global();
+    let draw_jump_pill = |pill_local: RectF, label: &str, is_hov: bool| {
+        let rc = sh(pill_local);
+        let bg = if is_hov { palette.hover_bg } else { palette.panel_bg };
+        if let Ok(bg_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) }
+            && let Ok(bd_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
+        {
+            let rr = rounded_rect(rect_f(rc.left, rc.top, rc.right, rc.bottom), 10.0 * s);
+            unsafe {
+                rt.FillRoundedRectangle(&rr, &bg_br);
+                rt.DrawRoundedRectangle(&rr, &bd_br, 1.0, None);
+            }
+        }
+        draw_themed_text_d2d(
+            gfx,
+            rt,
+            label,
+            rc,
+            palette.primary_text,
+            11.8,
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            TextParaAlign::Center,
+        );
+    };
+    if layout.top_crop_out_of_view {
+        draw_jump_pill(
+            layout.jump_to_top_rect,
+            &i18n.tr("回到顶部裁切", "Jump to top"),
+            hovered == ScrollDockHitTarget::JumpToTopCrop,
+        );
+    }
+    if layout.bottom_crop_out_of_view {
+        draw_jump_pill(
+            layout.jump_to_bottom_rect,
+            &i18n.tr("回到底部裁切", "Jump to bottom"),
+            hovered == ScrollDockHitTarget::JumpToBottomCrop,
+        );
+    }
+    if layout.left_crop_out_of_view {
+        draw_jump_pill(
+            layout.jump_to_left_rect,
+            "<",
+            hovered == ScrollDockHitTarget::JumpToLeftCrop,
+        );
+    }
+    if layout.right_crop_out_of_view {
+        draw_jump_pill(
+            layout.jump_to_right_rect,
+            ">",
+            hovered == ScrollDockHitTarget::JumpToRightCrop,
+        );
+    }
+
     unsafe {
         rt.PopAxisAlignedClip();
     }
 
-    // 3. 底部内存预算 & 输出尺寸徽标
+    // 底部内存预算 & 输出尺寸徽标
     let bdg = sh(layout.badge_rect);
     let mb = (est_bytes as f64) / (1024.0 * 1024.0);
     let budget_mb = (PAN_DEFAULT_BUDGET_BYTES as f64) / (1024.0 * 1024.0);
@@ -616,13 +1018,17 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         ScrollOverlayMode::PanCanvas2D => 2,
     };
     ov.dock_orientation = orient;
-    let full_img = ov.cached_stitched_full.clone();
-    let (full_w, full_h) = full_img
+    let (full_w, full_h, est_bytes) = ov
+        .cached_stitched_full
         .as_ref()
-        .map(|i| (i.width() as i32, i.height() as i32))
-        .unwrap_or((ov.capture_frame_rect.width().max(1), ov.capture_frame_rect.height().max(1)));
+        .map(|i| (i.width() as i32, i.height() as i32, i.as_bytes().len()))
+        .unwrap_or((
+            ov.capture_frame_rect.width().max(1),
+            ov.capture_frame_rect.height().max(1),
+            0,
+        ));
 
-    let work = query_primary_work_area();
+    let work = query_work_area_for_rect(ov.capture_frame_rect);
     let (dw, dh) = compute_dock_target_size(full_w, full_h, work, s, orient);
     let dock_rect = compute_dock_placement(
         ov.capture_frame_rect,
@@ -653,7 +1059,6 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
             let _ = ImmAssociateContextEx(dock_hwnd, HIMC::default(), 0);
         }
     }
-    // 防抓帧器自拍：必须显式启用显示亲和性 WDA_EXCLUDEFROMCAPTURE
     apply_display_affinity(dock_hwnd, true);
 
     let layout = compute_scroll_dock_layout(
@@ -674,16 +1079,30 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     ov.dock_scroll_y = layout.clamped_scroll_y;
     ov.dock_layout = layout.clone();
 
-    let thumb = full_img.as_ref().and_then(|img| {
-        let tw = (layout.image_rect.width().round() as u32).clamp(32, 640);
-        let th = (layout.image_rect.height().round() as u32).clamp(32, 1600);
-        t3k_capture_scroll::resize_image_high_quality(img, tw, th)
-    });
+    // 基于 `stitched_revision` 缓存缩放缩略图，避免普通拖拽/悬停/滚卷每帧整图重缩放
+    let tw = (layout.image_rect.width().round() as u32).clamp(32, 640);
+    let th = (layout.image_rect.height().round() as u32).clamp(32, 1600);
+    if ov.dock_thumb_cache.is_none()
+        || ov.dock_thumb_cache_rev != ov.stitched_revision
+        || ov.dock_thumb_cache_size != (tw, th)
+    {
+        ov.dock_thumb_cache = ov
+            .cached_stitched_full
+            .as_ref()
+            .and_then(|img| t3k_capture_scroll::resize_image_high_quality(img, tw, th));
+        ov.dock_thumb_cache_rev = ov.stitched_revision;
+        ov.dock_thumb_cache_size = (tw, th);
+    }
+
+    let now_ms = now_epoch_ms();
+    let radar = ov.current_viewport_radar(now_ms);
+    let radar_overlay = compute_dock_viewport_radar_rect(&layout, radar, now_ms);
+
     let frames = ov.stitched_frames;
     let (out_w, out_h) = ov.effective_cropped_output_dimensions();
-    let est_bytes = full_img.as_ref().map(|i| i.as_bytes().len()).unwrap_or(0);
     let active_edge = ov.active_crop_edge;
     let hovered = ov.dock_hovered;
+    let thumb_ref = ov.dock_thumb_cache.as_ref();
 
     let snap = OverlayThemeHub::global().snapshot();
     let bq = make_backdrop_query(dock_rect, &snap);
@@ -696,19 +1115,20 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         true,
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
-            draw_scroll_dock_scene_d2d(
+            draw_scroll_dock_scene_d2d_ex(
                 gfx,
                 rt,
                 0.0,
                 0.0,
                 &layout,
-                thumb.as_ref(),
+                thumb_ref,
                 frames,
                 out_w,
                 out_h,
                 est_bytes,
                 active_edge,
                 hovered,
+                radar_overlay,
                 s,
                 palette,
                 style,
@@ -720,51 +1140,84 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_dock_crop_drag(ov: &mut ScrollCaptureOverlay, cx: f32, cy: f32) {
-    let Some(ref img) = ov.cached_stitched_full else {
+pub fn start_dock_auto_scroll_timer(ov: &mut ScrollCaptureOverlay) {
+    if ov.dock_hwnd_raw != 0 && !ov.dock_auto_scroll_timer_active {
+        let hwnd = HWND(ov.dock_hwnd_raw as *mut c_void);
+        if unsafe { SetTimer(Some(hwnd), TIMER_DOCK_AUTO_SCROLL, DOCK_AUTO_SCROLL_INTERVAL_MS, None) }
+            != 0
+        {
+            ov.dock_auto_scroll_timer_active = true;
+        }
+    }
+}
+
+pub fn stop_dock_auto_scroll_timer(ov: &mut ScrollCaptureOverlay) {
+    if ov.dock_hwnd_raw != 0 && ov.dock_auto_scroll_timer_active {
+        let hwnd = HWND(ov.dock_hwnd_raw as *mut c_void);
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_DOCK_AUTO_SCROLL);
+        }
+    }
+    ov.dock_auto_scroll_timer_active = false;
+}
+
+fn apply_dock_crop_at_virtual(ov: &mut ScrollCaptureOverlay, vx: f32, vy: f32) {
+    let Some((fw, fh)) = ov
+        .cached_stitched_full
+        .as_ref()
+        .map(|i| (i.width() as i32, i.height() as i32))
+    else {
         return;
     };
-    let fw = img.width() as i32;
-    let fh = img.height() as i32;
-    let irc = ov.dock_layout.image_rect;
-    let shift_fine = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
-    let scale_factor = if shift_fine { 0.2 } else { 1.0 };
-
+    let eff_bot = ov.effective_bottom(fh);
+    let eff_right = ov.effective_right(fw);
+    let active_layout = compute_scroll_dock_layout(
+        ov.dock_layout.panel_w.max(1.0),
+        ov.dock_layout.panel_h.max(1.0),
+        fw,
+        fh,
+        ScrollCropRange {
+            top_row: ov.crop.top_row,
+            bottom_row: eff_bot,
+            left_col: ov.crop.left_col,
+            right_col: eff_right,
+        },
+        ov.dock_scroll_x,
+        ov.dock_scroll_y,
+        ov.crop_modified,
+        ov.dpi_scale,
+        ov.can_undo_last_segment(),
+        ov.dock_orientation,
+        false,
+    );
+    let irc = active_layout.image_rect;
+    let mut cand = ScrollCropRange {
+        top_row: ov.crop.top_row,
+        bottom_row: eff_bot,
+        left_col: ov.crop.left_col,
+        right_col: eff_right,
+    };
     match ov.dock_dragging_handle {
         1 => {
-            let frac = ((cy - irc.top) / irc.height().max(1.0)).clamp(0.0, 1.0);
-            let target = (frac * fh as f32).round() as i32;
-            let cur = ov.crop.top_row;
-            let next = cur + ((target - cur) as f32 * scale_factor).round() as i32;
-            let max_top = (ov.effective_bottom(fh) - 24).max(0);
-            ov.crop.top_row = next.clamp(0, max_top);
+            let frac = ((vy - irc.top) / irc.height().max(1.0)).clamp(0.0, 1.0);
+            cand.top_row = (frac * fh as f32).round() as i32;
         }
         2 => {
-            let frac = ((cy - irc.top) / irc.height().max(1.0)).clamp(0.0, 1.0);
-            let target = (frac * fh as f32).round() as i32;
-            let cur = ov.effective_bottom(fh);
-            let next = cur + ((target - cur) as f32 * scale_factor).round() as i32;
-            let min_bot = (ov.crop.top_row + 24).min(fh);
-            ov.crop.bottom_row = next.clamp(min_bot, fh);
+            let frac = ((vy - irc.top) / irc.height().max(1.0)).clamp(0.0, 1.0);
+            cand.bottom_row = (frac * fh as f32).round() as i32;
         }
         3 => {
-            let frac = ((cx - irc.left) / irc.width().max(1.0)).clamp(0.0, 1.0);
-            let target = (frac * fw as f32).round() as i32;
-            let cur = ov.crop.left_col;
-            let next = cur + ((target - cur) as f32 * scale_factor).round() as i32;
-            let max_left = (ov.effective_right(fw) - 24).max(0);
-            ov.crop.left_col = next.clamp(0, max_left);
+            let frac = ((vx - irc.left) / irc.width().max(1.0)).clamp(0.0, 1.0);
+            cand.left_col = (frac * fw as f32).round() as i32;
         }
         4 => {
-            let frac = ((cx - irc.left) / irc.width().max(1.0)).clamp(0.0, 1.0);
-            let target = (frac * fw as f32).round() as i32;
-            let cur = ov.effective_right(fw);
-            let next = cur + ((target - cur) as f32 * scale_factor).round() as i32;
-            let min_right = (ov.crop.left_col + 24).min(fw);
-            ov.crop.right_col = next.clamp(min_right, fw);
+            let frac = ((vx - irc.left) / irc.width().max(1.0)).clamp(0.0, 1.0);
+            cand.right_col = (frac * fw as f32).round() as i32;
         }
         _ => return,
     }
+    let clamped = clamp_scroll_crop_range(cand, fw, fh, MIN_CROP_DIMENSION_PX, ov.dock_dragging_handle);
+    ov.crop = clamped;
     ov.crop_modified = ov.is_crop_modified(fw, fh);
     ov.active_crop_edge = ov.dock_dragging_handle;
     let _ = render_dock_window(ov);
@@ -772,45 +1225,137 @@ fn apply_dock_crop_drag(ov: &mut ScrollCaptureOverlay, cx: f32, cy: f32) {
     let _ = loupe::show_crop_loupe(ov, false);
 }
 
+fn handle_dock_auto_scroll_tick(ov: &mut ScrollCaptureOverlay) {
+    if ov.dock_dragging_handle == 0 || ov.dock_hwnd_raw == 0 {
+        stop_dock_auto_scroll_timer(ov);
+        return;
+    }
+    let hwnd = HWND(ov.dock_hwnd_raw as *mut c_void);
+    let mut cur_x = ov.dock_drag_last_raw_x;
+    let mut cur_y = ov.dock_drag_last_raw_y;
+    let mut pt_cur = POINT::default();
+    if unsafe { GetCursorPos(&mut pt_cur).is_ok() && ScreenToClient(hwnd, &mut pt_cur).as_bool() } {
+        cur_x = pt_cur.x as f32;
+        cur_y = pt_cur.y as f32;
+        ov.dock_drag_last_raw_x = cur_x;
+        ov.dock_drag_last_raw_y = cur_y;
+    }
+    let is_vert_edge = ov.dock_dragging_handle == 3 || ov.dock_dragging_handle == 4;
+    if is_vert_edge {
+        let step_x = compute_dock_auto_scroll_step_x(cur_x, ov.dock_layout.viewport_rect, ov.dpi_scale);
+        if step_x.abs() < 0.01 {
+            stop_dock_auto_scroll_timer(ov);
+            return;
+        }
+        let prev = ov.dock_scroll_x;
+        ov.dock_scroll_x = (ov.dock_scroll_x + step_x).clamp(0.0, ov.dock_layout.max_scroll_x);
+        ov.dock_auto_follow = false;
+        if (ov.dock_scroll_x - prev).abs() < 0.01 {
+            stop_dock_auto_scroll_timer(ov);
+            return;
+        }
+        ov.dock_drag_virtual_x = cur_x;
+    } else {
+        let step_y = compute_dock_auto_scroll_step_y(cur_y, ov.dock_layout.viewport_rect, ov.dpi_scale);
+        if step_y.abs() < 0.01 {
+            stop_dock_auto_scroll_timer(ov);
+            return;
+        }
+        let prev = ov.dock_scroll_y;
+        ov.dock_scroll_y = (ov.dock_scroll_y + step_y).clamp(0.0, ov.dock_layout.max_scroll_y);
+        ov.dock_auto_follow = false;
+        if (ov.dock_scroll_y - prev).abs() < 0.01 {
+            stop_dock_auto_scroll_timer(ov);
+            return;
+        }
+        ov.dock_drag_virtual_y = cur_y;
+    }
+    let vx = ov.dock_drag_virtual_x;
+    let vy = ov.dock_drag_virtual_y;
+    apply_dock_crop_at_virtual(ov, vx, vy);
+}
+
+fn execute_dock_action(ov: &mut ScrollCaptureOverlay, target: ScrollDockHitTarget) {
+    let (fw, fh) = ov
+        .cached_stitched_full
+        .as_ref()
+        .map(|i| (i.width() as i32, i.height() as i32))
+        .unwrap_or((1, 1));
+    match target {
+        ScrollDockHitTarget::UndoSegment => {
+            let _ = ov.undo_last_segment();
+        }
+        ScrollDockHitTarget::ResetCrop => ov.reset_crop(),
+        ScrollDockHitTarget::JumpToTopCrop => {
+            ov.dock_auto_follow = false;
+            ov.dock_scroll_y =
+                compute_dock_scroll_to_reveal_row(ov.crop.top_row, fh, &ov.dock_layout, true, false);
+            let _ = render_dock_window(ov);
+        }
+        ScrollDockHitTarget::JumpToBottomCrop => {
+            ov.dock_auto_follow = false;
+            let eff_b = ov.effective_bottom(fh);
+            ov.dock_scroll_y =
+                compute_dock_scroll_to_reveal_row(eff_b, fh, &ov.dock_layout, false, true);
+            let _ = render_dock_window(ov);
+        }
+        ScrollDockHitTarget::JumpToLeftCrop => {
+            ov.dock_auto_follow = false;
+            ov.dock_scroll_x =
+                compute_dock_scroll_to_reveal_col(ov.crop.left_col, fw, &ov.dock_layout, true, false);
+            let _ = render_dock_window(ov);
+        }
+        ScrollDockHitTarget::JumpToRightCrop => {
+            ov.dock_auto_follow = false;
+            let eff_r = ov.effective_right(fw);
+            ov.dock_scroll_x =
+                compute_dock_scroll_to_reveal_col(eff_r, fw, &ov.dock_layout, false, true);
+            let _ = render_dock_window(ov);
+        }
+        _ => {}
+    }
+}
+
 pub fn nudge_active_crop_edge(ov: &mut ScrollCaptureOverlay, vk: u16, shift: bool) -> bool {
     if ov.active_crop_edge == 0 {
         return false;
     }
-    let Some(ref img) = ov.cached_stitched_full else {
+    let Some((fw, fh)) = ov
+        .cached_stitched_full
+        .as_ref()
+        .map(|i| (i.width() as i32, i.height() as i32))
+    else {
         return false;
     };
-    let fw = img.width() as i32;
-    let fh = img.height() as i32;
     let step = if shift { 10 } else { 1 };
+    let mut cand = ScrollCropRange {
+        top_row: ov.crop.top_row,
+        bottom_row: ov.effective_bottom(fh),
+        left_col: ov.crop.left_col,
+        right_col: ov.effective_right(fw),
+    };
     let mut changed = false;
     match ov.active_crop_edge {
         1 if vk == VK_UP.0 || vk == VK_DOWN.0 => {
-            let delta = if vk == VK_UP.0 { -step } else { step };
-            let max_top = (ov.effective_bottom(fh) - 24).max(0);
-            ov.crop.top_row = (ov.crop.top_row + delta).clamp(0, max_top);
+            cand.top_row += if vk == VK_UP.0 { -step } else { step };
             changed = true;
         }
         2 if vk == VK_UP.0 || vk == VK_DOWN.0 => {
-            let delta = if vk == VK_UP.0 { -step } else { step };
-            let min_bot = (ov.crop.top_row + 24).min(fh);
-            ov.crop.bottom_row = (ov.effective_bottom(fh) + delta).clamp(min_bot, fh);
+            cand.bottom_row += if vk == VK_UP.0 { -step } else { step };
             changed = true;
         }
         3 if vk == VK_LEFT.0 || vk == VK_RIGHT.0 => {
-            let delta = if vk == VK_LEFT.0 { -step } else { step };
-            let max_left = (ov.effective_right(fw) - 24).max(0);
-            ov.crop.left_col = (ov.crop.left_col + delta).clamp(0, max_left);
+            cand.left_col += if vk == VK_LEFT.0 { -step } else { step };
             changed = true;
         }
         4 if vk == VK_LEFT.0 || vk == VK_RIGHT.0 => {
-            let delta = if vk == VK_LEFT.0 { -step } else { step };
-            let min_right = (ov.crop.left_col + 24).min(fw);
-            ov.crop.right_col = (ov.effective_right(fw) + delta).clamp(min_right, fw);
+            cand.right_col += if vk == VK_LEFT.0 { -step } else { step };
             changed = true;
         }
         _ => {}
     }
     if changed {
+        ov.crop = clamp_scroll_crop_range(cand, fw, fh, MIN_CROP_DIMENSION_PX, ov.active_crop_edge);
         ov.crop_modified = ov.is_crop_modified(fw, fh);
         let _ = render_dock_window(ov);
         let _ = super::control_bar::render_control_bar_window(ov);
@@ -841,7 +1386,12 @@ pub fn resolve_scroll_dock_cursor(
         {
             IDC_SIZEALL
         }
-        ScrollDockHitTarget::UndoSegment | ScrollDockHitTarget::ResetCrop => IDC_HAND,
+        ScrollDockHitTarget::UndoSegment
+        | ScrollDockHitTarget::ResetCrop
+        | ScrollDockHitTarget::JumpToTopCrop
+        | ScrollDockHitTarget::JumpToBottomCrop
+        | ScrollDockHitTarget::JumpToLeftCrop
+        | ScrollDockHitTarget::JumpToRightCrop => IDC_HAND,
         _ => IDC_ARROW,
     }
 }
@@ -853,7 +1403,22 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(3),
+        WM_TIMER if wparam.0 == TIMER_DOCK_AUTO_SCROLL => {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+                handle_dock_auto_scroll_tick(&mut g);
+            }
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
@@ -890,14 +1455,44 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
                     }
                     _ => {}
                 }
-                if g.dock_dragging_handle != 0 || g.dock_dragging_scroll {
+                if g.dock_dragging_handle != 0 {
+                    if g.runtime_state == ScrollRuntimeState::AutoScrolling {
+                        g.paused = true;
+                        g.runtime_state = ScrollRuntimeState::PausedManual;
+                    }
+                    g.active_crop_edge = g.dock_dragging_handle;
+                    g.dock_auto_follow = false;
+                    g.dock_drag_last_raw_x = x;
+                    g.dock_drag_last_raw_y = y;
+                    g.dock_drag_virtual_x = match g.dock_dragging_handle {
+                        3 => g.dock_layout.left_crop_x,
+                        4 => g.dock_layout.right_crop_x,
+                        _ => x,
+                    };
+                    g.dock_drag_virtual_y = match g.dock_dragging_handle {
+                        1 => g.dock_layout.top_crop_y,
+                        2 => g.dock_layout.bottom_crop_y,
+                        _ => y,
+                    };
+                    g.loupe_locked_cross_offset = None;
                     unsafe {
                         let _ = SetCapture(hwnd);
                     }
-                    if g.dock_dragging_handle != 0 {
-                        g.active_crop_edge = g.dock_dragging_handle;
-                        g.loupe_locked_cross_offset = None;
-                        let _ = loupe::show_crop_loupe(&mut g, false);
+                    let _ = render_dock_window(&mut g);
+                    let _ = loupe::show_crop_loupe(&mut g, false);
+                } else if g.dock_dragging_scroll
+                    || matches!(
+                        hit,
+                        ScrollDockHitTarget::UndoSegment
+                            | ScrollDockHitTarget::ResetCrop
+                            | ScrollDockHitTarget::JumpToTopCrop
+                            | ScrollDockHitTarget::JumpToBottomCrop
+                            | ScrollDockHitTarget::JumpToLeftCrop
+                            | ScrollDockHitTarget::JumpToRightCrop
+                    )
+                {
+                    unsafe {
+                        let _ = SetCapture(hwnd);
                     }
                 }
             }
@@ -917,7 +1512,34 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             }
             if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 if g.dock_dragging_handle != 0 {
-                    apply_dock_crop_drag(&mut g, x, y);
+                    let raw_dx = x - g.dock_drag_last_raw_x;
+                    let raw_dy = y - g.dock_drag_last_raw_y;
+                    g.dock_drag_last_raw_x = x;
+                    g.dock_drag_last_raw_y = y;
+                    let shift_fine = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+                    g.dock_drag_virtual_x =
+                        advance_dock_crop_drag_virtual(g.dock_drag_virtual_x, raw_dx, shift_fine);
+                    g.dock_drag_virtual_y =
+                        advance_dock_crop_drag_virtual(g.dock_drag_virtual_y, raw_dy, shift_fine);
+
+                    // 拖拽接近视口边缘时启动 16ms 边缘自动滚卷定时器
+                    let is_vert_edge = g.dock_dragging_handle == 3 || g.dock_dragging_handle == 4;
+                    let can_auto_scroll = if is_vert_edge {
+                        let sx = compute_dock_auto_scroll_step_x(x, g.dock_layout.viewport_rect, g.dpi_scale);
+                        (sx < -0.01 && g.dock_scroll_x > 0.0) || (sx > 0.01 && g.dock_scroll_x < g.dock_layout.max_scroll_x)
+                    } else {
+                        let sy = compute_dock_auto_scroll_step_y(y, g.dock_layout.viewport_rect, g.dpi_scale);
+                        (sy < -0.01 && g.dock_scroll_y > 0.0) || (sy > 0.01 && g.dock_scroll_y < g.dock_layout.max_scroll_y)
+                    };
+                    if can_auto_scroll {
+                        start_dock_auto_scroll_timer(&mut g);
+                    } else {
+                        stop_dock_auto_scroll_timer(&mut g);
+                    }
+
+                    let vx = g.dock_drag_virtual_x;
+                    let vy = g.dock_drag_virtual_y;
+                    apply_dock_crop_at_virtual(&mut g, vx, vy);
                     return LRESULT(0);
                 }
                 if g.dock_dragging_scroll {
@@ -942,9 +1564,20 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
                     g.dock_hovered = ScrollDockHitTarget::None;
                     let _ = render_dock_window(&mut g);
                 }
-                if g.dock_dragging_handle == 0 {
+                if g.dock_dragging_handle == 0 && g.loupe_auto_hide_at_ms == 0 {
                     loupe::hide_loupe(&mut g);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+                stop_dock_auto_scroll_timer(&mut g);
+                loupe::hide_loupe(&mut g);
+                g.dock_dragging_handle = 0;
+                g.dock_dragging_scroll = false;
+                g.dock_pressed = ScrollDockHitTarget::None;
+                let _ = render_dock_window(&mut g);
             }
             LRESULT(0)
         }
@@ -956,22 +1589,23 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             }
             if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 let was_handle = g.dock_dragging_handle != 0;
+                let was_scroll = g.dock_dragging_scroll;
+                stop_dock_auto_scroll_timer(&mut g);
                 g.dock_dragging_handle = 0;
                 g.dock_dragging_scroll = false;
                 if was_handle {
-                    loupe::schedule_loupe_auto_hide(&mut g);
+                    // 松手立即隐藏放大镜（1:1 对齐 main:ScrollCaptureOverlayDock.cpp:1138）
+                    loupe::hide_loupe(&mut g);
                 }
                 let pressed = g.dock_pressed;
                 g.dock_pressed = ScrollDockHitTarget::None;
+                if was_handle || was_scroll {
+                    let _ = render_dock_window(&mut g);
+                    return LRESULT(0);
+                }
                 let released = hit_test_dock(&g.dock_layout, x, y, g.dpi_scale);
                 if pressed == released {
-                    match released {
-                        ScrollDockHitTarget::UndoSegment => {
-                            let _ = g.undo_last_segment();
-                        }
-                        ScrollDockHitTarget::ResetCrop => g.reset_crop(),
-                        _ => {}
-                    }
+                    execute_dock_action(&mut g, released);
                 }
             }
             LRESULT(0)
@@ -980,8 +1614,8 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             let delta = ((wparam.0 >> 16) as i16) as f32;
             if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 g.dock_auto_follow = false;
-                let step = -(delta / 120.0) * 44.0 * g.dpi_scale.max(1.0);
-                if g.dock_orientation == 1 {
+                let step = -(delta / 120.0) * 56.0 * g.dpi_scale.max(1.0);
+                if g.dock_orientation == 1 && g.dock_layout.max_scroll_x > 1.0 {
                     g.dock_scroll_x = (g.dock_scroll_x + step).clamp(0.0, g.dock_layout.max_scroll_x);
                 } else {
                     g.dock_scroll_y = (g.dock_scroll_y + step).clamp(0.0, g.dock_layout.max_scroll_y);
@@ -990,22 +1624,23 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN => {
-            let vk = wparam.0 as u16;
-            let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
-            let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
-            if vk == VK_ESCAPE.0 {
-                stop_scroll_capture_live();
-            } else if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
-                if vk == VK_RETURN.0 {
-                    g.finish_with_action(ScrollFinishAction::Confirm);
-                } else if ctrl && vk == b'Z' as u16 {
-                    let _ = g.undo_last_segment();
-                } else {
-                    let _ = nudge_active_crop_edge(&mut g, vk, shift);
-                }
+        WM_MOUSEHWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as f32;
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock()
+                && g.dock_layout.max_scroll_x > 1.0
+            {
+                g.dock_auto_follow = false;
+                let step = (delta / 120.0) * 56.0 * g.dpi_scale.max(1.0);
+                g.dock_scroll_x = (g.dock_scroll_x + step).clamp(0.0, g.dock_layout.max_scroll_x);
+                let _ = render_dock_window(&mut g);
             }
             LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if super::handle_scroll_transient_keydown(wparam.0 as u16) {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             stop_scroll_capture_live();
@@ -1049,5 +1684,72 @@ mod tests {
 
         ov.dock_dragging_handle = 3;
         assert_eq!(resolve_scroll_dock_cursor(&ov, vp_c.x, vp_c.y), IDC_SIZEWE);
+    }
+
+    #[test]
+    fn dock_shift_fine_drag_is_strictly_linear_one_fifth_without_gear_distortion() {
+        let start = 100.0f32;
+        // 连续 10 次各移动 +5px（总原始位移 +50px），按住 Shift 后应精准推进 +10px（严格 1/5 线性）
+        let mut v = start;
+        for _ in 0..10 {
+            v = advance_dock_crop_drag_virtual(v, 5.0, true);
+        }
+        assert!((v - 110.0).abs() < 1e-4, "expected 110.0, got {v}");
+        // 松开 Shift 后移动 +20px，无缝 1:1 推进到 130.0，0 跳变
+        v = advance_dock_crop_drag_virtual(v, 20.0, false);
+        assert!((v - 130.0).abs() < 1e-4, "expected 130.0, got {v}");
+    }
+
+    #[test]
+    fn dock_jump_pills_auto_scroll_and_radar_rect_work_accurately() {
+        let lay = compute_scroll_dock_layout(
+            240.0,
+            340.0,
+            400,
+            3600,
+            ScrollCropRange {
+                top_row: 0,
+                bottom_row: 3600,
+                left_col: 0,
+                right_col: 400,
+            },
+            0.0,
+            600.0,
+            false,
+            1.0,
+            true,
+            0,
+            false,
+        );
+        assert!(lay.top_crop_out_of_view);
+        let jump_top_c = lay.jump_to_top_rect.center();
+        assert_eq!(
+            hit_test_dock(&lay, jump_top_c.x, jump_top_c.y, 1.0),
+            ScrollDockHitTarget::JumpToTopCrop
+        );
+
+        // 拖拽靠近顶部/底部边缘触发双向阻尼滚卷，中央不触发
+        let step_top = compute_dock_auto_scroll_step_y(lay.viewport_rect.top + 2.0, lay.viewport_rect, 1.0);
+        let step_mid = compute_dock_auto_scroll_step_y(lay.viewport_rect.center().y, lay.viewport_rect, 1.0);
+        let step_bot = compute_dock_auto_scroll_step_y(lay.viewport_rect.bottom - 2.0, lay.viewport_rect, 1.0);
+        assert!(step_top < -2.0);
+        assert_eq!(step_mid, 0.0);
+        assert!(step_bot > 2.0);
+
+        // 视口雷达框映射验证
+        let radar = ScrollViewportRadar {
+            canvas_w: 400,
+            canvas_h: 3600,
+            view_x: 0,
+            view_y: 1800,
+            view_w: 400,
+            view_h: 600,
+            valid: true,
+            extended_edge_flash: true,
+            edge_flash_until_ms: 5000,
+        };
+        let (rc, flash) = compute_dock_viewport_radar_rect(&lay, radar, 1000).expect("radar rect");
+        assert!(flash);
+        assert!(rc.height() >= 6.0 && rc.top >= lay.image_rect.top && rc.bottom <= lay.image_rect.bottom);
     }
 }

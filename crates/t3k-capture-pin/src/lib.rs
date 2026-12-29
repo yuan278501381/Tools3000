@@ -13,6 +13,7 @@
 pub mod constants;
 pub mod fold_saliency;
 pub mod gif_decoder;
+pub mod input_policy;
 pub mod manager;
 pub mod policy;
 
@@ -25,6 +26,11 @@ pub use gif_decoder::{
     DecodedGifAnimation, GifDecodeLimits, GifPlaybackScheduler, PinGifDecoder,
     normalize_gif_delay_ms,
 };
+pub use input_policy::{
+    PinFloatingBarDockResult, PinFloatingBarDockSide, PinFloatingBarKind, PinShortcutAction,
+    PinShortcutDecision, compute_floating_bar_dock_rect, is_point_in_safe_hover_corridor,
+    resolve_pin_key_down,
+};
 pub use manager::{
     CapturePinModule, ClosedPinSnapshot, CreatedPinInfo, GROUP_PALETTE_HEXES, LoadedPinSession,
     PinAlignKind, PinGridItemInput, PinGroupCustomMeta, PinGroupManager, PinLosslessImageSlot,
@@ -32,19 +38,18 @@ pub use manager::{
     PinSessionStore, PinWindow, compute_adaptive_pin_grid_tile_layout, make_solid_pin_image,
 };
 pub use policy::{
-    PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinCascadeTracker, PinDoubleClickAction,
-    PinEscapeAction, PinFileNamingPolicy, PinFoldPeekPlacement, PinFoldPeekSide,
-    PinHistorySnapshot, PinHoverFocusInput, PinMiddleClickAction, PinResolvedAnchor,
-    PinShortcutAction, PinShortcutDecision, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput,
-    PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode,
-    PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult, apply_grayscale_bgra,
-    apply_image_transforms_bgra, apply_invert_bgra, compute_fold_peek_placement,
-    compute_note_caption_placement, compute_note_popup_smart_placement,
-    compute_pin_context_menu_root_pos, compute_pin_context_menu_submenu_pos,
-    compute_pin_context_menu_submenu_pos_dir, flip_image_axis, has_exceeded_pin_drag_threshold,
-    opacity_from_slider_x, requires_pin_drag_start_threshold, resolve_pin_escape_action,
-    resolve_pin_key_down, rotate_image_orthogonal, should_auto_focus_on_hover,
-    slider_x_from_opacity,
+    PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinBorderVisualFlags, PinCascadeTracker,
+    PinDoubleClickAction, PinEscapeAction, PinFileNamingPolicy, PinFoldPeekPlacement,
+    PinFoldPeekSide, PinHistorySnapshot, PinHoverFocusInput, PinMiddleClickAction,
+    PinResolvedAnchor, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput, PinSpawnOrigin,
+    PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode, PinZoomAnchorSession,
+    PinZoomPolicy, PinZoomStepResult, apply_grayscale_bgra, apply_image_transforms_bgra,
+    apply_invert_bgra, compute_fold_peek_placement, compute_note_caption_placement,
+    compute_note_popup_smart_placement, compute_pin_context_menu_root_pos,
+    compute_pin_context_menu_submenu_pos, compute_pin_context_menu_submenu_pos_dir,
+    flip_image_axis, has_exceeded_pin_drag_threshold, opacity_from_slider_x,
+    requires_pin_drag_start_threshold, resolve_pin_escape_action, rotate_image_orthogonal,
+    should_auto_focus_on_hover, slider_x_from_opacity, toggle_pin_borderless_pure_state,
 };
 
 #[cfg(test)]
@@ -735,5 +740,51 @@ mod tests {
             resolve_pin_key_down(b'Z' as u16, true, false, true, false).action,
             PinShortcutAction::None
         );
+        assert_eq!(
+            resolve_pin_key_down(0x20, false, false, false, false).action,
+            PinShortcutAction::ToggleGifPlayback
+        );
+    }
+
+    #[test]
+    fn border_four_styles_pure_toggle_and_floating_bar_corridor_geometry() {
+        assert_eq!(PinBorderStyle::parse("soft_glow"), PinBorderStyle::SoftGlow);
+        assert_eq!(PinBorderStyle::parse("vivid_glow"), PinBorderStyle::VividGlow);
+        assert_eq!(PinBorderStyle::parse("shadow_only"), PinBorderStyle::ShadowOnly);
+        assert_eq!(PinBorderStyle::parse("none"), PinBorderStyle::None);
+
+        let cur = PinBorderVisualFlags {
+            show_border: true,
+            show_shadow: true,
+        };
+        let pure = toggle_pin_borderless_pure_state(cur, PinBorderStyle::SoftGlow, true, true);
+        assert!(pure.is_borderless_pure(PinBorderStyle::SoftGlow));
+        let restored = toggle_pin_borderless_pure_state(pure, PinBorderStyle::SoftGlow, true, true);
+        assert!(restored.show_border && restored.show_shadow);
+
+        // 悬浮条四向停靠与无闪烁桥接走廊验证
+        let work = RectI::new(0, 0, 1920, 1040);
+        let pin_rc = RectI::from_xywh(400, 300, 320, 220);
+        let dock = compute_floating_bar_dock_rect(pin_rc, 280, 38, 1.0, work, true);
+        assert_eq!(dock.side, PinFloatingBarDockSide::Above);
+        assert!(dock.bar_rect.bottom < pin_rc.top);
+        // 位于贴图与上方悬浮条之间的空隙中点必须在安全桥接走廊内，防止闪烁隐藏
+        let gap_mid_x = (pin_rc.left + pin_rc.right) / 2;
+        let gap_mid_y = (dock.bar_rect.bottom + pin_rc.top) / 2;
+        assert!(is_point_in_safe_hover_corridor(
+            pin_rc,
+            dock.bar_rect,
+            None,
+            (gap_mid_x, gap_mid_y),
+            1.0
+        ));
+        // 远离开安全区外的点必须返回 false
+        assert!(!is_point_in_safe_hover_corridor(
+            pin_rc,
+            dock.bar_rect,
+            None,
+            (10, 10),
+            1.0
+        ));
     }
 }

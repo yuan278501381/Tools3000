@@ -218,6 +218,11 @@ pub fn compute_image_pixel_hash_hex(img: &ImageBuf) -> String {
     hasher.finalize_hex()
 }
 
+/// 将 `ImageBuf` 使用默认快速无损压缩编码为 RGBA PNG 字节流。
+pub fn encode_image_png_default(img: &ImageBuf) -> Result<Vec<u8>, String> {
+    encode_image_png_bytes(img, png::Compression::Fast)
+}
+
 /// 将 `ImageBuf` 无损编码为 RGBA PNG 字节流（支持自定义压缩级别以验证重压缩哈希免疫）。
 pub fn encode_image_png_bytes(
     img: &ImageBuf,

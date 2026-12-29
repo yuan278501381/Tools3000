@@ -89,15 +89,12 @@ pub fn handle_toolbar_invoke(id: usize) {
                 let clip_seq = unsafe {
                     windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
                 };
-                if copied && let Some(ref p) = saved_path && OverlayIpcClient::global().has_pipe_session() {
-                    let _ = OverlayIpcClient::global().notify_host(
-                        "capture.clipboardImageCopied",
-                        json!({
-                            "path": p.to_string_lossy(),
-                            "sourceApp": "Tools3000.exe",
-                            "sequenceNumber": clip_seq,
-                        }),
-                    );
+                if let Some(payload) =
+                    build_clipboard_image_copied_bypass_payload(saved_path.as_deref(), copied, clip_seq)
+                    && OverlayIpcClient::global().has_pipe_session()
+                {
+                    let _ = OverlayIpcClient::global()
+                        .notify_host("capture.clipboardImageCopied", payload);
                 }
                 t3k_logging::t3k_info!(
                     "[Capture] 截图已完成: area={}x{}, copied={}, file={}",
@@ -257,13 +254,35 @@ pub fn handle_toolbar_invoke(id: usize) {
             }
         }
         13 => {
+            // 1:1 对照 main：Shift+长截图进入 2D 自由拼接 (PanCanvas2D)，Alt+长截图进入横向滚动 (Horizontal1D)，默认纵向 (Vertical1D)
+            let shift_down = unsafe {
+                (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32,
+                ) as u16)
+                    & 0x8000
+                    != 0
+            };
+            let alt_down = unsafe {
+                (windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0 as i32,
+                ) as u16)
+                    & 0x8000
+                    != 0
+            };
+            let scroll_mode = if shift_down {
+                ScrollOverlayMode::PanCanvas2D
+            } else if alt_down {
+                ScrollOverlayMode::Horizontal1D
+            } else {
+                ScrollOverlayMode::Vertical1D
+            };
             let sel_rect = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
                 .and_then(|g| current_selection_rect(&g))
                 .unwrap_or_else(|| RectI::new(200, 140, 820, 740));
             close_capture_overlay_with_reason("commit");
-            let _ = start_scroll_capture_live(sel_rect, ScrollOverlayMode::Vertical1D);
+            let _ = start_scroll_capture_live(sel_rect, scroll_mode);
             let mon = resolve_monitor_work_for_rect(sel_rect.to_rect_f(), &[], sel_rect);
             let work_i = RectI::new(
                 mon.bounds.left as i32,
@@ -316,6 +335,10 @@ pub fn handle_toolbar_invoke(id: usize) {
         17 => {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
+            if modeless_pin != 0 {
+                // 恢复被隐藏的原贴图，绝不让贴图在按 E 二次标注中点 OCR 后永久失踪
+                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
+            }
             if let Some((_sel, img)) = payload {
                 let bgra = img.convert_to(PixelFormat::Bgra8Straight);
                 let ocr_img = OcrImage {
@@ -525,8 +548,10 @@ pub fn handle_toolbar_invoke(id: usize) {
         22 => {
             if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
                 if matches!(g.active_popup, ActiveCapturePopup::ToolbarCustomizer(_)) {
-                    g.set_active_popup(ActiveCapturePopup::None);
+                    g.close_all_popups(false);
                 } else {
+                    // 1:1 对照 main：点击主栏「...」首先打开 2 列「更多工具 (More tools)」快捷面板
+                    g.customizer_more_mode = true;
                     g.set_active_popup(ActiveCapturePopup::ToolbarCustomizer(
                         ToolbarCustomizerPopupState {
                             rect: PopupRect::default(),
@@ -547,7 +572,7 @@ pub fn handle_toolbar_invoke(id: usize) {
         24 => {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
-            if let Some((_sel, img)) = payload {
+            if let Some((sel, img)) = payload {
                 if !is_rec
                     && modeless_pin == 0
                     && crate::capture::collage_editor::is_waiting_capture_return()
@@ -557,12 +582,17 @@ pub fn handle_toolbar_invoke(id: usize) {
                 }
                 let save_dir = resolve_capture_save_dir();
                 let _ = write_image_png_to_dir(&img, &save_dir, "screenshot");
+                if modeless_pin != 0 {
+                    finish_modeless_pin_edit_with_rect(modeless_pin, Some(img), Some(sel));
+                }
+            } else if modeless_pin != 0 {
+                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
             }
         }
         25 => {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
-            if let Some((_sel, img)) = payload {
+            if let Some((sel, img)) = payload {
                 if !is_rec
                     && modeless_pin == 0
                     && crate::capture::collage_editor::is_waiting_capture_return()
@@ -570,9 +600,230 @@ pub fn handle_toolbar_invoke(id: usize) {
                     let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
                     return;
                 }
-                let _ = write_image_to_clipboard_dib(&img);
+                // 纯复制不向用户截图目录落盘，也不发送无 path 的残缺 capture.clipboardImageCopied
+                // （避免触发 P1 剪贴板旁路抑制导致历史剪贴板吞图，放行 WM_CLIPBOARDUPDATE 自然入库）。
+                let copied = write_image_to_clipboard_dib(&img);
+                debug_assert!(
+                    build_clipboard_image_copied_bypass_payload(None, copied, 0).is_none()
+                );
+                if modeless_pin != 0 {
+                    finish_modeless_pin_edit_with_rect(modeless_pin, Some(img), Some(sel));
+                }
+            } else if modeless_pin != 0 {
+                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
+            }
+        }
+        34 => {
+            // 软联动切换至录屏 LivePassthrough（完整同步 RECORDING_MODE_FLAG + OverlayModeKind::RecordRegion + Keycast）
+            let _ = super::switch_capture_to_recording_live();
+        }
+        35 => {
+            // 另存为：弹出 Win32 原生保存文件对话框（受模态防抢焦守卫保护），取消则保留在截屏覆盖层
+            let payload = extract_selected_capture_image();
+            if let Some((sel, img)) = payload {
+                let owner = windows::Win32::Foundation::HWND(
+                    CAPTURE_HWND.load(Ordering::Acquire) as *mut _,
+                );
+                let _modal_guard = super::live_preview::ModalSystemDialogGuard::enter();
+                if let Some(target_path) = open_save_png_file_dialog(owner) {
+                    let _ = t3k_capture_markup::encode_image_png_default(&img)
+                        .ok()
+                        .and_then(|bytes| std::fs::write(&target_path, bytes).ok());
+                    close_capture_overlay_with_reason("commit");
+                    if modeless_pin != 0 {
+                        finish_modeless_pin_edit_with_rect(modeless_pin, Some(img), Some(sel));
+                    }
+                } else {
+                    render_capture_overlay_frame();
+                }
+            }
+        }
+        33 => {
+            // 1:1 对照 main：截图阶段进入多区拼图捕获态（携带当前选区作为第 1 块，按 Space 可进完整拼图工作台）
+            let started_capture_collage = CaptureOverlayMultiMonitor::global()
+                .lock()
+                .ok()
+                .is_some_and(|mut g| {
+                    if g.scene.mode == t3k_capture_grab::OverlayModeKind::Screenshot
+                        && !g.scene.modeless_pin_edit
+                        && let Some(sel) = current_selection_rect(&g)
+                    {
+                        let vb = g.virtual_bounds;
+                        g.close_all_popups(false);
+                        g.collage.start_with_first_region(sel, None, vb)
+                    } else {
+                        false
+                    }
+                });
+            if started_capture_collage {
+                render_capture_overlay_frame();
+                return;
+            }
+            let payload = extract_selected_capture_image();
+            close_capture_overlay_with_reason("commit");
+            let imgs = payload.map(|(_sel, img)| vec![img]).unwrap_or_default();
+            if let Ok(mut ed) = crate::capture::collage_editor::CollageEditorWindow::global().lock()
+            {
+                ed.open_with_tiles(
+                    imgs,
+                    t3k_capture_scroll::CollageLayoutMode::Horizontal,
+                );
             }
         }
         _ => {}
+    }
+}
+
+pub(super) fn open_save_png_file_dialog(
+    owner: windows::Win32::Foundation::HWND,
+) -> Option<std::path::PathBuf> {
+    use std::ffi::c_void;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::{s, w};
+
+    #[repr(C)]
+    struct OpenFileNameWAbi {
+        l_struct_size: u32,
+        hwnd_owner: *mut c_void,
+        h_instance: *mut c_void,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: *const c_void,
+        lp_template_name: *const u16,
+        pv_reserved: *mut c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+    type GetSaveFileNameWFn = unsafe extern "system" fn(*mut OpenFileNameWAbi) -> i32;
+    const OFN_OVERWRITEPROMPT_FLAG: u32 = 0x0000_0002;
+    const OFN_NOCHANGEDIR_FLAG: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST_FLAG: u32 = 0x0000_0800;
+
+    let hmod = unsafe { LoadLibraryW(w!("comdlg32.dll")) }.ok()?;
+    let proc = unsafe { GetProcAddress(hmod, s!("GetSaveFileNameW")) }?;
+    let get_save_file_name_w: GetSaveFileNameWFn = unsafe { std::mem::transmute(proc) };
+
+    let default_dir = resolve_capture_save_dir();
+    let _ = std::fs::create_dir_all(&default_dir);
+    let default_name = format!("Tools3000_{}.png", now_epoch_ms());
+    let mut file_buf = vec![0u16; 1024];
+    for (i, u) in default_name.encode_utf16().enumerate().take(file_buf.len() - 1) {
+        file_buf[i] = u;
+    }
+    let init_dir_w: Vec<u16> = default_dir
+        .display()
+        .to_string()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let filter_w: Vec<u16> = "PNG Image (*.png)\0*.png\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let def_ext: Vec<u16> = "png\0".encode_utf16().collect();
+    let mut ofn = OpenFileNameWAbi {
+        l_struct_size: std::mem::size_of::<OpenFileNameWAbi>() as u32,
+        hwnd_owner: owner.0,
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter_w.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: init_dir_w.as_ptr(),
+        lpstr_title: std::ptr::null(),
+        flags: OFN_OVERWRITEPROMPT_FLAG | OFN_PATHMUSTEXIST_FLAG | OFN_NOCHANGEDIR_FLAG,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    let ok = unsafe { get_save_file_name_w(&mut ofn) != 0 };
+    if !ok {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..end]);
+    if path_str.trim().is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(path_str))
+    }
+}
+
+/// 构造发往 P1 的 `capture.clipboardImageCopied` 旁路直通载荷（SSOT）。
+/// 仅当剪贴板已写入且存在有效落盘路径时才返回含 `path`/`sourceApp`/`sequenceNumber` 的完整载荷；
+/// 纯复制（无落盘路径）恒返回 `None`，放行系统 `WM_CLIPBOARDUPDATE` 自然入库杜绝吞图。
+pub(crate) fn build_clipboard_image_copied_bypass_payload(
+    saved_path: Option<&std::path::Path>,
+    copied: bool,
+    clip_seq: u32,
+) -> Option<serde_json::Value> {
+    if !copied {
+        return None;
+    }
+    let path = saved_path?;
+    let path_str = path.to_string_lossy();
+    if path_str.trim().is_empty() {
+        return None;
+    }
+    Some(json!({
+        "path": path_str,
+        "sourceApp": "Tools3000.exe",
+        "sequenceNumber": clip_seq,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pure_copy_never_emits_pathless_clipboard_bypass_payload() {
+        // 槽 25 纯复制无落盘路径 -> 绝不可发射无 path 的 capture.clipboardImageCopied（防 P1 旁路吞图）
+        assert!(build_clipboard_image_copied_bypass_payload(None, true, 42).is_none());
+        assert!(
+            build_clipboard_image_copied_bypass_payload(Some(std::path::Path::new("")), true, 42)
+                .is_none()
+        );
+        assert!(
+            build_clipboard_image_copied_bypass_payload(
+                Some(std::path::Path::new("C:\\shots\\a.png")),
+                false,
+                42
+            )
+            .is_none()
+        );
+
+        // 槽 11 确认保存并复制 -> 携带完整 path + sourceApp + sequenceNumber
+        let payload = build_clipboard_image_copied_bypass_payload(
+            Some(std::path::Path::new("C:\\shots\\a.png")),
+            true,
+            108,
+        )
+        .expect("complete bypass payload");
+        assert_eq!(payload["path"], "C:\\shots\\a.png");
+        assert_eq!(payload["sourceApp"], "Tools3000.exe");
+        assert_eq!(payload["sequenceNumber"], 108);
     }
 }

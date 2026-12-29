@@ -44,6 +44,9 @@ pub use beauty_shell::{
     normalize_beauty_torn_edges_mask, resolve_beauty_palette_rgb, resolve_concentric_radii,
     resolve_effective_beauty_padding,
 };
+pub use constants::{
+    BEAUTY_PADDING_AUTO, BEAUTY_PADDING_SLIDER_MAX, BEAUTY_PADDING_SLIDER_MIN,
+};
 #[cfg(feature = "windows-pal")]
 pub use expand_canvas::{
     CheckerPalette, ExpandedCanvasPlacement, ExpandedCompositionOutput, ModelessInteractionFlags,
@@ -90,7 +93,7 @@ pub use rasterizer::{
 pub use sidecar::{
     MarkupSidecarStore, ReannotateClipboardPolicy, RestoredSidecarPin, Sha256Hasher,
     SidecarDocument, SidecarSaveResult, SidecarStorageStats, compute_image_pixel_hash_hex,
-    decode_png_bytes_to_bgra, encode_image_png_bytes, sha256_hex,
+    decode_png_bytes_to_bgra, encode_image_png_bytes, encode_image_png_default, sha256_hex,
 };
 #[cfg(feature = "windows-pal")]
 pub use text_replace::{

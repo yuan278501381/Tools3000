@@ -87,7 +87,7 @@ impl From<PopupRect> for RectF {
     }
 }
 
-/// 样式专属微面板类型。
+/// 样式专属微面板类型（兼容旧变体 + 1:1 覆盖 `main` 8 类专属微面板）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StylePopoverType {
@@ -95,6 +95,13 @@ pub enum StylePopoverType {
     None,
     ShapeBorder,
     ShapeFill,
+    TextColor,
+    TextOutline,
+    TextBoxBorder,
+    TextBoxFill,
+    EffectBrushStyle,
+    EraserStyle,
+    /// 向后兼容别名（映射至文字样式/箭头外观/美壳/序号）。
     TextStyle,
     ArrowAppearance,
     BeautyShell,
@@ -116,7 +123,7 @@ pub enum SliderPopupType {
     OutlineWidth,
 }
 
-/// 下拉菜单类型。
+/// 下拉菜单类型（1:1 覆盖 `main:CaptureDropdownMenu` 全部菜单与级联面板）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DropdownType {
@@ -128,16 +135,36 @@ pub enum DropdownType {
     NumberFormat,
     MagnifierCalloutStyle,
     TextFontFamily,
+    TextStylePanel,
+    ArrowAppearancePanel,
     BeautyShellStyle,
+    BeautyShellMacTheme,
     BeautyShellBg,
+    BeautyShellPadding,
+    BeautyShellRadius,
+    BeautyShellTornEdges,
+    BeautyShellMinimalStyle,
+    RecordScopePicker,
+    RecordWindowPicker,
+    RecordMonitorPicker,
+    RecordFormat,
+    RecordFps,
+    RecordQuality,
+    RecordClickEffect,
+    RecordMoreSettings,
+    RecordMicSource,
 }
 
-/// 二级工具组子菜单类型。
+/// 二级工具组子菜单类型（1:1 覆盖线型 / 8 种箭头 / 起终点 10 种端点 + 兼容旧变体）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubmenuKind {
     #[default]
     None,
+    LineStyle,
+    ArrowStyle,
+    StartCapStyle,
+    EndCapStyle,
     Shapes,
     Privacy,
     TextTools,

@@ -1,33 +1,51 @@
-//! 贴图聚焦边框、纯矢量悬浮工具条与折叠悬停偷窥窗 (`pin_window_native/chrome_and_bar.rs`)。
+//! 贴图 4 风格聚焦边框、三态纯矢量悬浮工具条与折叠悬停偷窥窗 (`pin_window_native/chrome_and_bar.rs`)。
 //!
-//! 涵盖：
-//! - `Tools3000_PinBorderChromeWindow`：外扩柔光边框 + 主题色/高对比度描边 + `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`；
-//! - `Tools3000_PinFloatingBarWindow`：`FloatingGlassBar` + 100% 纯矢量 `VectorIconId` 按钮组 + 16 语种 Tooltip + RTL 镜像；
-//! - `Tools3000_PinFoldPeekWindow`：悬停折叠胶囊 >120ms 在工作区安全位置弹出的高清局部偷窥预览窗（`WS_EX_NOACTIVATE`）。
+//! 1:1 复刻 `main:PinBorderChromeWindow.cpp` 与 `main:PinFloatingBarWindow.cpp`：
+//! - `Tools3000_PinBorderChromeWindow`：4 种边框风格 (`SoftGlow` / `VividGlow` / `ShadowOnly` / `None`) +
+//!   穿透青色科技边 + 分组色联动 + `WDA_EXCLUDEFROMCAPTURE`；
+//! - `Tools3000_PinFloatingBarWindow`：三态切换（常规工具栏 / OCR 选字工坊栏 / 原位改字精调栏）、
+//!   四向智能停靠、安全桥接走廊防闪烁、严格 `(x, y)` 按钮命中（点击空隙或 Tooltip 绝不误触复制！）；
+//! - `Tools3000_PinFoldPeekWindow`：悬停折叠胶囊 >120ms 在工作区安全位置弹出的高清局部偷窥预览窗。
 
-use t3k_capture_pin::compute_fold_peek_placement;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use t3k_capture_markup::TextReplaceBgMode;
+use t3k_capture_pin::{
+    GROUP_PALETTE_HEXES, PinBorderStyle, PinFloatingBarKind, compute_floating_bar_dock_rect,
+    compute_fold_peek_placement,
+};
 use t3k_graphics::{
     ButtonPillState, ColorF, RectF, RectI, VectorIconId, draw_button_pill, draw_separator,
+    parse_hex_color,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW,
-    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE,
-    WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
+    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_SETCURSOR,
 };
 
 use super::{
     CLASS_PIN_BORDER_CHROME, CLASS_PIN_FLOATING_BAR, CLASS_PIN_FOLD_PEEK,
-    draw_image_buf_high_quality_d2d, lookup_pin_id_by_hwnd, register_hwnd_pin_id,
-    unregister_hwnd_pin_id,
+    arm_pin_hover_bridge_timer, draw_image_buf_high_quality_d2d, filter_pin_window_sys_help,
+    lookup_pin_id_by_hwnd, register_hwnd_pin_id, unregister_hwnd_pin_id,
 };
 use crate::capture::pin_windows::{
-    PinHostInstance, close_pin_window, copy_pin_ocr_or_image, handle_pin_edit_shortcut,
-    handle_pin_f2_shortcut, pin_registry, query_work_area_for_rect, start_pin_text_replace,
-    toggle_pin_click_through, toggle_pin_fold, toggle_pin_lock, toggle_pin_ocr_mode,
-    toggle_pin_translate_bar, update_pin_fold_peek_hover,
+    PinHostInstance, adjust_pin_text_replace_font_delta, annotate_pin_selected_text,
+    cancel_pin_text_replace, close_pin_window, commit_active_pin_text_replace,
+    copy_pin_ocr_or_image, cycle_pin_text_replace_bg_mode, cycle_pin_text_replace_weight,
+    export_pin_via_ole_or_copy, handle_pin_edit_shortcut, handle_pin_f2_shortcut, pin_registry,
+    query_work_area_for_rect, rotate_pin_ccw, rotate_pin_cw, save_pin_image_to_disk,
+    select_all_pin_ocr_text, start_pin_inplace_translate, start_pin_text_replace,
+    toggle_pin_click_through, toggle_pin_fold, toggle_pin_gif_playback, toggle_pin_invert,
+    toggle_pin_lock, toggle_pin_ocr_mode, toggle_pin_translate_bar, undo_pin_markup,
+    update_pin_fold_peek_hover,
 };
 use crate::native_win::{
     color_to_d2d, compute_effective_ui_scale_for_point, draw_themed_card_with_backdrop_d2d,
@@ -38,26 +56,93 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::theme_sync::OverlayThemeHub;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FloatingBarCmd {
+    Divider,
+    StaticLabel,
+    // 常规工具栏 (HoverToolbar)
+    GroupBadge,
+    Note,
+    GifPlayPause,
+    Fold,
+    Rotate,
+    Invert,
+    Annotate,
+    Ocr,
+    Translate,
+    TextReplace,
+    Copy,
+    Save,
+    DragOut,
+    Lock,
+    ClickThrough,
+    Close,
+    // OCR 选字工坊栏 (SelectedTextWorkshop)
+    WorkshopCopySelected,
+    WorkshopSelectAll,
+    WorkshopHighlight,
+    WorkshopWavy,
+    WorkshopUnderline,
+    WorkshopTextReplace,
+    WorkshopTranslate,
+    WorkshopUndo,
+    WorkshopExit,
+    // 原位改字精调栏 (TextReplaceControls)
+    TrFontDec,
+    TrFontInc,
+    TrWeight,
+    TrBgMode,
+    TrApply,
+    TrCancel,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FloatingBarItemLayout {
+    pub cmd: FloatingBarCmd,
+    pub icon: Option<VectorIconId>,
+    pub label: String,
+    pub tooltip: String,
+    pub dot_color: Option<ColorF>,
+    pub is_active: bool,
+    pub is_danger: bool,
+    pub is_confirm: bool,
+    pub rect: RectF,
+}
+
+impl FloatingBarItemLayout {
+    #[inline]
+    pub fn is_clickable(&self) -> bool {
+        !matches!(self.cmd, FloatingBarCmd::Divider | FloatingBarCmd::StaticLabel)
+    }
+}
+
+fn floating_pressed_map() -> &'static Mutex<HashMap<isize, Option<usize>>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, Option<usize>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+// ── 向后兼容 visual_snapshot.rs 签名 ──────────────────────────────────────────
+
 #[derive(Clone, Copy)]
-struct FloatingBtnSpec {
+struct LegacyFloatingBtnSpec {
     icon: VectorIconId,
     is_danger: bool,
 }
 
-const FLOATING_BTNS: [FloatingBtnSpec; 10] = [
-    FloatingBtnSpec { icon: VectorIconId::ActionCopy, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionAnnotator, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionExtractText, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionTranslate, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::TextReplaceEdit, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionNote, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionLock, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionClickThrough, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionFold, is_danger: false },
-    FloatingBtnSpec { icon: VectorIconId::ActionClose, is_danger: true },
+const LEGACY_FLOATING_BTNS: [LegacyFloatingBtnSpec; 10] = [
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionCopy, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionAnnotator, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionExtractText, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionTranslate, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::TextReplaceEdit, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionNote, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionLock, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionClickThrough, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionFold, is_danger: false },
+    LegacyFloatingBtnSpec { icon: VectorIconId::ActionClose, is_danger: true },
 ];
 
-fn floating_btn_tooltip(idx: usize) -> String {
+fn legacy_floating_btn_tooltip(idx: usize) -> String {
     let i18n = OverlayI18n::global();
     match idx {
         0 => i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)"),
@@ -74,22 +159,28 @@ fn floating_btn_tooltip(idx: usize) -> String {
     }
 }
 
-fn compute_floating_bar_button_rects(
-    total_w: f32,
-    bar_h: f32,
-    scale: f32,
-    rtl: bool,
-) -> (Vec<RectF>, f32) {
+pub(crate) fn compute_floating_bar_dimensions(ui_scale: f32) -> (i32, i32) {
+    let pad_x = (6.0 * ui_scale).round();
+    let btn_sz = (28.0 * ui_scale).round();
+    let gap = (3.0 * ui_scale).round();
+    let sep_w = (9.0 * ui_scale).round();
+    let bar_w = (pad_x * 2.0 + btn_sz * (LEGACY_FLOATING_BTNS.len() as f32) + gap * 9.0 + sep_w)
+        .round() as i32;
+    let bar_h = (38.0 * ui_scale).round() as i32;
+    (bar_w, bar_h)
+}
+
+fn compute_legacy_button_rects(total_w: f32, bar_h: f32, scale: f32, rtl: bool) -> (Vec<RectF>, f32) {
     let pad_x = (6.0 * scale).round();
     let btn_sz = (28.0 * scale).round();
     let gap = (3.0 * scale).round();
     let sep_w = (9.0 * scale).round();
     let btn_y = ((bar_h - btn_sz) * 0.5).max(2.0);
-    let mut rects = Vec::with_capacity(FLOATING_BTNS.len());
+    let mut rects = Vec::with_capacity(LEGACY_FLOATING_BTNS.len());
 
     let mut x = pad_x;
     let mut sep_x = 0.0f32;
-    for i in 0..FLOATING_BTNS.len() {
+    for i in 0..LEGACY_FLOATING_BTNS.len() {
         if i == 6 {
             sep_x = x + sep_w * 0.5;
             x += sep_w;
@@ -106,107 +197,6 @@ fn compute_floating_bar_button_rects(
         return (mirrored, total_w - sep_x);
     }
     (rects, sep_x)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_pin_border_chrome_scene_d2d(
-    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
-    palette: &t3k_graphics::ThemePalette,
-    w: f32,
-    h: f32,
-) {
-    let base_col = if palette.is_high_contrast {
-        palette.primary_text
-    } else {
-        palette.accent
-    };
-    // 外层柔和光晕 + 内层锐利强调描边
-    for (inset, alpha, stroke, rad) in [
-        (1.5f32, 0.16f32, 3.0f32, 11.0f32),
-        (3.0f32, 0.32f32, 2.0f32, 9.5f32),
-        (4.8f32, 0.92f32, 1.75f32, 8.5f32),
-    ] {
-        let col = ColorF::rgba(base_col.r, base_col.g, base_col.b, alpha);
-        if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
-            let rr = rounded_rect(rect_f(inset, inset, w - inset, h - inset), rad);
-            unsafe {
-                rt.DrawRoundedRectangle(&rr, &br, stroke, None);
-            }
-        }
-    }
-}
-
-/// 同步外扩柔光聚焦边框窗 `Tools3000_PinBorderChromeWindow`（`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`）。
-pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> {
-    if !inst.border_chrome.visible || inst.collapsed || inst.all_hidden {
-        hide_native_window(
-            &format!("pin_border_{}", inst.pin_id),
-            inst.border_chrome.hwnd_raw,
-        );
-        return Ok(());
-    }
-    let pad = 6i32;
-    let b_rect = RectI::new(
-        inst.rect.left - pad,
-        inst.rect.top - pad,
-        inst.rect.right + pad,
-        inst.rect.bottom + pad,
-    );
-    inst.border_chrome.rect = b_rect;
-    let hwnd = ensure_layered_popup_window(
-        &mut inst.border_chrome.hwnd_raw,
-        CLASS_PIN_BORDER_CHROME,
-        "Tools3000 Pin Border",
-        Some(passive_layered_wnd_proc),
-        IDC_ARROW,
-        b_rect,
-        true,
-        true,
-        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinBorderChromeWindow.cpp:420 截屏硬件隐身
-        inst.pin_id as isize,
-    )?;
-    register_hwnd_pin_id(hwnd, inst.pin_id);
-    let res = present_layered_d2d_window(
-        &format!("pin_border_{}", inst.pin_id),
-        hwnd,
-        b_rect,
-        12,
-        245,
-        true,
-        None,
-        |_gfx, rt, palette, _| {
-            let w = b_rect.width().max(1) as f32;
-            let h = b_rect.height().max(1) as f32;
-            draw_pin_border_chrome_scene_d2d(rt, palette, w, h);
-        },
-    );
-    // 锚定于宿主贴图紧下方，确保永不盖住贴图本体/外置浮条/右键菜单
-    if !cfg!(test) && inst.hwnd_raw != 0 {
-        let owner = HWND(inst.hwnd_raw as *mut std::ffi::c_void);
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(owner),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-    }
-    res
-}
-
-pub(crate) fn compute_floating_bar_dimensions(ui_scale: f32) -> (i32, i32) {
-    let pad_x = (6.0 * ui_scale).round();
-    let btn_sz = (28.0 * ui_scale).round();
-    let gap = (3.0 * ui_scale).round();
-    let sep_w = (9.0 * ui_scale).round();
-    let bar_w = (pad_x * 2.0 + btn_sz * (FLOATING_BTNS.len() as f32) + gap * 9.0 + sep_w)
-        .round() as i32;
-    let bar_h = (38.0 * ui_scale).round() as i32;
-    (bar_w, bar_h)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -253,7 +243,7 @@ pub(crate) fn draw_pin_floating_bar_scene_d2d(
         );
     }
 
-    let (btn_rects, sep_x) = compute_floating_bar_button_rects(bw, bh, ui_scale, rtl);
+    let (btn_rects, sep_x) = compute_legacy_button_rects(bw, bh, ui_scale, rtl);
     draw_separator(
         rt,
         sep_x,
@@ -263,7 +253,7 @@ pub(crate) fn draw_pin_floating_bar_scene_d2d(
         palette.is_dark,
     );
 
-    for (idx, (spec, rc)) in FLOATING_BTNS.iter().zip(btn_rects.iter()).enumerate() {
+    for (idx, (spec, rc)) in LEGACY_FLOATING_BTNS.iter().zip(btn_rects.iter()).enumerate() {
         let shifted = RectF::new(
             rc.left,
             rc.top + bar_local_top,
@@ -305,46 +295,774 @@ pub(crate) fn draw_pin_floating_bar_scene_d2d(
     if let Some(hi) = hover_idx
         && let Some(btn_rc) = btn_rects.get(hi)
     {
-        let tip = floating_btn_tooltip(hi);
-        if !tip.is_empty() {
-            let tip_w = ((tip.chars().count() as f32) * 8.5 * ui_scale + 20.0 * ui_scale)
-                .clamp(76.0 * ui_scale, bw);
-            let btn_cx = (btn_rc.left + btn_rc.right) * 0.5;
-            let tip_x = (btn_cx - tip_w * 0.5).clamp(2.0, (bw - tip_w - 2.0).max(2.0));
-            let tip_y = if tip_at_top {
-                0.0
-            } else {
-                bar_local_top + bh + 3.0
-            };
-            let tip_rc = RectF::new(tip_x, tip_y, tip_x + tip_w, tip_y + tooltip_h as f32);
-            if let Ok(br) =
-                unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) }
-                && let Ok(bd) = unsafe {
-                    rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_border), None)
-                }
-            {
-                let rr = rounded_rect(rect_f(tip_rc.left, tip_rc.top, tip_rc.right, tip_rc.bottom), 6.0 * ui_scale);
-                unsafe {
-                    rt.FillRoundedRectangle(&rr, &br);
-                    rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+        let tip = legacy_floating_btn_tooltip(hi);
+        draw_floating_bar_tooltip(
+            gfx,
+            rt,
+            palette,
+            bw,
+            bh,
+            bar_local_top,
+            ui_scale,
+            tooltip_h,
+            tip_at_top,
+            *btn_rc,
+            &tip,
+        );
+    }
+}
+
+// ── 1:1 复刻 PinBorderChromeWindow 4 风格光学渲染 ────────────────────────────
+
+/// 向后兼容 `visual_snapshot.rs` 的默认 SoftGlow 边框绘制入口。
+pub(crate) fn draw_pin_border_chrome_scene_d2d(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    w: f32,
+    h: f32,
+) {
+    draw_pin_border_chrome_scene_ex_d2d(
+        rt,
+        palette,
+        w,
+        h,
+        PinBorderStyle::SoftGlow,
+        true,
+        true,
+        true,
+        false,
+        false,
+        None,
+    );
+}
+
+/// 1:1 复刻 `PinBorderChromeWindow` 4 种边框风格（`SoftGlow` / `VividGlow` / `ShadowOnly` / `None`）+ 穿透青色边 + 分组色。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pin_border_chrome_scene_ex_d2d(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    w: f32,
+    h: f32,
+    style: PinBorderStyle,
+    show_border: bool,
+    show_shadow: bool,
+    focused: bool,
+    hovered: bool,
+    click_through: bool,
+    group_accent: Option<ColorF>,
+) {
+    let active = focused || hovered;
+
+    // 1. 底层 360° 悬浮光学柔影（ShadowOnly / SoftGlow / VividGlow 均在 show_shadow==true 时呈现）
+    if show_shadow && (style != PinBorderStyle::None || click_through) {
+        let shadow_strength = match style {
+            PinBorderStyle::ShadowOnly => {
+                if palette.is_dark {
+                    if active { 0.44 } else { 0.34 }
+                } else if active {
+                    0.28
+                } else {
+                    0.20
                 }
             }
-            draw_themed_text_d2d(
-                gfx,
-                rt,
-                &tip,
-                tip_rc,
-                palette.primary_text,
-                12.0,
-                TextWeight::Medium,
-                TextAlign::Center,
-                TextParaAlign::Center,
-            );
+            _ => {
+                if palette.is_dark {
+                    if active { 0.34 } else { 0.24 }
+                } else if active {
+                    0.20
+                } else {
+                    0.14
+                }
+            }
+        };
+        for (inset, mul, stroke, rad) in [
+            (0.8f32, 0.28f32, 4.0f32, 12.5f32),
+            (2.2f32, 0.55f32, 3.0f32, 11.0f32),
+            (3.8f32, 0.85f32, 2.2f32, 9.5f32),
+        ] {
+            let col = ColorF::rgba(0.0, 0.0, 0.0, shadow_strength * mul);
+            if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
+                let rr = rounded_rect(rect_f(inset, inset, w - inset, h - inset), rad);
+                unsafe {
+                    rt.DrawRoundedRectangle(&rr, &br, stroke, None);
+                }
+            }
+        }
+    }
+
+    // 2. ShadowOnly 严格 0px 彩色描边、0px 外发光；None 在非穿透态亦 0px 描边
+    if !click_through && (!show_border || matches!(style, PinBorderStyle::ShadowOnly | PinBorderStyle::None))
+    {
+        return;
+    }
+
+    let base_col = if click_through {
+        ColorF::from_hex(0x06B6D4, 1.0) // 穿透青色科技边
+    } else if palette.is_high_contrast {
+        palette.primary_text
+    } else {
+        group_accent.unwrap_or(palette.accent)
+    };
+
+    let rings: &[(f32, f32, f32, f32)] = if click_through {
+        &[
+            (1.5, 0.24, 3.2, 11.0),
+            (3.2, 0.48, 2.2, 9.5),
+            (5.0, 0.94, 2.0, 8.5),
+        ]
+    } else {
+        match style {
+            PinBorderStyle::VividGlow => {
+                if active {
+                    &[
+                        (1.2, 0.28, 3.8, 11.5),
+                        (2.8, 0.54, 2.6, 10.0),
+                        (4.8, 0.96, 2.2, 8.5),
+                    ]
+                } else {
+                    &[
+                        (1.6, 0.20, 3.0, 11.0),
+                        (3.2, 0.38, 2.0, 9.5),
+                        (4.9, 0.76, 1.7, 8.5),
+                    ]
+                }
+            }
+            PinBorderStyle::SoftGlow => {
+                if active {
+                    &[
+                        (1.8, 0.18, 2.8, 11.0),
+                        (3.3, 0.36, 2.0, 9.5),
+                        (4.9, 0.92, 1.8, 8.5),
+                    ]
+                } else {
+                    // 静止态：1px 淡主题/分组微光细边
+                    &[(4.9, 0.42, 1.15, 8.5)]
+                }
+            }
+            PinBorderStyle::ShadowOnly | PinBorderStyle::None => &[],
+        }
+    };
+
+    for &(inset, alpha, stroke, rad) in rings {
+        let col = ColorF::rgba(base_col.r, base_col.g, base_col.b, alpha);
+        if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
+            let rr = rounded_rect(rect_f(inset, inset, w - inset, h - inset), rad);
+            unsafe {
+                rt.DrawRoundedRectangle(&rr, &br, stroke, None);
+            }
         }
     }
 }
 
-/// 同步贴图纯矢量悬浮操作条 `Tools3000_PinFloatingBarWindow`。
+/// 同步外扩柔光聚焦边框窗 `Tools3000_PinBorderChromeWindow`（4 风格 + `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`）。
+pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> {
+    let eff_style = t3k_capture_pin::PinAutoFitPolicy::resolve_effective_border_style(
+        inst.border_chrome.style,
+        inst.border_chrome.show_border,
+        inst.border_chrome.force_border_override,
+    );
+    let has_any_chrome = inst.click_through
+        || inst.border_chrome.show_shadow
+        || (inst.border_chrome.show_border && eff_style != PinBorderStyle::None);
+    if !inst.border_chrome.visible || !has_any_chrome || inst.collapsed || inst.all_hidden {
+        hide_native_window(
+            &format!("pin_border_{}", inst.pin_id),
+            inst.border_chrome.hwnd_raw,
+        );
+        return Ok(());
+    }
+    let pad = 6i32;
+    let b_rect = RectI::new(
+        inst.rect.left - pad,
+        inst.rect.top - pad,
+        inst.rect.right + pad,
+        inst.rect.bottom + pad,
+    );
+    inst.border_chrome.rect = b_rect;
+    let hwnd = ensure_layered_popup_window(
+        &mut inst.border_chrome.hwnd_raw,
+        CLASS_PIN_BORDER_CHROME,
+        "Tools3000 Pin Border",
+        Some(passive_layered_wnd_proc),
+        IDC_ARROW,
+        b_rect,
+        true,
+        true,
+        true, // WDA_EXCLUDEFROMCAPTURE
+        inst.pin_id as isize,
+    )?;
+    register_hwnd_pin_id(hwnd, inst.pin_id);
+
+    let group_accent = inst
+        .group_id
+        .parse::<usize>()
+        .ok()
+        .filter(|&g| g >= 1)
+        .and_then(|g| parse_hex_color(GROUP_PALETTE_HEXES[(g - 1) % GROUP_PALETTE_HEXES.len()]));
+    let show_border = inst.border_chrome.show_border;
+    let show_shadow = inst.border_chrome.show_shadow;
+    let focused = inst.border_chrome.focused;
+    let hovered = inst.border_chrome.hovered;
+    let click_through = inst.click_through;
+    let alpha = (inst.opacity.clamp(0.15, 1.0) * 248.0).round() as u8;
+
+    let res = present_layered_d2d_window(
+        &format!("pin_border_{}", inst.pin_id),
+        hwnd,
+        b_rect,
+        12,
+        alpha,
+        true,
+        None,
+        |_gfx, rt, palette, _| {
+            let w = b_rect.width().max(1) as f32;
+            let h = b_rect.height().max(1) as f32;
+            draw_pin_border_chrome_scene_ex_d2d(
+                rt,
+                palette,
+                w,
+                h,
+                eff_style,
+                show_border,
+                show_shadow,
+                focused,
+                hovered,
+                click_through,
+                group_accent,
+            );
+        },
+    );
+    if !cfg!(test) && inst.hwnd_raw != 0 {
+        let owner = HWND(inst.hwnd_raw as *mut std::ffi::c_void);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(owner),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    res
+}
+
+// ── 三态纯矢量悬浮操作栏构建、精确命中（空隙吞噬）与绘制 ────────────────────────
+
+pub(crate) fn build_floating_bar_items(
+    inst: &PinHostInstance,
+    scale: f32,
+    rtl: bool,
+) -> (Vec<FloatingBarItemLayout>, i32, i32) {
+    let i18n = OverlayI18n::global();
+    let mode = inst.resolve_floating_bar_mode();
+    let pad_x = (6.0 * scale).round();
+    let btn_sz = (28.0 * scale).round();
+    let gap = (3.0 * scale).round();
+    let sep_w = (9.0 * scale).round();
+    let bar_h = (38.0 * scale).round();
+    let btn_y = ((bar_h - btn_sz) * 0.5).max(2.0);
+
+    let mut raw_items: Vec<(FloatingBarItemLayout, f32)> = Vec::new();
+    let measure_pill = |txt: &str, min_dip: f32| -> f32 {
+        let chars_w = txt
+            .chars()
+            .map(|c| if c.is_ascii() { 7.4 } else { 12.6 })
+            .sum::<f32>()
+            * scale
+            + 16.0 * scale;
+        chars_w.max(min_dip * scale).round()
+    };
+
+    let push_icon = |list: &mut Vec<(FloatingBarItemLayout, f32)>,
+                     cmd: FloatingBarCmd,
+                     icon: VectorIconId,
+                     tooltip: String,
+                     is_active: bool,
+                     is_danger: bool| {
+        list.push((
+            FloatingBarItemLayout {
+                cmd,
+                icon: Some(icon),
+                label: String::new(),
+                tooltip,
+                dot_color: None,
+                is_active,
+                is_danger,
+                is_confirm: false,
+                rect: RectF::default(),
+            },
+            btn_sz,
+        ));
+    };
+    let push_div = |list: &mut Vec<(FloatingBarItemLayout, f32)>| {
+        list.push((
+            FloatingBarItemLayout {
+                cmd: FloatingBarCmd::Divider,
+                icon: None,
+                label: String::new(),
+                tooltip: String::new(),
+                dot_color: None,
+                is_active: false,
+                is_danger: false,
+                is_confirm: false,
+                rect: RectF::default(),
+            },
+            sep_w,
+        ));
+    };
+    let push_text = |list: &mut Vec<(FloatingBarItemLayout, f32)>,
+                     cmd: FloatingBarCmd,
+                     icon: Option<VectorIconId>,
+                     label: String,
+                     tooltip: String,
+                     min_dip: f32,
+                     is_active: bool,
+                     is_confirm: bool,
+                     is_danger: bool| {
+        let icon_extra = if icon.is_some() { 16.0 * scale } else { 0.0 };
+        let w = (measure_pill(&label, min_dip) + icon_extra).round();
+        list.push((
+            FloatingBarItemLayout {
+                cmd,
+                icon,
+                label,
+                tooltip,
+                dot_color: None,
+                is_active,
+                is_danger,
+                is_confirm,
+                rect: RectF::default(),
+            },
+            w,
+        ));
+    };
+
+    match mode {
+        PinFloatingBarKind::HoverToolbar => {
+            if let Ok(gid) = inst.group_id.parse::<usize>()
+                && gid >= 1
+            {
+                let col = parse_hex_color(GROUP_PALETTE_HEXES[(gid - 1) % GROUP_PALETTE_HEXES.len()]);
+                raw_items.push((
+                    FloatingBarItemLayout {
+                        cmd: FloatingBarCmd::GroupBadge,
+                        icon: None,
+                        label: format!("{gid}"),
+                        tooltip: i18n.tr("贴图分组", "Pin Group"),
+                        dot_color: col,
+                        is_active: true,
+                        is_danger: false,
+                        is_confirm: false,
+                        rect: RectF::default(),
+                    },
+                    (38.0 * scale).round(),
+                ));
+                push_div(&mut raw_items);
+            }
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Note,
+                VectorIconId::ActionNote,
+                i18n.tr("贴图备注 (F2)", "Pin Note (F2)"),
+                !inst.note_caption.caption.trim().is_empty(),
+                false,
+            );
+            if inst.is_animated_gif() {
+                let playing = inst.is_gif_playing();
+                push_icon(
+                    &mut raw_items,
+                    FloatingBarCmd::GifPlayPause,
+                    if playing {
+                        VectorIconId::ActionRecordPause
+                    } else {
+                        VectorIconId::ActionRecordStart
+                    },
+                    if playing {
+                        i18n.tr("暂停动图 (Space)", "Pause Animation (Space)")
+                    } else {
+                        i18n.tr("继续播放 (Space)", "Resume Animation (Space)")
+                    },
+                    playing,
+                    false,
+                );
+            }
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Fold,
+                VectorIconId::ActionFold,
+                i18n.tr("折叠胶囊 (M)", "Fold Capsule (M)"),
+                inst.collapsed,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Rotate,
+                VectorIconId::ActionRotateCw,
+                i18n.tr("旋转 90° (R / Shift+点击逆旋)", "Rotate 90° (R / Shift+Click CCW)"),
+                inst.rotation_deg != 0,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Invert,
+                VectorIconId::ActionInvert,
+                i18n.tr("色彩反转 (I)", "Invert Colors (I)"),
+                inst.inverted,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Annotate,
+                VectorIconId::ActionAnnotator,
+                i18n.tr("二次标注 (E)", "Annotate (E)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Ocr,
+                VectorIconId::ActionExtractText,
+                i18n.tr("提取文字 (Ctrl+T)", "Extract Text (Ctrl+T)"),
+                inst.ocr_selection_mode,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Translate,
+                VectorIconId::ActionTranslate,
+                i18n.tr("原位翻译 (Ctrl+Shift+T)", "Translate In-Place (Ctrl+Shift+T)"),
+                inst.translate_bar.visible,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::TextReplace,
+                VectorIconId::TextReplaceEdit,
+                i18n.tr("原位改字", "In-Place Text Edit"),
+                inst.text_replace_mode,
+                false,
+            );
+            push_div(&mut raw_items);
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Copy,
+                VectorIconId::ActionCopy,
+                i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Save,
+                VectorIconId::ActionSave,
+                i18n.tr("保存图片 (Ctrl+S)", "Save Image (Ctrl+S)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::DragOut,
+                VectorIconId::ActionOpenLink,
+                i18n.tr("拖出图片文件", "Drag Out Image File"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Lock,
+                VectorIconId::ActionLock,
+                i18n.tr("锁定位置与缩放", "Lock Position & Zoom"),
+                inst.locked,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::ClickThrough,
+                VectorIconId::ActionClickThrough,
+                i18n.tr("鼠标穿透 (T / F4)", "Click-Through (T / F4)"),
+                inst.click_through,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Close,
+                VectorIconId::ActionClose,
+                i18n.tr("关闭贴图 (Esc)", "Close Pin (Esc)"),
+                false,
+                true,
+            );
+        }
+        PinFloatingBarKind::SelectedTextWorkshop => {
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopCopySelected,
+                Some(VectorIconId::ActionCopy),
+                i18n.tr("复制", "Copy"),
+                i18n.tr("复制所选文字 (Ctrl+C)", "Copy Selected Text (Ctrl+C)"),
+                44.0,
+                false,
+                true,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopSelectAll,
+                VectorIconId::ActionExtractText,
+                i18n.tr("全选贴图文字 (Ctrl+A)", "Select All Text (Ctrl+A)"),
+                false,
+                false,
+            );
+            push_div(&mut raw_items);
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopHighlight,
+                VectorIconId::TextMarkupHighlight,
+                i18n.tr("荧光笔高亮 (H)", "Highlight (H)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopWavy,
+                VectorIconId::TextMarkupWavy,
+                i18n.tr("波浪下划线 (W)", "Wavy Underline (W)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopUnderline,
+                VectorIconId::TextMarkupUnderline,
+                i18n.tr("直线下划线 (U)", "Straight Underline (U)"),
+                false,
+                false,
+            );
+            push_div(&mut raw_items);
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopTextReplace,
+                VectorIconId::TextReplaceEdit,
+                i18n.tr("原位改字", "In-Place Text Edit"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopTranslate,
+                VectorIconId::ActionTranslate,
+                i18n.tr("翻译所选文字", "Translate Selection"),
+                false,
+                false,
+            );
+            if !inst.undo_stack.is_empty() {
+                push_icon(
+                    &mut raw_items,
+                    FloatingBarCmd::WorkshopUndo,
+                    VectorIconId::ActionUndo,
+                    i18n.tr("撤销批注 (Ctrl+Z)", "Undo Markup (Ctrl+Z)"),
+                    false,
+                    false,
+                );
+            }
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::WorkshopExit,
+                VectorIconId::ActionClose,
+                i18n.tr("退出选字模式 (Esc)", "Exit Text Mode (Esc)"),
+                false,
+                true,
+            );
+        }
+        PinFloatingBarKind::TextReplaceControls => {
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::TrFontDec,
+                None,
+                "A-".to_string(),
+                i18n.tr("减小字号", "Decrease Font Size"),
+                28.0,
+                false,
+                false,
+                false,
+            );
+            let delta_i = inst.text_replace_font_delta.round() as i32;
+            let sz_lbl = if delta_i == 0 {
+                i18n.tr("自动", "Auto")
+            } else if delta_i > 0 {
+                format!("+{delta_i}")
+            } else {
+                format!("{delta_i}")
+            };
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::StaticLabel,
+                None,
+                sz_lbl,
+                String::new(),
+                36.0,
+                false,
+                false,
+                false,
+            );
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::TrFontInc,
+                None,
+                "A+".to_string(),
+                i18n.tr("增大字号", "Increase Font Size"),
+                28.0,
+                false,
+                false,
+                false,
+            );
+            push_div(&mut raw_items);
+            let w_lbl = match inst.text_replace_font_weight {
+                w if w >= 700 => i18n.tr("粗体", "Bold"),
+                w if w >= 600 => i18n.tr("中粗", "Semi"),
+                w if w >= 500 => i18n.tr("中等", "Med"),
+                _ => i18n.tr("常规", "Reg"),
+            };
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::TrWeight,
+                None,
+                w_lbl,
+                i18n.tr("切换字重", "Cycle Font Weight"),
+                42.0,
+                false,
+                false,
+                false,
+            );
+            let bg_lbl = match inst.text_replace_bg_mode {
+                TextReplaceBgMode::Auto => i18n.tr("自动底", "Auto BG"),
+                TextReplaceBgMode::CleanPlane => i18n.tr("纯色底", "Solid BG"),
+                TextReplaceBgMode::AiInpaint => i18n.tr("无痕底", "Inpaint"),
+            };
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::TrBgMode,
+                None,
+                bg_lbl,
+                i18n.tr("切换擦底模式", "Cycle Background Mode"),
+                52.0,
+                false,
+                false,
+                false,
+            );
+            push_div(&mut raw_items);
+            push_text(
+                &mut raw_items,
+                FloatingBarCmd::TrApply,
+                Some(VectorIconId::ActionCheck),
+                i18n.tr("完成", "Done"),
+                i18n.tr("应用原位改字 (Enter)", "Apply Text Replace (Enter)"),
+                44.0,
+                false,
+                true,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::TrCancel,
+                VectorIconId::ActionClose,
+                i18n.tr("取消改字 (Esc)", "Cancel Text Replace (Esc)"),
+                false,
+                true,
+            );
+        }
+    }
+
+    let mut x = pad_x;
+    let mut items = Vec::with_capacity(raw_items.len());
+    for (mut it, w) in raw_items {
+        it.rect = RectF::new(x, btn_y, x + w, btn_y + btn_sz);
+        x += w + gap;
+        items.push(it);
+    }
+    let total_w = ((x - gap + pad_x).max(64.0)).round() as i32;
+    if rtl {
+        let fw = total_w as f32;
+        for it in &mut items {
+            it.rect = RectF::new(fw - it.rect.right, it.rect.top, fw - it.rect.left, it.rect.bottom);
+        }
+    }
+    (items, total_w, bar_h.round() as i32)
+}
+
+/// 严格纯几何按钮命中测试：仅命中实际可点击按钮矩形内部返回 `Some(idx)`，
+/// 点击分隔线、静态标签、按钮间空隙或 Tooltip 气泡一律返回 `None`（彻底杜绝 `.unwrap_or(0)` 误触发复制！）。
+pub(crate) fn hit_test_floating_bar_items(
+    items: &[FloatingBarItemLayout],
+    bar_local_top: f32,
+    client_x: f32,
+    client_y: f32,
+) -> Option<usize> {
+    items.iter().position(|it| {
+        it.is_clickable()
+            && client_x >= it.rect.left
+            && client_x <= it.rect.right
+            && client_y >= (it.rect.top + bar_local_top)
+            && client_y <= (it.rect.bottom + bar_local_top)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_floating_bar_tooltip(
+    gfx: &crate::render::d2d::SharedGraphics,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    bw: f32,
+    bh: f32,
+    bar_local_top: f32,
+    ui_scale: f32,
+    tooltip_h: i32,
+    tip_at_top: bool,
+    btn_rc: RectF,
+    tip: &str,
+) {
+    if tip.is_empty() || tooltip_h <= 0 {
+        return;
+    }
+    let tip_w = ((tip.chars().count() as f32) * 8.5 * ui_scale + 20.0 * ui_scale)
+        .clamp(76.0 * ui_scale, bw);
+    let btn_cx = (btn_rc.left + btn_rc.right) * 0.5;
+    let tip_x = (btn_cx - tip_w * 0.5).clamp(2.0, (bw - tip_w - 2.0).max(2.0));
+    let tip_y = if tip_at_top {
+        0.0
+    } else {
+        bar_local_top + bh + 3.0
+    };
+    let tip_rc = RectF::new(tip_x, tip_y, tip_x + tip_w, tip_y + tooltip_h as f32);
+    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) }
+        && let Ok(bd) =
+            unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_border), None) }
+    {
+        let rr = rounded_rect(
+            rect_f(tip_rc.left, tip_rc.top, tip_rc.right, tip_rc.bottom),
+            6.0 * ui_scale,
+        );
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &br);
+            rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+        }
+    }
+    draw_themed_text_d2d(
+        gfx,
+        rt,
+        tip,
+        tip_rc,
+        palette.primary_text,
+        12.0,
+        TextWeight::Medium,
+        TextAlign::Center,
+        TextParaAlign::Center,
+    );
+}
+
+/// 同步贴图三态纯矢量悬浮操作条 `Tools3000_PinFloatingBarWindow`。
 pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
     if !inst.floating_bar.visible || inst.note_popup.open || inst.collapsed || inst.all_hidden {
         hide_native_window(
@@ -359,46 +1077,51 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
         inst.rect.top,
     ))
     .clamp(1.0, 2.5);
-    let (bar_w, bar_h) = compute_floating_bar_dimensions(ui_scale);
+    let rtl = OverlayI18n::global().is_rtl();
+    inst.floating_bar.mode = inst.resolve_floating_bar_mode();
+    let (items, bar_w, bar_h) = build_floating_bar_items(inst, ui_scale, rtl);
 
     let work = query_work_area_for_rect(inst.rect);
-    let x = (inst.rect.left + (inst.rect.width() - bar_w) / 2)
-        .clamp(work.left + 4, (work.right - bar_w - 4).max(work.left + 4));
-    let above_y = inst.rect.top - bar_h - 8;
-    let below_y = inst.rect.bottom + 8;
-    let y = if above_y >= work.top + 4 {
-        above_y
-    } else if below_y + bar_h <= work.bottom - 4 {
-        below_y
-    } else {
-        (work.top + 8).min((work.bottom - bar_h - 4).max(work.top + 4))
-    };
-
-    let bar_rect = RectI::from_xywh(x, y, bar_w, bar_h);
+    let dock = compute_floating_bar_dock_rect(inst.rect, bar_w, bar_h, ui_scale, work, true);
+    let bar_rect = dock.bar_rect;
     inst.floating_bar.anchor_rect = bar_rect;
 
-    let hover_idx = inst.floating_bar.hover_index;
+    let hover_idx = inst
+        .floating_bar
+        .hover_index
+        .filter(|&i| items.get(i).is_some_and(|it| !it.tooltip.is_empty()));
     let tooltip_h = if hover_idx.is_some() {
         (24.0 * ui_scale).round() as i32
     } else {
         0
     };
-    let win_rect = if let Some(_hi) = hover_idx {
-        if above_y >= work.top + tooltip_h + 10 {
-            RectI::new(x, y - tooltip_h - 4, x + bar_w, y + bar_h)
+    let win_rect = if hover_idx.is_some() {
+        if bar_rect.top - tooltip_h - 4 >= work.top + 4 {
+            RectI::new(
+                bar_rect.left,
+                bar_rect.top - tooltip_h - 4,
+                bar_rect.right,
+                bar_rect.bottom,
+            )
         } else {
-            RectI::new(x, y, x + bar_w, y + bar_h + tooltip_h + 4)
+            RectI::new(
+                bar_rect.left,
+                bar_rect.top,
+                bar_rect.right,
+                bar_rect.bottom + tooltip_h + 4,
+            )
         }
     } else {
         bar_rect
     };
+    inst.floating_bar.win_rect = win_rect;
 
     let hwnd = ensure_layered_popup_window(
         &mut inst.floating_bar.hwnd_raw,
         CLASS_PIN_FLOATING_BAR,
         "Tools3000 Pin Floating Bar",
         Some(pin_floating_bar_wnd_proc),
-        IDC_HAND,
+        IDC_ARROW,
         win_rect,
         false,
         true,
@@ -409,15 +1132,10 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
 
     let snap = OverlayThemeHub::global().snapshot();
     let bq = make_backdrop_query(bar_rect, &snap);
-    let locked = inst.locked;
-    let click_through = inst.click_through;
-    let ocr_active = inst.ocr_selection_mode;
-    let tr_active = inst.translate_bar.visible;
-    let replace_active = inst.text_replace_mode;
-    let rtl = OverlayI18n::global().is_rtl();
-
     let bar_local_top = (bar_rect.top - win_rect.top) as f32;
     let tip_at_top = bar_rect.top > win_rect.top;
+    let material = crate::theme_sync::to_graphics_material(snap.surface_material);
+    let transparency_enabled = snap.capabilities.transparency_enabled;
 
     present_layered_glass_d2d_window(
         &format!("pin_bar_{}", inst.pin_id),
@@ -428,28 +1146,171 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
         true,
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
-            draw_pin_floating_bar_scene_d2d(
-                gfx,
-                rt,
-                palette,
-                style,
-                crate::theme_sync::to_graphics_material(snap.surface_material),
-                snap.capabilities.transparency_enabled,
-                bg_ctx,
-                bar_w as f32,
-                bar_h as f32,
-                bar_local_top,
-                ui_scale,
-                rtl,
-                hover_idx,
-                tooltip_h,
-                tip_at_top,
-                ocr_active,
-                tr_active,
-                replace_active,
-                locked,
-                click_through,
-            );
+            let bw = bar_w as f32;
+            let bh = bar_h as f32;
+            if tooltip_h == 0 && bar_local_top <= 0.5 {
+                draw_themed_card_with_backdrop_d2d(
+                    rt,
+                    bw,
+                    bh,
+                    10.0 * ui_scale,
+                    palette,
+                    style,
+                    bg_ctx,
+                );
+            } else {
+                let card_rect = RectF::new(0.0, bar_local_top, bw, bar_local_top + bh);
+                t3k_graphics::draw_glass_panel(
+                    rt,
+                    card_rect,
+                    10.0 * ui_scale,
+                    &t3k_graphics::GlassPanelStyle {
+                        overlay_style: style,
+                        material,
+                        is_dark: palette.is_dark,
+                        shadow_scale: ui_scale,
+                        fast_interactive_mode: false,
+                    },
+                    palette,
+                    bg_ctx,
+                    transparency_enabled,
+                );
+            }
+
+            for (idx, it) in items.iter().enumerate() {
+                if matches!(it.cmd, FloatingBarCmd::Divider) {
+                    let sx = (it.rect.left + it.rect.right) * 0.5;
+                    draw_separator(
+                        rt,
+                        sx,
+                        bar_local_top + 8.0 * ui_scale,
+                        bar_local_top + bh - 8.0 * ui_scale,
+                        0.9,
+                        palette.is_dark,
+                    );
+                    continue;
+                }
+                let shifted = RectF::new(
+                    it.rect.left,
+                    it.rect.top + bar_local_top,
+                    it.rect.right,
+                    it.rect.bottom + bar_local_top,
+                );
+                let is_hov = hover_idx == Some(idx);
+                if it.is_clickable() {
+                    draw_button_pill(
+                        rt,
+                        shifted,
+                        7.5 * ui_scale,
+                        &ButtonPillState {
+                            is_hovered: is_hov,
+                            is_active: it.is_active,
+                            is_danger: it.is_danger,
+                            is_confirm: it.is_confirm,
+                            alpha: 1.0,
+                        },
+                        palette,
+                    );
+                }
+                let fg = if it.is_confirm {
+                    palette.on_accent
+                } else if it.is_danger && is_hov {
+                    ColorF::rgb_u8(244, 63, 94, 1.0)
+                } else if it.is_active {
+                    palette.accent
+                } else if !it.is_clickable() {
+                    palette.secondary_text
+                } else {
+                    palette.primary_text
+                };
+
+                if let Some(dot) = it.dot_color {
+                    let cx = shifted.left + 10.0 * ui_scale;
+                    let cy = (shifted.top + shifted.bottom) * 0.5;
+                    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(dot), None) } {
+                        let ell = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                            point: windows_numerics::Vector2 { x: cx, y: cy },
+                            radiusX: 4.5 * ui_scale,
+                            radiusY: 4.5 * ui_scale,
+                        };
+                        unsafe {
+                            rt.FillEllipse(&ell, &br);
+                        }
+                    }
+                    let txt_rc = RectF::new(shifted.left + 16.0 * ui_scale, shifted.top, shifted.right - 4.0, shifted.bottom);
+                    draw_themed_text_d2d(
+                        gfx,
+                        rt,
+                        &it.label,
+                        txt_rc,
+                        fg,
+                        12.0,
+                        TextWeight::SemiBold,
+                        TextAlign::Center,
+                        TextParaAlign::Center,
+                    );
+                } else if let Some(icon) = it.icon
+                    && it.label.is_empty()
+                {
+                    render_vector_icon_d2d(gfx, rt, icon, shifted, fg, Some(1.65 * ui_scale));
+                } else if let Some(icon) = it.icon {
+                    let isz = 15.0 * ui_scale;
+                    let icon_rc = RectF::new(
+                        shifted.left + 6.0 * ui_scale,
+                        (shifted.top + shifted.bottom - isz) * 0.5,
+                        shifted.left + 6.0 * ui_scale + isz,
+                        (shifted.top + shifted.bottom + isz) * 0.5,
+                    );
+                    render_vector_icon_d2d(gfx, rt, icon, icon_rc, fg, Some(1.6 * ui_scale));
+                    let lbl_rc = RectF::new(
+                        icon_rc.right + 2.0 * ui_scale,
+                        shifted.top,
+                        shifted.right - 4.0 * ui_scale,
+                        shifted.bottom,
+                    );
+                    draw_themed_text_d2d(
+                        gfx,
+                        rt,
+                        &it.label,
+                        lbl_rc,
+                        fg,
+                        12.0,
+                        TextWeight::Medium,
+                        TextAlign::Center,
+                        TextParaAlign::Center,
+                    );
+                } else {
+                    draw_themed_text_d2d(
+                        gfx,
+                        rt,
+                        &it.label,
+                        shifted,
+                        fg,
+                        12.0,
+                        TextWeight::Medium,
+                        TextAlign::Center,
+                        TextParaAlign::Center,
+                    );
+                }
+            }
+
+            if let Some(hi) = hover_idx
+                && let Some(item) = items.get(hi)
+            {
+                draw_floating_bar_tooltip(
+                    gfx,
+                    rt,
+                    palette,
+                    bw,
+                    bh,
+                    bar_local_top,
+                    ui_scale,
+                    tooltip_h,
+                    tip_at_top,
+                    item.rect,
+                    &item.tooltip,
+                );
+            }
         },
     )
 }
@@ -487,11 +1348,19 @@ pub(crate) fn draw_pin_fold_peek_scene_d2d(
     );
     if !note.trim().is_empty() {
         let badge_h = 20.0 * ui_scale;
-        let badge_rc = RectF::new(pad + 4.0, pad + draw_h - badge_h - 4.0, pad + draw_w - 4.0, pad + draw_h - 4.0);
+        let badge_rc = RectF::new(
+            pad + 4.0,
+            pad + draw_h - badge_h - 4.0,
+            pad + draw_w - 4.0,
+            pad + draw_h - 4.0,
+        );
         if let Ok(br) =
             unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) }
         {
-            let rr = rounded_rect(rect_f(badge_rc.left, badge_rc.top, badge_rc.right, badge_rc.bottom), 5.0);
+            let rr = rounded_rect(
+                rect_f(badge_rc.left, badge_rc.top, badge_rc.right, badge_rc.bottom),
+                5.0,
+            );
             unsafe {
                 rt.FillRoundedRectangle(&rr, &br);
             }
@@ -510,7 +1379,7 @@ pub(crate) fn draw_pin_fold_peek_scene_d2d(
     }
 }
 
-/// 同步贴图折叠悬停高清局部偷窥窗 `Tools3000_PinFoldPeekWindow`（仅悬停 >120ms 时弹出，`WS_EX_NOACTIVATE`）。
+/// 同步贴图折叠悬停高清局部偷窥窗 `Tools3000_PinFoldPeekWindow`。
 pub fn sync_pin_fold_peek_window(inst: &mut PinHostInstance) -> Result<(), String> {
     if !inst.collapsed || !inst.fold_peek.visible || inst.all_hidden {
         hide_native_window(
@@ -542,7 +1411,7 @@ pub fn sync_pin_fold_peek_window(inst: &mut PinHostInstance) -> Result<(), Strin
         rect,
         true,
         true,
-        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinFoldPeekWindow.cpp:198 截屏隐身
+        true,
         inst.pin_id as isize,
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
@@ -573,29 +1442,101 @@ pub fn sync_pin_fold_peek_window(inst: &mut PinHostInstance) -> Result<(), Strin
     )
 }
 
+fn dispatch_floating_bar_cmd(pin_id: u64, cmd: FloatingBarCmd, shift_held: bool, anchor: (i32, i32)) {
+    match cmd {
+        FloatingBarCmd::Divider | FloatingBarCmd::StaticLabel => {}
+        FloatingBarCmd::GroupBadge => {
+            super::context_menu::open_pin_standalone_submenu(
+                pin_id,
+                crate::capture::pin_windows::PinSubmenuKind::Group,
+                anchor.0,
+                anchor.1,
+            );
+        }
+        FloatingBarCmd::Note => handle_pin_f2_shortcut(pin_id),
+        FloatingBarCmd::GifPlayPause => {
+            let _ = toggle_pin_gif_playback(pin_id);
+        }
+        FloatingBarCmd::Fold => toggle_pin_fold(pin_id),
+        FloatingBarCmd::Rotate => {
+            if shift_held {
+                rotate_pin_ccw(pin_id);
+            } else {
+                rotate_pin_cw(pin_id);
+            }
+        }
+        FloatingBarCmd::Invert => toggle_pin_invert(pin_id),
+        FloatingBarCmd::Annotate => handle_pin_edit_shortcut(pin_id),
+        FloatingBarCmd::Ocr => toggle_pin_ocr_mode(pin_id),
+        FloatingBarCmd::Translate => toggle_pin_translate_bar(pin_id),
+        FloatingBarCmd::TextReplace => start_pin_text_replace(pin_id),
+        FloatingBarCmd::Copy => {
+            let _ = copy_pin_ocr_or_image(pin_id);
+        }
+        FloatingBarCmd::Save => {
+            let _ = save_pin_image_to_disk(pin_id);
+        }
+        FloatingBarCmd::DragOut => export_pin_via_ole_or_copy(pin_id),
+        FloatingBarCmd::Lock => toggle_pin_lock(pin_id),
+        FloatingBarCmd::ClickThrough => toggle_pin_click_through(pin_id),
+        FloatingBarCmd::Close => {
+            let _ = close_pin_window(pin_id);
+        }
+        // OCR 选字工坊栏
+        FloatingBarCmd::WorkshopCopySelected => {
+            let _ = copy_pin_ocr_or_image(pin_id);
+        }
+        FloatingBarCmd::WorkshopSelectAll => select_all_pin_ocr_text(pin_id),
+        FloatingBarCmd::WorkshopHighlight => annotate_pin_selected_text(pin_id, "highlight"),
+        FloatingBarCmd::WorkshopWavy => annotate_pin_selected_text(pin_id, "wavy"),
+        FloatingBarCmd::WorkshopUnderline => annotate_pin_selected_text(pin_id, "underline"),
+        FloatingBarCmd::WorkshopTextReplace => start_pin_text_replace(pin_id),
+        FloatingBarCmd::WorkshopTranslate => start_pin_inplace_translate(pin_id, None),
+        FloatingBarCmd::WorkshopUndo => undo_pin_markup(pin_id),
+        FloatingBarCmd::WorkshopExit => toggle_pin_ocr_mode(pin_id),
+        // 原位改字精调栏
+        FloatingBarCmd::TrFontDec => adjust_pin_text_replace_font_delta(pin_id, -1.0),
+        FloatingBarCmd::TrFontInc => adjust_pin_text_replace_font_delta(pin_id, 1.0),
+        FloatingBarCmd::TrWeight => cycle_pin_text_replace_weight(pin_id),
+        FloatingBarCmd::TrBgMode => cycle_pin_text_replace_bg_mode(pin_id),
+        FloatingBarCmd::TrApply => {
+            let _ = commit_active_pin_text_replace(pin_id, None);
+        }
+        FloatingBarCmd::TrCancel => cancel_pin_text_replace(pin_id),
+    }
+}
+
 unsafe extern "system" fn pin_floating_bar_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = filter_pin_window_sys_help(msg, wparam) {
+        return res;
+    }
     match msg {
         WM_SETCURSOR => {
             let mut cur_id = IDC_ARROW;
-            let mut pt = POINT::default();
-            if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                let mut rc = RECT::default();
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let mut pt = POINT::default();
                 let mut wr = RECT::default();
-                if unsafe { GetClientRect(hwnd, &mut rc).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() } {
+                if unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() } {
                     let x = (pt.x - wr.left) as f32;
                     let y = (pt.y - wr.top) as f32;
-                    let bw = (rc.right - rc.left).max(1) as f32;
-                    let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
-                    let bar_h = (38.0 * ui_scale).round();
+                    let ui_scale =
+                        compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
                     let rtl = OverlayI18n::global().is_rtl();
-                    let (btn_rects, _) = compute_floating_bar_button_rects(bw, bar_h, ui_scale, rtl);
-                    if btn_rects.iter().any(|r| x >= r.left && x <= r.right && y >= 0.0 && y <= (rc.bottom - rc.top) as f32) {
-                        cur_id = IDC_HAND;
+                    if let Ok(reg) = pin_registry().try_lock()
+                        && let Some(inst) = reg.instances.get(&pin_id)
+                    {
+                        let bar_local_top =
+                            (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
+                                as f32;
+                        let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
+                        if hit_test_floating_bar_items(&items, bar_local_top, x, y).is_some() {
+                            cur_id = IDC_HAND;
+                        }
                     }
                 }
             }
@@ -621,26 +1562,21 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 let _ = unsafe { GetCursorPos(&mut pt) };
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let mut rc = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut rc) };
-                let bw = (rc.right - rc.left).max(1) as f32;
                 let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
-                let bar_h = (38.0 * ui_scale).round();
                 let rtl = OverlayI18n::global().is_rtl();
-                let (btn_rects, _) = compute_floating_bar_button_rects(bw, bar_h, ui_scale, rtl);
 
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(inst) = reg.instances.get_mut(&pin_id) {
-                    let bar_top_local = (inst.floating_bar.anchor_rect.top
-                        - (inst.floating_bar.anchor_rect.top.min(0))) as f32;
-                    let _ = bar_top_local;
-                    let hit = btn_rects
-                        .iter()
-                        .position(|r| x >= r.left && x <= r.right && y >= 0.0 && y <= (rc.bottom - rc.top) as f32);
+                    inst.floating_bar.hover_outside_since_ms = 0;
+                    let bar_local_top =
+                        (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top) as f32;
+                    let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
+                    let hit = hit_test_floating_bar_items(&items, bar_local_top, x, y);
                     if inst.floating_bar.hover_index != hit {
                         inst.floating_bar.hover_index = hit;
                         let _ = sync_pin_floating_bar(inst);
                     }
+                    arm_pin_hover_bridge_timer(inst.hwnd_raw);
                 }
             }
             LRESULT(0)
@@ -648,48 +1584,91 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
         WM_MOUSELEAVE => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(inst) = reg.instances.get_mut(&pin_id)
-                    && inst.floating_bar.hover_index.is_some()
-                {
-                    inst.floating_bar.hover_index = None;
-                    let _ = sync_pin_floating_bar(inst);
+                if let Some(inst) = reg.instances.get_mut(&pin_id) {
+                    if inst.floating_bar.hover_index.is_some() {
+                        inst.floating_bar.hover_index = None;
+                        let _ = sync_pin_floating_bar(inst);
+                    }
+                    arm_pin_hover_bridge_timer(inst.hwnd_raw);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let x = (lparam.0 & 0xFFFF) as i16 as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                let mut pt = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut pt) };
+                let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
+                let rtl = OverlayI18n::global().is_rtl();
+                let hit = {
+                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                    reg.instances.get(&pin_id).and_then(|inst| {
+                        let bar_local_top =
+                            (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
+                                as f32;
+                        let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
+                        hit_test_floating_bar_items(&items, bar_local_top, x, y)
+                    })
+                };
+                if let Ok(mut pm) = floating_pressed_map().lock() {
+                    pm.insert(hwnd.0 as isize, hit);
+                }
+                if hit.is_some() {
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
                 }
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            let pressed = floating_pressed_map()
+                .lock()
+                .ok()
+                .and_then(|mut pm| pm.remove(&(hwnd.0 as isize)).flatten());
+            if let (Some(pin_id), Some(pressed_idx)) = (lookup_pin_id_by_hwnd(hwnd), pressed) {
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
-                let mut rc = RECT::default();
-                let _ = unsafe { GetClientRect(hwnd, &mut rc) };
-                let bw = (rc.right - rc.left).max(1) as f32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 let mut pt = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut pt) };
                 let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
-                let bar_h = (38.0 * ui_scale).round();
                 let rtl = OverlayI18n::global().is_rtl();
-                let (btn_rects, _) = compute_floating_bar_button_rects(bw, bar_h, ui_scale, rtl);
-                let hit = btn_rects
-                    .iter()
-                    .position(|r| x >= r.left && x <= r.right)
-                    .unwrap_or(0);
-                match hit {
-                    0 => {
-                        let _ = copy_pin_ocr_or_image(pin_id);
-                    }
-                    1 => handle_pin_edit_shortcut(pin_id),
-                    2 => toggle_pin_ocr_mode(pin_id),
-                    3 => toggle_pin_translate_bar(pin_id),
-                    4 => start_pin_text_replace(pin_id),
-                    5 => handle_pin_f2_shortcut(pin_id),
-                    6 => toggle_pin_lock(pin_id),
-                    7 => toggle_pin_click_through(pin_id),
-                    8 => toggle_pin_fold(pin_id),
-                    9 => {
-                        let _ = close_pin_window(pin_id);
-                    }
-                    _ => {}
+
+                let matched = {
+                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                    reg.instances.get(&pin_id).and_then(|inst| {
+                        let bar_local_top =
+                            (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
+                                as f32;
+                        let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
+                        let hit = hit_test_floating_bar_items(&items, bar_local_top, x, y)?;
+                        if hit == pressed_idx {
+                            let it = items.get(hit)?;
+                            let anchor_x = inst.floating_bar.win_rect.left
+                                + ((it.rect.left + it.rect.right) * 0.5).round() as i32;
+                            let anchor_y = inst.floating_bar.anchor_rect.bottom;
+                            Some((it.cmd, (anchor_x, anchor_y)))
+                        } else {
+                            None
+                        }
+                    })
+                };
+                // 未命中任何有效按钮（点在空隙或 Tooltip 上）直接吞噬，绝不误触发复制！
+                if let Some((cmd, anchor)) = matched {
+                    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+                    dispatch_floating_bar_cmd(pin_id, cmd, shift, anchor);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            if let Ok(mut pm) = floating_pressed_map().lock() {
+                pm.remove(&(hwnd.0 as isize));
             }
             LRESULT(0)
         }
@@ -700,6 +1679,9 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            if let Ok(mut pm) = floating_pressed_map().lock() {
+                pm.remove(&(hwnd.0 as isize));
+            }
             unregister_hwnd_pin_id(hwnd);
             LRESULT(0)
         }
@@ -713,6 +1695,9 @@ pub(crate) unsafe extern "system" fn passive_layered_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = filter_pin_window_sys_help(msg, wparam) {
+        return res;
+    }
     match msg {
         WM_MOUSEMOVE => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
@@ -743,4 +1728,97 @@ pub(crate) unsafe extern "system" fn passive_layered_wnd_proc(
 #[allow(dead_code)]
 pub(crate) fn clear_fold_peek_hwnd_raw(hwnd: HWND) {
     let _ = hwnd.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::pin_windows::build_pin_host_instance;
+    use t3k_graphics::{ImageBuf, PixelFormat};
+
+    #[test]
+    fn floating_bar_gap_and_tooltip_clicks_return_none_never_copy() {
+        let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
+        let inst = build_pin_host_instance(
+            1,
+            RectI::from_xywh(200, 200, 240, 160),
+            96,
+            1.0,
+            1.0,
+            false,
+            false,
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            img,
+            OverlayThemeHub::global().current_floating_style(),
+        );
+        let (items, bar_w, _bar_h) = build_floating_bar_items(&inst, 1.0, false);
+        let bar_local_top = 28.0f32; // 上方有 Tooltip 区
+
+        // 1) 点在 Tooltip 区域（y=10 < bar_local_top）必须返回 None
+        assert_eq!(hit_test_floating_bar_items(&items, bar_local_top, 40.0, 10.0), None);
+        // 2) 点在最左侧边距空隙（x=2）必须返回 None
+        assert_eq!(hit_test_floating_bar_items(&items, bar_local_top, 2.0, bar_local_top + 16.0), None);
+        // 3) 点在两个按钮之间的空隙或分隔线上必须返回 None
+        let div = items.iter().find(|it| matches!(it.cmd, FloatingBarCmd::Divider)).unwrap();
+        let div_cx = (div.rect.left + div.rect.right) * 0.5;
+        assert_eq!(
+            hit_test_floating_bar_items(&items, bar_local_top, div_cx, bar_local_top + 16.0),
+            None
+        );
+        // 4) 点在最右侧空白必须返回 None
+        assert_eq!(
+            hit_test_floating_bar_items(&items, bar_local_top, bar_w as f32 - 1.0, bar_local_top + 16.0),
+            None
+        );
+        // 5) 精确落在第 0 个有效按钮内部必须命中 Some(0)
+        let b0 = &items[0];
+        let b0_cx = (b0.rect.left + b0.rect.right) * 0.5;
+        let b0_cy = (b0.rect.top + b0.rect.bottom) * 0.5 + bar_local_top;
+        assert_eq!(hit_test_floating_bar_items(&items, bar_local_top, b0_cx, b0_cy), Some(0));
+    }
+
+    #[test]
+    fn floating_bar_switches_across_three_states() {
+        let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
+        let mut inst = build_pin_host_instance(
+            2,
+            RectI::from_xywh(100, 100, 200, 120),
+            96,
+            1.0,
+            1.0,
+            false,
+            false,
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            img,
+            OverlayThemeHub::global().current_floating_style(),
+        );
+        // 态 1：常规工具栏
+        assert_eq!(inst.resolve_floating_bar_mode(), PinFloatingBarKind::HoverToolbar);
+        let (items1, _, _) = build_floating_bar_items(&inst, 1.0, false);
+        assert!(items1.iter().any(|i| i.cmd == FloatingBarCmd::Copy));
+        assert!(items1.iter().any(|i| i.cmd == FloatingBarCmd::Close));
+
+        // 态 2：OCR 选字工坊栏
+        inst.ocr_selection_mode = true;
+        assert_eq!(inst.resolve_floating_bar_mode(), PinFloatingBarKind::SelectedTextWorkshop);
+        let (items2, _, _) = build_floating_bar_items(&inst, 1.0, false);
+        assert!(items2.iter().any(|i| i.cmd == FloatingBarCmd::WorkshopHighlight));
+        assert!(items2.iter().any(|i| i.cmd == FloatingBarCmd::WorkshopWavy));
+        assert!(items2.iter().any(|i| i.cmd == FloatingBarCmd::WorkshopUnderline));
+
+        // 态 3：原位改字精调栏
+        inst.text_replace_mode = true;
+        assert_eq!(inst.resolve_floating_bar_mode(), PinFloatingBarKind::TextReplaceControls);
+        let (items3, _, _) = build_floating_bar_items(&inst, 1.0, false);
+        assert!(items3.iter().any(|i| i.cmd == FloatingBarCmd::TrFontDec));
+        assert!(items3.iter().any(|i| i.cmd == FloatingBarCmd::TrFontInc));
+        assert!(items3.iter().any(|i| i.cmd == FloatingBarCmd::TrBgMode));
+        assert!(items3.iter().any(|i| i.cmd == FloatingBarCmd::TrApply));
+    }
 }

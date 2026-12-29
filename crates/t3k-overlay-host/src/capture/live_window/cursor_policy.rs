@@ -94,6 +94,14 @@ pub fn resolve_capture_cursor_kind(
     st: &CaptureInteractionState,
     pt: (i32, i32),
 ) -> CaptureCursorKind {
+    // Level 0: 多区拼图捕获态（1:1 对照 main:CaptureCollageInput::updateCollageHoverCursor）
+    if ov.collage.active() {
+        return if ov.collage.hit(pt) >= 0 {
+            CaptureCursorKind::Hand
+        } else {
+            CaptureCursorKind::Cross
+        };
+    }
     let p = PointF::new(pt.0 as f32, pt.1 as f32);
     let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
     let hit_rad = (8.0 * mon.dpi_scale.clamp(1.0, 4.0)).round() as i32;
@@ -128,7 +136,9 @@ pub fn resolve_capture_cursor_kind(
 
         // ========== Level 2: UI 浮层与控制面板 (活动 Popover 优先于工具栏 / SizeHUD) ==========
         if ov.active_popup.is_open() {
-            let anchor = if matches!(
+            let anchor = if ov.popup_anchor_rect.is_valid() {
+                ov.popup_anchor_rect
+            } else if matches!(
                 ov.active_popup,
                 ActiveCapturePopup::SizeMenuPopup(_) | ActiveCapturePopup::AspectRatioPopup(_)
             ) {
@@ -163,10 +173,10 @@ pub fn resolve_capture_cursor_kind(
             return CaptureCursorKind::SizeAll;
         }
         if hit_test_toolbar_button(&st.last_toolbar_layout, pt).is_some()
-            || (st.last_toolbar_layout.primary_rect.is_valid()
-                && st.last_toolbar_layout.primary_rect.contains_point(p))
-            || (st.last_toolbar_layout.secondary_rect.is_valid()
-                && st.last_toolbar_layout.secondary_rect.contains_point(p))
+            || crate::capture::live_window::toolbar_render::is_point_on_any_toolbar_chrome(
+                &st.last_toolbar_layout,
+                pt,
+            )
         {
             return CaptureCursorKind::Arrow;
         }

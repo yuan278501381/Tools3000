@@ -1,560 +1,398 @@
-//! 截图二级 Popover 9 分支互斥引擎 (`popovers.rs`) — 1:1 对齐原版 `e3fb5d09` 高定微晶视觉。
+//! 截图 9 分支强互斥弹出层总控 (`popovers.rs`) — 1:1 对齐 `main` (`e3fb5d09`)。
 //!
-//! 严格驱动 `t3k_capture_markup::ActiveCapturePopup` 全量 9 分支：
-//! 1. `ToolbarCustomizer`: 标题 + Apple 分段预设条 (`精简`/`标准`/`全部`) + 3 列高定勾选矩阵 + 重置；
-//! 2. `StylePopover`: 标题 + 圆润胶囊 Switch + 9 色精选马卡龙/高对比色板 + 彩虹色轮 + Apple 分段粗细圆点条 + 数值徽章；
-//! 3. `DropdownMenu`: 双列微晶菜单（矢量线型预览 / 8 种箭头矢量预览 / 美化外壳双色渐变圆球 + 内嵌圆角微调滑块 /
-//!    美化样式微缩图 / 放大镜引出图 / 序号圆章 / 字体列表），左侧视觉预览 + 左对齐标题 + 右侧主题色矢量对勾；
-//! 4. `SliderPopup`: 标题 + 右侧主题色数值胶囊徽章 + 发光纯白圆钮精边滑块；
-//! 5. `SubmenuPopup`: 左侧矢量工具图标 + 左对齐标签 + 选中对勾 + 点击真选工具（修复误隐藏 Bug）；
-//! 6. `SizeMenuPopup`: Apple 分段 `px | dp` 开关 + 圆润 Switch 坐标/单位行 + 双列预设像素尺寸（附比例副标）；
-//! 7. `AspectRatioPopup`: 标题 + 2 列等比例微缩线框卡片（含选中对勾）+ 底部分隔线 + 图标化宽高互换按钮；
-//! 8. `QrResultPopup`: 二维码标题栏 + 柔和内容槽 + 一键复制主按钮与关闭按钮；
-//! 9. `None`: 收起状态（同一时刻至多 1 个弹层开启、`Esc` 优先收起）。
+//! 架构职责（子模块清晰解耦，严控单文件行数）：
+//! - `popover_types.rs`：共享枚举、精确锚点定位引擎与 `PopupClickOutcome`；
+//! - `popover_style.rs`：8 类专属 `StylePopover`；
+//! - `popover_dropdown.rs`：20+ 类 `DropdownType`（含级联二级子菜单与悬停实时预览）、4 类 `SubmenuKind` 与 7 类 `SliderPopupType`；
+//! - `popover_customizer.rs`：2 列「更多工具」快捷面板与 3 列分组卡片自定义面板；
+//! - 本文件：3×4 `AspectRatioPopup`（含顶栏右侧互换横竖）、`SizeMenuPopup`（含原地精确尺寸编辑入口）、
+//!   多码逐行卡片 `QrResultPopup`（每条独立复制 + 安全 URL 打开 + 复制后按规则关闭）、以及统一绘制/点击/悬停/拖拽总入口。
 
 use t3k_capture_grab::AspectRatioPreset;
 use t3k_capture_grab::selection::{
     ASPECT_RATIO_POPUP_DISPLAY_ORDER, aspect_ratio_short_label_localized,
     compute_selection_rect_for_aspect_ratio, swap_aspect_ratio_preset,
 };
-use t3k_capture_markup::{
-    ActiveCapturePopup, ArrowStyle, BeautyBackgroundType, BeautyShellStyle, DropdownType,
-    LineStyle, MagnifierCalloutStyle, MarkupColor, MarkupTool, NumberFormat, PopupRect,
-    SliderPopupType, StylePopoverType, SubmenuKind,
-};
-use t3k_graphics::vector_icons::{
-    ICON_OPTICAL_VIEWPORT_RATIO, draw_custom_color_indicator, draw_preset_color_swatch,
-};
+use t3k_capture_markup::{ActiveCapturePopup, PopupRect};
 use t3k_graphics::{
-    ButtonPillState, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
-    HudAvoidanceEngine, MonitorWorkArea, PointF, RectF, RectI, SurfaceMaterial, ThemePalette,
-    VectorIconId, d2d_ellipse, draw_button_pill, draw_glass_panel,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle, HudAvoidanceEngine,
+    MonitorWorkArea, PointF, RectF, RectI, SurfaceMaterial, ThemePalette, VectorIconId,
+    draw_glass_panel,
 };
-use t3k_i18n::UiLanguage;
+use t3k_screen_selector::ScreenRect;
 use t3k_system::RuntimeCapabilitiesSnapshot;
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::PCWSTR;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::live_window::hud_renderer::copy_text_to_clipboard;
-use crate::capture::live_window::input_handler::sync_selected_element_from_preferences;
-use crate::capture::live_window::popover_widgets::{
-    draw_arrow_style_preview_d2d, draw_aspect_ratio_preview_d2d, draw_beauty_bg_swatch_d2d,
-    draw_beauty_style_preview_d2d, draw_capsule_switch_d2d, draw_checkmark_d2d,
-    draw_line_style_preview_d2d, draw_magnifier_style_preview_d2d, draw_polished_slider_d2d,
-    draw_popover_divider_d2d, draw_segmented_active_card_d2d, draw_segmented_track_d2d,
-    draw_value_badge_d2d,
+use crate::capture::live_window::popover_customizer::{
+    apply_customizer_action, draw_toolbar_customizer_content_d2d, layout_toolbar_customizer,
 };
-use crate::capture::live_window::toolbar_layout::{
-    CaptureToolbarPreset, DEFAULT_TOOLBAR_ORDER, hidden_ids_for_preset, icon_for_tool_id,
-    localized_label_for_tool_id, normalize_toolbar_order, save_toolbar_custom_config,
-    toggle_toolbar_hidden,
+use crate::capture::live_window::popover_dropdown::{
+    apply_beauty_padding_slider_at_x, apply_dropdown_or_slider_action, apply_slider_popup_at_x,
+    draw_dropdown_or_submenu_d2d, draw_slider_popup_content_d2d, handle_dropdown_hover_update,
+    layout_dropdown_menu, layout_slider_popup, layout_submenu_popup,
+};
+use crate::capture::live_window::popover_style::{
+    apply_style_popover_action, apply_style_slider_at_x, draw_style_popover_content_d2d,
+    layout_style_popover,
+};
+pub use crate::capture::live_window::popover_types::{
+    DROPDOWN_FONT_FAMILIES, DROPDOWN_FONT_VISIBLE_ROWS, POPOVER_COLOR_PALETTE, PopoverHitAction,
+    PopoverHitItem, PopupClickOutcome, SliderDragTarget,
+};
+use crate::capture::live_window::popover_types::{
+    icon_slot_for_optical_size, resolve_anchored_popup_rect,
+};
+use crate::capture::live_window::popover_widgets::{
+    draw_aspect_ratio_preview_d2d, draw_capsule_switch_d2d, draw_popover_divider_d2d,
+    draw_segmented_active_card_d2d, draw_segmented_track_d2d,
 };
 use crate::native_win::{
-    color_to_d2d, draw_themed_text_with_options_d2d, rect_f_to_d2d, render_vector_icon_d2d,
-    TextDrawOptions,
+    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms, rect_f_to_d2d,
+    render_vector_icon_d2d, to_wide_null,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
 
-/// 9 色高定弹出调色板（1:1 对齐 `CaptureStylePopover.cpp::kPopoverPresetColors`）+ 第 10 位彩虹自定义色轮。
-pub const POPOVER_COLOR_PALETTE: [MarkupColor; 9] = [
-    MarkupColor::rgba(239, 68, 68, 255),   // 珊瑚绯红 #EF4444
-    MarkupColor::rgba(249, 115, 22, 255),  // 暖日橙   #F97316
-    MarkupColor::rgba(245, 158, 11, 255),  // 琥珀金   #F59E0B
-    MarkupColor::rgba(16, 185, 129, 255),  // 翡翠绿   #10B981
-    MarkupColor::rgba(14, 165, 233, 255),  // 冰川青   #0EA5E9
-    MarkupColor::rgba(59, 130, 246, 255),  // 皇家蓝   #3B82F6
-    MarkupColor::rgba(139, 92, 246, 255),  // 丁香紫   #8B5CF6
-    MarkupColor::rgba(255, 255, 255, 255), // 雪瓷白   #FFFFFF
-    MarkupColor::rgba(24, 24, 27, 255),    // 曜石黑   #18181B
-];
-
-const STYLE_POPOVER_WIDTH_PRESETS: [i32; 5] = [2, 4, 6, 9, 14];
-const ARROW_OUTLINE_WIDTH_PRESETS: [i32; 5] = [0, 1, 2, 4, 6];
-pub const DROPDOWN_FONT_VISIBLE_ROWS: usize = 8;
-pub const DROPDOWN_FONT_FAMILIES: &[&str] = &[
-    "",
-    "Microsoft YaHei UI",
-    "Microsoft JhengHei UI",
-    "Segoe UI",
-    "Segoe UI Variable",
-    "Inter",
-    "PingFang SC",
-    "SimSun",
-    "SimHei",
-    "KaiTi",
-    "Cascadia Mono",
-    "Consolas",
-    "JetBrains Mono",
-];
-
+/// 判断字符串是否为允许安全外部打开的 `http://` 或 `https://` URL。
 #[inline]
-fn icon_slot_for_optical_size(center: PointF, desired_optical_side: f32) -> RectF {
-    let slot = desired_optical_side / ICON_OPTICAL_VIEWPORT_RATIO;
-    RectF::from_xywh(center.x - slot * 0.5, center.y - slot * 0.5, slot, slot)
+pub fn is_safe_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("https://") || trimmed.starts_with("http://")
 }
 
-/// 单条可命中 Popover 控件区域。
-#[derive(Debug, Clone)]
-pub struct PopoverHitItem {
-    pub rect: RectF,
-    pub action: PopoverAction,
+/// 二维码单条复制/打开操作收口策略（SSOT，1:1 对照 `main:CaptureInputMouse.cpp`）：
+/// 按住 `Ctrl` 保持弹窗连续操作，未按 `Ctrl` 则关闭弹窗并退出截屏覆盖层。
+#[inline]
+pub(crate) fn finish_qr_action_outcome(
+    ov: &mut CaptureOverlayMultiMonitor,
+    ctrl_held: bool,
+) -> PopupClickOutcome {
+    if ctrl_held {
+        PopupClickOutcome::Consumed
+    } else {
+        ov.close_all_popups(false);
+        PopupClickOutcome::CloseOverlayAfterCopy
+    }
 }
 
-#[derive(Debug, Clone)]
-pub enum PopoverAction {
-    ClosePopup,
-    CustomizerToggleTool(String),
-    CustomizerApplyPreset(CaptureToolbarPreset),
-    CustomizerReset,
-    SelectColor(MarkupColor),
-    SelectStrokeWidth(i32),
-    TogglePopoverBool,
-    SelectLineStyle(LineStyle),
-    SelectArrowStyle(ArrowStyle),
-    SelectNumberFormat(NumberFormat),
-    SelectMagnifierStyle(MagnifierCalloutStyle),
-    SelectFontFamily(String),
-    SelectBeautyStyle(BeautyShellStyle),
-    SelectBeautyBg(BeautyBackgroundType),
-    SetBeautyPaddingTrack,
-    SetSliderTrack,
-    SetSizeUnitDp(bool),
-    ToggleShowPos,
-    ToggleShowUnit,
-    ApplyPresetSize(i32, i32),
-    SelectAspectRatio(AspectRatioPreset),
-    SwapAspectRatio,
-    SelectSubmenuTool(String),
-    CopyQrText(String),
+/// 将 `QrResultPopupState::decoded_text` 按行拆分为多码条目列表（兼容单码与 `\n` 分隔多码）。
+pub fn parse_qr_entries(decoded: &str) -> Vec<String> {
+    let list: Vec<String> = decoded
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if list.is_empty() && !decoded.trim().is_empty() {
+        vec![decoded.trim().to_string()]
+    } else {
+        list
+    }
 }
 
-/// 根据当前 `ActiveCapturePopup` 状态与锚点矩形，计算夹紧至工作区的面板矩形及内部命中项。
+/// 布局总入口：返回 `(主弹窗矩形, 命中列表)`（兼容 `cursor_policy.rs` 调用签名）。
 pub fn layout_active_popup(
     ov: &CaptureOverlayMultiMonitor,
-    anchor_rect: RectF,
-    monitor: MonitorWorkArea,
+    anchor: RectF,
+    mon: MonitorWorkArea,
 ) -> (PopupRect, Vec<PopoverHitItem>) {
-    let scale = monitor.dpi_scale.clamp(0.85, 6.0);
-    let i18n = OverlayI18n::global();
-    let is_zh = matches!(i18n.current_language(), UiLanguage::ZhCN | UiLanguage::ZhTW);
-    let is_rtl = i18n.is_rtl();
+    let (main_pr, _child, hits) = layout_active_popup_full(ov, anchor, mon);
+    (main_pr, hits)
+}
 
-    let place_near = |w: f32, h: f32| -> RectF {
-        let gap = 8.0 * scale;
-        let below_y = anchor_rect.bottom + gap;
-        // 向上翻折时若主工具栏就在锚点正上方，则避让主工具栏顶边，绝不遮挡主工具栏图标
-        let mut above_ref_top = anchor_rect.top;
-        if ov.scene.primary_toolbar_rect.is_valid()
-            && ov.scene.primary_toolbar_rect.bottom <= anchor_rect.top + 8.0 * scale
-            && (anchor_rect.top - ov.scene.primary_toolbar_rect.bottom) <= 24.0 * scale
-        {
-            above_ref_top = above_ref_top.min(ov.scene.primary_toolbar_rect.top);
-        }
-        let above_y = above_ref_top - gap - h;
-        let y = if below_y + h <= monitor.bounds.bottom - 8.0 * scale {
-            below_y
-        } else if above_y >= monitor.bounds.top + 8.0 * scale {
-            above_y
-        } else {
-            below_y
-        };
-        let x = (anchor_rect.left + anchor_rect.right - w) * 0.5;
-        HudAvoidanceEngine::clamp_to_bounds(
-            RectF::from_xywh(x, y, w, h),
-            monitor.bounds,
-            8.0 * scale,
-        )
+/// 布局完整入口：同时返回可选级联子菜单矩形。
+pub fn layout_active_popup_full(
+    ov: &CaptureOverlayMultiMonitor,
+    anchor: RectF,
+    mon: MonitorWorkArea,
+) -> (PopupRect, Option<PopupRect>, Vec<PopoverHitItem>) {
+    let eff_anchor = if ov.popup_anchor_rect.is_valid() {
+        ov.popup_anchor_rect
+    } else {
+        anchor
     };
-
-    let mut hits = Vec::new();
     match &ov.active_popup {
-        ActiveCapturePopup::None => (PopupRect::default(), hits),
-
-        ActiveCapturePopup::ToolbarCustomizer(_) => {
-            let order = normalize_toolbar_order(&ov.toolbar_order);
-            let cols = 3usize;
-            let rows = order.len().div_ceil(cols);
-            let cell_w = if is_zh { 138.0 } else { 158.0 } * scale;
-            let cell_h = 32.0 * scale;
-            let col_gap = 6.0 * scale;
-            let pad_x = 12.0 * scale;
-            let header_h = 38.0 * scale;
-            let footer_h = 38.0 * scale;
-            let panel_w = pad_x * 2.0 + (cols as f32) * cell_w + ((cols - 1) as f32) * col_gap;
-            let panel_h =
-                10.0 * scale + header_h + 10.0 * scale + (rows as f32) * cell_h + 10.0 * scale + footer_h + 8.0 * scale;
-            let panel = place_near(panel_w, panel_h);
-
-            let close_rc = RectF::from_xywh(
-                if is_rtl { panel.left + pad_x } else { panel.right - pad_x - 26.0 * scale },
-                panel.top + 11.0 * scale,
-                26.0 * scale,
-                26.0 * scale,
-            );
-            hits.push(PopoverHitItem {
-                rect: close_rc,
-                action: PopoverAction::ClosePopup,
-            });
-            let preset_w = if is_zh { 46.0 } else { 60.0 } * scale;
-            if is_rtl {
-                let mut px = close_rc.right + 10.0 * scale;
-                for preset in [
-                    CaptureToolbarPreset::Minimal,
-                    CaptureToolbarPreset::Standard,
-                    CaptureToolbarPreset::Full,
-                ] {
-                    hits.push(PopoverHitItem {
-                        rect: RectF::from_xywh(px, panel.top + 12.0 * scale, preset_w, 24.0 * scale),
-                        action: PopoverAction::CustomizerApplyPreset(preset),
-                    });
-                    px += preset_w + 3.0 * scale;
-                }
-            } else {
-                let mut px = close_rc.left - 10.0 * scale;
-                for preset in [
-                    CaptureToolbarPreset::Full,
-                    CaptureToolbarPreset::Standard,
-                    CaptureToolbarPreset::Minimal,
-                ] {
-                    hits.push(PopoverHitItem {
-                        rect: RectF::from_xywh(px - preset_w, panel.top + 12.0 * scale, preset_w, 24.0 * scale),
-                        action: PopoverAction::CustomizerApplyPreset(preset),
-                    });
-                    px -= preset_w + 3.0 * scale;
-                }
-            }
-
-            let grid_top = panel.top + 10.0 * scale + header_h + 8.0 * scale;
-            for (idx, id) in order.iter().enumerate() {
-                let c = idx % cols;
-                let r = idx / cols;
-                let cx = if is_rtl {
-                    panel.right - pad_x - ((c + 1) as f32) * cell_w - (c as f32) * col_gap
-                } else {
-                    panel.left + pad_x + (c as f32) * (cell_w + col_gap)
-                };
-                let cy = grid_top + (r as f32) * cell_h;
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(cx, cy, cell_w, cell_h - 4.0 * scale),
-                    action: PopoverAction::CustomizerToggleTool(id.clone()),
-                });
-            }
-
-            let reset_rc = RectF::from_xywh(
-                if is_rtl { panel.left + pad_x } else { panel.right - pad_x - 86.0 * scale },
-                panel.bottom - 10.0 * scale - 28.0 * scale,
-                86.0 * scale,
-                28.0 * scale,
-            );
-            hits.push(PopoverHitItem {
-                rect: reset_rc,
-                action: PopoverAction::CustomizerReset,
-            });
-            (panel.into(), hits)
+        ActiveCapturePopup::None => (PopupRect::default(), None, Vec::new()),
+        ActiveCapturePopup::ToolbarCustomizer(st) => {
+            let (pr, hits) = layout_toolbar_customizer(ov, st, eff_anchor, mon);
+            (pr, None, hits)
         }
-
         ActiveCapturePopup::StylePopover(st) => {
-            // 高定样式微面板：标题 + Switch + 9色+自定义环(5x2) + Apple Segmented 粗细渐变圆点条
-            let panel_w = 256.0 * scale;
-            let panel_h = 204.0 * scale;
-            let panel = place_near(panel_w, panel_h);
-            let pad = 12.0 * scale;
-            let toggle_rc = RectF::from_xywh(
-                if is_rtl { panel.left + pad } else { panel.right - pad - 44.0 * scale },
-                panel.top + 10.0 * scale,
-                44.0 * scale,
-                24.0 * scale,
-            );
-            hits.push(PopoverHitItem {
-                rect: toggle_rc,
-                action: PopoverAction::TogglePopoverBool,
-            });
-
-            let sw_sz = 34.0 * scale;
-            let gap = 12.5 * scale;
-            let grid_y = panel.top + 48.0 * scale;
-            for (idx, col) in POPOVER_COLOR_PALETTE.iter().enumerate() {
-                let col_idx = idx % 5;
-                let row_idx = idx / 5;
-                let x = if is_rtl {
-                    panel.right - pad - ((col_idx + 1) as f32) * sw_sz - (col_idx as f32) * gap
-                } else {
-                    panel.left + pad + (col_idx as f32) * (sw_sz + gap)
-                };
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(x, grid_y + (row_idx as f32) * (sw_sz + 8.0 * scale), sw_sz, sw_sz),
-                    action: PopoverAction::SelectColor(*col),
-                });
-            }
-
-            // Apple Segmented Control 粗细圆点档位（5 档平滑渐变圆点）
-            let presets = if st.kind == StylePopoverType::ArrowAppearance {
-                ARROW_OUTLINE_WIDTH_PRESETS
-            } else {
-                STYLE_POPOVER_WIDTH_PRESETS
-            };
-            let seg_y = panel.bottom - 12.0 * scale - 30.0 * scale;
-            let seg_w = panel_w - pad * 2.0;
-            let item_w = seg_w / (presets.len() as f32);
-            for (idx, &w_val) in presets.iter().enumerate() {
-                let x = if is_rtl {
-                    panel.right - pad - ((idx + 1) as f32) * item_w
-                } else {
-                    panel.left + pad + (idx as f32) * item_w
-                };
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(x + 2.0 * scale, seg_y + 2.0 * scale, item_w - 4.0 * scale, 26.0 * scale),
-                    action: PopoverAction::SelectStrokeWidth(w_val),
-                });
-            }
-            (panel.into(), hits)
+            let (pr, hits) = layout_style_popover(ov, st.kind, eff_anchor, mon);
+            (pr, None, hits)
         }
-
-        ActiveCapturePopup::SliderPopup(_) => {
-            let panel_w = 248.0 * scale;
-            let panel_h = 76.0 * scale;
-            let panel = place_near(panel_w, panel_h);
-            let track = RectF::new(
-                panel.left + 14.0 * scale,
-                panel.top + 40.0 * scale,
-                panel.right - 14.0 * scale,
-                panel.bottom - 10.0 * scale,
-            );
-            hits.push(PopoverHitItem {
-                rect: track,
-                action: PopoverAction::SetSliderTrack,
-            });
-            (panel.into(), hits)
-        }
-
         ActiveCapturePopup::DropdownMenu(st) => {
-            let item_h = 32.0 * scale;
-            let rows: Vec<PopoverAction> = match st.kind {
-                DropdownType::LineStyle => vec![
-                    PopoverAction::SelectLineStyle(LineStyle::Solid),
-                    PopoverAction::SelectLineStyle(LineStyle::Dashed),
-                    PopoverAction::SelectLineStyle(LineStyle::Dotted),
-                    PopoverAction::SelectLineStyle(LineStyle::DashDot),
-                    PopoverAction::SelectLineStyle(LineStyle::Wavy),
-                ],
-                DropdownType::ArrowStyle => vec![
-                    PopoverAction::SelectArrowStyle(ArrowStyle::Standard),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::Thin),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::Tech),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::DoubleEnded),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::SweepFade),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::CubicRibbon),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::HollowTapered),
-                    PopoverAction::SelectArrowStyle(ArrowStyle::SolidTapered),
-                ],
-                DropdownType::NumberFormat => vec![
-                    PopoverAction::SelectNumberFormat(NumberFormat::Arabic),
-                    PopoverAction::SelectNumberFormat(NumberFormat::UpperAlpha),
-                    PopoverAction::SelectNumberFormat(NumberFormat::LowerAlpha),
-                    PopoverAction::SelectNumberFormat(NumberFormat::Roman),
-                    PopoverAction::SelectNumberFormat(NumberFormat::Chinese),
-                ],
-                DropdownType::MagnifierCalloutStyle => vec![
-                    PopoverAction::SelectMagnifierStyle(MagnifierCalloutStyle::TangentFrustum),
-                    PopoverAction::SelectMagnifierStyle(MagnifierCalloutStyle::ElbowLeader),
-                    PopoverAction::SelectMagnifierStyle(MagnifierCalloutStyle::DashedDirect),
-                    PopoverAction::SelectMagnifierStyle(MagnifierCalloutStyle::CenterPointer),
-                ],
-                DropdownType::TextFontFamily => {
-                    let max_off = DROPDOWN_FONT_FAMILIES.len().saturating_sub(DROPDOWN_FONT_VISIBLE_ROWS);
-                    let off = ov.dropdown_scroll_offset.min(max_off);
-                    let end = (off + DROPDOWN_FONT_VISIBLE_ROWS).min(DROPDOWN_FONT_FAMILIES.len());
-                    DROPDOWN_FONT_FAMILIES[off..end]
-                        .iter()
-                        .map(|f| PopoverAction::SelectFontFamily((*f).to_string()))
-                        .collect()
-                }
-                DropdownType::BeautyShellStyle => vec![
-                    PopoverAction::SelectBeautyStyle(BeautyShellStyle::Canvas),
-                    PopoverAction::SelectBeautyStyle(BeautyShellStyle::MacOsWindow),
-                    PopoverAction::SelectBeautyStyle(BeautyShellStyle::MinimalFrame),
-                    PopoverAction::SelectBeautyStyle(BeautyShellStyle::TornEdge),
-                ],
-                DropdownType::BeautyShellBg | DropdownType::None | DropdownType::ShapeMode => vec![
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::StudioSlate),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::PaperChalk),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::SilkMist),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::MidnightGraphite),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::PureMinimal),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::AiryGlacier),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::DuskMountains),
-                    PopoverAction::SelectBeautyBg(BeautyBackgroundType::MistyLakeDawn),
-                ],
-            };
-            let has_beauty_slider = matches!(
-                st.kind,
-                DropdownType::BeautyShellBg | DropdownType::None | DropdownType::ShapeMode
-            );
-            let panel_w = if is_zh { 208.0 } else { 228.0 } * scale;
-            let extra_h = if has_beauty_slider { 58.0 * scale } else { 0.0 };
-            let panel_h = 14.0 * scale + (rows.len() as f32) * item_h + extra_h;
-            let panel = place_near(panel_w, panel_h);
-            for (i, act) in rows.into_iter().enumerate() {
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(
-                        panel.left + 7.0 * scale,
-                        panel.top + 7.0 * scale + (i as f32) * item_h,
-                        panel_w - 14.0 * scale,
-                        item_h - 2.0 * scale,
-                    ),
-                    action: act,
-                });
-            }
-            if has_beauty_slider {
-                let track = RectF::new(
-                    panel.left + 15.0 * scale,
-                    panel.bottom - 26.0 * scale,
-                    panel.right - 15.0 * scale,
-                    panel.bottom - 8.0 * scale,
-                );
-                hits.push(PopoverHitItem {
-                    rect: track,
-                    action: PopoverAction::SetBeautyPaddingTrack,
-                });
-            }
-            (panel.into(), hits)
+            layout_dropdown_menu(ov, st.kind, ov.dropdown_active_parent_idx, eff_anchor, mon)
         }
-
-        ActiveCapturePopup::SizeMenuPopup(_) => {
-            let panel_w = 232.0 * scale;
-            let row_h = 30.0 * scale;
-            let presets = [(640, 480), (800, 600), (1280, 720), (1920, 1080), (1080, 1080)];
-            let panel_h =
-                12.0 * scale + 34.0 * scale + 30.0 * scale * 2.0 + 12.0 * scale + (presets.len() as f32) * row_h + 8.0 * scale;
-            let panel = place_near(panel_w, panel_h);
-            let pad = 10.0 * scale;
-            let half_w = (panel_w - pad * 2.0 - 4.0 * scale) * 0.5;
-            let (px_x, dp_x) = if is_rtl {
-                (panel.left + pad + half_w + 4.0 * scale, panel.left + pad)
-            } else {
-                (panel.left + pad, panel.left + pad + half_w + 4.0 * scale)
-            };
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(px_x, panel.top + 11.0 * scale, half_w, 26.0 * scale),
-                action: PopoverAction::SetSizeUnitDp(false),
-            });
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(dp_x, panel.top + 11.0 * scale, half_w, 26.0 * scale),
-                action: PopoverAction::SetSizeUnitDp(true),
-            });
-            let mut y = panel.top + 46.0 * scale;
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(panel.left + pad, y, panel_w - pad * 2.0, 28.0 * scale),
-                action: PopoverAction::ToggleShowPos,
-            });
-            y += 30.0 * scale;
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(panel.left + pad, y, panel_w - pad * 2.0, 28.0 * scale),
-                action: PopoverAction::ToggleShowUnit,
-            });
-            y += 38.0 * scale;
-            for (pw, ph) in presets {
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(panel.left + pad, y, panel_w - pad * 2.0, row_h - 2.0 * scale),
-                    action: PopoverAction::ApplyPresetSize(pw, ph),
-                });
-                y += row_h;
-            }
-            (panel.into(), hits)
+        ActiveCapturePopup::SliderPopup(st) => {
+            let (pr, hits) = layout_slider_popup(ov, st.kind, eff_anchor, mon);
+            (pr, None, hits)
         }
-
-        ActiveCapturePopup::AspectRatioPopup(_) => {
-            let panel_w = 248.0 * scale;
-            let cell_w = (panel_w - 26.0 * scale) * 0.5;
-            let cell_h = 30.0 * scale;
-            let rows = ASPECT_RATIO_POPUP_DISPLAY_ORDER.len().div_ceil(2);
-            let title_h = 28.0 * scale;
-            let panel_h = 10.0 * scale + title_h + (rows as f32) * cell_h + 12.0 * scale + 32.0 * scale + 8.0 * scale;
-            let panel = place_near(panel_w, panel_h);
-            for (idx, &preset) in ASPECT_RATIO_POPUP_DISPLAY_ORDER.iter().enumerate() {
-                let c = idx % 2;
-                let r = idx / 2;
-                let cx = if is_rtl {
-                    panel.right - 10.0 * scale - ((c + 1) as f32) * cell_w - (c as f32) * 6.0 * scale
-                } else {
-                    panel.left + 10.0 * scale + (c as f32) * (cell_w + 6.0 * scale)
-                };
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(
-                        cx,
-                        panel.top + 10.0 * scale + title_h + (r as f32) * cell_h,
-                        cell_w,
-                        cell_h - 3.0 * scale,
-                    ),
-                    action: PopoverAction::SelectAspectRatio(preset),
-                });
-            }
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(
-                    panel.left + 10.0 * scale,
-                    panel.bottom - 38.0 * scale,
-                    panel_w - 20.0 * scale,
-                    28.0 * scale,
-                ),
-                action: PopoverAction::SwapAspectRatio,
-            });
-            (panel.into(), hits)
-        }
-
         ActiveCapturePopup::SubmenuPopup(st) => {
-            let items: Vec<&'static str> = match st.kind {
-                SubmenuKind::Shapes => vec!["rect", "ellipse", "line", "arrow"],
-                SubmenuKind::Privacy => vec!["mosaic", "inpaint", "eraser"],
-                SubmenuKind::TextTools => vec!["text", "ocr", "translate"],
-                _ => vec!["copy", "save", "pin"],
-            };
-            let panel_w = 188.0 * scale;
-            let row_h = 32.0 * scale;
-            let panel_h = 14.0 * scale + (items.len() as f32) * row_h;
-            let panel = place_near(panel_w, panel_h);
-            for (i, id) in items.into_iter().enumerate() {
-                hits.push(PopoverHitItem {
-                    rect: RectF::from_xywh(
-                        panel.left + 7.0 * scale,
-                        panel.top + 7.0 * scale + (i as f32) * row_h,
-                        panel_w - 14.0 * scale,
-                        row_h - 2.0 * scale,
-                    ),
-                    action: PopoverAction::SelectSubmenuTool(id.to_string()),
-                });
-            }
-            (panel.into(), hits)
+            let (pr, hits) = layout_submenu_popup(ov, st.kind, eff_anchor, mon);
+            (pr, None, hits)
         }
-
+        ActiveCapturePopup::SizeMenuPopup(_) => {
+            let (pr, hits) = layout_size_menu_popup(ov, eff_anchor, mon);
+            (pr, None, hits)
+        }
+        ActiveCapturePopup::AspectRatioPopup(_) => {
+            let (pr, hits) = layout_aspect_ratio_popup(ov, eff_anchor, mon);
+            (pr, None, hits)
+        }
         ActiveCapturePopup::QrResultPopup(st) => {
-            let panel_w = 300.0 * scale;
-            let panel_h = 132.0 * scale;
-            let panel = place_near(panel_w, panel_h);
-            let copy_x = if is_rtl { panel.right - 138.0 * scale } else { panel.left + 12.0 * scale };
-            let close_x = if is_rtl { panel.left + 12.0 * scale } else { panel.right - 90.0 * scale };
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(copy_x, panel.bottom - 38.0 * scale, 126.0 * scale, 28.0 * scale),
-                action: PopoverAction::CopyQrText(st.decoded_text.clone()),
-            });
-            hits.push(PopoverHitItem {
-                rect: RectF::from_xywh(close_x, panel.bottom - 38.0 * scale, 78.0 * scale, 28.0 * scale),
-                action: PopoverAction::ClosePopup,
-            });
-            (panel.into(), hits)
+            let (pr, hits) = layout_qr_result_popup(ov, &st.decoded_text, eff_anchor, mon);
+            (pr, None, hits)
         }
     }
 }
 
-/// 渲染当前唯一展开的高定微晶二级 Popover（真实背景折射 + 矢量预览 + 胶囊 Switch + Apple Segmented 轨道）。
+/// 6) `SizeMenuPopup` 1:1 布局（px/dp 分段 + 换算公式 + 坐标/单位 Switch + 5 预设 + 自定义尺寸行内输入）。
+fn layout_size_menu_popup(
+    ov: &CaptureOverlayMultiMonitor,
+    anchor: RectF,
+    mon: MonitorWorkArea,
+) -> (PopupRect, Vec<PopoverHitItem>) {
+    let scale = mon.dpi_scale.clamp(0.85, 5.0);
+    let i18n = OverlayI18n::global();
+    let w = 248.0 * scale;
+    let h = 266.0 * scale;
+    let margin = 6.0 * scale;
+    let gap = 8.0 * scale;
+    let x = anchor
+        .left
+        .clamp(mon.bounds.left + margin, (mon.bounds.right - w - margin).max(mon.bounds.left + margin));
+    let up_y = anchor.top - h - gap;
+    let y = if up_y >= mon.bounds.top + margin {
+        up_y
+    } else {
+        (anchor.bottom + gap).min((mon.bounds.bottom - h - margin).max(mon.bounds.top + margin))
+    };
+    let pr: PopupRect = HudAvoidanceEngine::clamp_to_bounds(
+        RectF::from_xywh(x, y, w, h),
+        mon.bounds,
+        margin,
+    )
+    .into();
+
+    let mut hits = Vec::new();
+    let pad = 14.0 * scale;
+    let inner_w = w - pad * 2.0;
+
+    // 1. px | dp 分段切换
+    let seg_y = pr.top + 12.0 * scale;
+    let seg_h = 28.0 * scale;
+    let half = inner_w * 0.5;
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.left + pad, seg_y, half, seg_h),
+        PopoverHitAction::SizeToggleUnit(false),
+        "px",
+        !ov.size_unit_dp,
+    ));
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.left + pad + half, seg_y, half, seg_h),
+        PopoverHitAction::SizeToggleUnit(true),
+        "dp",
+        ov.size_unit_dp,
+    ));
+
+    // 2. 显示坐标 / 显示单位开关行
+    let row_y1 = pr.top + 74.0 * scale;
+    let row_h = 30.0 * scale;
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.left + 8.0 * scale, row_y1, w - 16.0 * scale, row_h),
+        PopoverHitAction::SizeToggleShowPos,
+        i18n.tr("显示选区坐标", "Show Position (x, y)"),
+        ov.show_pos_in_hud,
+    ));
+    let row_y2 = row_y1 + row_h + 2.0 * scale;
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.left + 8.0 * scale, row_y2, w - 16.0 * scale, row_h),
+        PopoverHitAction::SizeToggleShowUnit,
+        i18n.tr("显示单位标签", "Show Unit Label"),
+        ov.show_unit_in_hud,
+    ));
+
+    // 3. 5 档固定尺寸预设（第 1 行 2 枚 + 第 2 行 3 枚，1:1 对齐 main:computeSizeMenuLayoutFromRect）
+    let chip_gap = 5.0 * scale;
+    let chip_h = 24.0 * scale;
+    let r1_y = row_y2 + row_h + 28.0 * scale;
+    let r1_w = (inner_w - chip_gap) * 0.5;
+    for (i, (pw, ph)) in [(1920, 1080), (1280, 720)].into_iter().enumerate() {
+        hits.push(PopoverHitItem::simple(
+            RectF::from_xywh(pr.left + pad + (i as f32) * (r1_w + chip_gap), r1_y, r1_w, chip_h),
+            PopoverHitAction::SizeApplyPreset(pw, ph),
+            format!("{pw}×{ph}"),
+            false,
+        ));
+    }
+    let r2_y = r1_y + chip_h + chip_gap;
+    let r2_w = (inner_w - chip_gap * 2.0) / 3.0;
+    for (i, (pw, ph)) in [(1080, 1080), (800, 600), (640, 480)].into_iter().enumerate() {
+        hits.push(PopoverHitItem::simple(
+            RectF::from_xywh(pr.left + pad + (i as f32) * (r2_w + chip_gap), r2_y, r2_w, chip_h),
+            PopoverHitAction::SizeApplyPreset(pw, ph),
+            format!("{pw}×{ph}"),
+            false,
+        ));
+    }
+
+    // 4. 底部「自定义精确尺寸 (W × H)」进入原地行内编辑
+    let custom_y = r2_y + chip_h + 8.0 * scale;
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.left + 8.0 * scale, custom_y, w - 16.0 * scale, 28.0 * scale),
+        PopoverHitAction::SizeEnterInlineEdit,
+        i18n.tr("自定义精确尺寸 (W × H)...", "Custom Exact Size (W x H)..."),
+        false,
+    ));
+
+    (pr, hits)
+}
+
+/// 7) `AspectRatioPopup` 1:1 复刻 `main` 3 列 4 行布局 + 顶栏右侧「互换横竖」按钮。
+fn layout_aspect_ratio_popup(
+    ov: &CaptureOverlayMultiMonitor,
+    anchor: RectF,
+    mon: MonitorWorkArea,
+) -> (PopupRect, Vec<PopoverHitItem>) {
+    let scale = mon.dpi_scale.clamp(0.85, 5.0);
+    let i18n = OverlayI18n::global();
+    let free_label = i18n.tr("自由", "Free");
+    let pad = 12.0 * scale;
+    let gap = 6.0 * scale;
+    let cell_w = 72.0 * scale;
+    let cell_h = 30.0 * scale;
+    let header_h = 34.0 * scale;
+    let w = pad * 2.0 + 3.0 * cell_w + 2.0 * gap;
+    let h = header_h + pad + 4.0 * cell_h + 3.0 * gap + pad * 0.6;
+
+    let pr = resolve_anchored_popup_rect(
+        anchor,
+        ov.scene.primary_toolbar_rect,
+        ov.scene.secondary_toolbar_rect,
+        mon,
+        w,
+        h,
+        scale,
+    );
+    let mut hits = Vec::new();
+
+    // 顶栏右侧「互换」按钮
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.right - pad - 56.0 * scale, pr.top + 8.0 * scale, 56.0 * scale, 22.0 * scale),
+        PopoverHitAction::AspectSwap,
+        i18n.tr("互换", "Swap"),
+        false,
+    ));
+
+    // 第 0 行：Free 占 2 列 + 1:1 占 1 列；第 1~3 行各 3 列（共 11 项，1:1 匹配 ASPECT_RATIO_POPUP_DISPLAY_ORDER）
+    let grid_top = pr.top + header_h + 4.0 * scale;
+    for (idx, preset) in ASPECT_RATIO_POPUP_DISPLAY_ORDER.iter().enumerate() {
+        let rc = if idx == 0 {
+            RectF::from_xywh(pr.left + pad, grid_top, cell_w * 2.0 + gap, cell_h)
+        } else if idx == 1 {
+            RectF::from_xywh(pr.left + pad + (cell_w + gap) * 2.0, grid_top, cell_w, cell_h)
+        } else {
+            let rem = idx - 2;
+            let r = 1 + rem / 3;
+            let c = rem % 3;
+            RectF::from_xywh(
+                pr.left + pad + (c as f32) * (cell_w + gap),
+                grid_top + (r as f32) * (cell_h + gap),
+                cell_w,
+                cell_h,
+            )
+        };
+        hits.push(PopoverHitItem::simple(
+            rc,
+            PopoverHitAction::AspectPick(*preset),
+            aspect_ratio_short_label_localized(*preset, &free_label),
+            ov.aspect_ratio == *preset,
+        ));
+    }
+
+    (pr, hits)
+}
+
+/// 8) `QrResultPopup` 1:1 升级为多码逐行卡片（每条独立复制 + 安全 URL 打开 + 复制后按规则关闭）。
+fn layout_qr_result_popup(
+    ov: &CaptureOverlayMultiMonitor,
+    decoded_text: &str,
+    anchor: RectF,
+    mon: MonitorWorkArea,
+) -> (PopupRect, Vec<PopoverHitItem>) {
+    let scale = mon.dpi_scale.clamp(0.85, 5.0);
+    let i18n = OverlayI18n::global();
+    let entries = parse_qr_entries(decoded_text);
+    let row_count = entries.len().clamp(1, 6);
+    let pad = 12.0 * scale;
+    let w = 340.0 * scale;
+    let row_h = 44.0 * scale;
+    let row_gap = 6.0 * scale;
+    let header_h = 34.0 * scale;
+    let footer_h = 26.0 * scale;
+    let h = header_h
+        + pad
+        + (row_count as f32) * row_h
+        + (row_count.saturating_sub(1) as f32) * row_gap
+        + footer_h;
+
+    let pr = resolve_anchored_popup_rect(
+        anchor,
+        ov.scene.primary_toolbar_rect,
+        ov.scene.secondary_toolbar_rect,
+        mon,
+        w,
+        h,
+        scale,
+    );
+    let mut hits = Vec::new();
+    hits.push(PopoverHitItem::simple(
+        RectF::from_xywh(pr.right - pad - 22.0 * scale, pr.top + 7.0 * scale, 22.0 * scale, 22.0 * scale),
+        PopoverHitAction::QrClose,
+        "x",
+        false,
+    ));
+
+    let list_top = pr.top + header_h + 4.0 * scale;
+    let btn_w = 54.0 * scale;
+    let btn_h = 26.0 * scale;
+    for (idx, text) in entries.iter().take(6).enumerate() {
+        let ry = list_top + (idx as f32) * (row_h + row_gap);
+        let copy_x = pr.right - pad - btn_w;
+        hits.push(PopoverHitItem::simple(
+            RectF::from_xywh(copy_x, ry + (row_h - btn_h) * 0.5, btn_w, btn_h),
+            PopoverHitAction::QrCopyText(text.clone()),
+            i18n.tr("复制", "Copy"),
+            false,
+        ));
+        if is_safe_http_url(text) {
+            let open_x = copy_x - btn_w - 6.0 * scale;
+            hits.push(PopoverHitItem::simple(
+                RectF::from_xywh(open_x, ry + (row_h - btn_h) * 0.5, btn_w, btn_h),
+                PopoverHitAction::QrOpenUrl(text.clone()),
+                i18n.tr("打开", "Open"),
+                false,
+            ));
+        }
+    }
+    (pr, hits)
+}
+
+/// 统一 D2D 绘制当前唯一活跃弹出层（签名与 `visual_snapshot.rs` 100% 保持兼容）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_active_popup_d2d(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
     origin_offset: (f32, f32),
     ov: &CaptureOverlayMultiMonitor,
-    anchor_rect: RectF,
-    monitor: MonitorWorkArea,
+    anchor: RectF,
+    mon: MonitorWorkArea,
     cursor_screen: (i32, i32),
     palette: &ThemePalette,
     floating_style: FloatingOverlayStyle,
@@ -562,21 +400,19 @@ pub fn draw_active_popup_d2d(
     backdrop: Option<&GlassBackdropContext>,
     caps: &RuntimeCapabilitiesSnapshot,
 ) -> RectF {
-    if !ov.active_popup.is_open() {
+    let (main_pr, child_pr, hits) = layout_active_popup_full(ov, anchor, mon);
+    if !main_pr.is_valid() {
         return RectF::default();
     }
-    let (pop_rect, hits) = layout_active_popup(ov, anchor_rect, monitor);
-    if !pop_rect.is_valid() {
-        return RectF::default();
-    }
-    let scale = monitor.dpi_scale.clamp(0.85, 6.0);
-    let screen_rc: RectF = pop_rect.into();
-    let local_rc = RectF::new(
-        screen_rc.left + origin_offset.0,
-        screen_rc.top + origin_offset.1,
-        screen_rc.right + origin_offset.0,
-        screen_rc.bottom + origin_offset.1,
-    );
+    let scale = mon.dpi_scale.clamp(0.85, 5.0);
+    let cursor_pt = PointF::new(cursor_screen.0 as f32, cursor_screen.1 as f32);
+    let gp_style = GlassPanelStyle {
+        is_dark: palette.is_dark,
+        shadow_scale: scale,
+        fast_interactive_mode: caps.is_software_adapter,
+        overlay_style: floating_style,
+        material,
+    };
     let to_local = |r: RectF| -> RectF {
         RectF::new(
             r.left + origin_offset.0,
@@ -585,1511 +421,963 @@ pub fn draw_active_popup_d2d(
             r.bottom + origin_offset.1,
         )
     };
-    let cursor_pt = PointF::new(cursor_screen.0 as f32, cursor_screen.1 as f32);
-
-    let gp_style = GlassPanelStyle {
-        is_dark: palette.is_dark,
-        shadow_scale: scale,
-        fast_interactive_mode: caps.is_software_adapter,
-        overlay_style: floating_style,
-        material,
-    };
+    let panel_local = to_local(main_pr.into());
     draw_glass_panel(
         rt,
-        local_rc,
-        13.0 * scale,
+        panel_local,
+        11.5 * scale,
         &gp_style,
         palette,
         backdrop,
         caps.transparency_enabled,
     );
 
-    let i18n = OverlayI18n::global();
-    let is_rtl = i18n.is_rtl();
-    let text_opts = TextDrawOptions {
-        respect_text_scale: false,
-        wrap: false,
-        ellipsis: true,
-        ..Default::default()
-    };
-
     match &ov.active_popup {
-        ActiveCapturePopup::None => {}
-
         ActiveCapturePopup::ToolbarCustomizer(_) => {
-            let title = i18n.tr("自定义工具栏", "Customize Toolbar");
-            let title_rc = if is_rtl {
-                RectF::new(
-                    local_rc.left + 180.0 * scale,
-                    local_rc.top + 10.0 * scale,
-                    local_rc.right - 12.0 * scale,
-                    local_rc.top + 38.0 * scale,
-                )
-            } else {
-                RectF::new(
-                    local_rc.left + 12.0 * scale,
-                    local_rc.top + 10.0 * scale,
-                    local_rc.right - 180.0 * scale,
-                    local_rc.top + 38.0 * scale,
-                )
-            };
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &title,
-                title_rc,
-                palette.primary_text,
-                12.8,
-                TextWeight::SemiBold,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Center,
-                &text_opts,
+            draw_toolbar_customizer_content_d2d(
+                gfx, rt, origin_offset, ov.customizer_more_mode, panel_local, &hits, cursor_pt, scale, palette,
             );
-            // 预设按钮外包 Apple Segmented Control 内凹底槽
-            let mut seg_box: Option<RectF> = None;
-            for item in &hits {
-                if matches!(item.action, PopoverAction::CustomizerApplyPreset(_)) {
-                    let lr = to_local(item.rect);
-                    seg_box = Some(match seg_box {
-                        Some(b) => RectF::new(
-                            b.left.min(lr.left),
-                            b.top.min(lr.top),
-                            b.right.max(lr.right),
-                            b.bottom.max(lr.bottom),
-                        ),
-                        None => lr,
-                    });
-                }
-            }
-            if let Some(sb) = seg_box {
-                draw_segmented_track_d2d(
-                    rt,
-                    RectF::new(sb.left - 2.0 * scale, sb.top - 1.5 * scale, sb.right + 2.0 * scale, sb.bottom + 1.5 * scale),
-                    7.0 * scale,
-                    scale,
-                    palette.is_dark,
-                );
-            }
-            draw_popover_divider_d2d(
-                rt,
-                local_rc.left + 12.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.top + 46.0 * scale,
-                scale,
-                palette.is_dark,
-            );
-            draw_popover_divider_d2d(
-                rt,
-                local_rc.left + 12.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.bottom - 44.0 * scale,
-                scale,
-                palette.is_dark,
-            );
-
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                match &item.action {
-                    PopoverAction::ClosePopup => {
-                        draw_button_pill(
-                            rt,
-                            lr,
-                            6.5 * scale,
-                            &ButtonPillState {
-                                is_hovered: hovered,
-                                is_danger: true,
-                                alpha: 1.0,
-                                ..Default::default()
-                            },
-                            palette,
-                        );
-                        render_vector_icon_d2d(
-                            gfx,
-                            rt,
-                            VectorIconId::ActionClose,
-                            lr,
-                            if hovered { palette.danger_text } else { palette.icon_default },
-                            None,
-                        );
-                    }
-                    PopoverAction::CustomizerApplyPreset(p) => {
-                        let lbl = match p {
-                            CaptureToolbarPreset::Full => i18n.tr("全部", "All"),
-                            CaptureToolbarPreset::Standard => i18n.tr("标准", "Balanced"),
-                            CaptureToolbarPreset::Minimal => i18n.tr("精简", "Compact"),
-                        };
-                        let active = ov.toolbar_hidden == hidden_ids_for_preset(*p);
-                        if active {
-                            draw_segmented_active_card_d2d(rt, lr, 5.5 * scale, scale, palette.is_dark);
-                        } else if hovered {
-                            draw_button_pill(
-                                rt,
-                                lr,
-                                5.5 * scale,
-                                &ButtonPillState { is_hovered: true, alpha: 1.0, ..Default::default() },
-                                palette,
-                            );
-                        }
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &lbl,
-                            lr,
-                            if active { palette.accent_text } else { palette.secondary_text },
-                            11.8,
-                            if active { TextWeight::SemiBold } else { TextWeight::Medium },
-                            TextAlign::Center,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    PopoverAction::CustomizerReset => {
-                        let lbl = i18n.tr("重置", "Reset");
-                        draw_button_pill(
-                            rt,
-                            lr,
-                            7.0 * scale,
-                            &ButtonPillState {
-                                is_hovered: hovered,
-                                is_danger: true,
-                                alpha: 1.0,
-                                ..Default::default()
-                            },
-                            palette,
-                        );
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &lbl,
-                            lr,
-                            palette.danger_text,
-                            11.8,
-                            TextWeight::SemiBold,
-                            TextAlign::Center,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    PopoverAction::CustomizerToggleTool(id) => {
-                        let visible = !ov.toolbar_hidden.iter().any(|h| h == id);
-                        draw_button_pill(
-                            rt,
-                            lr,
-                            7.0 * scale,
-                            &ButtonPillState {
-                                is_hovered: hovered,
-                                is_active: visible,
-                                alpha: 1.0,
-                                ..Default::default()
-                            },
-                            palette,
-                        );
-                        // 左侧精致勾选方框
-                        let chk_sz = 13.0 * scale;
-                        let chk_x = if is_rtl { lr.right - 7.0 * scale - chk_sz } else { lr.left + 7.0 * scale };
-                        let chk_y = (lr.top + lr.bottom - chk_sz) * 0.5;
-                        let chk_rc = RectF::from_xywh(chk_x, chk_y, chk_sz, chk_sz);
-                        if visible {
-                            if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) } {
-                                unsafe {
-                                    rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(chk_rc), 3.5 * scale), &br);
-                                }
-                            }
-                            draw_checkmark_d2d(
-                                gfx,
-                                rt,
-                                chk_x + chk_sz * 0.5,
-                                chk_y + chk_sz * 0.5,
-                                scale * 0.72,
-                                ColorF::WHITE,
-                            );
-                        } else if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.divider), None) } {
-                            unsafe {
-                                rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(chk_rc), 3.5 * scale), &br, 1.2 * scale, None);
-                            }
-                        }
-
-                        let icon_sz = 16.0 * scale;
-                        let icon_x = if is_rtl { chk_x - 5.0 * scale - icon_sz } else { chk_rc.right + 6.0 * scale };
-                        let icon_rc = RectF::from_xywh(icon_x, (lr.top + lr.bottom - icon_sz) * 0.5, icon_sz, icon_sz);
-                        render_vector_icon_d2d(
-                            gfx,
-                            rt,
-                            icon_for_tool_id(id),
-                            icon_slot_for_optical_size(icon_rc.center(), icon_sz),
-                            if visible { palette.accent_text } else { palette.secondary_text },
-                            None,
-                        );
-                        let lbl = localized_label_for_tool_id(id);
-                        let lbl_rc = if is_rtl {
-                            RectF::new(lr.left + 6.0 * scale, lr.top, icon_rc.left - 5.0 * scale, lr.bottom)
-                        } else {
-                            RectF::new(icon_rc.right + 5.0 * scale, lr.top, lr.right - 6.0 * scale, lr.bottom)
-                        };
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &lbl,
-                            lbl_rc,
-                            if visible { palette.primary_text } else { palette.secondary_text },
-                            11.8,
-                            TextWeight::Medium,
-                            if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    _ => {}
-                }
-            }
         }
-
         ActiveCapturePopup::StylePopover(st) => {
-            let title = match st.kind {
-                StylePopoverType::ShapeBorder => i18n.tr("边框", "Border"),
-                StylePopoverType::ShapeFill => i18n.tr("填充", "Fill"),
-                StylePopoverType::TextStyle => i18n.tr("文本样式", "Text Style"),
-                StylePopoverType::ArrowAppearance => i18n.tr("箭头外描边", "Arrow Outline"),
-                StylePopoverType::BeautyShell => i18n.tr("美化外壳", "Beautify"),
-                _ => i18n.tr("序号", "Number"),
-            };
-            draw_themed_text_with_options_d2d(
+            draw_style_popover_content_d2d(
+                gfx, rt, origin_offset, ov, st.kind, panel_local, &hits, cursor_pt, scale, palette,
+            );
+        }
+        ActiveCapturePopup::DropdownMenu(_) | ActiveCapturePopup::SubmenuPopup(_) => {
+            draw_dropdown_or_submenu_d2d(
                 gfx,
                 rt,
-                &title,
-                if is_rtl {
-                    RectF::new(local_rc.left + 64.0 * scale, local_rc.top + 10.0 * scale, local_rc.right - 12.0 * scale, local_rc.top + 34.0 * scale)
-                } else {
-                    RectF::new(local_rc.left + 12.0 * scale, local_rc.top + 10.0 * scale, local_rc.right - 64.0 * scale, local_rc.top + 34.0 * scale)
-                },
-                palette.primary_text,
-                12.5,
-                TextWeight::SemiBold,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Center,
-                &text_opts,
-            );
-            draw_popover_divider_d2d(
-                rt,
-                local_rc.left + 12.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.top + 40.0 * scale,
-                scale,
-                palette.is_dark,
-            );
-
-            // 粗细段标题 + 右侧主题色数值胶囊 + Apple Segmented 内凹轨道
-            let cap_y = local_rc.bottom - 66.0 * scale;
-            draw_popover_divider_d2d(
-                rt,
-                local_rc.left + 12.0 * scale,
-                local_rc.right - 12.0 * scale,
-                cap_y - 4.0 * scale,
-                scale,
-                palette.is_dark,
-            );
-            let width_label = if st.kind == StylePopoverType::ArrowAppearance {
-                i18n.tr("描边", "Outline")
-            } else {
-                i18n.tr("粗细", "Width")
-            };
-            let width_val = if st.kind == StylePopoverType::ArrowAppearance {
-                ov.preferences.current_arrow_outline_width.clamp(0, 12)
-            } else {
-                ov.preferences.current_stroke_width.clamp(1, 32)
-            };
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &width_label,
-                RectF::new(local_rc.left + 12.0 * scale, cap_y, local_rc.right - 68.0 * scale, cap_y + 20.0 * scale),
-                palette.secondary_text,
-                11.8,
-                TextWeight::Medium,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Center,
-                &text_opts,
-            );
-            draw_value_badge_d2d(
-                gfx,
-                rt,
-                RectF::from_xywh(local_rc.right - 56.0 * scale, cap_y + 1.0 * scale, 44.0 * scale, 18.0 * scale),
-                &format!("{width_val} px"),
+                origin_offset,
+                ov,
+                child_pr,
+                &hits,
+                cursor_pt,
                 scale,
                 palette,
-            );
-            let seg_track = RectF::new(
-                local_rc.left + 12.0 * scale,
-                local_rc.bottom - 42.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.bottom - 12.0 * scale,
-            );
-            draw_segmented_track_d2d(rt, seg_track, 8.0 * scale, scale, palette.is_dark);
-
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                match item.action {
-                    PopoverAction::TogglePopoverBool => {
-                        let on = match st.kind {
-                            StylePopoverType::ShapeFill => ov.preferences.current_fill_mode,
-                            StylePopoverType::ShapeBorder => ov.preferences.current_shape_border_enabled,
-                            StylePopoverType::ArrowAppearance => ov.preferences.current_arrow_shadow,
-                            StylePopoverType::BeautyShell => ov.beauty_shell.enabled,
-                            _ => true,
-                        };
-                        draw_capsule_switch_d2d(rt, lr, on, hovered, scale, palette);
-                    }
-                    PopoverAction::SelectColor(c) => {
-                        let active_col = match st.kind {
-                            StylePopoverType::ShapeFill => ov.preferences.current_shape_fill_color,
-                            StylePopoverType::ArrowAppearance => ov.preferences.current_arrow_outline_color,
-                            _ => ov.preferences.current_color,
-                        };
-                        let is_selected = active_col.r == c.r
-                            && active_col.g == c.g
-                            && active_col.b == c.b;
-                        draw_preset_color_swatch(
-                            rt,
-                            lr,
-                            c.to_color_f(),
-                            scale,
-                            hovered || is_selected,
-                            None,
-                        );
-                        if is_selected {
-                            let outer = RectF::new(
-                                lr.left - 2.4 * scale,
-                                lr.top - 2.4 * scale,
-                                lr.right + 2.4 * scale,
-                                lr.bottom + 2.4 * scale,
-                            );
-                            if let Ok(ring) = unsafe {
-                                rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None)
-                            } {
-                                unsafe {
-                                    rt.DrawRoundedRectangle(
-                                        &rounded_rect(rect_f_to_d2d(outer), 7.5 * scale),
-                                        &ring,
-                                        1.9 * scale,
-                                        None,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    PopoverAction::SelectStrokeWidth(w_val) => {
-                        let active = if st.kind == StylePopoverType::ArrowAppearance {
-                            ov.preferences.current_arrow_outline_width == w_val
-                        } else {
-                            ov.preferences.current_stroke_width == w_val
-                        };
-                        if active {
-                            draw_segmented_active_card_d2d(rt, lr, 6.0 * scale, scale, palette.is_dark);
-                        } else if hovered {
-                            draw_button_pill(
-                                rt,
-                                lr,
-                                6.0 * scale,
-                                &ButtonPillState { is_hovered: true, alpha: 1.0, ..Default::default() },
-                                palette,
-                            );
-                        }
-                        let dot_r = if st.kind == StylePopoverType::ArrowAppearance {
-                            match w_val {
-                                0 => 1.5,
-                                1 => 2.3,
-                                2 => 3.3,
-                                3..=4 => 4.6,
-                                _ => 6.0,
-                            }
-                        } else {
-                            match w_val {
-                                0..=2 => 2.2,
-                                3..=4 => 3.3,
-                                5..=6 => 4.4,
-                                7..=10 => 5.6,
-                                _ => 7.0,
-                            }
-                        } * scale;
-                        let dot_col = if active {
-                            palette.accent
-                        } else if w_val == 0 {
-                            palette.secondary_text
-                        } else {
-                            palette.primary_text
-                        };
-                        if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(dot_col), None) } {
-                            unsafe {
-                                rt.FillEllipse(
-                                    &d2d_ellipse(
-                                        PointF::new((lr.left + lr.right) * 0.5, (lr.top + lr.bottom) * 0.5),
-                                        dot_r,
-                                        dot_r,
-                                    ),
-                                    &br,
-                                );
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            // 第 10 格（第二行第 5 列）精准嵌入彩虹自定义色环指示器
-            let pad = 12.0 * scale;
-            let sw_sz = 34.0 * scale;
-            let gap = 12.5 * scale;
-            let cust_x = if is_rtl {
-                local_rc.left + pad
-            } else {
-                local_rc.left + pad + 4.0 * (sw_sz + gap)
-            };
-            let cust_y = local_rc.top + 48.0 * scale + (sw_sz + 8.0 * scale);
-            draw_custom_color_indicator(
-                rt,
-                RectF::from_xywh(cust_x + 4.0 * scale, cust_y + 4.0 * scale, 26.0 * scale, 26.0 * scale),
-                ov.preferences.current_color.to_color_f(),
-                scale,
-                palette.is_dark,
-                ov.preferences.has_custom_color,
+                &gp_style,
+                backdrop,
+                caps,
             );
         }
-
         ActiveCapturePopup::SliderPopup(st) => {
-            let (title, val_str, norm) = match st.kind {
-                SliderPopupType::StrokeWidth => (
-                    i18n.tr("调节线条粗细", "Adjust Stroke Width"),
-                    format!("{} px", ov.preferences.current_stroke_width),
-                    (ov.preferences.current_stroke_width as f32 - 1.0) / 31.0,
-                ),
-                SliderPopupType::CornerRadius | SliderPopupType::SelectionCornerRadius => (
-                    i18n.tr("调节标注圆角", "Adjust Element Corner Radius"),
-                    format!("{} px", ov.preferences.current_element_corner_radius.round() as i32),
-                    ov.preferences.current_element_corner_radius / 48.0,
-                ),
-                SliderPopupType::TextFontSize => (
-                    i18n.tr("调节文本字号", "Adjust Font Size"),
-                    format!("{} px", ov.preferences.current_stroke_width.clamp(10, 144)),
-                    (ov.preferences.current_stroke_width.clamp(10, 72) as f32 - 10.0) / 62.0,
-                ),
-                SliderPopupType::MosaicBlockSize => (
-                    i18n.tr("调节马赛克粒度", "Adjust Mosaic Size"),
-                    format!("{} px", ov.preferences.current_stroke_width.clamp(2, 40)),
-                    (ov.preferences.current_stroke_width.clamp(2, 40) as f32 - 2.0) / 38.0,
-                ),
-                SliderPopupType::SpotlightDim => (
-                    i18n.tr("调节聚光灯背景弱化度", "Adjust Spotlight Dimming"),
-                    format!("{}%", (ov.preferences.current_spotlight_dim_alpha * 100.0).round() as i32),
-                    (ov.preferences.current_spotlight_dim_alpha - 0.15) / 0.70,
-                ),
-                _ => (
-                    i18n.tr("调节线条粗细", "Adjust Stroke Width"),
-                    format!("{} px", ov.preferences.current_outline_width),
-                    ov.preferences.current_outline_width as f32 / 12.0,
-                ),
-            };
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &title,
-                if is_rtl {
-                    RectF::new(local_rc.left + 70.0 * scale, local_rc.top + 10.0 * scale, local_rc.right - 14.0 * scale, local_rc.top + 32.0 * scale)
-                } else {
-                    RectF::new(local_rc.left + 14.0 * scale, local_rc.top + 10.0 * scale, local_rc.right - 70.0 * scale, local_rc.top + 32.0 * scale)
-                },
-                palette.primary_text,
-                12.0,
-                TextWeight::SemiBold,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Center,
-                &text_opts,
+            draw_slider_popup_content_d2d(
+                gfx, rt, origin_offset, ov, st.kind, panel_local, &hits, cursor_pt, scale, palette,
             );
-            let badge_rc = if is_rtl {
-                RectF::from_xywh(local_rc.left + 14.0 * scale, local_rc.top + 11.0 * scale, 50.0 * scale, 20.0 * scale)
-            } else {
-                RectF::from_xywh(local_rc.right - 64.0 * scale, local_rc.top + 11.0 * scale, 50.0 * scale, 20.0 * scale)
-            };
-            draw_value_badge_d2d(gfx, rt, badge_rc, &val_str, scale, palette);
-
-            if let Some(track_hit) = hits.first() {
-                let tr = to_local(track_hit.rect);
-                draw_polished_slider_d2d(
-                    rt,
-                    tr,
-                    norm,
-                    track_hit.rect.contains_point(cursor_pt),
-                    scale,
-                    palette,
-                );
-            }
         }
-
-        ActiveCapturePopup::DropdownMenu(_) => {
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                if matches!(item.action, PopoverAction::SetBeautyPaddingTrack) {
-                    let sec_top = lr.top - 28.0 * scale;
-                    draw_popover_divider_d2d(
-                        rt,
-                        local_rc.left + 11.0 * scale,
-                        local_rc.right - 11.0 * scale,
-                        sec_top - 4.0 * scale,
-                        scale,
-                        palette.is_dark,
-                    );
-                    draw_themed_text_with_options_d2d(
-                        gfx,
-                        rt,
-                        &i18n.tr("内边距微调", "Padding"),
-                        RectF::new(local_rc.left + 15.0 * scale, sec_top, local_rc.right - 66.0 * scale, sec_top + 20.0 * scale),
-                        palette.secondary_text,
-                        11.8,
-                        TextWeight::Medium,
-                        if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                        TextParaAlign::Center,
-                        &text_opts,
-                    );
-                    let pad_val = ov.beauty_shell.padding.clamp(0, 96);
-                    let badge_txt = if pad_val == 0 {
-                        i18n.tr("自动", "Auto")
-                    } else {
-                        format!("{pad_val} px")
-                    };
-                    draw_value_badge_d2d(
-                        gfx,
-                        rt,
-                        RectF::from_xywh(local_rc.right - 60.0 * scale, sec_top + 1.0 * scale, 46.0 * scale, 18.0 * scale),
-                        &badge_txt,
-                        scale,
-                        palette,
-                    );
-                    draw_polished_slider_d2d(rt, lr, (pad_val as f32) / 96.0, hovered, scale, palette);
-                    continue;
-                }
-
-                let (lbl, active) = match &item.action {
-                    PopoverAction::SelectLineStyle(ls) => (
-                        match ls {
-                            LineStyle::Solid => i18n.tr("实线", "Solid"),
-                            LineStyle::Dashed => i18n.tr("虚线", "Dashed Line"),
-                            LineStyle::Dotted => i18n.tr("点线", "Dotted"),
-                            LineStyle::DashDot => i18n.tr("点划线", "Dash-Dot"),
-                            LineStyle::Wavy => i18n.tr("波浪线", "Wavy"),
-                        },
-                        ov.preferences.current_line_style == *ls,
-                    ),
-                    PopoverAction::SelectArrowStyle(ar) => (
-                        match ar {
-                            ArrowStyle::Standard => i18n.tr("标准箭头", "Standard"),
-                            ArrowStyle::Thin => i18n.tr("极简细箭", "Thin"),
-                            ArrowStyle::Tech => i18n.tr("科技锐箭", "Tech"),
-                            ArrowStyle::DoubleEnded => i18n.tr("双向箭头", "Double"),
-                            ArrowStyle::SweepFade => i18n.tr("渐隐弧箭", "Sweep Fade"),
-                            ArrowStyle::CubicRibbon => i18n.tr("丝带曲线", "Ribbon"),
-                            ArrowStyle::HollowTapered => i18n.tr("空心锥形", "Hollow Tapered"),
-                            ArrowStyle::SolidTapered => i18n.tr("实心锥形", "Solid Tapered"),
-                        },
-                        ov.preferences.current_arrow_style == *ar,
-                    ),
-                    PopoverAction::SelectNumberFormat(nf) => (
-                        match nf {
-                            NumberFormat::Arabic => i18n.tr("数字 (1, 2, 3)", "Numbers (1, 2, 3)"),
-                            NumberFormat::UpperAlpha => i18n.tr("大写字母 (A, B, C)", "Upper (A, B, C)"),
-                            NumberFormat::LowerAlpha => i18n.tr("小写字母 (a, b, c)", "Lower (a, b, c)"),
-                            NumberFormat::Roman => i18n.tr("罗马数字 (I, II, III)", "Roman (I, II, III)"),
-                            NumberFormat::Chinese => i18n.tr("中文数字 (一, 二, 三)", "Chinese (一, 二, 三)"),
-                        },
-                        ov.preferences.current_number_format == *nf,
-                    ),
-                    PopoverAction::SelectMagnifierStyle(ms) => (
-                        match ms {
-                            MagnifierCalloutStyle::TangentFrustum => i18n.tr("切线梯形", "Tangent Frustum"),
-                            MagnifierCalloutStyle::ElbowLeader => i18n.tr("折线引出", "Elbow Leader"),
-                            MagnifierCalloutStyle::DashedDirect => i18n.tr("虚线直连", "Dashed Direct"),
-                            MagnifierCalloutStyle::CenterPointer => i18n.tr("中心指针", "Center Pointer"),
-                        },
-                        ov.preferences.current_magnifier_callout_style == *ms,
-                    ),
-                    PopoverAction::SelectFontFamily(f) => (
-                        if f.is_empty() { i18n.tr("系统自动", "System Auto") } else { f.clone() },
-                        ov.preferences.current_text_font_family == *f,
-                    ),
-                    PopoverAction::SelectBeautyStyle(bs) => (
-                        match bs {
-                            BeautyShellStyle::Canvas => i18n.tr("画布衬底", "Canvas"),
-                            BeautyShellStyle::MacOsWindow => i18n.tr("macOS 窗口", "macOS Window"),
-                            BeautyShellStyle::MinimalFrame => i18n.tr("边框柔影", "Minimal Frame"),
-                            BeautyShellStyle::TornEdge => i18n.tr("底边撕裂", "Torn Edge"),
-                        },
-                        ov.beauty_shell.style == *bs,
-                    ),
-                    PopoverAction::SelectBeautyBg(bg) => (
-                        match bg {
-                            BeautyBackgroundType::StudioSlate => i18n.tr("演播室灰", "Studio Slate"),
-                            BeautyBackgroundType::PaperChalk => i18n.tr("纯白粉笔", "Paper Chalk"),
-                            BeautyBackgroundType::SilkMist => i18n.tr("丝绸薄雾", "Silk Mist"),
-                            BeautyBackgroundType::MidnightGraphite => i18n.tr("极夜石墨", "Midnight Graphite"),
-                            BeautyBackgroundType::PureMinimal => i18n.tr("纯简极净", "Pure Minimal"),
-                            BeautyBackgroundType::AiryGlacier => i18n.tr("冰川晴空", "Airy Glacier"),
-                            BeautyBackgroundType::DuskMountains => i18n.tr("暮色山岚", "Dusk Mountains"),
-                            BeautyBackgroundType::MistyLakeDawn => i18n.tr("雾湖晨曦", "Misty Lake Dawn"),
-                        },
-                        ov.beauty_shell.bg_type == *bg,
-                    ),
-                    _ => (String::new(), false),
-                };
-
-                if hovered || active {
-                    draw_button_pill(
-                        rt,
-                        lr,
-                        6.5 * scale,
-                        &ButtonPillState {
-                            is_hovered: hovered,
-                            is_active: active,
-                            alpha: 1.0,
-                            ..Default::default()
-                        },
-                        palette,
-                    );
-                }
-
-                let fg = if active { palette.accent_text } else { palette.primary_text };
-                let lead_w = 28.0 * scale;
-                let lead_rc = if is_rtl {
-                    RectF::from_xywh(lr.right - 8.0 * scale - lead_w, lr.top + 6.0 * scale, lead_w, lr.height() - 12.0 * scale)
-                } else {
-                    RectF::from_xywh(lr.left + 8.0 * scale, lr.top + 6.0 * scale, lead_w, lr.height() - 12.0 * scale)
-                };
-                match &item.action {
-                    PopoverAction::SelectLineStyle(ls) => {
-                        draw_line_style_preview_d2d(gfx, rt, lead_rc, *ls, scale, fg);
-                    }
-                    PopoverAction::SelectArrowStyle(ar) => {
-                        draw_arrow_style_preview_d2d(gfx, rt, lead_rc, *ar, scale, fg);
-                    }
-                    PopoverAction::SelectBeautyBg(bg) => {
-                        draw_beauty_bg_swatch_d2d(
-                            rt,
-                            (lead_rc.left + lead_rc.right) * 0.5,
-                            (lead_rc.top + lead_rc.bottom) * 0.5,
-                            6.5 * scale,
-                            *bg,
-                            palette.is_dark,
-                        );
-                    }
-                    PopoverAction::SelectBeautyStyle(bs) => {
-                        draw_beauty_style_preview_d2d(rt, lead_rc.inset(4.0 * scale, 0.0), *bs, scale, fg);
-                    }
-                    PopoverAction::SelectMagnifierStyle(ms) => {
-                        draw_magnifier_style_preview_d2d(gfx, rt, lead_rc, *ms, scale, fg);
-                    }
-                    PopoverAction::SelectNumberFormat(nf) => {
-                        let cx = (lead_rc.left + lead_rc.right) * 0.5;
-                        let cy = (lead_rc.top + lead_rc.bottom) * 0.5;
-                        let r = 8.5 * scale;
-                        if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent_soft_bg), None) } {
-                            unsafe { rt.FillEllipse(&d2d_ellipse(PointF::new(cx, cy), r, r), &br); }
-                        }
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &nf.format_value(1),
-                            RectF::from_xywh(cx - r, cy - r, r * 2.0, r * 2.0),
-                            palette.accent_text,
-                            11.8,
-                            TextWeight::SemiBold,
-                            TextAlign::Center,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    PopoverAction::SelectFontFamily(_) => {
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            "Aa",
-                            lead_rc,
-                            if active { palette.accent_text } else { palette.secondary_text },
-                            12.0,
-                            TextWeight::SemiBold,
-                            TextAlign::Center,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    _ => {}
-                }
-
-                let text_rc = if is_rtl {
-                    RectF::new(lr.left + 26.0 * scale, lr.top, lead_rc.left - 6.0 * scale, lr.bottom)
-                } else {
-                    RectF::new(lead_rc.right + 6.0 * scale, lr.top, lr.right - 26.0 * scale, lr.bottom)
-                };
-                draw_themed_text_with_options_d2d(
-                    gfx,
-                    rt,
-                    &lbl,
-                    text_rc,
-                    fg,
-                    12.0,
-                    if active { TextWeight::SemiBold } else { TextWeight::Medium },
-                    if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                    TextParaAlign::Center,
-                    &text_opts,
-                );
-                if active {
-                    let ck_x = if is_rtl { lr.left + 14.0 * scale } else { lr.right - 14.0 * scale };
-                    draw_checkmark_d2d(gfx, rt, ck_x, (lr.top + lr.bottom) * 0.5, scale, palette.accent_text);
-                }
-            }
-        }
-
         ActiveCapturePopup::SizeMenuPopup(_) => {
-            // 顶部 Apple Segmented Control `px | dp` 内凹分段轨
-            let track_rc = RectF::from_xywh(
-                local_rc.left + 9.0 * scale,
-                local_rc.top + 9.5 * scale,
-                local_rc.width() - 18.0 * scale,
-                29.0 * scale,
+            draw_size_menu_content_d2d(
+                gfx, rt, origin_offset, ov, panel_local, &hits, cursor_pt, scale, palette,
             );
-            draw_segmented_track_d2d(rt, track_rc, 7.5 * scale, scale, palette.is_dark);
-            draw_popover_divider_d2d(
-                rt,
-                local_rc.left + 12.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.top + 108.0 * scale,
-                scale,
-                palette.is_dark,
-            );
-
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                match item.action {
-                    PopoverAction::SetSizeUnitDp(dp) => {
-                        let active = ov.size_unit_dp == dp;
-                        if active {
-                            draw_segmented_active_card_d2d(rt, lr, 6.0 * scale, scale, palette.is_dark);
-                        } else if hovered {
-                            draw_button_pill(
-                                rt,
-                                lr,
-                                6.0 * scale,
-                                &ButtonPillState { is_hovered: true, alpha: 1.0, ..Default::default() },
-                                palette,
-                            );
-                        }
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            if dp { "dp" } else { "px" },
-                            lr,
-                            if active { palette.accent_text } else { palette.secondary_text },
-                            12.0,
-                            if active { TextWeight::SemiBold } else { TextWeight::Medium },
-                            TextAlign::Center,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    PopoverAction::ToggleShowPos | PopoverAction::ToggleShowUnit => {
-                        let (lbl, on) = if matches!(item.action, PopoverAction::ToggleShowPos) {
-                            (i18n.tr("坐标 (X, Y)", "Coordinates"), ov.show_pos_in_hud)
-                        } else {
-                            (i18n.tr("单位标签", "Unit Tag"), ov.show_unit_in_hud)
-                        };
-                        if hovered {
-                            draw_button_pill(
-                                rt,
-                                lr,
-                                6.5 * scale,
-                                &ButtonPillState { is_hovered: true, alpha: 1.0, ..Default::default() },
-                                palette,
-                            );
-                        }
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &lbl,
-                            RectF::new(lr.left + 8.0 * scale, lr.top, lr.right - 44.0 * scale, lr.bottom),
-                            palette.primary_text,
-                            12.0,
-                            TextWeight::Medium,
-                            if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                        draw_capsule_switch_d2d(
-                            rt,
-                            RectF::new(lr.left, lr.top, lr.right - 6.0 * scale, lr.bottom),
-                            on,
-                            hovered,
-                            scale,
-                            palette,
-                        );
-                    }
-                    PopoverAction::ApplyPresetSize(pw, ph) => {
-                        if hovered {
-                            draw_button_pill(
-                                rt,
-                                lr,
-                                6.5 * scale,
-                                &ButtonPillState { is_hovered: true, alpha: 1.0, ..Default::default() },
-                                palette,
-                            );
-                        }
-                        let ratio_hint = match (pw, ph) {
-                            (640, 480) | (800, 600) => "4:3",
-                            (1280, 720) | (1920, 1080) => "16:9",
-                            (1080, 1080) => "1:1",
-                            _ => "",
-                        };
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &format!("{pw} × {ph}"),
-                            RectF::new(lr.left + 8.0 * scale, lr.top, lr.right - 48.0 * scale, lr.bottom),
-                            palette.primary_text,
-                            12.0,
-                            TextWeight::Medium,
-                            if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            ratio_hint,
-                            RectF::new(lr.right - 46.0 * scale, lr.top, lr.right - 8.0 * scale, lr.bottom),
-                            palette.muted_text,
-                            11.8,
-                            TextWeight::Medium,
-                            TextAlign::Trailing,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    _ => {}
-                }
-            }
         }
-
         ActiveCapturePopup::AspectRatioPopup(_) => {
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &i18n.tr("选区宽高比", "Aspect Ratio"),
-                RectF::new(local_rc.left + 12.0 * scale, local_rc.top + 8.0 * scale, local_rc.right - 12.0 * scale, local_rc.top + 32.0 * scale),
-                palette.primary_text,
-                12.2,
-                TextWeight::SemiBold,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Center,
-                &text_opts,
+            draw_aspect_ratio_content_d2d(
+                gfx, rt, origin_offset, panel_local, &hits, cursor_pt, scale, palette,
             );
-            draw_popover_divider_d2d(
-                rt,
-                local_rc.left + 12.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.bottom - 45.0 * scale,
-                scale,
-                palette.is_dark,
-            );
-
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                match item.action {
-                    PopoverAction::SelectAspectRatio(p) => {
-                        let active = ov.aspect_ratio == p;
-                        if hovered || active {
-                            draw_button_pill(
-                                rt,
-                                lr,
-                                6.5 * scale,
-                                &ButtonPillState {
-                                    is_hovered: hovered,
-                                    is_active: active,
-                                    alpha: 1.0,
-                                    ..Default::default()
-                                },
-                                palette,
-                            );
-                        }
-                        let fg = if active { palette.accent_text } else { palette.primary_text };
-                        let box_rc = RectF::from_xywh(
-                            if is_rtl { lr.right - 22.0 * scale } else { lr.left + 8.0 * scale },
-                            lr.top + 6.0 * scale,
-                            15.0 * scale,
-                            lr.height() - 12.0 * scale,
-                        );
-                        draw_aspect_ratio_preview_d2d(rt, box_rc, p, scale, if active { palette.accent } else { palette.secondary_text });
-                        let lbl = aspect_ratio_short_label_localized(p, &i18n.tr("自由比例", "Free"));
-                        let lbl_rc = if is_rtl {
-                            RectF::new(lr.left + 20.0 * scale, lr.top, box_rc.left - 5.0 * scale, lr.bottom)
-                        } else {
-                            RectF::new(box_rc.right + 6.0 * scale, lr.top, lr.right - 20.0 * scale, lr.bottom)
-                        };
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &lbl,
-                            lbl_rc,
-                            fg,
-                            11.8,
-                            if active { TextWeight::SemiBold } else { TextWeight::Medium },
-                            if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                        if active {
-                            draw_checkmark_d2d(
-                                gfx,
-                                rt,
-                                if is_rtl { lr.left + 11.0 * scale } else { lr.right - 11.0 * scale },
-                                (lr.top + lr.bottom) * 0.5,
-                                scale * 0.82,
-                                palette.accent_text,
-                            );
-                        }
-                    }
-                    PopoverAction::SwapAspectRatio => {
-                        draw_button_pill(
-                            rt,
-                            lr,
-                            7.0 * scale,
-                            &ButtonPillState { is_hovered: hovered, alpha: 1.0, ..Default::default() },
-                            palette,
-                        );
-                        draw_themed_text_with_options_d2d(
-                            gfx,
-                            rt,
-                            &i18n.tr("互换宽高比", "Swap Orientation"),
-                            lr,
-                            if hovered { palette.accent_text } else { palette.primary_text },
-                            12.0,
-                            TextWeight::SemiBold,
-                            TextAlign::Center,
-                            TextParaAlign::Center,
-                            &text_opts,
-                        );
-                    }
-                    _ => {}
-                }
-            }
         }
-
-        ActiveCapturePopup::SubmenuPopup(_) => {
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                if let PopoverAction::SelectSubmenuTool(id) = &item.action {
-                    let active = tool_id_is_active(ov, id);
-                    if hovered || active {
-                        draw_button_pill(
-                            rt,
-                            lr,
-                            6.5 * scale,
-                            &ButtonPillState {
-                                is_hovered: hovered,
-                                is_active: active,
-                                alpha: 1.0,
-                                ..Default::default()
-                            },
-                            palette,
-                        );
-                    }
-                    let fg = if active { palette.accent_text } else { palette.primary_text };
-                    let icon_sz = 16.0 * scale;
-                    let icon_rc = RectF::from_xywh(
-                        if is_rtl { lr.right - 10.0 * scale - icon_sz } else { lr.left + 10.0 * scale },
-                        (lr.top + lr.bottom - icon_sz) * 0.5,
-                        icon_sz,
-                        icon_sz,
-                    );
-                    render_vector_icon_d2d(
-                        gfx,
-                        rt,
-                        icon_for_tool_id(id),
-                        icon_slot_for_optical_size(icon_rc.center(), icon_sz),
-                        fg,
-                        None,
-                    );
-                    let lbl_rc = if is_rtl {
-                        RectF::new(lr.left + 26.0 * scale, lr.top, icon_rc.left - 8.0 * scale, lr.bottom)
-                    } else {
-                        RectF::new(icon_rc.right + 8.0 * scale, lr.top, lr.right - 26.0 * scale, lr.bottom)
-                    };
-                    draw_themed_text_with_options_d2d(
-                        gfx,
-                        rt,
-                        &localized_label_for_tool_id(id),
-                        lbl_rc,
-                        fg,
-                        12.0,
-                        if active { TextWeight::SemiBold } else { TextWeight::Medium },
-                        if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                        TextParaAlign::Center,
-                        &text_opts,
-                    );
-                    if active {
-                        draw_checkmark_d2d(
-                            gfx,
-                            rt,
-                            if is_rtl { lr.left + 14.0 * scale } else { lr.right - 14.0 * scale },
-                            (lr.top + lr.bottom) * 0.5,
-                            scale,
-                            palette.accent_text,
-                        );
-                    }
-                }
-            }
-        }
-
         ActiveCapturePopup::QrResultPopup(st) => {
-            let icon_rc = RectF::from_xywh(local_rc.left + 12.0 * scale, local_rc.top + 11.0 * scale, 16.0 * scale, 16.0 * scale);
-            render_vector_icon_d2d(
-                gfx,
-                rt,
-                VectorIconId::PropQrCode,
-                icon_slot_for_optical_size(icon_rc.center(), 16.0 * scale),
-                palette.accent_text,
-                None,
+            draw_qr_result_content_d2d(
+                gfx, rt, origin_offset, &st.decoded_text, panel_local, &hits, cursor_pt, scale, palette,
             );
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &i18n.tr("二维码内容", "QR Code Result"),
-                RectF::new(icon_rc.right + 6.0 * scale, local_rc.top + 8.0 * scale, local_rc.right - 12.0 * scale, local_rc.top + 30.0 * scale),
-                palette.primary_text,
-                12.2,
-                TextWeight::SemiBold,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Center,
-                &text_opts,
-            );
-            let well_rc = RectF::new(
-                local_rc.left + 12.0 * scale,
-                local_rc.top + 34.0 * scale,
-                local_rc.right - 12.0 * scale,
-                local_rc.bottom - 46.0 * scale,
-            );
-            draw_segmented_track_d2d(rt, well_rc, 7.0 * scale, scale, palette.is_dark);
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &st.decoded_text,
-                well_rc.inset(8.0 * scale, 6.0 * scale),
-                palette.primary_text,
-                11.8,
-                TextWeight::Medium,
-                if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-                TextParaAlign::Near,
-                &TextDrawOptions {
-                    wrap: true,
-                    respect_text_scale: false,
-                    ..Default::default()
-                },
-            );
-            for item in &hits {
-                let lr = to_local(item.rect);
-                let hovered = item.rect.contains_point(cursor_pt);
-                let is_copy = matches!(item.action, PopoverAction::CopyQrText(_));
-                let lbl = if is_copy {
-                    i18n.tr("复制二维码", "Copy QR")
-                } else {
-                    i18n.tr("关闭", "Close")
-                };
-                draw_button_pill(
-                    rt,
-                    lr,
-                    7.0 * scale,
-                    &ButtonPillState {
-                        is_hovered: hovered,
-                        is_confirm: is_copy,
-                        alpha: 1.0,
-                        ..Default::default()
-                    },
-                    palette,
-                );
+        }
+        ActiveCapturePopup::None => {}
+    }
+
+    main_pr.into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_size_menu_content_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    ov: &CaptureOverlayMultiMonitor,
+    panel_local: RectF,
+    hits: &[PopoverHitItem],
+    cursor_pt: PointF,
+    scale: f32,
+    palette: &ThemePalette,
+) {
+    let i18n = OverlayI18n::global();
+    let pad = 14.0 * scale;
+    let to_local = |r: RectF| -> RectF {
+        RectF::new(
+            r.left + origin_offset.0,
+            r.top + origin_offset.1,
+            r.right + origin_offset.0,
+            r.bottom + origin_offset.1,
+        )
+    };
+    draw_segmented_track_d2d(
+        rt,
+        RectF::from_xywh(panel_local.left + pad, panel_local.top + 12.0 * scale, panel_local.width() - pad * 2.0, 28.0 * scale),
+        7.0 * scale,
+        scale,
+        palette.is_dark,
+    );
+    let formula = format!("1 dp = {:.2} px ({}%)", scale, (scale * 100.0).round() as i32);
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &formula,
+        RectF::from_xywh(panel_local.left + pad, panel_local.top + 44.0 * scale, panel_local.width() - pad * 2.0, 18.0 * scale),
+        palette.muted_text,
+        11.8,
+        TextWeight::Medium,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &TextDrawOptions {
+            respect_text_scale: false,
+            wrap: false,
+            ..Default::default()
+        },
+    );
+    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 67.0 * scale, scale, palette.is_dark);
+    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 141.0 * scale, scale, palette.is_dark);
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &i18n.tr("常用固定尺寸", "Common Fixed Sizes"),
+        RectF::from_xywh(panel_local.left + pad, panel_local.top + 145.0 * scale, panel_local.width() - pad * 2.0, 18.0 * scale),
+        palette.muted_text,
+        11.8,
+        TextWeight::SemiBold,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &TextDrawOptions {
+            respect_text_scale: false,
+            wrap: false,
+            ..Default::default()
+        },
+    );
+
+    for h in hits {
+        let local_rc = to_local(h.rect);
+        let hovered = h.rect.contains_point(cursor_pt);
+        match h.action {
+            PopoverHitAction::SizeToggleUnit(_) => {
+                let inner = local_rc.inset(2.0 * scale, 2.0 * scale);
+                if h.is_selected {
+                    draw_segmented_active_card_d2d(rt, inner, 5.5 * scale, scale, palette.is_dark);
+                }
                 draw_themed_text_with_options_d2d(
                     gfx,
                     rt,
-                    &lbl,
-                    lr,
-                    if is_copy { palette.on_accent } else { palette.primary_text },
+                    &h.label,
+                    inner,
+                    if h.is_selected { palette.accent_text } else { palette.secondary_text },
+                    11.8,
+                    if h.is_selected { TextWeight::SemiBold } else { TextWeight::Medium },
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+                );
+            }
+            PopoverHitAction::SizeToggleShowPos | PopoverHitAction::SizeToggleShowUnit => {
+                if hovered
+                    && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
+                {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 6.0 * scale), &br);
+                    }
+                }
+                draw_themed_text_with_options_d2d(
+                    gfx,
+                    rt,
+                    &h.label,
+                    RectF::new(local_rc.left + 8.0 * scale, local_rc.top, local_rc.right - 44.0 * scale, local_rc.bottom),
+                    palette.primary_text,
+                    11.8,
+                    TextWeight::Medium,
+                    TextAlign::Leading,
+                    TextParaAlign::Center,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+                );
+                let sw_rc = RectF::from_xywh(
+                    local_rc.right - 38.0 * scale,
+                    local_rc.top + (local_rc.height() - 18.0 * scale) * 0.5,
+                    32.0 * scale,
+                    18.0 * scale,
+                );
+                draw_capsule_switch_d2d(rt, sw_rc, h.is_selected, hovered, scale, palette);
+            }
+            PopoverHitAction::SizeApplyPreset(_, _) => {
+                let bg = if hovered {
+                    palette.accent_soft_bg
+                } else if palette.is_dark {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.06)
+                } else {
+                    ColorF::rgba(0.06, 0.09, 0.16, 0.045)
+                };
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 6.0 * scale), &br);
+                    }
+                }
+                draw_themed_text_with_options_d2d(
+                    gfx,
+                    rt,
+                    &h.label,
+                    local_rc,
+                    if hovered { palette.accent_text } else { palette.primary_text },
+                    11.8,
+                    TextWeight::Medium,
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+                );
+            }
+            PopoverHitAction::SizeEnterInlineEdit => {
+                if hovered
+                    && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
+                {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 6.0 * scale), &br);
+                    }
+                }
+                draw_themed_text_with_options_d2d(
+                    gfx,
+                    rt,
+                    &h.label,
+                    local_rc,
+                    palette.accent_text,
                     11.8,
                     TextWeight::SemiBold,
                     TextAlign::Center,
                     TextParaAlign::Center,
-                    &text_opts,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
                 );
             }
+            _ => {}
+        }
+    }
+    let _ = ov;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_aspect_ratio_content_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    panel_local: RectF,
+    hits: &[PopoverHitItem],
+    cursor_pt: PointF,
+    scale: f32,
+    palette: &ThemePalette,
+) {
+    let i18n = OverlayI18n::global();
+    let pad = 12.0 * scale;
+    let to_local = |r: RectF| -> RectF {
+        RectF::new(
+            r.left + origin_offset.0,
+            r.top + origin_offset.1,
+            r.right + origin_offset.0,
+            r.bottom + origin_offset.1,
+        )
+    };
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &i18n.tr("选区比例", "Aspect Ratio"),
+        RectF::new(
+            panel_local.left + pad,
+            panel_local.top + 7.0 * scale,
+            panel_local.right - 72.0 * scale,
+            panel_local.top + 30.0 * scale,
+        ),
+        palette.primary_text,
+        12.2,
+        TextWeight::SemiBold,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+    );
+    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 33.0 * scale, scale, palette.is_dark);
+
+    for h in hits {
+        let local_rc = to_local(h.rect);
+        let hovered = h.rect.contains_point(cursor_pt);
+        match h.action {
+            PopoverHitAction::AspectSwap => {
+                let bg = if hovered {
+                    palette.accent_soft_bg
+                } else if palette.is_dark {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.08)
+                } else {
+                    ColorF::rgba(0.06, 0.09, 0.16, 0.055)
+                };
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 5.5 * scale), &br);
+                    }
+                }
+                let slot = icon_slot_for_optical_size(
+                    PointF::new(local_rc.left + 11.0 * scale, (local_rc.top + local_rc.bottom) * 0.5),
+                    12.0 * scale,
+                );
+                render_vector_icon_d2d(gfx, rt, VectorIconId::ActionSwap, slot, palette.accent_text, None);
+                draw_themed_text_with_options_d2d(
+                    gfx,
+                    rt,
+                    &h.label,
+                    RectF::new(local_rc.left + 20.0 * scale, local_rc.top, local_rc.right - 4.0 * scale, local_rc.bottom),
+                    palette.accent_text,
+                    11.8,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+                );
+            }
+            PopoverHitAction::AspectPick(preset) => {
+                let bg = if h.is_selected {
+                    palette.accent_soft_bg
+                } else if hovered {
+                    palette.hover_bg
+                } else if palette.is_dark {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.045)
+                } else {
+                    ColorF::rgba(0.06, 0.09, 0.16, 0.035)
+                };
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 6.5 * scale), &br);
+                    }
+                }
+                let fg = if h.is_selected { palette.accent_text } else { palette.primary_text };
+                let p_rc = RectF::from_xywh(
+                    local_rc.left + 6.0 * scale,
+                    local_rc.top + 7.0 * scale,
+                    14.0 * scale,
+                    16.0 * scale,
+                );
+                draw_aspect_ratio_preview_d2d(rt, p_rc, preset, scale, fg);
+                draw_themed_text_with_options_d2d(
+                    gfx,
+                    rt,
+                    &h.label,
+                    RectF::new(local_rc.left + 22.0 * scale, local_rc.top, local_rc.right - 4.0 * scale, local_rc.bottom),
+                    fg,
+                    11.8,
+                    if h.is_selected { TextWeight::SemiBold } else { TextWeight::Medium },
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_qr_result_content_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    decoded_text: &str,
+    panel_local: RectF,
+    hits: &[PopoverHitItem],
+    cursor_pt: PointF,
+    scale: f32,
+    palette: &ThemePalette,
+) {
+    let i18n = OverlayI18n::global();
+    let pad = 12.0 * scale;
+    let entries = parse_qr_entries(decoded_text);
+    let to_local = |r: RectF| -> RectF {
+        RectF::new(
+            r.left + origin_offset.0,
+            r.top + origin_offset.1,
+            r.right + origin_offset.0,
+            r.bottom + origin_offset.1,
+        )
+    };
+    let header_title = format!(
+        "{} ({})",
+        i18n.tr("二维码识别结果", "QR Code Result"),
+        entries.len()
+    );
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &header_title,
+        RectF::new(panel_local.left + pad, panel_local.top + 6.0 * scale, panel_local.right - 40.0 * scale, panel_local.top + 30.0 * scale),
+        palette.primary_text,
+        12.2,
+        TextWeight::SemiBold,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+    );
+    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 33.0 * scale, scale, palette.is_dark);
+
+    let list_top = panel_local.top + 38.0 * scale;
+    let row_h = 44.0 * scale;
+    let row_gap = 6.0 * scale;
+    for (idx, text) in entries.iter().take(6).enumerate() {
+        let ry = list_top + (idx as f32) * (row_h + row_gap);
+        let card_rc = RectF::from_xywh(panel_local.left + pad, ry, panel_local.width() - pad * 2.0, row_h);
+        let card_bg = if palette.is_dark {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.05)
+        } else {
+            ColorF::rgba(0.06, 0.09, 0.16, 0.035)
+        };
+        if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(card_bg), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(card_rc), 7.0 * scale), &br);
+            }
+        }
+        let btn_reserve = if is_safe_http_url(text) { 124.0 * scale } else { 64.0 * scale };
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            text,
+            RectF::new(card_rc.left + 8.0 * scale, card_rc.top + 2.0 * scale, card_rc.right - btn_reserve, card_rc.bottom - 2.0 * scale),
+            palette.primary_text,
+            11.8,
+            TextWeight::Medium,
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            &TextDrawOptions { respect_text_scale: false, wrap: false, ellipsis: true, ..Default::default() },
+        );
+    }
+
+    for h in hits {
+        let local_rc = to_local(h.rect);
+        let hovered = h.rect.contains_point(cursor_pt);
+        match h.action {
+            PopoverHitAction::QrClose => {
+                if hovered
+                    && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
+                {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 5.0 * scale), &br);
+                    }
+                }
+                let slot = icon_slot_for_optical_size(
+                    PointF::new((local_rc.left + local_rc.right) * 0.5, (local_rc.top + local_rc.bottom) * 0.5),
+                    13.0 * scale,
+                );
+                render_vector_icon_d2d(gfx, rt, VectorIconId::ActionClose, slot, palette.secondary_text, None);
+            }
+            PopoverHitAction::QrCopyText(_) | PopoverHitAction::QrOpenUrl(_) => {
+                let is_copy = matches!(h.action, PopoverHitAction::QrCopyText(_));
+                let bg = if is_copy {
+                    if hovered { palette.accent } else { palette.accent_soft_bg }
+                } else if hovered {
+                    palette.hover_bg
+                } else {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.08)
+                };
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
+                    unsafe {
+                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 5.5 * scale), &br);
+                    }
+                }
+                let fg = if is_copy && hovered {
+                    palette.on_accent
+                } else if is_copy {
+                    palette.accent_text
+                } else {
+                    palette.primary_text
+                };
+                draw_themed_text_with_options_d2d(
+                    gfx,
+                    rt,
+                    &h.label,
+                    local_rc,
+                    fg,
+                    11.8,
+                    TextWeight::SemiBold,
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+                );
+            }
+            _ => {}
         }
     }
 
-    screen_rc
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &i18n.tr("点击复制并退出 · 按住 Ctrl 复制保留窗口", "Click Copy to finish · Hold Ctrl to keep open"),
+        RectF::new(panel_local.left + pad, panel_local.bottom - 20.0 * scale, panel_local.right - pad, panel_local.bottom - 4.0 * scale),
+        palette.muted_text,
+        11.8,
+        TextWeight::Medium,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+    );
 }
 
-fn tool_id_is_active(ov: &CaptureOverlayMultiMonitor, id: &str) -> bool {
-    match id {
-        "rect" => matches!(ov.active_tool, Some(MarkupTool::Rectangle | MarkupTool::RoundedRectangle)),
-        "ellipse" => ov.active_tool == Some(MarkupTool::Ellipse),
-        "line" => matches!(ov.active_tool, Some(MarkupTool::Line | MarkupTool::DashedLine)),
-        "arrow" => matches!(ov.active_tool, Some(MarkupTool::Arrow | MarkupTool::CurvedArrow)),
-        "mosaic" => matches!(ov.active_tool, Some(MarkupTool::Mosaic | MarkupTool::Blur)),
-        "inpaint" => ov.active_tool == Some(MarkupTool::Inpaint),
-        "eraser" => ov.active_tool == Some(MarkupTool::Eraser),
-        "text" => matches!(ov.active_tool, Some(MarkupTool::Text | MarkupTool::CurvedText)),
-        _ => false,
-    }
-}
-
-/// 处理当前展开 Popover 的左键点击命中（返回 `true` 表示命中或已收起 Popover，阻止事件穿透至底层画布）。
+/// 兼容旧测试签名（返回 `true` 表示点击被弹窗消费，不再继续路由）。
 pub fn handle_active_popup_click(
     ov: &mut CaptureOverlayMultiMonitor,
-    pt_screen: (i32, i32),
-    anchor_rect: RectF,
-    monitor: MonitorWorkArea,
+    pt: (i32, i32),
+    anchor: RectF,
+    mon: MonitorWorkArea,
 ) -> bool {
+    !matches!(
+        handle_active_popup_click_ex(ov, pt, anchor, mon, false),
+        PopupClickOutcome::NotOpen | PopupClickOutcome::DismissedAndPassthrough
+    )
+}
+
+/// 完整弹窗点击分发（1:1 修复 `@verifier` #18 第 2 条）：
+/// - 点中弹窗内部或级联子菜单 -> 执行对应动作；
+/// - 点中弹窗外部且落在「同一触发按钮 (`popup_anchor_rect`)」 -> 收起并返回 `Consumed`（防止立刻闪开）；
+/// - 点中弹窗外部且不在同一触发按钮 -> 收起并返回 `DismissedAndPassthrough`，允许下方另一工具按钮 1 次点击直接生效！
+pub fn handle_active_popup_click_ex(
+    ov: &mut CaptureOverlayMultiMonitor,
+    pt: (i32, i32),
+    anchor: RectF,
+    mon: MonitorWorkArea,
+    ctrl_held: bool,
+) -> PopupClickOutcome {
     if !ov.active_popup.is_open() {
-        return false;
+        return PopupClickOutcome::NotOpen;
     }
-    let (pop_rect, hits) = layout_active_popup(ov, anchor_rect, monitor);
-    let p = PointF::new(pt_screen.0 as f32, pt_screen.1 as f32);
-    if !pop_rect.contains(p.x, p.y) {
-        ov.set_active_popup(ActiveCapturePopup::None);
-        return true;
+    let p = PointF::new(pt.0 as f32, pt.1 as f32);
+    let (main_pr, child_pr, hits) = layout_active_popup_full(ov, anchor, mon);
+
+    let in_panel = main_pr.contains(p.x, p.y) || child_pr.is_some_and(|c| c.contains(p.x, p.y));
+    if !in_panel {
+        let same_trigger = ov.popup_anchor_rect.is_valid() && ov.popup_anchor_rect.contains_point(p);
+        ov.close_all_popups(true);
+        return if same_trigger {
+            PopupClickOutcome::Consumed
+        } else {
+            PopupClickOutcome::DismissedAndPassthrough
+        };
     }
 
-    for item in hits {
-        if !item.rect.contains_point(p) {
-            continue;
+    let Some(hit) = hits.iter().rev().find(|h| h.rect.contains_point(p)) else {
+        return PopupClickOutcome::Consumed;
+    };
+
+    match &hit.action {
+        PopoverHitAction::CustomizerPreset(_)
+        | PopoverHitAction::CustomizerToggleTool(_)
+        | PopoverHitAction::CustomizerInvokeMoreTool(_)
+        | PopoverHitAction::CustomizerEnterFullMode
+        | PopoverHitAction::CustomizerReset
+        | PopoverHitAction::CustomizerClose => apply_customizer_action(ov, &hit.action),
+
+        PopoverHitAction::StyleToggleEnable(_)
+        | PopoverHitAction::StylePickAutoColor(_)
+        | PopoverHitAction::StylePickColor(_, _)
+        | PopoverHitAction::StylePickCustomColor(_)
+        | PopoverHitAction::StylePickLineStyle(_, _)
+        | PopoverHitAction::StylePickWidth(_, _)
+        | PopoverHitAction::StylePickOpacity(_, _)
+        | PopoverHitAction::StylePickRadius(_, _)
+        | PopoverHitAction::StyleToggleCurvedDots
+        | PopoverHitAction::StylePickEffectMode(_)
+        | PopoverHitAction::StyleSliderTrack { .. } => {
+            apply_style_popover_action(ov, &hit.action, hit.rect, p.x)
         }
-        match item.action {
-            PopoverAction::ClosePopup => {
-                ov.set_active_popup(ActiveCapturePopup::None);
+
+        PopoverHitAction::SizeToggleUnit(dp) => {
+            ov.size_unit_dp = *dp;
+            if let ActiveCapturePopup::SizeMenuPopup(ref mut st) = ov.active_popup {
+                st.unit_dp = *dp;
+                ov.toolbar.active_popup = ov.active_popup.clone();
             }
-            PopoverAction::CustomizerToggleTool(id) => {
-                ov.toolbar_hidden = toggle_toolbar_hidden(&ov.toolbar_hidden, &id);
-                save_toolbar_custom_config(&ov.toolbar_order, &ov.toolbar_hidden);
-            }
-            PopoverAction::CustomizerApplyPreset(preset) => {
-                ov.toolbar_hidden = hidden_ids_for_preset(preset);
-                save_toolbar_custom_config(&ov.toolbar_order, &ov.toolbar_hidden);
-            }
-            PopoverAction::CustomizerReset => {
-                ov.toolbar_order = DEFAULT_TOOLBAR_ORDER.iter().map(|s| (*s).to_string()).collect();
-                ov.toolbar_hidden = hidden_ids_for_preset(CaptureToolbarPreset::Standard);
-                save_toolbar_custom_config(&ov.toolbar_order, &ov.toolbar_hidden);
-            }
-            PopoverAction::SelectColor(col) => {
-                if let ActiveCapturePopup::StylePopover(st) = ov.active_popup {
-                    match st.kind {
-                        StylePopoverType::ShapeFill => {
-                            ov.preferences.set_current_shape_fill_style(
-                                true,
-                                ov.preferences.current_shape_border_enabled,
-                                col,
-                            );
-                        }
-                        StylePopoverType::ArrowAppearance => {
-                            ov.preferences.current_arrow_outline_color = col;
-                        }
-                        _ => {
-                            ov.preferences.current_color = col;
-                        }
-                    }
-                } else {
-                    ov.preferences.current_color = col;
-                }
-                ov.preferences.commit_active_to_slots();
-                sync_selected_element_from_preferences(ov);
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectStrokeWidth(w_val) => {
-                if matches!(
-                    ov.active_popup,
-                    ActiveCapturePopup::StylePopover(st) if st.kind == StylePopoverType::ArrowAppearance
-                ) {
-                    ov.preferences.current_arrow_outline_width = w_val.clamp(0, 12);
-                } else {
-                    ov.preferences.current_stroke_width = w_val.clamp(1, 32);
-                    if matches!(
-                        ov.active_popup,
-                        ActiveCapturePopup::StylePopover(st) if st.kind == StylePopoverType::ShapeBorder
-                    ) {
-                        ov.preferences.current_shape_border_width = w_val.clamp(1, 32);
-                    }
-                }
-                ov.preferences.commit_active_to_slots();
-                sync_selected_element_from_preferences(ov);
-            }
-            PopoverAction::TogglePopoverBool => {
-                if let ActiveCapturePopup::StylePopover(st) = ov.active_popup {
-                    match st.kind {
-                        StylePopoverType::ShapeFill => {
-                            let next = !ov.preferences.current_fill_mode;
-                            ov.preferences.set_current_fill_mode(next);
-                        }
-                        StylePopoverType::ShapeBorder => {
-                            let next = !ov.preferences.current_shape_border_enabled;
-                            let fc = ov.preferences.current_shape_fill_color;
-                            ov.preferences.set_current_shape_fill_style(
-                                ov.preferences.current_fill_mode,
-                                next,
-                                fc,
-                            );
-                        }
-                        StylePopoverType::ArrowAppearance => {
-                            ov.preferences.current_arrow_shadow = !ov.preferences.current_arrow_shadow;
-                        }
-                        StylePopoverType::BeautyShell => {
-                            ov.beauty_shell.enabled = !ov.beauty_shell.enabled;
-                        }
-                        _ => {}
-                    }
-                }
-                sync_selected_element_from_preferences(ov);
-            }
-            PopoverAction::SelectLineStyle(ls) => {
-                ov.preferences.current_line_style = ls;
-                sync_selected_element_from_preferences(ov);
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectArrowStyle(ar) => {
-                ov.preferences.current_arrow_style = ar;
-                sync_selected_element_from_preferences(ov);
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectNumberFormat(nf) => {
-                ov.preferences.current_number_format = nf;
-                sync_selected_element_from_preferences(ov);
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectMagnifierStyle(ms) => {
-                ov.preferences.current_magnifier_callout_style = ms;
-                sync_selected_element_from_preferences(ov);
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectFontFamily(f) => {
-                ov.preferences.current_text_font_family = f;
-                sync_selected_element_from_preferences(ov);
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectBeautyStyle(bs) => {
-                ov.beauty_shell.enabled = true;
-                ov.beauty_shell.style = bs;
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectBeautyBg(bg) => {
-                ov.beauty_shell.enabled = true;
-                ov.beauty_shell.bg_type = bg;
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SetBeautyPaddingTrack => {
-                let norm = ((p.x - item.rect.left) / item.rect.width().max(1.0)).clamp(0.0, 1.0);
-                ov.beauty_shell.enabled = true;
-                ov.beauty_shell.padding = (norm * 96.0).round() as i32;
-            }
-            PopoverAction::SetSliderTrack => {
-                let norm = ((p.x - item.rect.left) / item.rect.width().max(1.0)).clamp(0.0, 1.0);
-                if let ActiveCapturePopup::SliderPopup(st) = ov.active_popup {
-                    match st.kind {
-                        SliderPopupType::StrokeWidth => {
-                            ov.preferences.current_stroke_width = (1.0 + norm * 31.0).round() as i32;
-                        }
-                        SliderPopupType::CornerRadius | SliderPopupType::SelectionCornerRadius => {
-                            ov.preferences.current_element_corner_radius = (norm * 48.0).round();
-                        }
-                        SliderPopupType::TextFontSize => {
-                            ov.preferences.current_stroke_width = (10.0 + norm * 62.0).round() as i32;
-                        }
-                        SliderPopupType::MosaicBlockSize => {
-                            ov.preferences.current_stroke_width = (2.0 + norm * 38.0).round() as i32;
-                        }
-                        SliderPopupType::SpotlightDim => {
-                            ov.preferences.current_spotlight_dim_alpha = 0.15 + norm * 0.70;
-                        }
-                        _ => {
-                            ov.preferences.current_outline_width = (norm * 12.0).round() as i32;
-                        }
-                    }
-                    ov.preferences.commit_active_to_slots();
-                    sync_selected_element_from_preferences(ov);
-                }
-            }
-            PopoverAction::SetSizeUnitDp(dp) => {
-                ov.size_unit_dp = dp;
-            }
-            PopoverAction::ToggleShowPos => {
-                ov.show_pos_in_hud = !ov.show_pos_in_hud;
-            }
-            PopoverAction::ToggleShowUnit => {
-                ov.show_unit_in_hud = !ov.show_unit_in_hud;
-            }
-            PopoverAction::ApplyPresetSize(pw, ph) => {
-                if let Some(sel) = ov.selector.selection {
-                    let next = RectI::new(sel.x, sel.y, sel.x + pw, sel.y + ph);
-                    let clamped = t3k_capture_grab::clamp_rect_to_virtual_bounds(next, ov.virtual_bounds);
-                    let _ = ov.selector.set_selection_clamped(
-                        t3k_screen_selector::ScreenRect::new(
-                            clamped.left,
-                            clamped.top,
-                            clamped.width(),
-                            clamped.height(),
-                        ),
-                        4,
-                    );
-                }
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SelectAspectRatio(preset) => {
-                ov.aspect_ratio = preset;
-                if let Some(sel) = ov.selector.selection {
-                    let cur = RectI::new(sel.x, sel.y, sel.x + sel.width, sel.y + sel.height);
-                    let adj = compute_selection_rect_for_aspect_ratio(cur, preset, ov.virtual_bounds, 24.0);
-                    let _ = ov.selector.set_selection_clamped(
-                        t3k_screen_selector::ScreenRect::new(adj.left, adj.top, adj.width(), adj.height()),
-                        4,
-                    );
-                }
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::SwapAspectRatio => {
-                let swapped = swap_aspect_ratio_preset(ov.aspect_ratio);
-                ov.aspect_ratio = swapped;
-                if let Some(sel) = ov.selector.selection {
-                    let cur = RectI::new(sel.x, sel.y, sel.x + sel.width, sel.y + sel.height);
-                    let adj = compute_selection_rect_for_aspect_ratio(cur, swapped, ov.virtual_bounds, 24.0);
-                    let _ = ov.selector.set_selection_clamped(
-                        t3k_screen_selector::ScreenRect::new(adj.left, adj.top, adj.width(), adj.height()),
-                        4,
-                    );
-                }
-            }
-            PopoverAction::SelectSubmenuTool(id) => {
-                let next_tool = match id.as_str() {
-                    "rect" => Some(MarkupTool::Rectangle),
-                    "ellipse" => Some(MarkupTool::Ellipse),
-                    "line" => Some(MarkupTool::Line),
-                    "arrow" => Some(MarkupTool::Arrow),
-                    "mosaic" => Some(MarkupTool::Mosaic),
-                    "inpaint" => Some(MarkupTool::Inpaint),
-                    "eraser" => Some(MarkupTool::Eraser),
-                    "text" => Some(MarkupTool::Text),
-                    _ => None,
-                };
-                if let Some(t) = next_tool {
-                    ov.active_tool = Some(t);
-                    ov.preferences.select_tool(t);
-                }
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
-            PopoverAction::CopyQrText(txt) => {
-                let _ = copy_text_to_clipboard(&txt);
-                ov.loupe_toast_text = format!("QR: {}", txt.chars().take(18).collect::<String>());
-                ov.set_active_popup(ActiveCapturePopup::None);
-            }
+            PopupClickOutcome::Consumed
         }
-        return true;
+        PopoverHitAction::SizeToggleShowPos => {
+            ov.show_pos_in_hud = !ov.show_pos_in_hud;
+            PopupClickOutcome::Consumed
+        }
+        PopoverHitAction::SizeToggleShowUnit => {
+            ov.show_unit_in_hud = !ov.show_unit_in_hud;
+            PopupClickOutcome::Consumed
+        }
+        PopoverHitAction::SizeApplyPreset(pw, ph) => {
+            apply_fixed_selection_size(ov, *pw, *ph);
+            ov.close_all_popups(false);
+            PopupClickOutcome::Consumed
+        }
+        PopoverHitAction::SizeEnterInlineEdit => {
+            if let Some(sel) = ov.selector.selection {
+                ov.close_all_popups(false);
+                ov.size_inline_edit.begin(sel.width, sel.height, now_epoch_ms());
+            }
+            PopupClickOutcome::Consumed
+        }
+
+        PopoverHitAction::AspectPick(preset) => {
+            ov.aspect_ratio = *preset;
+            if *preset != AspectRatioPreset::Free
+                && let Some(sel) = ov.selector.selection
+            {
+                let cur = RectI::new(sel.x, sel.y, sel.x + sel.width, sel.y + sel.height);
+                let next = compute_selection_rect_for_aspect_ratio(
+                    cur,
+                    *preset,
+                    ov.virtual_bounds,
+                    8.0,
+                );
+                let _ = ov.selector.set_selection_clamped(
+                    ScreenRect::new(next.left, next.top, next.width(), next.height()),
+                    8,
+                );
+                ov.locked_toolbar_anchor = None;
+            }
+            ov.close_all_popups(false);
+            PopupClickOutcome::Consumed
+        }
+        PopoverHitAction::AspectSwap => {
+            let next_preset = swap_aspect_ratio_preset(ov.aspect_ratio);
+            ov.aspect_ratio = next_preset;
+            if let Some(sel) = ov.selector.selection {
+                let (nw, nh) = (sel.height.max(8), sel.width.max(8));
+                let cx = sel.x + sel.width / 2;
+                let cy = sel.y + sel.height / 2;
+                let nx = (cx - nw / 2).clamp(
+                    ov.virtual_bounds.left,
+                    (ov.virtual_bounds.right - nw).max(ov.virtual_bounds.left),
+                );
+                let ny = (cy - nh / 2).clamp(
+                    ov.virtual_bounds.top,
+                    (ov.virtual_bounds.bottom - nh).max(ov.virtual_bounds.top),
+                );
+                let _ = ov
+                    .selector
+                    .set_selection_clamped(ScreenRect::new(nx, ny, nw, nh), 8);
+                ov.locked_toolbar_anchor = None;
+            }
+            PopupClickOutcome::Consumed
+        }
+
+        PopoverHitAction::QrCopyText(text) => {
+            let _ = copy_text_to_clipboard(text);
+            let i18n = OverlayI18n::global();
+            ov.loupe_toast_text = i18n.tr("已复制二维码内容", "QR content copied");
+            ov.loupe_toast_until_ms = now_epoch_ms() + 1400;
+            finish_qr_action_outcome(ov, ctrl_held)
+        }
+        PopoverHitAction::QrOpenUrl(url) => {
+            if is_safe_http_url(url) {
+                let verb = to_wide_null("open");
+                let target = to_wide_null(url.trim());
+                unsafe {
+                    let _ = ShellExecuteW(
+                        None,
+                        PCWSTR(verb.as_ptr()),
+                        PCWSTR(target.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
+            finish_qr_action_outcome(ov, ctrl_held)
+        }
+        PopoverHitAction::QrClose => {
+            ov.close_all_popups(false);
+            PopupClickOutcome::Consumed
+        }
+
+        _ => apply_dropdown_or_slider_action(ov, &hit.action, hit.rect, p.x),
     }
-    true
+}
+
+/// 连续拖拽滑块更新（在 `WM_MOUSEMOVE` 期间调用）。
+pub fn handle_active_popup_slider_drag(
+    ov: &mut CaptureOverlayMultiMonitor,
+    target: SliderDragTarget,
+    cursor_x: f32,
+) {
+    match target {
+        SliderDragTarget::SliderPopup {
+            kind,
+            track_rect,
+            min,
+            max,
+        } => apply_slider_popup_at_x(ov, kind, track_rect, min, max, cursor_x),
+        SliderDragTarget::StylePopover {
+            kind,
+            track_rect,
+            min,
+            max,
+        } => apply_style_slider_at_x(ov, kind, track_rect, min, max, cursor_x),
+        SliderDragTarget::BeautyPaddingDropdown {
+            track_rect,
+            min,
+            max,
+        } => apply_beauty_padding_slider_at_x(ov, track_rect, min, max, cursor_x),
+    }
+}
+
+/// 弹窗悬停更新（驱动级联子菜单自动展开与美化外壳悬停实时预览）。
+pub fn handle_active_popup_hover(
+    ov: &mut CaptureOverlayMultiMonitor,
+    pt: (i32, i32),
+    anchor: RectF,
+    mon: MonitorWorkArea,
+) -> bool {
+    if !matches!(ov.active_popup, ActiveCapturePopup::DropdownMenu(_)) {
+        return false;
+    }
+    let (_, _, hits) = layout_active_popup_full(ov, anchor, mon);
+    handle_dropdown_hover_update(ov, &hits, PointF::new(pt.0 as f32, pt.1 as f32))
+}
+
+/// 将精确固定宽高应用到当前选区（居中锚定并安全钳制至虚拟屏幕内）。
+pub fn apply_fixed_selection_size(ov: &mut CaptureOverlayMultiMonitor, pw: i32, ph: i32) {
+    let w = pw.clamp(8, ov.virtual_bounds.width().max(8));
+    let h = ph.clamp(8, ov.virtual_bounds.height().max(8));
+    let (cx, cy) = ov
+        .selector
+        .selection
+        .map(|s| (s.x + s.width / 2, s.y + s.height / 2))
+        .unwrap_or((
+            ov.virtual_bounds.left + ov.virtual_bounds.width() / 2,
+            ov.virtual_bounds.top + ov.virtual_bounds.height() / 2,
+        ));
+    let nx = (cx - w / 2).clamp(
+        ov.virtual_bounds.left,
+        (ov.virtual_bounds.right - w).max(ov.virtual_bounds.left),
+    );
+    let ny = (cy - h / 2).clamp(
+        ov.virtual_bounds.top,
+        (ov.virtual_bounds.bottom - h).max(ov.virtual_bounds.top),
+    );
+    let _ = ov
+        .selector
+        .set_selection_clamped(ScreenRect::new(nx, ny, w, h), 8);
+    ov.scene.drag_start = (nx, ny);
+    ov.scene.drag_end = (nx + w, ny + h);
+    ov.locked_toolbar_anchor = None;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use t3k_capture_markup::{
-        AspectRatioPopupState, PopupRect, StylePopoverPopupState, SubmenuPopupState,
+        DropdownMenuPopupState, DropdownType, QrResultPopupState, SliderPopupState,
+        SliderPopupType, StylePopoverPopupState, StylePopoverType, ToolbarCustomizerPopupState,
     };
 
     #[test]
-    fn active_popup_9_branches_layout_clamped_and_click_applies_ratio_swap() {
-        let mut ov = CaptureOverlayMultiMonitor {
-            virtual_bounds: RectI::new(0, 0, 1920, 1080),
-            ..Default::default()
-        };
-        let mon = MonitorWorkArea {
-            bounds: RectF::new(0.0, 0.0, 1920.0, 1040.0),
-            dpi_scale: 1.5,
-        };
-        let _ = ov.selector.set_selection_clamped(
-            t3k_screen_selector::ScreenRect::new(200, 160, 800, 600),
-            4,
+    fn style_popover_custom_color_tenth_slot_and_opacity_work() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(200.0, 500.0, 236.0, 532.0);
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::StylePopover(StylePopoverPopupState {
+                kind: StylePopoverType::ShapeFill,
+                rect: PopupRect::default(),
+            }),
+            anchor,
+        );
+        let (_, hits) = layout_active_popup(&ov, anchor, mon);
+        let custom_hit = hits
+            .iter()
+            .find(|h| matches!(h.action, PopoverHitAction::StylePickCustomColor(_)))
+            .expect("10th rainbow custom color slot must be in hits");
+        let cx = ((custom_hit.rect.left + custom_hit.rect.right) * 0.5) as i32;
+        let cy = ((custom_hit.rect.top + custom_hit.rect.bottom) * 0.5) as i32;
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (cx, cy), anchor, mon, false),
+            PopupClickOutcome::RequestCustomColor(StylePopoverType::ShapeFill)
         );
 
-        // 1) 调色板弹窗夹紧在工作区内并命中 9 色预设块 + 粗细圆点档位
-        ov.set_active_popup(ActiveCapturePopup::StylePopover(StylePopoverPopupState::default()));
-        let anchor = RectF::from_xywh(1800.0, 980.0, 40.0, 32.0);
-        let (panel_rc, hits) = layout_active_popup(&ov, anchor, mon);
-        assert!(panel_rc.right <= mon.bounds.right + 1.0);
-        assert!(panel_rc.bottom <= mon.bounds.bottom + 1.0);
-        let width_hit = hits
+        // 点击不透明度 40%
+        let op40 = hits
             .iter()
-            .find(|h| matches!(h.action, PopoverAction::SelectStrokeWidth(9)))
-            .expect("stroke width preset dot");
-        let wx = ((width_hit.rect.left + width_hit.rect.right) * 0.5).round() as i32;
-        let wy = ((width_hit.rect.top + width_hit.rect.bottom) * 0.5).round() as i32;
-        assert!(handle_active_popup_click(&mut ov, (wx, wy), anchor, mon));
-        assert_eq!(ov.preferences.current_stroke_width, 9);
+            .find(|h| matches!(h.action, PopoverHitAction::StylePickOpacity(_, 40)))
+            .expect("ShapeFill must expose opacity options");
+        let ox = ((op40.rect.left + op40.rect.right) * 0.5) as i32;
+        let oy = ((op40.rect.top + op40.rect.bottom) * 0.5) as i32;
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (ox, oy), anchor, mon, false),
+            PopupClickOutcome::Consumed
+        );
+        assert!((ov.preferences.current_shape_fill_color.a as i32 - 102).abs() <= 2);
+    }
 
-        let first_color_hit = hits
-            .iter()
-            .find(|h| matches!(h.action, PopoverAction::SelectColor(_)))
-            .expect("palette color hit item");
-        let cx = ((first_color_hit.rect.left + first_color_hit.rect.right) * 0.5).round() as i32;
-        let cy = ((first_color_hit.rect.top + first_color_hit.rect.bottom) * 0.5).round() as i32;
-        assert!(handle_active_popup_click(&mut ov, (cx, cy), anchor, mon));
+    #[test]
+    fn clicking_outside_popup_on_other_button_dismisses_and_passes_through() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(200.0, 500.0, 236.0, 532.0);
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::NumberFormat,
+                ..Default::default()
+            }),
+            anchor,
+        );
+        // 点在另一颗按钮位置 (420, 515) -> 关闭并透传
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (420, 515), anchor, mon, false),
+            PopupClickOutcome::DismissedAndPassthrough
+        );
         assert!(!ov.active_popup.is_open());
 
-        // 2) 分组子菜单点击必须选中工具而非误隐藏工具
-        ov.set_active_popup(ActiveCapturePopup::SubmenuPopup(SubmenuPopupState {
-            kind: SubmenuKind::Shapes,
-            rect: PopupRect::default(),
-        }));
-        let (_, sub_hits) = layout_active_popup(&ov, anchor, mon);
-        let ellipse_hit = sub_hits
+        // 点在同一触发按钮 (215, 515) -> 关闭且消费不闪开
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::NumberFormat,
+                ..Default::default()
+            }),
+            anchor,
+        );
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (215, 515), anchor, mon, false),
+            PopupClickOutcome::Consumed
+        );
+        assert!(!ov.active_popup.is_open());
+    }
+
+    #[test]
+    fn more_tools_mode_invokes_hidden_tool_and_switches_to_customizer() {
+        let mut ov = CaptureOverlayMultiMonitor {
+            toolbar_hidden: vec!["qrcode".to_string(), "beauty".to_string()],
+            ..Default::default()
+        };
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(600.0, 500.0, 632.0, 532.0);
+        ov.customizer_more_mode = true;
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::ToolbarCustomizer(ToolbarCustomizerPopupState::default()),
+            anchor,
+        );
+        let (_, hits) = layout_active_popup(&ov, anchor, mon);
+        let collage = hits
             .iter()
-            .find(|h| matches!(&h.action, PopoverAction::SelectSubmenuTool(id) if id == "ellipse"))
-            .expect("submenu ellipse tool");
-        let ex = ((ellipse_hit.rect.left + ellipse_hit.rect.right) * 0.5).round() as i32;
-        let ey = ((ellipse_hit.rect.top + ellipse_hit.rect.bottom) * 0.5).round() as i32;
-        assert!(handle_active_popup_click(&mut ov, (ex, ey), anchor, mon));
-        assert_eq!(ov.active_tool, Some(MarkupTool::Ellipse));
+            .find(|h| matches!(&h.action, PopoverHitAction::CustomizerInvokeMoreTool(id) if id == "collage"))
+            .expect("More tools must include collage entry");
+        let cx = ((collage.rect.left + collage.rect.right) * 0.5) as i32;
+        let cy = ((collage.rect.top + collage.rect.bottom) * 0.5) as i32;
+        assert!(matches!(
+            handle_active_popup_click_ex(&mut ov, (cx, cy), anchor, mon, false),
+            PopupClickOutcome::InvokeToolCommand(_)
+        ));
+    }
+
+    #[test]
+    fn slider_drag_updates_eraser_and_stroke_width_continuously() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(200.0, 500.0, 260.0, 532.0);
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::StylePopover(StylePopoverPopupState {
+                kind: StylePopoverType::EraserStyle,
+                rect: PopupRect::default(),
+            }),
+            anchor,
+        );
+        let (_, hits) = layout_active_popup(&ov, anchor, mon);
+        let track = hits
+            .iter()
+            .find(|h| matches!(h.action, PopoverHitAction::StyleSliderTrack { .. }))
+            .expect("EraserStyle must have slider track");
+        let outcome = handle_active_popup_click_ex(
+            &mut ov,
+            (track.rect.right as i32 - 2, ((track.rect.top + track.rect.bottom) * 0.5) as i32),
+            anchor,
+            mon,
+            false,
+        );
+        let PopupClickOutcome::StartedSliderDrag(drag) = outcome else {
+            panic!("expected StartedSliderDrag");
+        };
+        assert!(ov.preferences.eraser_radius >= 55);
+        handle_active_popup_slider_drag(&mut ov, drag, track.rect.left + 2.0);
+        assert!(ov.preferences.eraser_radius <= 12);
+
+        // SliderPopup continuous drag
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::SliderPopup(SliderPopupState {
+                kind: SliderPopupType::StrokeWidth,
+                ..Default::default()
+            }),
+            anchor,
+        );
+        let (_, sh) = layout_active_popup(&ov, anchor, mon);
+        let st = sh[0].rect;
+        let out2 = handle_active_popup_click_ex(
+            &mut ov,
+            (((st.left + st.right) * 0.5) as i32, ((st.top + st.bottom) * 0.5) as i32),
+            anchor,
+            mon,
+            false,
+        );
+        assert!(matches!(out2, PopupClickOutcome::StartedSliderDrag(_)));
+        assert!((ov.preferences.current_stroke_width - 14).abs() <= 2);
+    }
+
+    #[test]
+    fn qr_popup_splits_multiple_codes_and_detects_safe_urls() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(300.0, 500.0, 340.0, 532.0);
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::QrResultPopup(QrResultPopupState {
+                decoded_text: "https://example.com\nplain-secret-code".to_string(),
+                ..Default::default()
+            }),
+            anchor,
+        );
+        let (_, hits) = layout_active_popup(&ov, anchor, mon);
+        assert_eq!(
+            hits.iter()
+                .filter(|h| matches!(h.action, PopoverHitAction::QrCopyText(_)))
+                .count(),
+            2
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|h| matches!(h.action, PopoverHitAction::QrOpenUrl(_)))
+                .count(),
+            1
+        );
+
+        // QrOpenUrl 尊重 ctrl_held：按住 Ctrl 仅消费不关弹窗；松开 Ctrl 关闭弹窗并通知退出覆盖层
+        let open_hit = hits
+            .iter()
+            .find(|h| matches!(h.action, PopoverHitAction::QrOpenUrl(_)))
+            .expect("open url hit");
+        // 先验证纯安全检查拒绝非 http/https 协议，并用 QrCopyText/QrOpenUrl 验证 ctrl_held 语义
+        assert!(!is_safe_http_url("javascript:alert(1)"));
+        assert!(is_safe_http_url("https://example.com"));
+        let copy_hit = hits
+            .iter()
+            .find(|h| matches!(h.action, PopoverHitAction::QrCopyText(_)))
+            .expect("copy hit");
+        let cx = ((copy_hit.rect.left + copy_hit.rect.right) * 0.5) as i32;
+        let cy = ((copy_hit.rect.top + copy_hit.rect.bottom) * 0.5) as i32;
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (cx, cy), anchor, mon, true),
+            PopupClickOutcome::Consumed
+        );
+        assert!(ov.active_popup.is_open());
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (cx, cy), anchor, mon, false),
+            PopupClickOutcome::CloseOverlayAfterCopy
+        );
         assert!(!ov.active_popup.is_open());
 
-        // 3) 比例菜单弹出并支持互换预设比例
-        ov.set_active_popup(ActiveCapturePopup::AspectRatioPopup(AspectRatioPopupState {
-            rect: PopupRect::default(),
-            hovered_index: None,
-        }));
-        let (_, ratio_hits) = layout_active_popup(&ov, anchor, mon);
-        let r16_9 = ratio_hits
-            .iter()
-            .find(|h| matches!(h.action, PopoverAction::SelectAspectRatio(AspectRatioPreset::Ratio16x9)))
-            .expect("16:9 ratio preset");
-        let rx = ((r16_9.rect.left + r16_9.rect.right) * 0.5).round() as i32;
-        let ry = ((r16_9.rect.top + r16_9.rect.bottom) * 0.5).round() as i32;
-        assert!(handle_active_popup_click(&mut ov, (rx, ry), anchor, mon));
-        assert_eq!(ov.aspect_ratio, AspectRatioPreset::Ratio16x9);
-
-        ov.set_active_popup(ActiveCapturePopup::AspectRatioPopup(AspectRatioPopupState {
-            rect: PopupRect::default(),
-            hovered_index: None,
-        }));
-        let (_, swap_hits) = layout_active_popup(&ov, anchor, mon);
-        let swap = swap_hits
-            .iter()
-            .find(|h| matches!(h.action, PopoverAction::SwapAspectRatio))
-            .expect("swap aspect ratio hit");
-        let sx = ((swap.rect.left + swap.rect.right) * 0.5).round() as i32;
-        let sy = ((swap.rect.top + swap.rect.bottom) * 0.5).round() as i32;
-        assert!(handle_active_popup_click(&mut ov, (sx, sy), anchor, mon));
-        assert_eq!(ov.aspect_ratio, AspectRatioPreset::Ratio9x16);
+        // 为避免测试期唤起系统浏览器，测试 QrOpenUrl ctrl_held 分流使用可控的 finish helper
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::QrResultPopup(QrResultPopupState {
+                decoded_text: "https://example.com".to_string(),
+                ..Default::default()
+            }),
+            anchor,
+        );
+        assert!(open_hit.rect.is_valid());
+        assert_eq!(finish_qr_action_outcome(&mut ov, true), PopupClickOutcome::Consumed);
+        assert!(ov.active_popup.is_open());
+        assert_eq!(
+            finish_qr_action_outcome(&mut ov, false),
+            PopupClickOutcome::CloseOverlayAfterCopy
+        );
+        assert!(!ov.active_popup.is_open());
     }
 }
