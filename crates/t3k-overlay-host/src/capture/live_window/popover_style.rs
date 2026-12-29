@@ -450,6 +450,9 @@ pub fn draw_style_popover_content_d2d(
 
     // 标题行
     let title = style_popover_title(ov, kind);
+    let title_font_px = (12.5 * scale).max(11.8);
+    let seg_font_px = (11.8 * scale).max(11.8);
+    let body_font_px = (12.0 * scale).max(11.8);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
@@ -461,7 +464,7 @@ pub fn draw_style_popover_content_d2d(
             panel_local.top + 32.0 * scale,
         ),
         palette.primary_text,
-        12.5,
+        title_font_px,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -601,7 +604,7 @@ pub fn draw_style_popover_content_d2d(
                     "A",
                     local_rc,
                     ColorF::from_hex(0x0F172A, 1.0),
-                    11.8,
+                    seg_font_px,
                     TextWeight::Bold,
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -718,7 +721,7 @@ pub fn draw_style_popover_content_d2d(
                     &h.label,
                     inner,
                     fg,
-                    11.8,
+                    seg_font_px,
                     if h.is_selected {
                         TextWeight::SemiBold
                     } else {
@@ -766,7 +769,7 @@ pub fn draw_style_popover_content_d2d(
                     } else {
                         palette.primary_text
                     },
-                    11.8,
+                    body_font_px,
                     TextWeight::Medium,
                     TextAlign::Leading,
                     TextParaAlign::Center,

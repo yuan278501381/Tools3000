@@ -42,6 +42,9 @@ const GHOST_FADE_DISTANCE_DIP: f32 = 24.0;
 const HIDDEN_LAYERED_ALPHA: u8 = 0;
 const GHOST_FADE_ALPHA: u8 = 30;
 const OPAQUE_LAYERED_ALPHA: u8 = 255;
+// Expanded 展开态底部「? 收起为极简条」页脚度量（1:1 对齐 ShortcutHintOverlay.cpp:59-60）
+const EXPANDED_FOOTER_GAP: f32 = 10.0;
+const EXPANDED_FOOTER_HEIGHT: f32 = 24.0;
 
 // Obsidian Ink 右端/页脚微晶芯片色值（1:1 对齐 CaptureHudPalette.h）
 const TOGGLE_CHIP_BG: ColorF = ColorF::rgba(1.0, 1.0, 1.0, 0.10);
@@ -536,8 +539,8 @@ fn compute_compact_layout_metrics(
     scale: f32,
 ) -> CompactLayoutMetrics {
     let i18n = OverlayI18n::global();
-    let key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
-    let lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
+    let key_font = (ShortcutHintMetrics::COMPACT_KEY_FONT * scale).max(11.8);
+    let lbl_font = (ShortcutHintMetrics::COMPACT_LABEL_FONT * scale).max(11.8);
     let key_pad_x = ShortcutHintMetrics::COMPACT_KEY_PAD_X * scale;
     let key_min_w = ShortcutHintMetrics::COMPACT_KEY_MIN_WIDTH * scale;
     let lbl_gap = ShortcutHintMetrics::COMPACT_LABEL_GAP * scale;
@@ -558,7 +561,7 @@ fn compute_compact_layout_metrics(
 
     let mut measured: Vec<(ShortcutHintItem, f32, f32)> = items.iter().map(measure_item).collect();
     let q_w = (measure_text_or_fallback(gfx, "?", key_font, TextWeight::Bold) + 10.0 * scale)
-        .max(20.0 * scale);
+        .max(18.0 * scale);
 
     let full_toggle_lbl = i18n.tr("全部快捷键", "All shortcuts");
     let short_toggle_lbl = i18n.tr("全部", "All");
@@ -608,8 +611,8 @@ fn compute_expanded_layout_metrics(
     show_toggle: bool,
     scale: f32,
 ) -> ExpandedLayoutMetrics {
-    let key_font = ShortcutHintMetrics::BASE_KEY_FONT * scale;
-    let lbl_font = ShortcutHintMetrics::BASE_LABEL_FONT * scale;
+    let key_font = (ShortcutHintMetrics::BASE_KEY_FONT * scale).max(11.8);
+    let lbl_font = (ShortcutHintMetrics::BASE_LABEL_FONT * scale).max(11.8);
     let key_pad_x = ShortcutHintMetrics::BASE_KEY_HORIZONTAL_PADDING * scale;
     let key_min_w = ShortcutHintMetrics::BASE_KEY_MIN_WIDTH * scale;
     let lbl_gap = ShortcutHintMetrics::BASE_LABEL_GAP * scale;
@@ -623,8 +626,10 @@ fn compute_expanded_layout_metrics(
     let measured: Vec<(ShortcutHintItem, f32, f32)> = items
         .iter()
         .map(|it| {
-            let kw = (measure_text_or_fallback(gfx, &it.key, key_font, TextWeight::Bold) + key_pad_x)
-                .clamp(key_min_w, 156.0 * scale);
+            // 1:1 对齐 main:ShortcutHintOverlay.cpp:852 (左右对称 keyPad * 2.0，零硬截断)
+            let kw = (measure_text_or_fallback(gfx, &it.key, key_font, TextWeight::Bold)
+                + key_pad_x * 2.0)
+                .max(key_min_w);
             let lw = measure_text_or_fallback(gfx, &it.label, lbl_font, TextWeight::SemiBold)
                 + 4.0 * scale;
             (it.clone(), kw, lw)
@@ -665,7 +670,10 @@ fn compute_expanded_layout_metrics(
         (rows as f32) * key_h + ((rows - 1) as f32) * row_gap
     };
     let footer_h = if show_toggle {
-        14.0 * scale + ShortcutHintMetrics::COMPACT_CHIP_HEIGHT * scale + 10.0 * scale
+        EXPANDED_FOOTER_GAP * scale
+            + 1.0 * scale
+            + EXPANDED_FOOTER_GAP * scale
+            + EXPANDED_FOOTER_HEIGHT * scale
     } else {
         0.0
     };
@@ -1027,8 +1035,8 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
 
     if !expanded {
         // 3A. Compact 默认极简单行黑曜石胶囊
-        let key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
-        let lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
+        let key_font = (ShortcutHintMetrics::COMPACT_KEY_FONT * scale).max(11.8);
+        let lbl_font = (ShortcutHintMetrics::COMPACT_LABEL_FONT * scale).max(11.8);
         let key_h = ShortcutHintMetrics::COMPACT_KEY_HEIGHT * scale;
         let key_r = ShortcutHintMetrics::COMPACT_KEY_CORNER_RADIUS * scale;
         let lbl_gap = ShortcutHintMetrics::COMPACT_LABEL_GAP * scale;
@@ -1036,8 +1044,10 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
         let toggle_gap = ShortcutHintMetrics::COMPACT_TOGGLE_GAP * scale;
         let cy = (card_rc.top + card_rc.bottom) * 0.5;
 
+        let effective_max_work_w =
+            card_rc.width() + ShortcutHintMetrics::BASE_SCREEN_MARGIN * 2.0 * scale + pad * 2.0 + 1.0;
         let (measured, toggle_spec, _, _) =
-            compute_compact_layout_metrics(Some(gfx), items, show_toggle, card_rc.width() + 200.0 * scale, scale);
+            compute_compact_layout_metrics(Some(gfx), items, show_toggle, effective_max_work_w, scale);
 
         let mut x = if is_rtl {
             card_rc.right - ShortcutHintMetrics::COMPACT_PAD_X * scale
@@ -1131,7 +1141,7 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
                 RectF::new(left, cy - chip_h * 0.5, (left + chip_w).min(card_rc.right - 8.0 * scale), cy + chip_h * 0.5)
             };
             draw_toggle_chip(
-                gfx, rt, chip_rc, &t_lbl, q_w, key_font, lbl_font, scale, is_hc, is_rtl,
+                gfx, rt, chip_rc, &t_lbl, q_w, 5.0 * scale, key_font, lbl_font, scale, is_hc, is_rtl,
                 palette, key_bg, key_bevel, key_bd, key_fg,
             );
             computed_toggle_rc = chip_rc;
@@ -1142,8 +1152,8 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
         let pad_y = ShortcutHintMetrics::BASE_VERTICAL_PADDING * scale;
         let key_h = ShortcutHintMetrics::BASE_KEY_HEIGHT * scale;
         let key_r = ShortcutHintMetrics::BASE_KEY_CORNER_RADIUS * scale;
-        let key_font = ShortcutHintMetrics::BASE_KEY_FONT * scale;
-        let lbl_font = ShortcutHintMetrics::BASE_LABEL_FONT * scale;
+        let key_font = (ShortcutHintMetrics::BASE_KEY_FONT * scale).max(11.8);
+        let lbl_font = (ShortcutHintMetrics::BASE_LABEL_FONT * scale).max(11.8);
         let lbl_gap = ShortcutHintMetrics::BASE_LABEL_GAP * scale;
         let row_gap = ShortcutHintMetrics::BASE_ROW_GAP * scale;
         let col_gap = ShortcutHintMetrics::BASE_COLUMN_GAP * scale;
@@ -1151,12 +1161,8 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
         let (measured, cols, max_key_col0, col0_w, max_key_col1, _, _) =
             compute_expanded_layout_metrics(Some(gfx), items, show_toggle, scale);
         let rows = measured.len().div_ceil(cols);
-        let grid_h = if rows == 0 {
-            0.0
-        } else {
-            (rows as f32) * key_h + ((rows - 1) as f32) * row_gap
-        };
-        let footer_div_y = card_rc.top + pad_y + grid_h + 12.0 * scale;
+        let chip_h = EXPANDED_FOOTER_HEIGHT * scale;
+        let footer_div_y = card_rc.bottom - pad_y - chip_h - EXPANDED_FOOTER_GAP * scale;
 
         // 双栏中央 1px 竖向分隔线
         if cols == 2
@@ -1231,20 +1237,20 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
                 }
             }
             let collapse_lbl = i18n.tr("收起为极简条", "Compact view");
-            let c_key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
-            let c_lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
-            let q_w = (measure_hud_text_width(gfx, "?", c_key_font, TextWeight::Bold, None) + 10.0 * scale)
+            let c_key_font = (ShortcutHintMetrics::COMPACT_KEY_FONT * scale).max(11.8);
+            let c_lbl_font = (ShortcutHintMetrics::COMPACT_LABEL_FONT * scale).max(11.8);
+            let q_w = (measure_hud_text_width(gfx, "?", c_key_font, TextWeight::Bold, None) + 12.0 * scale)
                 .max(20.0 * scale);
             let tlw = measure_hud_text_width(gfx, &collapse_lbl, c_lbl_font, TextWeight::SemiBold, None)
                 + 4.0 * scale;
+            let c_gap = 7.0 * scale;
             let chip_pad_x = ShortcutHintMetrics::COMPACT_CHIP_PAD_X * scale;
-            let chip_w = chip_pad_x * 2.0 + q_w + 5.0 * scale + tlw;
-            let chip_h = ShortcutHintMetrics::COMPACT_CHIP_HEIGHT * scale;
+            let chip_w = chip_pad_x * 2.0 + q_w + c_gap + tlw;
             let chip_x = card_rc.left + (card_rc.width() - chip_w) * 0.5;
-            let chip_y = footer_div_y + 10.0 * scale;
+            let chip_y = footer_div_y + EXPANDED_FOOTER_GAP * scale;
             let chip_rc = RectF::from_xywh(chip_x, chip_y, chip_w, chip_h);
             draw_toggle_chip(
-                gfx, rt, chip_rc, &collapse_lbl, q_w, c_key_font, c_lbl_font, scale, is_hc, is_rtl,
+                gfx, rt, chip_rc, &collapse_lbl, q_w, c_gap, c_key_font, c_lbl_font, scale, is_hc, is_rtl,
                 palette, key_bg, key_bevel, key_bd, key_fg,
             );
             computed_toggle_rc = chip_rc;
@@ -1261,6 +1267,7 @@ fn draw_toggle_chip(
     chip_rc: RectF,
     label: &str,
     q_w: f32,
+    q_gap: f32,
     key_font: f32,
     lbl_font: f32,
     scale: f32,
@@ -1295,7 +1302,7 @@ fn draw_toggle_chip(
             chip_rc.right - chip_pad_x,
             chip_rc.bottom - q_inset,
         );
-        let l = RectF::new(chip_rc.left + 4.0 * scale, chip_rc.top, q.left - 5.0 * scale, chip_rc.bottom);
+        let l = RectF::new(chip_rc.left + 4.0 * scale, chip_rc.top, q.left - q_gap, chip_rc.bottom);
         (q, l)
     } else {
         let q = RectF::new(
@@ -1304,7 +1311,7 @@ fn draw_toggle_chip(
             chip_rc.left + chip_pad_x + q_w,
             chip_rc.bottom - q_inset,
         );
-        let l = RectF::new(q.right + 5.0 * scale, chip_rc.top, chip_rc.right - 4.0 * scale, chip_rc.bottom);
+        let l = RectF::new(q.right + q_gap, chip_rc.top, chip_rc.right - 4.0 * scale, chip_rc.bottom);
         (q, l)
     };
     draw_obsidian_keycap(

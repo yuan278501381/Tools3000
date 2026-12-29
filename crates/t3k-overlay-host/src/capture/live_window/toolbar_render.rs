@@ -5,23 +5,31 @@
 //! - 渲染 Figma/Keynote 独立属性色卡（带当前颜色底部色条 + 关闭态斜杠指示 + 下拉小三角）；
 //! - 渲染 Apple Segmented Control 内凹轨道分组、按压下沉反馈与悬停微晶 Tooltip（分离快捷键键帽）。
 
-use t3k_capture_markup::MarkupPreferences;
+use t3k_capture_markup::{
+    ActiveCapturePopup, ArrowStyle, LineStyle, MarkupPreferences, SubmenuKind,
+};
 use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
 use t3k_graphics::{
-    ButtonPillState, CaptureHudPalette, ColorF, FloatingOverlayStyle, GlassBackdropContext,
-    GlassPanelStyle, PointF, RectF, SurfaceMaterial, ThemePalette, VectorIconId, draw_button_pill,
-    draw_glass_panel, draw_separator,
+    ButtonPillState, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
+    MonitorWorkArea, PointF, RectF, RectI, SurfaceMaterial, ThemePalette, VectorIconId,
+    draw_button_pill, draw_glass_panel, draw_separator,
 };
 use t3k_system::RuntimeCapabilitiesSnapshot;
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
 
+use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
+use crate::capture::live_window::hover_menu::resolve_non_overlapping_tooltip_rect;
+use crate::capture::live_window::popover_dropdown::layout_submenu_popup;
+use crate::capture::live_window::popover_style::layout_style_popover;
+use crate::capture::live_window::popover_types::PopoverHitAction;
 use crate::capture::live_window::popover_widgets::{
     draw_beauty_bg_swatch_d2d, draw_color_swatch_bar_d2d, draw_dropdown_chevron_d2d,
     draw_line_cap_preview_d2d, draw_segmented_active_card_d2d, draw_segmented_track_d2d,
     render_vector_icon_with_accent_d2d,
 };
 use crate::capture::live_window::toolbar_layout::{
-    CaptureToolbarLayoutResult, ToolbarButtonItem, ToolbarCommand,
+    CaptureToolbarLayoutResult, ToolbarButtonItem, ToolbarCommand, calculate_tooltip_rect,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, rect_f_to_d2d,
@@ -178,23 +186,24 @@ pub fn draw_dual_toolbar_ex_d2d(
         }
     }
 
-    let mut hovered_tip: Option<(RectF, String, bool)> = None;
+    let mut hovered_tip: Option<(RectF, String, bool, Option<&'static str>)> = None;
     if grip_hover && !suppress_tooltip {
         let i18n = OverlayI18n::global();
         hovered_tip = Some((
             grip_local,
             i18n.tr(
-                "拖拽移动工具栏 · 双击恢复自动跟随 · 中键恢复全部按钮",
-                "Drag to move · Double-click to reset · Middle-click to restore all",
+                "拖拽移动工具栏 · 双击恢复自动跟随",
+                "Drag to move toolbar · Double-click to reset",
             ),
             false,
+            None,
         ));
     }
 
     let draw_buttons =
         |buttons: &[ToolbarButtonItem],
          is_side_vertical: bool,
-         hovered_tip: &mut Option<(RectF, String, bool)>| {
+         hovered_tip: &mut Option<(RectF, String, bool, Option<&'static str>)>| {
             // 为连续 `in_segmented_group == true` 的按钮绘制 Apple Segmented Control 内凹轨道
             let mut seg_start: Option<usize> = None;
             for i in 0..=buttons.len() {
@@ -266,7 +275,12 @@ pub fn draw_dual_toolbar_ex_d2d(
                     local_rc.bottom += 1.0 * scale;
                 }
                 if is_hovered && !suppress_tooltip && !btn.tooltip.is_empty() {
-                    *hovered_tip = Some((local_rc, btn.tooltip.clone(), is_side_vertical));
+                    *hovered_tip = Some((
+                        local_rc,
+                        btn.tooltip.clone(),
+                        is_side_vertical,
+                        Some(btn.custom_id),
+                    ));
                 }
 
                 if btn.icon.is_none() && btn.label.is_empty() && btn.is_palette_indicator {
@@ -436,6 +450,8 @@ pub fn draw_dual_toolbar_ex_d2d(
                             local_rc.right - right_pad,
                             local_rc.bottom,
                         )
+                    } else if btn.custom_id == "rec_mic_src" {
+                        local_rc
                     } else {
                         RectF::new(
                             local_rc.left + 3.5 * scale,
@@ -444,13 +460,14 @@ pub fn draw_dual_toolbar_ex_d2d(
                             local_rc.bottom,
                         )
                     };
+                    let btn_font_px = (12.5 * scale).max(11.8);
                     draw_themed_text_with_options_d2d(
                         gfx,
                         rt,
                         &btn.label,
                         text_rc,
                         fg,
-                        11.8,
+                        btn_font_px,
                         TextWeight::SemiBold,
                         TextAlign::Center,
                         TextParaAlign::Center,
@@ -515,215 +532,754 @@ pub fn draw_dual_toolbar_ex_d2d(
         );
     }
 
-    // 悬停微晶 Tooltip 气泡（分离快捷键键帽 + 跨栏防遮挡）
-    if let Some((btn_rc, tip, is_side_vertical)) = hovered_tip {
-        draw_toolbar_tooltip_d2d(
+    // 悬停微晶 Tooltip 气泡（仅供 visual_snapshot 等直接调用 draw_dual_toolbar_d2d 场景；
+    // 主渲染管线在弹层之后调用 `draw_capture_overlay_tooltip_d2d` 并传 `suppress_tooltip = true`）
+    if let Some((btn_rc, tip, is_side_vertical, custom_id)) = hovered_tip {
+        let rt_sz = unsafe { rt.GetSize() };
+        let surface_size = (rt_sz.width.max(1.0), rt_sz.height.max(1.0));
+        let _ = draw_tooltip_bubble_d2d(
             gfx,
             rt,
             btn_rc,
             &tip,
+            custom_id,
             is_side_vertical,
-            to_local(layout.primary_rect),
+            false,
+            &[],
+            RectF::default(),
             to_local(layout.secondary_rect),
+            to_local(layout.primary_rect),
+            surface_size,
+            None,
             scale,
             palette,
+            &gp_style,
+            backdrop,
+            caps.transparency_enabled,
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_toolbar_tooltip_d2d(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    btn_rc: RectF,
-    tip: &str,
-    is_side_vertical: bool,
-    primary_local: RectF,
-    secondary_local: RectF,
-    scale: f32,
-    palette: &ThemePalette,
-) {
-    // 若末尾包含 (Ctrl+Z) / (1) 等快捷键标记，拆出独立键帽胶囊
-    let (label_part, kbd_part) = if let Some(open) = tip.rfind('(')
-        && tip.ends_with(')')
-        && open > 0
-    {
-        let cand = &tip[open + 1..tip.len() - 1];
-        if !cand.is_empty() && cand.len() <= 16 && cand.is_ascii() {
-            (tip[..open].trim_end(), Some(cand))
-        } else {
-            (tip, None)
+/// 1:1 复刻 `main:src/capture/CaptureRendererToolbar.cpp:886-922` 严苛快捷键键帽启发式识别。
+///
+/// 精准区分真正的键盘快捷键（`Ctrl+Z`、`Esc`、`Enter`、`Shift+B`、`[ / ]`）与中文/英文括号注释
+/// （如 `(滚轮可调)`、`(自动运镜 / 倒计时 / 降噪)`、`(Keycast)`、`(Scroll to adjust)`）。
+pub fn looks_like_shortcut_keycap(cand: &str) -> bool {
+    if cand.is_empty() || cand.chars().count() > 22 {
+        return false;
+    }
+    let mut space_count = 0usize;
+    let mut has_alpha = false;
+    let mut has_modifier_or_special = false;
+    let mut has_multi_lower_word = false;
+    let mut cur_lower_run = 0usize;
+
+    for (i, ch) in cand.chars().enumerate() {
+        // 拒绝任意非 ASCII 字符（涵盖中文字符及全角括号 `（`/`）`）
+        if !ch.is_ascii() {
+            return false;
         }
-    } else {
-        (tip, None)
-    };
-
-    let label_w = label_part
-        .chars()
-        .map(|c| if c.is_ascii() { 7.2 } else { 12.2 })
-        .sum::<f32>()
-        .max(24.0)
-        * scale;
-    let kbd_w = kbd_part
-        .map(|k| (k.len() as f32 * 7.2 + 12.0) * scale)
-        .unwrap_or(0.0);
-    let pad_x = 10.0 * scale;
-    let kbd_gap = if kbd_part.is_some() { 7.0 * scale } else { 0.0 };
-    let tip_w = (pad_x * 2.0 + label_w + kbd_gap + kbd_w).clamp(52.0 * scale, 340.0 * scale);
-    let tip_h = 26.0 * scale;
-
-    let (tip_x, tip_y) = if is_side_vertical {
-        let tx = btn_rc.right + 10.0 * scale;
-        let ty = (btn_rc.top + btn_rc.bottom - tip_h) * 0.5;
-        (tx, ty.max(6.0 * scale))
-    } else {
-        let combined_top = if secondary_local.is_valid() {
-            primary_local.top.min(secondary_local.top)
+        if ch == ' ' {
+            space_count += 1;
+            cur_lower_run = 0;
+            continue;
+        }
+        if matches!(ch, '+' | '/' | '[' | ']') {
+            has_modifier_or_special = true;
+            cur_lower_run = 0;
+            continue;
+        }
+        if ch.is_ascii_lowercase() {
+            has_alpha = true;
+            cur_lower_run += 1;
+            if cur_lower_run >= 5 && i > 0 {
+                has_multi_lower_word = true;
+            }
+        } else if ch.is_ascii_uppercase() {
+            has_alpha = true;
+            cur_lower_run = 0;
         } else {
-            primary_local.top
-        };
-        let combined_bottom = if secondary_local.is_valid() {
-            primary_local.bottom.max(secondary_local.bottom)
-        } else {
-            primary_local.bottom
-        };
-        let tx = ((btn_rc.left + btn_rc.right - tip_w) * 0.5).max(6.0 * scale);
-        let up_y = combined_top - tip_h - 8.0 * scale;
-        let down_y = combined_bottom + 8.0 * scale;
-        let ty = if up_y >= 6.0 * scale { up_y } else { down_y };
-        (tx, ty)
-    };
-
-    let tip_rc = RectF::from_xywh(tip_x, tip_y, tip_w, tip_h);
-    if let Ok(sh) = unsafe {
-        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.22)), None)
-    } {
-        let sh_rc = RectF::new(
-            tip_rc.left - 1.0 * scale,
-            tip_rc.top + 1.5 * scale,
-            tip_rc.right + 1.0 * scale,
-            tip_rc.bottom + 2.5 * scale,
-        );
-        unsafe {
-            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(sh_rc), 8.0 * scale), &sh);
+            cur_lower_run = 0;
         }
     }
-    let bg_col = if palette.is_dark {
-        CaptureHudPalette::SHORTCUT_PANEL_BG
-    } else {
-        ColorF::rgba(0.985, 0.988, 0.996, 0.96)
-    };
-    let fg_col = if palette.is_dark {
-        ColorF::WHITE
-    } else {
-        palette.primary_text
-    };
-    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) } {
-        unsafe {
-            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(tip_rc), 7.5 * scale), &bg);
+    if space_count >= 3 {
+        return false;
+    }
+    if has_multi_lower_word
+        && !has_modifier_or_special
+        && cand != "Enter"
+        && cand != "Escape"
+        && cand != "Space"
+    {
+        return false;
+    }
+    has_alpha || has_modifier_or_special
+}
+
+/// 已知主工具栏按钮 ID 对应的快捷键标签（对齐 `toolbar_layout.rs` 与 `main:bindings::label`）。
+#[inline]
+fn known_shortcut_label_for_button_id(id: &str) -> Option<&'static str> {
+    match id {
+        "rect" => Some("1"),
+        "ellipse" => Some("2"),
+        "line" => Some("3"),
+        "arrow" => Some("4"),
+        "pen" => Some("5"),
+        "text" => Some("6"),
+        "number" => Some("7"),
+        "mosaic" => Some("8"),
+        "magnifier" => Some("9"),
+        "spotlight" => Some("0"),
+        "undo" => Some("Ctrl+Z"),
+        "redo" => Some("Ctrl+Y"),
+        "ocr" => Some("O"),
+        "translate" => Some("T"),
+        "qrcode" => Some("Q"),
+        "pin" => Some("P"),
+        "scroll" => Some("L"),
+        "beauty" => Some("B"),
+        "copy" => Some("Ctrl+C"),
+        "save" => Some("Ctrl+S"),
+        "cancel" => Some("Esc"),
+        "confirm" | "rec_start" => Some("Enter"),
+        _ => None,
+    }
+}
+
+/// 1:1 复刻 `main:CaptureRendererToolbar.cpp:930-946` 拆分 Tooltip 主说明文案与右侧快捷键键帽。
+///
+/// 包含 `save` 按钮专属文案与快捷键分离规则：
+/// - 中文：`另存为 · 右键快速保存` + `[Ctrl+S]`；
+/// - 英文：`Save As · Right-click to quick save` + `[Ctrl+S]`。
+pub fn split_tooltip_label_and_keycap(
+    tip: &str,
+    custom_id: Option<&str>,
+    is_zh: bool,
+) -> (String, Option<String>) {
+    if custom_id == Some("save") {
+        let label = if is_zh {
+            "另存为 · 右键快速保存"
+        } else {
+            "Save As · Right-click to quick save"
+        };
+        let kbd = known_shortcut_label_for_button_id("save").map(String::from);
+        return (label.to_string(), kbd);
+    }
+
+    if let Some(open) = tip.rfind('(')
+        && let Some(close) = tip.rfind(')')
+        && close > open
+        && close + 1 == tip.len()
+    {
+        let cand = &tip[open + 1..close];
+        let matched = if let Some(id) = custom_id
+            && let Some(expected) = known_shortcut_label_for_button_id(id)
+        {
+            cand == expected
+        } else {
+            looks_like_shortcut_keycap(cand)
+        };
+        if matched {
+            let label = tip[..open].trim_end();
+            return (label.to_string(), Some(cand.to_string()));
         }
-        if let Ok(rim) = unsafe {
-            rt.CreateSolidColorBrush(
-                &color_to_d2d(if palette.is_dark {
-                    ColorF::rgba(1.0, 1.0, 1.0, 0.16)
+    }
+
+    (tip.to_string(), None)
+}
+
+/// 1:1 复刻 `main:CaptureToolbarLayout.cpp` 箭头样式（8 种）与线条样式（5 种）子菜单项操作指引文案。
+pub fn submenu_action_tooltip(action: &PopoverHitAction, is_zh: bool) -> Option<&'static str> {
+    match action {
+        PopoverHitAction::DropdownLineStyle(ls) => Some(match ls {
+            LineStyle::Dashed => {
+                if is_zh {
+                    "长虚线 · 端点自适应对齐，收尾不残缺"
                 } else {
-                    ColorF::rgba(0.06, 0.09, 0.16, 0.12)
-                }),
-                None,
-            )
-        } {
-            unsafe {
-                rt.DrawRoundedRectangle(
-                    &rounded_rect(rect_f_to_d2d(tip_rc), 7.5 * scale),
-                    &rim,
-                    0.9 * scale,
-                    None,
-                );
+                    "Dashed · Phase-locked crisp ends"
+                }
             }
+            LineStyle::Dotted => {
+                if is_zh {
+                    "点虚线 · 等距圆点阵列，缩放不粘连"
+                } else {
+                    "Dotted · Even round dots at any size"
+                }
+            }
+            LineStyle::DashDot => {
+                if is_zh {
+                    "点划线 · 工程标注交替节拍"
+                } else {
+                    "Dash-Dot · Technical alternating rhythm"
+                }
+            }
+            LineStyle::Wavy => {
+                if is_zh {
+                    "波浪线 · 自由缩放等幅流畅波形"
+                } else {
+                    "Wavy · Smooth phase-locked wave"
+                }
+            }
+            LineStyle::Solid => {
+                if is_zh {
+                    "实线 · 连续锐利矢量线条"
+                } else {
+                    "Solid · Clean continuous vector line"
+                }
+            }
+        }),
+        PopoverHitAction::DropdownArrowStyle(st) => Some(match st {
+            ArrowStyle::Thin => {
+                if is_zh {
+                    "细线箭头 · 轻盈开放翼尖，适合精细指引"
+                } else {
+                    "Thin Arrow · Crisp open-wing pointer"
+                }
+            }
+            ArrowStyle::Tech => {
+                if is_zh {
+                    "燕尾箭头 · 锐利内凹尾翼，现代科技质感"
+                } else {
+                    "Stealth Arrow · Sharp notched tail wing"
+                }
+            }
+            ArrowStyle::DoubleEnded => {
+                if is_zh {
+                    "双向箭头 · 两端对称标尺与区间对比"
+                } else {
+                    "Double Arrow · Dual-ended range indicator"
+                }
+            }
+            ArrowStyle::SweepFade => {
+                if is_zh {
+                    "渐隐弧箭 · 拖绿柄指哪弯哪，尾端自然渐隐"
+                } else {
+                    "Sweep Fade · Drag green handle to bend, soft fading tail"
+                }
+            }
+            ArrowStyle::CubicRibbon => {
+                if is_zh {
+                    "丝带曲线 · 双绿柄调 S 弯，按住 Shift 切线对齐"
+                } else {
+                    "S-Curve Ribbon · Dual green handles, hold Shift to align"
+                }
+            }
+            ArrowStyle::HollowTapered => {
+                if is_zh {
+                    "空心锥形 · 尖尾渐宽倒钩轮廓，内部完全镂空"
+                } else {
+                    "Hollow Tapered · Sharp tapered hollow outline"
+                }
+            }
+            ArrowStyle::SolidTapered => {
+                if is_zh {
+                    "实心锥形 · 尖尾渐宽倒钩实心箭头，醒目利落"
+                } else {
+                    "Solid Tapered · Sharp tapered solid arrow"
+                }
+            }
+            ArrowStyle::Standard => {
+                if is_zh {
+                    "标准箭头 · 经典实心三角箭头"
+                } else {
+                    "Standard Arrow · Classic solid triangle tip"
+                }
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// 使用真实 DirectWrite `IDWriteFactory::CreateTextLayout` + `GetMetrics()` 精确度量 Tooltip 文案宽高。
+fn measure_tooltip_text_dwrite(
+    gfx: &SharedGraphics,
+    text: &str,
+    font_px: f32,
+    weight: TextWeight,
+    max_width: f32,
+    max_height: f32,
+    allow_rtl: bool,
+) -> Option<(f32, f32)> {
+    if text.is_empty() {
+        return Some((0.0, 0.0));
+    }
+    let i18n = OverlayI18n::global();
+    let family = i18n.preferred_font_family();
+    let locale = i18n.dwrite_locale();
+    let rtl = allow_rtl && i18n.is_rtl();
+    let safe_px = font_px.max(11.8);
+    let fmt = gfx
+        .create_text_format_styled_raw(
+            family,
+            locale,
+            safe_px,
+            weight,
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            rtl,
+            false,
+            false,
+        )
+        .or_else(|_| {
+            gfx.create_text_format_styled_raw(
+                "Segoe UI",
+                locale,
+                safe_px,
+                weight,
+                TextAlign::Leading,
+                TextParaAlign::Center,
+                rtl,
+                false,
+                false,
+            )
+        })
+        .ok()?;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let layout = gfx
+            .dwrite_factory
+            .CreateTextLayout(&wide, &fmt, max_width.max(16.0), max_height.max(16.0))
+            .ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics).ok()?;
+        Some((metrics.width, metrics.height))
+    }
+}
+
+/// 渲染单枚微晶玻璃悬停 Tooltip 气泡，并返回局部画布坐标矩形（若因严苛防重叠被隐藏则返回 `None`）。
+#[allow(clippy::too_many_arguments)]
+fn draw_tooltip_bubble_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    anchor_local: RectF,
+    tip: &str,
+    custom_id: Option<&str>,
+    is_vertical_side_bar: bool,
+    strict_non_overlapping: bool,
+    obstacles_local: &[RectF],
+    sel_local: RectF,
+    avoid_a_local: RectF,
+    avoid_b_local: RectF,
+    surface_size: (f32, f32),
+    viewport_local: Option<RectF>,
+    scale: f32,
+    palette: &ThemePalette,
+    gp_style: &GlassPanelStyle,
+    backdrop: Option<&GlassBackdropContext>,
+    transparency_enabled: bool,
+) -> Option<RectF> {
+    if tip.is_empty() {
+        return None;
+    }
+    let i18n = OverlayI18n::global();
+    let is_zh = matches!(
+        i18n.current_language(),
+        t3k_i18n::UiLanguage::ZhCN | t3k_i18n::UiLanguage::ZhTW
+    );
+    let (label_part, kbd_part) = split_tooltip_label_and_keycap(tip, custom_id, is_zh);
+    if label_part.is_empty() && kbd_part.is_none() {
+        return None;
+    }
+
+    let font_px = (12.0 * scale).max(11.8);
+    let mut label_w = measure_tooltip_text_dwrite(
+        gfx,
+        &label_part,
+        font_px,
+        TextWeight::Medium,
+        800.0 * scale,
+        100.0 * scale,
+        true,
+    )
+    .map(|(w, _)| w)
+    .unwrap_or(0.0);
+    if label_w <= 0.0 && !label_part.is_empty() {
+        label_w = (label_part.chars().count() as f32) * 11.5 * scale;
+    }
+
+    let kbd_w = if let Some(ref kbd) = kbd_part {
+        let mut kw = measure_tooltip_text_dwrite(
+            gfx,
+            kbd,
+            font_px,
+            TextWeight::Medium,
+            400.0 * scale,
+            100.0 * scale,
+            false,
+        )
+        .map(|(w, _)| w + 10.0 * scale)
+        .unwrap_or(0.0);
+        if kw <= 0.0 {
+            kw = ((kbd.chars().count() as f32) * 7.5 + 10.0) * scale;
         }
+        kw
+    } else {
+        0.0
+    };
+
+    let pad_x = 10.0 * scale;
+    let kbd_gap = if kbd_part.is_some() { 8.0 * scale } else { 0.0 };
+    let tw = pad_x * 2.0 + label_w + kbd_gap + kbd_w;
+    let th = 26.0 * scale;
+
+    let tip_local = if strict_non_overlapping {
+        resolve_non_overlapping_tooltip_rect(
+            anchor_local,
+            tw,
+            th,
+            scale,
+            surface_size,
+            obstacles_local,
+            viewport_local,
+        )?
+    } else {
+        calculate_tooltip_rect(
+            anchor_local,
+            tw,
+            th,
+            scale,
+            surface_size,
+            sel_local,
+            avoid_a_local,
+            avoid_b_local,
+            is_vertical_side_bar,
+            viewport_local,
+        )
+    };
+    if !tip_local.is_valid() {
+        return None;
+    }
+
+    // 1:1 复刻 main:FloatingGlassBar::drawGlassPanel(rt, tipRect, 8.5f * scale, tipDark, scale)
+    draw_glass_panel(
+        rt,
+        tip_local,
+        8.5 * scale,
+        gp_style,
+        palette,
+        backdrop,
+        transparency_enabled,
+    );
+
+    let cur_left = tip_local.left + pad_x;
+    if !label_part.is_empty() {
         let lbl_rc = RectF::new(
-            tip_rc.left + pad_x,
-            tip_rc.top,
-            tip_rc.left + pad_x + label_w + 4.0 * scale,
-            tip_rc.bottom,
+            cur_left,
+            tip_local.top,
+            (cur_left + label_w + 2.0 * scale).min(tip_local.right - pad_x + 2.0 * scale),
+            tip_local.bottom,
         );
         draw_themed_text_with_options_d2d(
             gfx,
             rt,
-            label_part,
+            &label_part,
             lbl_rc,
-            fg_col,
-            11.8,
+            palette.primary_text,
+            font_px,
             TextWeight::Medium,
             TextAlign::Leading,
             TextParaAlign::Center,
             &TextDrawOptions {
                 respect_text_scale: false,
                 wrap: false,
-                ellipsis: true,
+                ellipsis: false,
                 ..Default::default()
             },
         );
-        if let Some(kbd) = kbd_part {
-            let kh = 18.0 * scale;
-            let krc = RectF::from_xywh(
-                tip_rc.right - pad_x - kbd_w,
-                tip_rc.top + (tip_h - kh) * 0.5,
-                kbd_w,
-                kh,
-            );
-            if let Ok(kbg) = unsafe {
-                rt.CreateSolidColorBrush(
-                    &color_to_d2d(if palette.is_dark {
-                        ColorF::from_hex(0x373B46, 1.0)
-                    } else {
-                        ColorF::WHITE
-                    }),
-                    None,
-                )
-            } {
-                unsafe {
-                    rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(krc), 4.5 * scale), &kbg);
-                }
+    }
+
+    if let Some(ref kbd) = kbd_part {
+        let kx = cur_left + label_w + kbd_gap;
+        let kh = 18.0 * scale;
+        let ky = tip_local.top + (th - kh) * 0.5;
+        let krc = RectF::from_xywh(kx, ky, kbd_w, kh);
+        let kbd_bg_col = if palette.is_dark {
+            ColorF::from_hex(0x373B46, 1.0)
+        } else {
+            ColorF::WHITE
+        };
+        let kbd_border_col = if palette.is_dark {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.18)
+        } else {
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.12)
+        };
+        if let Ok(kbg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(kbd_bg_col), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(krc), 4.5 * scale), &kbg);
             }
-            if let Ok(krim) = unsafe {
-                rt.CreateSolidColorBrush(
-                    &color_to_d2d(if palette.is_dark {
-                        ColorF::rgba(1.0, 1.0, 1.0, 0.18)
-                    } else {
-                        ColorF::rgba(0.06, 0.09, 0.16, 0.14)
-                    }),
+        }
+        if let Ok(krim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(kbd_border_col), None) } {
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &rounded_rect(rect_f_to_d2d(krc), 4.5 * scale),
+                    &krim,
+                    0.9 * scale,
                     None,
-                )
-            } {
-                unsafe {
-                    rt.DrawRoundedRectangle(
-                        &rounded_rect(rect_f_to_d2d(krc), 4.5 * scale),
-                        &krim,
-                        0.85 * scale,
-                        None,
-                    );
-                }
+                );
             }
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                kbd,
-                krc,
-                fg_col,
-                11.8,
-                TextWeight::SemiBold,
-                TextAlign::Center,
-                TextParaAlign::Center,
-                &TextDrawOptions {
-                    respect_text_scale: false,
-                    wrap: false,
-                    ellipsis: false,
-                    ..Default::default()
-                },
-            );
+        }
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            kbd,
+            krc,
+            palette.primary_text,
+            font_px,
+            TextWeight::Medium,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            &TextDrawOptions {
+                respect_text_scale: false,
+                wrap: false,
+                ellipsis: false,
+                allow_rtl: false,
+                ..Default::default()
+            },
+        );
+    }
+
+    Some(tip_local)
+}
+
+/// 顶层悬停 Tooltip 统一绘制入口（1:1 对齐 `main:CaptureRendererToolbar.cpp:1067-1119`）。
+///
+/// 必须在 `draw_active_popup_d2d` 之后调用以覆盖一切子菜单与属性微面板，并返回虚拟屏幕绝对坐标
+/// `Option<RectF>` 供调用方写回 `scene.active_popups.last_tooltip_rect` 脏区。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_capture_overlay_tooltip_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    bounds: RectI,
+    sel: Option<RectI>,
+    sel_mon: MonitorWorkArea,
+    layout: &CaptureToolbarLayoutResult,
+    active_popup_ov: Option<&CaptureOverlayMultiMonitor>,
+    popup_anchor: RectF,
+    cursor_screen: (i32, i32),
+    palette: &ThemePalette,
+    floating_style: FloatingOverlayStyle,
+    material: SurfaceMaterial,
+    backdrop: Option<&GlassBackdropContext>,
+    caps: &RuntimeCapabilitiesSnapshot,
+) -> Option<RectF> {
+    if !layout.primary_rect.is_valid() {
+        return None;
+    }
+    let scale = layout.ui_scale.max(1.0);
+    let surface_size = (bounds.width().max(1) as f32, bounds.height().max(1) as f32);
+    let to_local = |r: RectF| -> RectF {
+        if !r.is_valid() {
+            return RectF::default();
+        }
+        RectF::new(
+            r.left + origin_offset.0,
+            r.top + origin_offset.1,
+            r.right + origin_offset.0,
+            r.bottom + origin_offset.1,
+        )
+    };
+    let to_screen = |r: RectF| -> RectF {
+        RectF::new(
+            r.left - origin_offset.0,
+            r.top - origin_offset.1,
+            r.right - origin_offset.0,
+            r.bottom - origin_offset.1,
+        )
+    };
+    let gp_style = GlassPanelStyle {
+        is_dark: palette.is_dark,
+        shadow_scale: scale,
+        fast_interactive_mode: caps.is_software_adapter,
+        overlay_style: floating_style,
+        material,
+    };
+
+    let cursor_pt = PointF::new(cursor_screen.0 as f32, cursor_screen.1 as f32);
+    let sel_local = sel.map(|s| to_local(s.to_rect_f())).unwrap_or_default();
+    let vp_local = Some(to_local(sel_mon.bounds));
+    let primary_local = to_local(layout.primary_rect);
+    let secondary_local = to_local(layout.secondary_rect);
+    let i18n = OverlayI18n::global();
+    let is_zh = matches!(
+        i18n.current_language(),
+        t3k_i18n::UiLanguage::ZhCN | t3k_i18n::UiLanguage::ZhTW
+    );
+
+    if let Some(ov) = active_popup_ov {
+        match &ov.active_popup {
+            // 1. 展开 ArrowStyle / LineStyle 子菜单时，悬停子项在菜单侧向严格零重叠弹出操作指引
+            ActiveCapturePopup::SubmenuPopup(st)
+                if matches!(st.kind, SubmenuKind::ArrowStyle | SubmenuKind::LineStyle) =>
+            {
+                let eff_anchor = if ov.popup_anchor_rect.is_valid() {
+                    ov.popup_anchor_rect
+                } else {
+                    popup_anchor
+                };
+                let (menu_pr, hits) = layout_submenu_popup(ov, st.kind, eff_anchor, sel_mon);
+                let menu_local = to_local(menu_pr.into());
+                for h in &hits {
+                    if !h.rect.contains_point(cursor_pt) {
+                        continue;
+                    }
+                    if let Some(sub_tip) = submenu_action_tooltip(&h.action, is_zh) {
+                        let item_local = to_local(h.rect);
+                        let side_anchor = RectF::new(
+                            menu_local.left,
+                            item_local.top,
+                            menu_local.right,
+                            item_local.bottom,
+                        );
+                        let obstacles = [menu_local, primary_local, secondary_local];
+                        return draw_tooltip_bubble_d2d(
+                            gfx,
+                            rt,
+                            side_anchor,
+                            sub_tip,
+                            None,
+                            true,
+                            true,
+                            &obstacles,
+                            sel_local,
+                            menu_local,
+                            secondary_local,
+                            surface_size,
+                            vp_local,
+                            scale,
+                            palette,
+                            &gp_style,
+                            backdrop,
+                            caps.transparency_enabled,
+                        )
+                        .map(to_screen);
+                    }
+                    break;
+                }
+                return None;
+            }
+            // 2. 展开 StylePopover 属性微面板时，仅对第 10 格自定义色轮在安全侧向弹出「选择自定义颜色」，严格零重叠
+            ActiveCapturePopup::StylePopover(st) => {
+                let eff_anchor = if ov.popup_anchor_rect.is_valid() {
+                    ov.popup_anchor_rect
+                } else {
+                    popup_anchor
+                };
+                let (pop_pr, hits) = layout_style_popover(ov, st.kind, eff_anchor, sel_mon);
+                let pop_local = to_local(pop_pr.into());
+                for h in &hits {
+                    if !matches!(h.action, PopoverHitAction::StylePickCustomColor(_)) {
+                        continue;
+                    }
+                    if h.rect.contains_point(cursor_pt) {
+                        let custom_tip = i18n.tr("选择自定义颜色", "Choose Custom Color");
+                        let item_local = to_local(h.rect);
+                        let side_anchor = RectF::new(
+                            pop_local.left,
+                            item_local.top,
+                            pop_local.right,
+                            item_local.bottom,
+                        );
+                        let obstacles = [pop_local, primary_local, secondary_local];
+                        return draw_tooltip_bubble_d2d(
+                            gfx,
+                            rt,
+                            side_anchor,
+                            &custom_tip,
+                            None,
+                            true,
+                            true,
+                            &obstacles,
+                            sel_local,
+                            pop_local,
+                            secondary_local,
+                            surface_size,
+                            vp_local,
+                            scale,
+                            palette,
+                            &gp_style,
+                            backdrop,
+                            caps.transparency_enabled,
+                        )
+                        .map(to_screen);
+                    }
+                }
+                return None;
+            }
+            // 其他弹窗打开时抑制工具栏悬停提示（对齐 main:hasAnyCapturePopupOpen）
+            other if other.is_open() => return None,
+            _ => {}
         }
     }
+
+    // 3. 无弹层打开时：依次检测主工具栏 -> 二级属性栏 -> 选区侧边栏 -> 2x3 拖拽握把
+    let check_list = |buttons: &[ToolbarButtonItem], is_vertical_side: bool| -> Option<RectF> {
+        for btn in buttons {
+            if !btn.rect.contains_point(cursor_pt) || btn.tooltip.is_empty() {
+                continue;
+            }
+            return draw_tooltip_bubble_d2d(
+                gfx,
+                rt,
+                to_local(btn.rect),
+                &btn.tooltip,
+                Some(btn.custom_id),
+                is_vertical_side,
+                false,
+                &[],
+                sel_local,
+                secondary_local,
+                primary_local,
+                surface_size,
+                vp_local,
+                scale,
+                palette,
+                &gp_style,
+                backdrop,
+                caps.transparency_enabled,
+            )
+            .map(to_screen);
+        }
+        None
+    };
+
+    if let Some(rc) = check_list(&layout.primary_buttons, false) {
+        return Some(rc);
+    }
+    if let Some(rc) = check_list(&layout.secondary_buttons, false) {
+        return Some(rc);
+    }
+    if let Some(rc) = check_list(&layout.side_buttons, !layout.side_bar_horizontal) {
+        return Some(rc);
+    }
+    if layout.grip_rect.is_valid() && layout.grip_rect.contains_point(cursor_pt) {
+        let grip_tip = i18n.tr(
+            "拖拽移动工具栏 · 双击恢复自动跟随",
+            "Drag to move toolbar · Double-click to reset",
+        );
+        return draw_tooltip_bubble_d2d(
+            gfx,
+            rt,
+            to_local(layout.grip_rect),
+            &grip_tip,
+            None,
+            false,
+            false,
+            &[],
+            sel_local,
+            secondary_local,
+            primary_local,
+            surface_size,
+            vp_local,
+            scale,
+            palette,
+            &gp_style,
+            backdrop,
+            caps.transparency_enabled,
+        )
+        .map(to_screen);
+    }
+    None
 }
 
 /// 命中测试工具栏按钮（覆盖主栏 + 二级属性栏 + 选区侧边 4 颗圆钮）。
@@ -763,4 +1319,75 @@ pub fn is_point_on_any_toolbar_chrome(
         || (layout.side_bar_rect.is_valid()
             && layout.side_bar_rect.expand(1.0, 1.0).contains_point(p))
         || (layout.grip_rect.is_valid() && layout.grip_rect.expand(1.0, 1.0).contains_point(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks_like_shortcut_keycap_matches_main_heuristics() {
+        assert!(looks_like_shortcut_keycap("Ctrl+Z"));
+        assert!(looks_like_shortcut_keycap("Ctrl+S"));
+        assert!(looks_like_shortcut_keycap("Esc"));
+        assert!(looks_like_shortcut_keycap("Enter"));
+        assert!(looks_like_shortcut_keycap("Escape"));
+        assert!(looks_like_shortcut_keycap("Space"));
+        assert!(looks_like_shortcut_keycap("[ / ]"));
+        assert!(looks_like_shortcut_keycap("Shift+B"));
+
+        // 中文括号说明与长英文注释必须严格拒绝
+        assert!(!looks_like_shortcut_keycap(""));
+        assert!(!looks_like_shortcut_keycap("滚轮可调"));
+        assert!(!looks_like_shortcut_keycap("8种"));
+        assert!(!looks_like_shortcut_keycap("Keycast"));
+        assert!(!looks_like_shortcut_keycap("Scroll to adjust"));
+        assert!(!looks_like_shortcut_keycap("Auto Zoom / Countdown / Noise Suppression"));
+    }
+
+    #[test]
+    fn split_tooltip_handles_save_special_rule_and_button_shortcuts() {
+        let (lbl_zh, kbd_zh) = split_tooltip_label_and_keycap(
+            "另存为 (Ctrl+S，右键快速保存)",
+            Some("save"),
+            true,
+        );
+        assert_eq!(lbl_zh, "另存为 · 右键快速保存");
+        assert_eq!(kbd_zh.as_deref(), Some("Ctrl+S"));
+
+        let (lbl_en, kbd_en) = split_tooltip_label_and_keycap(
+            "Save As (Ctrl+S, Right-click Quick Save)",
+            Some("save"),
+            false,
+        );
+        assert_eq!(lbl_en, "Save As · Right-click to quick save");
+        assert_eq!(kbd_en.as_deref(), Some("Ctrl+S"));
+
+        // 数字快捷键通过已知 button id 精确拆出键帽
+        let (r_lbl, r_kbd) = split_tooltip_label_and_keycap("矩形框 (1)", Some("rect"), true);
+        assert_eq!(r_lbl, "矩形框");
+        assert_eq!(r_kbd.as_deref(), Some("1"));
+
+        // 非快捷键注释不被错误拆成键帽
+        let (kc_lbl, kc_kbd) =
+            split_tooltip_label_and_keycap("按键回显 (Keycast)", Some("rec_keycast"), true);
+        assert_eq!(kc_lbl, "按键回显 (Keycast)");
+        assert!(kc_kbd.is_none());
+
+        // 子菜单操作指引全量覆盖
+        assert!(
+            submenu_action_tooltip(
+                &PopoverHitAction::DropdownArrowStyle(ArrowStyle::SweepFade),
+                true
+            )
+            .is_some_and(|s| s.contains("渐隐弧箭"))
+        );
+        assert!(
+            submenu_action_tooltip(
+                &PopoverHitAction::DropdownLineStyle(LineStyle::Wavy),
+                true
+            )
+            .is_some_and(|s| s.contains("波浪线"))
+        );
+    }
 }

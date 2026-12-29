@@ -771,7 +771,7 @@ pub fn draw_collage_capture_d2d(
             &format!("{}", idx + 1),
             badge_rc,
             t3k_graphics::CaptureHudPalette::LOUPE_PRIMARY_TEXT,
-            12.0 * scale,
+            (12.0 * scale).max(11.8),
             TextWeight::Bold,
             TextAlign::Center,
             TextParaAlign::Center,
@@ -817,7 +817,11 @@ pub fn draw_collage_capture_d2d(
             4 => 74.0,
             _ => 56.0,
         };
-        let est_w = 18.0 + (labels[id].chars().count() as f32) * 8.5;
+        let est_w = 18.0
+            + labels[id]
+                .chars()
+                .map(|c| if c.is_ascii() { 7.6 } else { 12.6 })
+                .sum::<f32>();
         edges[slot + 1] = edges[slot] + min_w.max(est_w);
     }
     let total_units = edges[8] + 8.0;
@@ -863,6 +867,7 @@ pub fn draw_collage_capture_d2d(
     } else {
         "! 24 / 32 MP".to_string()
     };
+    let bar_font_px = (12.0 * unit).max(11.8);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
@@ -873,7 +878,7 @@ pub fn draw_collage_capture_d2d(
         } else {
             palette.primary_text
         },
-        11.8,
+        bar_font_px,
         TextWeight::SemiBold,
         TextAlign::Center,
         TextParaAlign::Center,
@@ -943,7 +948,7 @@ pub fn draw_collage_capture_d2d(
             &labels[id],
             btn_local,
             ink,
-            11.8,
+            bar_font_px,
             if is_confirm || is_studio {
                 TextWeight::SemiBold
             } else {
@@ -995,7 +1000,7 @@ pub fn draw_collage_capture_d2d(
             &tip,
             tip_local,
             palette.secondary_text,
-            11.8,
+            bar_font_px,
             TextWeight::Medium,
             TextAlign::Center,
             TextParaAlign::Center,

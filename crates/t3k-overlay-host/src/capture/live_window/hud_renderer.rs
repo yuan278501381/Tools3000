@@ -738,7 +738,7 @@ fn draw_corner_radius_handle_visual(
 
     if active_focus && sel_w >= 120.0 * s && sel_h >= 120.0 * s {
         let lbl = format!("R {}", display_radius_val.round() as i32);
-        let font_px = 11.5 * s;
+        let font_px = (12.0 * s).max(11.8);
         let tw = measure_hud_text_width(gfx, &lbl, font_px, TextWeight::SemiBold, None);
         let pw = (tw + 14.0 * s).max(38.0 * s);
         let ph = 20.0 * s;
@@ -1044,8 +1044,8 @@ pub fn draw_loupe_hud(
             rt.DrawRoundedRectangle(&rr, &tag_bd, 0.9 * scale, None);
         }
     }
-    let badge_font_px = 12.0 * scale;
-    let primary_font_px = 14.0 * scale;
+    let badge_font_px = (12.0 * scale).max(11.8);
+    let primary_font_px = (14.0 * scale).max(11.8);
     let mono_opts = TextDrawOptions {
         font_family: Some("Consolas"),
         allow_rtl: false,
@@ -1166,13 +1166,14 @@ pub fn draw_loupe_hud(
     } else {
         let d1 = i18n.tr("切换格式", "Fmt");
         let d2 = i18n.tr("复制色值", "Copy");
-        let k1_w = 34.0 * scale;
-        let k2_w = 16.0 * scale;
+        let k1_meas = measure_hud_text_width(gfx, "Shift", badge_font_px, TextWeight::SemiBold, None);
+        let k2_meas = measure_hud_text_width(gfx, "C", badge_font_px, TextWeight::SemiBold, None);
+        let k1_w = (34.0 * scale).max(k1_meas + 6.0 * scale);
+        let k2_w = (16.0 * scale).max(k2_meas + 4.0 * scale);
         let cap_h = 16.5 * scale;
         let cap_y = row3_top + (row3_h - cap_h) * 0.5;
-        let desc_px = 11.8 * scale;
-        let d1_w = measure_hud_text_width(gfx, &d1, desc_px, TextWeight::Medium, None);
-        let d2_w = measure_hud_text_width(gfx, &d2, desc_px, TextWeight::Medium, None);
+        let d1_w = measure_hud_text_width(gfx, &d1, badge_font_px, TextWeight::Medium, None);
+        let d2_w = measure_hud_text_width(gfx, &d2, badge_font_px, TextWeight::Medium, None);
         let gap_in = 4.5 * scale;
         let gap_group = 10.0 * scale;
         let total_w = k1_w + gap_in + d1_w + gap_group + k2_w + gap_in + d2_w;
@@ -1193,8 +1194,8 @@ pub fn draw_loupe_hud(
                 k_txt,
                 cap_rc,
                 CaptureHudPalette::LOUPE_KEYCAP_TEXT,
-                11.5 * scale,
-                TextWeight::Bold,
+                badge_font_px,
+                TextWeight::SemiBold,
                 TextAlign::Center,
                 TextParaAlign::Center,
                 &TextDrawOptions {
@@ -1205,14 +1206,14 @@ pub fn draw_loupe_hud(
                 },
             );
             *x_cursor += kw + gap_in;
-            let desc_rc = RectF::from_xywh(*x_cursor, row3_top, dw + 4.0 * scale, row3_h);
+            let desc_rc = RectF::from_xywh(*x_cursor, row3_top, dw + 2.0 * scale, row3_h);
             draw_themed_text_with_options_d2d(
                 gfx,
                 rt,
                 desc,
                 desc_rc,
                 CaptureHudPalette::LOUPE_PRIMARY_TEXT,
-                desc_px,
+                badge_font_px,
                 TextWeight::Medium,
                 TextAlign::Leading,
                 TextParaAlign::Center,

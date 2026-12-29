@@ -167,13 +167,23 @@ fn font_short_display_label(family: &str, is_zh: bool) -> String {
 
 fn push_quick_palette(out: &mut Vec<ToolbarButtonItem>, active_color: MarkupColor, has_custom: bool, sep_before: bool) {
     let i18n = OverlayI18n::global();
+    const COLOR_TIPS: [(&str, &str); 7] = [
+        ("珊瑚红", "Coral Red"),
+        ("曜石橙", "Amber Orange"),
+        ("明快黄", "Yellow"),
+        ("薄荷绿", "Mint Green"),
+        ("科技蓝", "Tech Blue"),
+        ("曜石黑", "Black"),
+        ("纯洁白", "White"),
+    ];
     for (idx, col) in QUICK_PALETTE_COLORS.iter().enumerate() {
+        let (zh, en) = COLOR_TIPS[idx];
         let mut b = sec_btn(
             "sec_color",
             ToolbarCommand::SelectColor(*col),
             None,
             "",
-            "",
+            i18n.tr(zh, en),
         );
         b.swatch_color = Some(*col);
         b.is_active = active_color.r == col.r && active_color.g == col.g && active_color.b == col.b;
