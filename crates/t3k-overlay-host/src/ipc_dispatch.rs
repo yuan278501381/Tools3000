@@ -19,7 +19,7 @@ use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_keycast::KeycastRect;
 use t3k_logging::t3k_warn;
-use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult, PixelRect};
+use t3k_ocr::types::{OcrPageExtraction, OcrResult};
 use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
 use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
@@ -58,6 +58,9 @@ use crate::overlays::spotlight_zoom::global_spotlight_overlay;
 use crate::overlays::toast_and_queue::{
     ClipboardHoverPreviewItem, global_clipboard_hover_preview, global_paste_queue_overlay,
     global_quick_region_marquee, global_shortcut_hint_overlay, global_toast_overlay,
+};
+use crate::studio_ocr::ocr_result::extras::{
+    OcrShowResultPayload, build_ocr_image_from_payload, parse_ocr_show_result_payload,
 };
 use crate::studio_ocr::ocr_result::global_ocr_result_window;
 use crate::studio_ocr::recording_indicator::{
@@ -113,14 +116,13 @@ pub enum OverlayUiCommand {
     RecordingToggleSys,
     RecordingKeycastToggle { enabled: Option<bool> },
     OcrShowResult {
-        text: String,
-        width: u32,
-        height: u32,
-        image_path: String,
-        image_base64: String,
-        lines: Vec<OcrResult>,
-        active_engine: String,
-        elapsed_ms: i64,
+        data: Box<OcrShowResultPayload>,
+    },
+    OcrSelectResultRange {
+        start_line: usize,
+        start_col: usize,
+        end_line: usize,
+        end_col: usize,
     },
     OcrSetViewMode { mode: OcrViewMode, inplace_style: Option<OcrInPlaceStyle> },
     OcrReplaceText { query: String, replacement: String },
@@ -640,45 +642,35 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::RecordingKeycastToggle { enabled });
         }
 
-        ("ocr", "showResult") | (_, "ocr.showResult") => {
-            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let w = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(640) as u32;
-            let h = payload.get("height").and_then(|v| v.as_u64()).unwrap_or(480) as u32;
-            let image_path = payload
-                .get("imagePath")
-                .or_else(|| payload.get("path"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let image_base64 = payload
-                .get("bgraBase64")
-                .or_else(|| payload.get("imageBase64"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let lines = parse_ocr_lines_payload(payload, &text);
-            let active_engine = payload
-                .get("activeEngine")
-                .or_else(|| payload.get("engine"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let elapsed_ms = payload
-                .get("elapsedMs")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
+        ("ocr", "showResult" | "openResultWindow")
+        | (_, "ocr.showResult" | "ocr.openResultWindow") => {
+            let parsed = parse_ocr_show_result_payload(payload);
             push_ui_command(OverlayUiCommand::OcrShowResult {
-                text,
-                width: w,
-                height: h,
-                image_path,
-                image_base64,
-                lines,
-                active_engine,
-                elapsed_ms,
+                data: Box::new(parsed),
             });
         }
-        ("ocr", "closeResult") | (_, "ocr.closeResult") => push_ui_command(OverlayUiCommand::OcrCloseResult),
+        ("ocr", "closeResult" | "closeResultWindow")
+        | (_, "ocr.closeResult" | "ocr.closeResultWindow") => {
+            push_ui_command(OverlayUiCommand::OcrCloseResult);
+        }
+        ("ocr", "selectResultRange") | (_, "ocr.selectResultRange") => {
+            let start_line = payload.get("startLine").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let start_col = payload.get("startCol").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let end_line = payload
+                .get("endLine")
+                .and_then(Value::as_u64)
+                .unwrap_or(start_line as u64) as usize;
+            let end_col = payload
+                .get("endCol")
+                .and_then(Value::as_u64)
+                .unwrap_or(start_col as u64) as usize;
+            push_ui_command(OverlayUiCommand::OcrSelectResultRange {
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+            });
+        }
         ("ocr", "setViewMode") | (_, "ocr.setViewMode") => {
             let mode = match payload.get("mode").and_then(|v| v.as_str()) {
                 Some("inPlace") => OcrViewMode::InPlace,
@@ -1476,22 +1468,19 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.show_status_capsule(target_on, work);
             }
         }
-        OverlayUiCommand::OcrShowResult {
-            text,
-            width,
-            height,
-            image_path,
-            image_base64,
-            lines,
-            active_engine,
-            elapsed_ms,
-        } => {
+        OverlayUiCommand::OcrShowResult { data } => {
             if let Ok(mut g) = global_ocr_result_window().lock() {
-                let img = build_ocr_image_from_payload(width, height, &image_path, &image_base64);
-                let final_lines = if !lines.is_empty() {
-                    lines
-                } else if !text.is_empty() {
-                    text.lines()
+                let img = build_ocr_image_from_payload(
+                    data.width,
+                    data.height,
+                    &data.image_path,
+                    &data.image_base64,
+                );
+                let final_lines = if !data.lines.is_empty() {
+                    data.lines
+                } else if !data.text.is_empty() {
+                    data.text
+                        .lines()
                         .map(|ln| OcrResult {
                             text: ln.to_string(),
                             ..Default::default()
@@ -1502,11 +1491,21 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 };
                 let page = OcrPageExtraction {
                     lines: final_lines,
-                    active_engine,
-                    elapsed_ms,
+                    active_engine: data.active_engine,
+                    elapsed_ms: data.elapsed_ms,
                     ..Default::default()
                 };
-                let _ = g.open_with_extraction(img, page);
+                let _ = g.open_with_extraction_extras(img, page, data.extras);
+            }
+        }
+        OverlayUiCommand::OcrSelectResultRange {
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+        } => {
+            if let Ok(mut g) = global_ocr_result_window().lock() {
+                g.select_result_range(start_line, start_col, end_line, end_col);
             }
         }
         OverlayUiCommand::OcrSetViewMode { mode, inplace_style } => {
@@ -1988,132 +1987,11 @@ fn extract_string_array(payload: &Value, keys: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u8;
-    for b in input.bytes() {
-        if b.is_ascii_whitespace() || b == b'=' {
-            continue;
-        }
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        };
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn parse_pixel_rect_value(v: &Value) -> PixelRect {
-    if let (Some(x), Some(y), Some(w), Some(h)) = (
-        v.get("x").and_then(Value::as_i64),
-        v.get("y").and_then(Value::as_i64),
-        v.get("width").and_then(Value::as_i64),
-        v.get("height").and_then(Value::as_i64),
-    ) {
-        return PixelRect::new(x as i32, y as i32, w.max(0) as i32, h.max(0) as i32);
-    }
-    if let (Some(l), Some(t), Some(r), Some(b)) = (
-        v.get("left").and_then(Value::as_i64),
-        v.get("top").and_then(Value::as_i64),
-        v.get("right").and_then(Value::as_i64),
-        v.get("bottom").and_then(Value::as_i64),
-    ) {
-        return PixelRect::new(l as i32, t as i32, (r - l).max(0) as i32, (b - t).max(0) as i32);
-    }
-    PixelRect::default()
-}
-
-fn parse_ocr_lines_payload(payload: &Value, fallback_text: &str) -> Vec<OcrResult> {
-    if let Some(arr) = payload.get("lines").and_then(Value::as_array) {
-        let mut out = Vec::with_capacity(arr.len());
-        for item in arr {
-            let text = item
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let conf = item
-                .get("confidence")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.95) as f32;
-            let rect = item
-                .get("boxRect")
-                .or_else(|| item.get("rect"))
-                .map(parse_pixel_rect_value)
-                .unwrap_or_default();
-            out.push(OcrResult::new(text, conf, rect));
-        }
-        return out;
-    }
-    if !fallback_text.is_empty() {
-        return fallback_text
-            .lines()
-            .enumerate()
-            .map(|(idx, line)| {
-                OcrResult::new(
-                    line.to_string(),
-                    0.95,
-                    PixelRect::new(24, 24 + (idx as i32) * 32, 320, 24),
-                )
-            })
-            .collect();
-    }
-    Vec::new()
-}
-
-fn build_ocr_image_from_payload(
-    width: u32,
-    height: u32,
-    image_path: &str,
-    image_base64: &str,
-) -> OcrImage {
-    if !image_path.trim().is_empty()
-        && let Some(buf) = decode_image_file_wic(image_path.trim())
-    {
-        let straight = buf.convert_to(PixelFormat::Bgra8Straight);
-        return OcrImage {
-            width: straight.width(),
-            height: straight.height(),
-            format: OcrPixelFormat::Bgra8,
-            data: straight.as_bytes().to_vec(),
-        };
-    }
-    let w = width.max(16);
-    let h = height.max(16);
-    let expected = (w as usize) * (h as usize) * 4;
-    if !image_base64.trim().is_empty()
-        && let Some(raw) = decode_base64_bytes(image_base64.trim())
-        && raw.len() >= expected
-    {
-        return OcrImage {
-            width: w,
-            height: h,
-            format: OcrPixelFormat::Bgra8,
-            data: raw[..expected].to_vec(),
-        };
-    }
-    OcrImage {
-        width: w,
-        height: h,
-        format: OcrPixelFormat::Bgra8,
-        data: vec![240; expected],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio_ocr::ocr_result::extras::{decode_base64_bytes, parse_ocr_lines_payload};
+    use t3k_ocr::types::PixelRect;
 
     #[test]
     fn phase3_payload_parsers_support_full_modes_and_ocr_lines() {
@@ -2128,8 +2006,19 @@ mod tests {
         let payload = json!({
             "activeEngine": "ppocr_v6_medium",
             "elapsedMs": 42,
+            "statusBadge": "PP-OCR v6",
+            "autoOpenTranslated": true,
+            "initialTranslation": ["行 A", "行 B"],
+            "qrCodes": [
+                { "text": "https://tools3000.dev", "boundingBox": { "x": 1, "y": 2, "width": 30, "height": 30 } }
+            ],
             "lines": [
-                { "text": "Line A", "confidence": 0.99, "boxRect": { "x": 10, "y": 20, "width": 100, "height": 24 } },
+                {
+                    "text": "Line A",
+                    "confidence": 0.99,
+                    "boxRect": { "x": 10, "y": 20, "width": 100, "height": 24 },
+                    "charBoxes": [{ "x": 10, "y": 20, "width": 14, "height": 24 }]
+                },
                 { "text": "Line B", "confidence": 0.91, "rect": { "left": 10, "top": 52, "right": 140, "bottom": 76 } }
             ]
         });
@@ -2137,7 +2026,14 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "Line A");
         assert_eq!(lines[0].box_rect, PixelRect::new(10, 20, 100, 24));
+        assert_eq!(lines[0].char_boxes.len(), 1);
         assert_eq!(lines[1].box_rect, PixelRect::new(10, 52, 130, 24));
+
+        let parsed = parse_ocr_show_result_payload(&payload);
+        assert_eq!(parsed.extras.qr_codes.len(), 1);
+        assert_eq!(parsed.extras.status_badge, "PP-OCR v6");
+        assert!(parsed.extras.auto_open_translated);
+        assert_eq!(parsed.extras.initial_translation, vec!["行 A", "行 B"]);
 
         // 4x4 BGRA = 64 bytes -> base64
         let raw_b64 = "Zm9vYmFy";

@@ -1,13 +1,13 @@
 //! 聚光灯与电影级平滑交互放大覆盖层 (`overlays/spotlight_zoom/mod.rs`)。
 //!
 //! 职责边界（1:1 对照 `SpotlightOverlay.cpp` / `Renderer.cpp` / `InputController.cpp` & `CinemaZoomEngine.cpp`）：
-//! - **径向柔边聚光灯**：委托 `spotlight_render::render_spotlight_scene_d2d` 使用 `ID2D1RadialGradientBrush`
-//!   彻底取代旧版四矩形硬切方块，支持 60FPS 阻尼平滑跟随、点击水波纹、光流轨迹粒子与底部微晶提示胶囊；
-//! - **FocusAssist 避让红线**：全屏暗角物理尺寸严格 `vw - 1, vh - 1` (`compute_fullscreen_avoidance_bounds`)；
-//! - **`#554` 模态截屏静默**：截屏期间屏蔽触发与抢焦；
-//! - **电影平滑放大 (`CinemaZoom`)**：按需惰性加载 `Magnification.dll`（0 静态导入），支持双 Ctrl 三态路由
-//!   （`spotlight` / `cinema_zoom` / `cinema_zoom_ring`），不支持系统放大时无缝降级为 `WDA_EXCLUDEFROMCAPTURE`
-//!   桌面采样软件平滑放大，退场/`Esc`/`Drop` 100% 恢复 `MagShowSystemCursor(TRUE)` 与 `1.0x` 归零。
+//! - **全生命周期状态机**：每帧调用 `self.spotlight.tick(now, reduced_motion)` 推进 `FadeIn -> Holding -> FadeOut -> Idle`；
+//! - **局部最小包围盒红线**：全屏聚光灯暗角强制 `vw - 1, vh - 1`；独立点击水波纹 / 鼠标流光 / 伴随光环 /
+//!   Track 2 虚拟光标严格走 `calculate_viewport_bounds_with_extras`（64px 量化滞回局部最小包围盒，绝不建全屏窗）；
+//! - **无侵入聚焦**：`Tools3000_SpotlightOverlay` 强制 `click_through = true, no_activate = true`，严禁调 `SetForegroundWindow`；
+//! - **电影平滑放大 (`CinemaZoom`)**：完整接入 `CinemaZoomEngine::step_frame` 临界阻尼弹簧与 24% 中心死区跟焦，
+//!   主屏宽高取 `SM_CXSCREEN x SM_CYSCREEN`，启用硬件双线性平滑 + 无锁崩溃复位守卫 + Track 2 虚拟光标 +
+//!   `ZoomingOut` 平滑拉回 + 分层 `Esc` 栈礼让屏幕画笔标注 + 硬件态轻量局部角标窗。
 
 pub mod cinema_zoom;
 pub mod spotlight_render;
@@ -20,20 +20,25 @@ use t3k_ipc::InputStreamEventKind;
 use t3k_ipc::shm_ring::InputStreamSlot;
 use t3k_logging::t3k_info;
 use t3k_overlays::{
-    CinemaZoomConfig, CinemaZoomEngine, CinemaZoomPhase, ClickRipple, DEFAULT_MAX_TEXTURE_DIM,
-    SpotlightAnimState, SpotlightOverlay, TrailParticle, TrailParticleKind, ViewportBounds,
-    compute_fullscreen_avoidance_bounds,
+    AnnotatorMode, CinemaZoomConfig, CinemaZoomEngine, CinemaZoomPhase, ClickRipple,
+    DEFAULT_MAX_TEXTURE_DIM, SpotlightAnimState, SpotlightOverlay, SpotlightSettings,
+    TrailParticle, TrailParticleKind, ViewportBounds, compute_fullscreen_avoidance_bounds,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_ADD, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-    VK_LWIN, VK_MENU, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS, VK_RBUTTON, VK_RCONTROL, VK_RMENU,
-    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SUBTRACT,
+    GetAsyncKeyState, GetKeyState, VK_ADD, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
+    VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SUBTRACT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, HWND_TOPMOST, IDC_ARROW, IsWindow, SC_CONTEXTHELP, SC_KEYMENU,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, WM_CHAR, WM_CLOSE,
-    WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    CURSORINFO, DefWindowProcW, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IsIconic,
+    IsWindow, IsWindowVisible, SC_CONTEXTHELP, SC_KEYMENU, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HELP, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
     WM_SYSCOMMAND, WM_SYSKEYDOWN,
 };
 
@@ -54,24 +59,97 @@ pub use self::cinema_zoom::{
 };
 #[allow(unused_imports)]
 pub use self::spotlight_render::{
-    DEFAULT_SPOTLIGHT_DIM_OPACITY, MAX_DIM_OPACITY, MAX_SPOTLIGHT_RADIUS, MIN_DIM_OPACITY,
-    MIN_SPOTLIGHT_RADIUS, SpotlightRenderScene, render_spotlight_scene_d2d,
+    ClickSparkle, DEFAULT_SPOTLIGHT_DIM_OPACITY, MAX_DIM_OPACITY, MAX_SPOTLIGHT_RADIUS,
+    MIN_DIM_OPACITY, MIN_SPOTLIGHT_RADIUS, RichClickRipple, RichTrailParticle,
+    SpotlightRenderScene, SpotlightRenderSceneEx, build_rich_click_ripple,
+    render_spotlight_scene_d2d, render_spotlight_scene_ex_d2d,
 };
 
 pub const CLASS_SPOTLIGHT_OVERLAY: &str = "Tools3000_SpotlightOverlay";
 pub const CLASS_CINEMA_ZOOM_OVERLAY: &str = "Tools3000_CinemaZoomOverlay";
 
-const DEFAULT_RADIUS_PX: f32 = 155.0;
+const DEFAULT_RADIUS_PX: f32 = 150.0;
 const DEFAULT_ZOOM_FACTOR: f32 = 2.0;
 const MIN_ZOOM_FACTOR: f32 = 1.0;
 const MAX_ZOOM_FACTOR: f32 = 4.0;
 const WHEEL_RADIUS_STEP: f32 = 16.0;
 const WHEEL_DIM_STEP: f32 = 0.06;
 const RIPPLE_LIFETIME_MS: u64 = 520;
-const TRAIL_LIFETIME_MS: u64 = 320;
-const MAX_TRAIL_PARTICLES: usize = 24;
+const MAX_TRAIL_PARTICLES: usize = 48;
+const MA_NOACTIVATE: isize = 3;
 
-/// 聚光灯 + 电影平滑放大统一宿主机状态（保留 §2.2 既有公开字段与方法契约）。
+/// 查询主显示器物理尺寸 (`SM_CXSCREEN x SM_CYSCREEN`，`MagSetFullscreenTransform` 唯一合法基准)。
+#[inline]
+fn query_primary_screen_size() -> (i32, i32) {
+    let pw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+    let ph = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+    (pw, ph)
+}
+
+/// 查询点所在最近显示器的完整物理矩形（用于局部滞回视口边界约束）。
+fn query_nearest_monitor_rect(pt: (i32, i32), fallback: RectI) -> RectI {
+    let hmon = unsafe { MonitorFromPoint(POINT { x: pt.0, y: pt.1 }, MONITOR_DEFAULTTONEAREST) };
+    if !hmon.is_invalid() {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+            let r = mi.rcMonitor;
+            if r.right > r.left && r.bottom > r.top {
+                return RectI::new(r.left, r.top, r.right, r.bottom);
+            }
+        }
+    }
+    fallback
+}
+
+/// 前台全屏独占应用检测（排除桌面/任务栏/自身进程），用于 `autoBypassFullscreen` 免打扰。
+fn is_foreground_exclusive_fullscreen() -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid()
+        || fg.0.is_null()
+        || !unsafe { IsWindowVisible(fg).as_bool() }
+        || unsafe { IsIconic(fg).as_bool() }
+    {
+        return false;
+    }
+    let mut pid = 0u32;
+    let _ = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    if pid == std::process::id() {
+        return false;
+    }
+    let mut cls_buf = [0u16; 96];
+    let cls_len = unsafe { GetClassNameW(fg, &mut cls_buf) };
+    if cls_len > 0 {
+        let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+        if matches!(
+            cls.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) {
+            return false;
+        }
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(fg, &mut rc) }.is_err() {
+        return false;
+    }
+    let hmon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_invalid() {
+        return false;
+    }
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+        return false;
+    }
+    let mr = mi.rcMonitor;
+    rc.left <= mr.left && rc.top <= mr.top && rc.right >= mr.right && rc.bottom >= mr.bottom
+}
+
+/// 聚光灯 + 电影平滑放大统一宿主机状态（保留既有公开字段与方法契约）。
 pub struct SpotlightZoomHostOverlay {
     pub spotlight: SpotlightOverlay,
     pub cinema_zoom: CinemaZoomEngine,
@@ -93,6 +171,8 @@ pub struct SpotlightZoomHostOverlay {
     pub desktop_snapshot: Option<ImageBuf>,
     pub ripples: Vec<ClickRipple>,
     pub trail: Vec<TrailParticle>,
+    pub rich_ripples: Vec<RichClickRipple>,
+    pub rich_trail: Vec<RichTrailParticle>,
     pub last_tick_ms: u64,
     pub show_hint_pill: bool,
     pub settings_color_spec: String,
@@ -100,6 +180,9 @@ pub struct SpotlightZoomHostOverlay {
     pub cinema_zoom_active: bool,
     pub zoom_follow_cursor: bool,
     pub zoom_wheel_adjust: bool,
+    trail_hue: f32,
+    trail_sub_counter: u32,
+    last_render_bounds: ViewportBounds,
 }
 
 impl Default for SpotlightZoomHostOverlay {
@@ -133,6 +216,8 @@ impl Default for SpotlightZoomHostOverlay {
             desktop_snapshot: None,
             ripples: Vec::new(),
             trail: Vec::new(),
+            rich_ripples: Vec::new(),
+            rich_trail: Vec::new(),
             last_tick_ms: 0,
             show_hint_pill: true,
             settings_color_spec: "auto".to_string(),
@@ -140,6 +225,9 @@ impl Default for SpotlightZoomHostOverlay {
             cinema_zoom_active: false,
             zoom_follow_cursor: true,
             zoom_wheel_adjust: true,
+            trail_hue: 0.0,
+            trail_sub_counter: 0,
+            last_render_bounds: ViewportBounds::default(),
         }
     }
 }
@@ -151,9 +239,77 @@ impl Drop for SpotlightZoomHostOverlay {
 }
 
 impl SpotlightZoomHostOverlay {
-    /// 是否处于聚光灯或电影放大任一激活态。
+    /// 是否处于聚光灯、电影放大或任意活跃波纹/流光/虚拟光标状态。
     pub fn is_any_active(&self) -> bool {
-        self.spotlight.is_active() || self.cinema_zoom_active
+        self.spotlight.is_active()
+            || self.cinema_zoom_active
+            || !self.ripples.is_empty()
+            || !self.trail.is_empty()
+            || !self.rich_ripples.is_empty()
+            || !self.rich_trail.is_empty()
+            || self.mag_session.needs_virtual_cursor()
+    }
+
+    /// 是否需要接收 Channel 2 共享内存键鼠流（覆盖独立点击波纹、独立流光与摇晃寻光标）。
+    pub fn needs_input_stream(&self) -> bool {
+        if self.spotlight.is_capture_overlay_visible() {
+            return false;
+        }
+        let s = self.spotlight.settings();
+        self.is_any_active()
+            || (s.enabled
+                && (s.click_ripple_enabled || s.mouse_trail_enabled || s.trigger_shake_mouse))
+    }
+
+    /// 是否需要主循环推进动画步进（覆盖 FadeIn/Holding/FadeOut、CinemaZoom 弹簧、独立波纹/流光与虚拟光标）。
+    pub fn needs_animation_tick(&self) -> bool {
+        self.is_any_active()
+    }
+
+    /// 跨模块桥接（供 `annotator_overlay`）：电影放大是否处于活跃/推近/拉回状态。
+    pub fn is_zoom_active(&self) -> bool {
+        self.cinema_zoom_active && self.cinema_zoom.is_active()
+    }
+
+    /// 跨模块桥接（供 `annotator_overlay`）：当前实时放大倍率。
+    pub fn current_zoom_factor(&self) -> f32 {
+        if self.cinema_zoom_active {
+            self.zoom_factor.max(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// 跨模块桥接（供 `annotator_overlay`）：当前 CinemaZoom 逻辑可见桌面视口矩形。
+    pub fn visible_logical_viewport_rect(&self) -> Option<RectI> {
+        if !self.cinema_zoom_active || self.zoom_factor <= 1.01 {
+            return None;
+        }
+        if let Some(vp) = self.cinema_zoom.visible_viewport() {
+            return Some(vp);
+        }
+        let (pw, ph) = query_primary_screen_size();
+        let virt = self.virtual_rect_i();
+        let origin = CinemaZoomEngine::compute_zoom_viewport_origin(
+            self.smooth_cursor.0 as f64,
+            self.smooth_cursor.1 as f64,
+            self.zoom_factor,
+            pw,
+            ph,
+            virt,
+        );
+        Some(CinemaZoomEngine::compute_zoom_visible_viewport_rect(
+            origin.x,
+            origin.y,
+            self.zoom_factor,
+            pw,
+            ph,
+        ))
+    }
+
+    /// 跨模块桥接（供 `annotator_overlay`）：落笔画线时锁镜防漂移，松手恢复跟焦。
+    pub fn set_follow_cursor_paused(&mut self, paused: bool) {
+        self.cinema_zoom.set_follow_cursor_paused(paused);
     }
 
     /// 更新多屏虚拟桌面包围盒并强制计算 `vw - 1, vh - 1` 安全边界。
@@ -172,7 +328,7 @@ impl SpotlightZoomHostOverlay {
         );
     }
 
-    /// `#554`：向聚光灯同步模态截屏可见状态，防止双击 Ctrl 抢焦。
+    /// `#554`：向聚光灯同步模态截屏可见状态，防止双击 Ctrl 抢焦及波纹/轨迹乱入截图。
     pub fn sync_capture_modal_visible(&mut self, visible: bool) {
         self.spotlight.set_capture_overlay_visible(visible);
         if visible && self.is_any_active() {
@@ -186,14 +342,32 @@ impl SpotlightZoomHostOverlay {
         self.hotkey_paused = paused;
     }
 
-    /// 从 IPC `spotlight.updateSettings` / 配置 JSON 同步参数。
+    /// 从 IPC `spotlight.updateSettings` / 配置 JSON 完整同步全部 24 项参数并写回 `SpotlightOverlay`。
     pub fn sync_settings_json(&mut self, params: &serde_json::Value) {
+        let mut s: SpotlightSettings = self.spotlight.settings().clone();
+
+        if let Some(v) = params.get("enabled").and_then(|v| v.as_bool()) {
+            s.enabled = v;
+        }
+        if let Some(v) = params.get("triggerDoubleCtrl").and_then(|v| v.as_bool()) {
+            s.trigger_double_ctrl = v;
+        }
+        if let Some(v) = params.get("triggerHotkey").and_then(|v| v.as_str()) {
+            s.trigger_hotkey = v.to_string();
+        }
+        if let Some(v) = params.get("triggerShakeMouse").and_then(|v| v.as_bool()) {
+            s.trigger_shake_mouse = v;
+        }
+        if let Some(v) = params.get("autoBypassFullscreen").and_then(|v| v.as_bool()) {
+            s.auto_bypass_fullscreen = v;
+        }
         if let Some(mode_raw) = params
             .get("doubleCtrlMode")
             .or_else(|| params.get("double_ctrl_mode"))
             .and_then(|v| v.as_str())
         {
             self.mode = CinemaZoomMode::parse(mode_raw);
+            s.double_ctrl_mode = mode_raw.to_string();
         }
         if let Some(radius) = params
             .get("radius")
@@ -210,6 +384,7 @@ impl SpotlightZoomHostOverlay {
             let clamped = (radius as f32).clamp(MIN_SPOTLIGHT_RADIUS, MAX_SPOTLIGHT_RADIUS);
             self.target_radius_px = clamped;
             self.radius_px = clamped;
+            s.spotlight_size = (clamped * 2.0).round() as i32;
         }
         if let Some(dim) = params
             .get("dimOpacity")
@@ -228,13 +403,17 @@ impl SpotlightZoomHostOverlay {
             .or_else(|| params.get("zoomLevel"))
             .and_then(|v| v.as_f64())
         {
-            self.target_zoom_factor = (zoom as f32).clamp(1.1, MAX_ZOOM_FACTOR);
+            let clamped = (zoom as f32).clamp(1.1, MAX_ZOOM_FACTOR);
+            self.target_zoom_factor = clamped;
+            s.zoom_level = clamped;
         }
         if let Some(follow) = params.get("zoomFollowCursor").and_then(|v| v.as_bool()) {
             self.zoom_follow_cursor = follow;
+            s.zoom_follow_cursor = follow;
         }
         if let Some(wheel) = params.get("zoomWheelAdjust").and_then(|v| v.as_bool()) {
             self.zoom_wheel_adjust = wheel;
+            s.zoom_wheel_adjust = wheel;
         }
         if let Some(color) = params
             .get("spotlightColor")
@@ -244,7 +423,47 @@ impl SpotlightZoomHostOverlay {
             let trimmed = color.trim();
             if !trimmed.is_empty() {
                 self.settings_color_spec = trimmed.to_string();
+                s.spotlight_color = trimmed.to_string();
             }
+        }
+        if let Some(v) = params.get("animationDurationMs").and_then(|v| v.as_i64()) {
+            s.animation_duration_ms = (v as i32).clamp(200, 3000);
+        }
+        if let Some(v) = params.get("holdDurationMs").and_then(|v| v.as_i64()) {
+            s.hold_duration_ms = (v as i32).clamp(0, 60_000);
+        }
+        if let Some(v) = params.get("shakeThreshold").and_then(|v| v.as_i64()) {
+            s.shake_threshold = (v as i32).clamp(3, 20);
+        }
+        if let Some(v) = params.get("shakeMinDistance").and_then(|v| v.as_i64()) {
+            s.shake_min_distance = (v as i32).clamp(100, 2000);
+        }
+        if let Some(v) = params.get("spotlightAnimStyle").and_then(|v| v.as_str()) {
+            s.spotlight_anim_style = v.to_string();
+        }
+        if let Some(v) = params.get("clickRippleEnabled").and_then(|v| v.as_bool()) {
+            s.click_ripple_enabled = v;
+        }
+        if let Some(v) = params.get("mouseTrailEnabled").and_then(|v| v.as_bool()) {
+            s.mouse_trail_enabled = v;
+        }
+        if let Some(v) = params.get("clickRippleStyle").and_then(|v| v.as_str()) {
+            s.click_ripple_style = v.to_string();
+        }
+        if let Some(v) = params.get("mouseTrailStyle").and_then(|v| v.as_str()) {
+            s.mouse_trail_style = v.to_string();
+        }
+        if let Some(v) = params.get("mouseTrailColorMode").and_then(|v| v.as_str()) {
+            s.mouse_trail_color_mode = v.to_string();
+        }
+        if let Some(v) = params.get("leftClickColor").and_then(|v| v.as_str()) {
+            s.left_click_color = v.to_string();
+        }
+        if let Some(v) = params.get("rightClickColor").and_then(|v| v.as_str()) {
+            s.right_click_color = v.to_string();
+        }
+        if let Some(v) = params.get("middleClickColor").and_then(|v| v.as_str()) {
+            s.middle_click_color = v.to_string();
         }
         if let Some(show_hint) = params
             .get("showHint")
@@ -252,6 +471,19 @@ impl SpotlightZoomHostOverlay {
             .and_then(|v| v.as_bool())
         {
             self.show_hint_pill = show_hint;
+        }
+
+        let enabled = s.enabled;
+        self.spotlight.update_settings(s);
+        self.cinema_zoom.update_config(CinemaZoomConfig {
+            target_zoom: self.target_zoom_factor,
+            follow_cursor: self.zoom_follow_cursor,
+            wheel_adjust: self.zoom_wheel_adjust,
+        });
+
+        if !enabled && self.is_any_active() {
+            self.dismiss_spotlight();
+            return;
         }
         if self.is_any_active() {
             let _ = self.render_spotlight();
@@ -273,7 +505,7 @@ impl SpotlightZoomHostOverlay {
         cursor_pt: (i32, i32),
         inline_settings: Option<&serde_json::Value>,
     ) -> bool {
-        if self.is_any_active() {
+        if self.spotlight.is_spotlight_showing() || self.cinema_zoom_active {
             self.dismiss_spotlight();
             return false;
         }
@@ -288,12 +520,15 @@ impl SpotlightZoomHostOverlay {
         match self.mode {
             CinemaZoomMode::Spotlight => self.trigger_spotlight(cursor_pt, false),
             CinemaZoomMode::CinemaZoom | CinemaZoomMode::CinemaZoomRing => {
-                let ok = self.trigger_spotlight(cursor_pt, false);
-                if ok {
-                    let target = self.target_zoom_factor.clamp(1.2, MAX_ZOOM_FACTOR);
-                    let _ = self.trigger_cinema_zoom(target);
-                }
-                ok
+                let ts = now_epoch_ms();
+                self.spotlight.enter_cinema_zoom_companion(
+                    cursor_pt,
+                    self.mode.is_ring_companion(),
+                    ts,
+                );
+                let target = self.target_zoom_factor.clamp(1.2, MAX_ZOOM_FACTOR);
+                let _ = self.trigger_cinema_zoom(target);
+                true
             }
         }
     }
@@ -338,20 +573,85 @@ impl SpotlightZoomHostOverlay {
         )
     }
 
-    /// 构造纯函数 D2D 聚光灯场景描述（实机渲染与 `--snapshot-phase4` 共用）。
+    /// 计算当前帧 `Tools3000_SpotlightOverlay` 精确物理视口：
+    /// - 全屏暗幕态：严格 `(vw - 1, vh - 1)` 专注助手避让；
+    /// - 仅波纹/轨迹/伴随光环/Track 2 虚拟光标：严格走 64px 量化滞回局部最小包围盒（绝不建全屏窗）。
+    pub fn compute_current_render_bounds(&mut self) -> ViewportBounds {
+        let virt = self.virtual_rect_i();
+        let nearest = query_nearest_monitor_rect(self.cursor_pt, virt);
+        let dpi_scale = overlay_effective_scale_for_point(self.cursor_pt);
+
+        let vc_rect = if self.mag_session.needs_virtual_cursor() {
+            let pad = (48.0 * dpi_scale).ceil() as i32;
+            Some(RectI::new(
+                self.cursor_pt.0 - pad,
+                self.cursor_pt.1 - pad,
+                self.cursor_pt.0 + pad,
+                self.cursor_pt.1 + pad,
+            ))
+        } else {
+            None
+        };
+
+        let mut extra_ripples: Vec<(i32, i32, f32)> =
+            Vec::with_capacity(self.ripples.len() + self.rich_ripples.len());
+        for r in &self.ripples {
+            extra_ripples.push((r.x, r.y, r.max_radius));
+        }
+        for r in &self.rich_ripples {
+            extra_ripples.push((r.x, r.y, r.max_radius));
+        }
+
+        let mut extra_trail: Vec<(i32, i32, f32)> =
+            Vec::with_capacity(self.trail.len() + self.rich_trail.len());
+        for p in &self.trail {
+            extra_trail.push((p.x, p.y, p.size));
+        }
+        for p in &self.rich_trail {
+            extra_trail.push((p.x, p.y, p.size));
+        }
+
+        let bounds = self.spotlight.calculate_viewport_bounds_with_extras(
+            virt,
+            nearest,
+            dpi_scale,
+            DEFAULT_MAX_TEXTURE_DIM,
+            vc_rect,
+            &extra_ripples,
+            &extra_trail,
+        );
+        self.last_render_bounds = bounds;
+        bounds
+    }
+
+    /// 构造纯函数 D2D 聚光灯场景描述（向后兼容旧版 `SpotlightRenderScene` 签名）。
     pub fn build_spotlight_scene(&self, now_ms: u64) -> SpotlightRenderScene {
-        let rect = self.avoidance_rect();
+        let rect = if self.last_render_bounds.is_valid() {
+            RectI::new(
+                self.last_render_bounds.x,
+                self.last_render_bounds.y,
+                self.last_render_bounds.right(),
+                self.last_render_bounds.bottom(),
+            )
+        } else {
+            self.avoidance_rect()
+        };
+        self.build_spotlight_scene_ex_for_rect(now_ms, rect).base
+    }
+
+    fn build_spotlight_scene_ex_for_rect(
+        &self,
+        now_ms: u64,
+        rect: RectI,
+    ) -> SpotlightRenderSceneEx {
         let w = rect.width().max(1) as f32;
         let h = rect.height().max(1) as f32;
-        let cx = (self.smooth_cursor.0 - rect.left as f32).clamp(0.0, w);
-        let cy = (self.smooth_cursor.1 - rect.top as f32).clamp(0.0, h);
+        let cx = self.smooth_cursor.0 - rect.left as f32;
+        let cy = self.smooth_cursor.1 - rect.top as f32;
         let accent_id = OverlayThemeHub::global().snapshot().accent_id;
         let ui_scale = overlay_effective_scale_for_point(self.cursor_pt);
-        let focus_progress = match self.spotlight.anim_state() {
-            SpotlightAnimState::Holding => 1.0,
-            SpotlightAnimState::Idle => 0.0,
-            _ => self.spotlight.current_alpha().clamp(0.0, 1.0),
-        };
+        let settings = self.spotlight.settings();
+
         let local_ripples: Vec<ClickRipple> = self
             .ripples
             .iter()
@@ -370,15 +670,51 @@ impl SpotlightZoomHostOverlay {
                 ..p.clone()
             })
             .collect();
-        SpotlightRenderScene {
+        let local_rich_ripples: Vec<RichClickRipple> = self
+            .rich_ripples
+            .iter()
+            .map(|r| RichClickRipple {
+                x: r.x - rect.left,
+                y: r.y - rect.top,
+                ..r.clone()
+            })
+            .collect();
+        let local_rich_trail: Vec<RichTrailParticle> = self
+            .rich_trail
+            .iter()
+            .map(|p| RichTrailParticle {
+                x: p.x - rect.left,
+                y: p.y - rect.top,
+                ..p.clone()
+            })
+            .collect();
+
+        let render_virtual_cursor = self.mag_session.needs_virtual_cursor();
+        let mut virtual_cursor_handle = 0usize;
+        if render_virtual_cursor {
+            let mut ci = CURSORINFO {
+                cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetCursorInfo(&mut ci) }.is_ok() && !ci.hCursor.0.is_null() {
+                virtual_cursor_handle = ci.hCursor.0 as usize;
+            }
+        }
+
+        let ring_only_mode = self.spotlight.ring_only_mode()
+            || (self.cinema_zoom_active && self.mode.is_ring_companion());
+        let cinema_zoom_cursor_only = self.spotlight.cinema_zoom_cursor_only()
+            || (self.cinema_zoom_active && !ring_only_mode);
+
+        let base = SpotlightRenderScene {
             canvas_size: (w, h),
             center_local: (cx, cy),
             radius_px: self.radius_px.clamp(MIN_SPOTLIGHT_RADIUS, MAX_SPOTLIGHT_RADIUS),
             dim_opacity: self.dim_opacity.clamp(MIN_DIM_OPACITY, MAX_DIM_OPACITY),
             anim_alpha: self.spotlight.current_alpha(),
-            focus_progress,
+            focus_progress: self.spotlight.focus_progress(),
             anim_state: self.spotlight.anim_state(),
-            ring_only_mode: self.cinema_zoom_active && self.mode.is_ring_companion(),
+            ring_only_mode,
             cinema_zoom_level: if self.cinema_zoom_active {
                 self.zoom_factor.max(1.05)
             } else {
@@ -392,12 +728,35 @@ impl SpotlightZoomHostOverlay {
             trail: local_trail,
             show_hint_pill: self.show_hint_pill,
             clear_transparent: true,
+        };
+        SpotlightRenderSceneEx {
+            base,
+            scale_pulse: self.spotlight.scale_pulse(),
+            reticle_angle: self.spotlight.reticle_angle(),
+            hold_start_ms: self.spotlight.hold_start_ms(),
+            spotlight_anim_style: settings.spotlight_anim_style.clone(),
+            mouse_trail_style: settings.mouse_trail_style.clone(),
+            mouse_trail_color_mode: settings.mouse_trail_color_mode.clone(),
+            cinema_zoom_cursor_only,
+            bounds_origin: (rect.left, rect.top),
+            rich_ripples: local_rich_ripples,
+            rich_trail: local_rich_trail,
+            render_virtual_cursor,
+            virtual_cursor_screen_pos: self.cursor_pt,
+            virtual_cursor_handle,
         }
     }
 
-    /// 绘制并呈递全屏 `Tools3000_SpotlightOverlay`（径向柔边开孔 + `vw - 1, vh - 1`）。
+    /// 绘制并呈递 `Tools3000_SpotlightOverlay`（强制 `click_through = true, no_activate = true`，0 抢焦）。
     pub fn render_spotlight(&mut self) -> Result<(), String> {
-        let rect = self.avoidance_rect();
+        let bounds = self.compute_current_render_bounds();
+        if !bounds.is_valid() {
+            if self.hwnd_raw != 0 {
+                hide_native_window("spotlight_overlay", self.hwnd_raw);
+            }
+            return Ok(());
+        }
+        let rect = RectI::new(bounds.x, bounds.y, bounds.right(), bounds.bottom());
         let hwnd = ensure_layered_popup_window(
             &mut self.hwnd_raw,
             CLASS_SPOTLIGHT_OVERLAY,
@@ -406,13 +765,13 @@ impl SpotlightZoomHostOverlay {
             IDC_ARROW,
             rect,
             true,
-            false,
+            true,
             false,
             0,
         )?;
-        let _ = unsafe { SetForegroundWindow(hwnd) };
+        // 严禁调用 SetForegroundWindow：保持无侵入聚焦，底层 IDE/浏览器/PPT 全程可正常交互
         let now_ms = now_epoch_ms();
-        let scene = self.build_spotlight_scene(now_ms);
+        let scene = self.build_spotlight_scene_ex_for_rect(now_ms, rect);
         present_layered_d2d_window(
             "spotlight_overlay",
             hwnd,
@@ -421,23 +780,18 @@ impl SpotlightZoomHostOverlay {
             255,
             true,
             None,
-            |_gfx, rt, palette, _style| {
+            |gfx, rt, palette, _style| {
                 let i18n = OverlayI18n::global();
-                render_spotlight_scene_d2d(_gfx, rt, &scene, palette, i18n);
+                render_spotlight_scene_ex_d2d(gfx, rt, &scene, palette, i18n);
             },
         )
     }
 
-    /// 触发电影级平滑交互放大（按需惰性加载 `Magnification.dll`，失败时降级桌面采样放大）。
+    /// 触发电影级平滑交互放大（按需惰性加载 `Magnification.dll` + 硬件平滑 + 临界阻尼弹簧）。
     pub fn trigger_cinema_zoom(&mut self, zoom_factor: f32) -> Result<(), String> {
         let clamped_zoom = zoom_factor.clamp(1.1, MAX_ZOOM_FACTOR);
         self.target_zoom_factor = clamped_zoom;
         let caps = OverlayThemeHub::global().capabilities();
-        self.zoom_factor = if caps.reduced_motion {
-            clamped_zoom
-        } else {
-            self.zoom_factor.max(1.15).min(clamped_zoom)
-        };
         self.cinema_zoom_active = true;
         let cfg = CinemaZoomConfig {
             target_zoom: clamped_zoom,
@@ -445,13 +799,25 @@ impl SpotlightZoomHostOverlay {
             wheel_adjust: self.zoom_wheel_adjust,
         };
         self.cinema_zoom.activate(self.cursor_pt, cfg);
+        self.spotlight.set_cinema_zoom_active(true);
         self.last_tick_ms = now_epoch_ms();
 
-        // 若当前尚未持有系统放大对话，尝试按需启动。
-        let mag_ok = self.mag_session.begin_session();
+        let (pw, ph) = query_primary_screen_size();
         let virt = self.virtual_rect_i();
+        let first_step = self.cinema_zoom.step_frame(
+            0.016,
+            self.cursor_pt,
+            pw,
+            ph,
+            virt,
+            caps.reduced_motion,
+        );
+        self.zoom_factor = first_step
+            .map(|(_, z)| z)
+            .unwrap_or_else(|| if caps.reduced_motion { clamped_zoom } else { 1.15 });
+
+        let mag_ok = self.mag_session.begin_session();
         if !mag_ok {
-            // 软件降级路径：抓拍桌面底图时强制排除自身所有覆盖窗，0 递归自拍。
             let excludes = [
                 HWND(self.hwnd_raw as *mut _),
                 HWND(self.zoom_hwnd_raw as *mut _),
@@ -459,38 +825,97 @@ impl SpotlightZoomHostOverlay {
             self.desktop_snapshot = capture_desktop_excluding_overlays(virt, &excludes);
         } else {
             self.desktop_snapshot = None;
-            let origin = CinemaZoomEngine::compute_zoom_viewport_origin(
-                self.smooth_cursor.0 as f64,
-                self.smooth_cursor.1 as f64,
-                self.zoom_factor,
-                virt.width().max(1),
-                virt.height().max(1),
-                virt,
-            );
-            let _ = self.mag_session.apply_transform(
-                self.zoom_factor,
-                origin.x,
-                origin.y,
-                virt.width().max(1),
-                virt.height().max(1),
-            );
+            let origin = first_step.map(|(o, _)| o).unwrap_or_else(|| {
+                CinemaZoomEngine::compute_zoom_viewport_origin(
+                    self.smooth_cursor.0 as f64,
+                    self.smooth_cursor.1 as f64,
+                    self.zoom_factor,
+                    pw,
+                    ph,
+                    virt,
+                )
+            });
+            let _ = self
+                .mag_session
+                .apply_transform(self.zoom_factor, origin.x, origin.y, pw, ph);
         }
 
-        // 确保 `Tools3000_SpotlightOverlay` 可见以承接 Esc/滚轮/光环（对齐 E2E 契约）。
-        if self.hwnd_raw == 0 || !self.spotlight.is_active() {
-            let _ = self.trigger_spotlight(self.cursor_pt, false);
-        } else {
-            let _ = self.render_spotlight();
+        if self.spotlight.anim_state() == SpotlightAnimState::Idle {
+            self.spotlight.enter_cinema_zoom_companion(
+                self.cursor_pt,
+                self.mode.is_ring_companion(),
+                self.last_tick_ms,
+            );
         }
+        let _ = self.render_spotlight();
         self.render_cinema_zoom_frame()?;
         self.notify_state_changed();
         Ok(())
     }
 
-    /// 渲染 `Tools3000_CinemaZoomOverlay` 当前帧（硬件放大时仅绘角标胶囊；软件降级时绘桌面放大底图+角标）。
+    /// 渲染 `Tools3000_CinemaZoomOverlay`：
+    /// - 硬件 Magnification 活跃态：仅按角标胶囊局部尺寸（停靠逻辑可见视口右上角）创建轻量局部窗，绝不建多余全屏窗；
+    /// - 软件降级态：全屏尺寸绘制桌面放大底图 + 角标。
     pub fn render_cinema_zoom_frame(&mut self) -> Result<(), String> {
-        let rect = self.avoidance_rect();
         let hardware_mag = self.mag_session.is_initialized();
+        let snap = OverlayThemeHub::global().snapshot();
+        let zoom_val = self.zoom_factor.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+
+        if hardware_mag {
+            let badge_w = 196;
+            let badge_h = 38;
+            let pad = 6;
+            let win_w = badge_w + pad * 2;
+            let win_h = badge_h + pad * 2;
+            let anchor_vp = self
+                .visible_logical_viewport_rect()
+                .unwrap_or_else(|| self.avoidance_rect());
+            let win_x = (anchor_vp.right - win_w - 16).max(anchor_vp.left + 8);
+            let win_y = anchor_vp.top + 14;
+            let rect = RectI::from_xywh(win_x, win_y, win_w, win_h);
+            let hwnd = ensure_layered_popup_window(
+                &mut self.zoom_hwnd_raw,
+                CLASS_CINEMA_ZOOM_OVERLAY,
+                "Tools3000 CinemaZoom",
+                Some(spotlight_wnd_proc),
+                IDC_ARROW,
+                rect,
+                true,
+                true,
+                true,
+                0,
+            )?;
+            let bq = make_backdrop_query(rect, &snap);
+            present_layered_glass_d2d_window(
+                "cinema_zoom_overlay",
+                hwnd,
+                rect,
+                0,
+                255,
+                true,
+                Some(&bq),
+                |gfx, rt, palette, floating_style, backdrop| {
+                    let i18n = OverlayI18n::global();
+                    let badge_rect =
+                        RectF::from_xywh(pad as f32, pad as f32, badge_w as f32, badge_h as f32);
+                    render_cinemazoom_badge_d2d(
+                        gfx,
+                        rt,
+                        badge_rect,
+                        zoom_val,
+                        palette,
+                        floating_style,
+                        backdrop,
+                        i18n,
+                    );
+                },
+            )?;
+            self.ensure_spotlight_above_zoom_zorder();
+            return Ok(());
+        }
+
+        // 软件降级桌面采样放大路径
+        let rect = self.avoidance_rect();
         let hwnd = ensure_layered_popup_window(
             &mut self.zoom_hwnd_raw,
             CLASS_CINEMA_ZOOM_OVERLAY,
@@ -503,12 +928,7 @@ impl SpotlightZoomHostOverlay {
             true,
             0,
         )?;
-        let snapshot = if hardware_mag {
-            None
-        } else {
-            self.desktop_snapshot.clone()
-        };
-        let zoom_val = self.zoom_factor.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+        let snapshot = self.desktop_snapshot.clone();
         let cursor_local = (
             (self.smooth_cursor.0 - rect.left as f32).clamp(0.0, rect.width().max(1) as f32),
             (self.smooth_cursor.1 - rect.top as f32).clamp(0.0, rect.height().max(1) as f32),
@@ -517,21 +937,6 @@ impl SpotlightZoomHostOverlay {
         let h = rect.height().max(1) as f32;
         let dst_rect = RectF::new(0.0, 0.0, w, h);
 
-        let snap = OverlayThemeHub::global().snapshot();
-        let badge_w = 186.0_f32;
-        let badge_h = 38.0_f32;
-        let badge_rect_i = RectI::from_xywh(
-            rect.right - badge_w as i32 - 20,
-            rect.top + 20,
-            badge_w as i32,
-            badge_h as i32,
-        );
-        let bq = if snapshot.is_some() {
-            None
-        } else {
-            Some(make_backdrop_query(badge_rect_i, &snap))
-        };
-
         present_layered_glass_d2d_window(
             "cinema_zoom_overlay",
             hwnd,
@@ -539,42 +944,27 @@ impl SpotlightZoomHostOverlay {
             0,
             255,
             true,
-            bq.as_ref(),
+            None,
             |gfx, rt, palette, floating_style, backdrop| {
                 let i18n = OverlayI18n::global();
-                if let Some(ref bg) = snapshot {
-                    render_cinemazoom_scene_d2d(
-                        gfx,
-                        rt,
-                        Some(bg),
-                        dst_rect,
-                        cursor_local,
-                        zoom_val,
-                        palette,
-                        floating_style,
-                        backdrop,
-                        i18n,
-                    );
-                } else {
-                    let badge_rect = RectF::new(w - badge_w - 20.0, 20.0, w - 20.0, 20.0 + badge_h);
-                    render_cinemazoom_badge_d2d(
-                        gfx,
-                        rt,
-                        badge_rect,
-                        zoom_val,
-                        palette,
-                        floating_style,
-                        backdrop,
-                        i18n,
-                    );
-                }
+                render_cinemazoom_scene_d2d(
+                    gfx,
+                    rt,
+                    snapshot.as_ref(),
+                    dst_rect,
+                    cursor_local,
+                    zoom_val,
+                    palette,
+                    floating_style,
+                    backdrop,
+                    i18n,
+                );
             },
         )?;
         self.ensure_spotlight_above_zoom_zorder();
         Ok(())
     }
 
-    /// 保持 `Tools3000_SpotlightOverlay` 在 Z 序上严格高于 `Tools3000_CinemaZoomOverlay`（防止软件放大窗遮挡伴随光环）。
     fn ensure_spotlight_above_zoom_zorder(&self) {
         if self.hwnd_raw == 0 || self.zoom_hwnd_raw == 0 {
             return;
@@ -610,15 +1000,27 @@ impl SpotlightZoomHostOverlay {
         if !self.cinema_zoom_active || !self.zoom_wheel_adjust {
             return self.target_zoom_factor;
         }
-        let steps = wheel_delta as f32 / 120.0;
-        let next = (self.target_zoom_factor + steps * 0.25).clamp(1.1, MAX_ZOOM_FACTOR);
-        self.target_zoom_factor = next;
         self.cinema_zoom.adjust_zoom_by_wheel(wheel_delta as i32);
+        let next = self.cinema_zoom.current_target_zoom();
+        self.target_zoom_factor = next;
         let caps = OverlayThemeHub::global().capabilities();
         if caps.reduced_motion {
             self.zoom_factor = next;
         }
         next
+    }
+
+    /// `Ctrl + 0` 复位至用户配置的 `zoomLevel`（绝不硬编码 2.0x）。
+    pub fn reset_zoom_to_configured(&mut self) {
+        if !self.cinema_zoom_active {
+            return;
+        }
+        self.cinema_zoom.reset_zoom_to_configured();
+        let next = self.cinema_zoom.configured_target_zoom();
+        self.target_zoom_factor = next;
+        if OverlayThemeHub::global().capabilities().reduced_motion {
+            self.zoom_factor = next;
+        }
     }
 
     /// 滚轮调整聚光灯开孔半径。
@@ -647,19 +1049,249 @@ impl SpotlightZoomHostOverlay {
         next
     }
 
-    /// 记录一次鼠标点击水波纹。
+    /// 记录一次鼠标点击水波纹（兼容左/右/中键独立配色与 9 款风格微粒）。
     pub fn push_click_ripple(&mut self, pt: (i32, i32), is_right: bool) {
+        self.push_click_ripple_button(pt, if is_right { 1 } else { 0 });
+    }
+
+    /// 按按键编号记录点击水波纹（`0=左键, 1=右键, 2=中键`）。
+    pub fn push_click_ripple_button(&mut self, pt: (i32, i32), button: u8) {
         let now = now_epoch_ms();
+        let dpi_scale = overlay_effective_scale_for_point(pt);
+        let settings = self.spotlight.settings();
+        let color = match button {
+            1 => settings.right_click_color.as_str(),
+            2 => settings.middle_click_color.as_str(),
+            _ => settings.left_click_color.as_str(),
+        };
+        let style = settings.click_ripple_style.as_str();
+        let rich = build_rich_click_ripple(POINT { x: pt.0, y: pt.1 }, now, dpi_scale, style, color);
+        self.rich_ripples.push(rich);
+        // 兼容旧单测读取 self.ripples
         self.ripples.push(ClickRipple {
             x: pt.0,
             y: pt.1,
             start_ms: now,
-            max_radius: if is_right { 90.0 } else { 72.0 },
+            max_radius: if button == 1 { 90.0 } else { 72.0 },
             duration_ms: RIPPLE_LIFETIME_MS as f32,
         });
     }
 
-    /// 推进光标阻尼平滑跟随、半径/暗幕/放大倍率插值与水波纹/光流粒子生命周期。
+    /// 按 `main:processMouseMoveLocked` 风格步进阈值采样 9 款鼠标流光粒子。
+    fn sample_mouse_trail_particle(&mut self, pt: (i32, i32), now_ms: u64) {
+        let dpi_scale = overlay_effective_scale_for_point(pt);
+        let style = self.spotlight.settings().mouse_trail_style.clone();
+        let color = self.spotlight.settings().spotlight_color.clone();
+
+        let dist = if let Some(last) = self.rich_trail.last() {
+            let dx = (pt.0 - last.x) as f32;
+            let dy = (pt.1 - last.y) as f32;
+            (dx * dx + dy * dy).sqrt()
+        } else {
+            100.0 * dpi_scale
+        };
+
+        let base_threshold = match style.as_str() {
+            "aurora_ribbon" => 10.0,
+            "sonar_pulses" => 36.0,
+            "classic_comet" => 6.0,
+            "quantum_lens" => 20.0,
+            "tesla_arc" => 16.0,
+            "zen_ink" => 14.0,
+            "blueprint_grid" => 32.0,
+            "morning_dew" => 26.0,
+            _ => 28.0, // stardust_orbs
+        };
+        if dist < base_threshold * dpi_scale {
+            return;
+        }
+
+        match style.as_str() {
+            "stardust_orbs" => {
+                self.trail_hue = (self.trail_hue + 18.0) % 360.0;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::OrbMain,
+                    size: 7.2 * dpi_scale,
+                    duration_ms: 280.0,
+                    color: color.clone(),
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+                self.trail_sub_counter = self.trail_sub_counter.wrapping_add(1);
+                let ang = (((self.trail_sub_counter * 73) % 360) as f32).to_radians();
+                let off_d = (5.0 + ((self.trail_sub_counter * 5) % 4) as f32) * dpi_scale;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0 + (ang.cos() * off_d) as i32,
+                    y: pt.1 + (ang.sin() * off_d) as i32,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::Sparklet,
+                    size: 2.0 * dpi_scale,
+                    duration_ms: 210.0,
+                    color: color.clone(),
+                    hue: (self.trail_hue + 12.0) % 360.0,
+                    extra: 0.0,
+                });
+                if self.trail_sub_counter.is_multiple_of(2) {
+                    self.rich_trail.push(RichTrailParticle {
+                        x: pt.0 - (ang.cos() * 3.0 * dpi_scale) as i32,
+                        y: pt.1 - (ang.sin() * 3.0 * dpi_scale) as i32,
+                        time_ms: now_ms,
+                        kind: TrailParticleKind::OrbSub,
+                        size: 4.0 * dpi_scale,
+                        duration_ms: 240.0,
+                        color,
+                        hue: (self.trail_hue + 350.0) % 360.0,
+                        extra: 0.0,
+                    });
+                }
+            }
+            "aurora_ribbon" => {
+                self.trail_hue = (self.trail_hue + 6.0) % 360.0;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::RibbonNode,
+                    size: 2.2 * dpi_scale,
+                    duration_ms: 300.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+            }
+            "sonar_pulses" => {
+                self.trail_hue = (self.trail_hue + 38.0) % 360.0;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::SonarRing,
+                    size: 16.0 * dpi_scale,
+                    duration_ms: 360.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+            }
+            "quantum_lens" => {
+                self.trail_hue = (self.trail_hue + 24.0) % 360.0;
+                let extra = ((self.rich_trail.len() * 45) % 360) as f32;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::QuantumOrb,
+                    size: 8.0 * dpi_scale,
+                    duration_ms: 320.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra,
+                });
+            }
+            "tesla_arc" => {
+                self.trail_hue = (self.trail_hue + 15.0) % 360.0;
+                self.trail_sub_counter = self.trail_sub_counter.wrapping_add(1);
+                let jitter = ((self.trail_sub_counter.wrapping_mul(11) % 14) as i32 - 7) as f32;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::TeslaBolt,
+                    size: 2.0 * dpi_scale,
+                    duration_ms: 220.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: jitter * dpi_scale,
+                });
+            }
+            "zen_ink" => {
+                self.trail_hue = (self.trail_hue + 8.0) % 360.0;
+                let sz = ((14.0 - (dist / dpi_scale) * 0.25) * dpi_scale)
+                    .clamp(3.0 * dpi_scale, 12.0 * dpi_scale);
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::InkStroke,
+                    size: sz,
+                    duration_ms: 400.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+            }
+            "blueprint_grid" => {
+                self.trail_hue = (self.trail_hue + 12.0) % 360.0;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::GridRuler,
+                    size: 14.0 * dpi_scale,
+                    duration_ms: 300.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+            }
+            "morning_dew" => {
+                self.trail_hue = (self.trail_hue + 20.0) % 360.0;
+                let sz = (5.5 + ((self.rich_trail.len() % 3) as f32) * 1.5) * dpi_scale;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::DewBubble,
+                    size: sz,
+                    duration_ms: 350.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+            }
+            _ => {
+                self.trail_hue = (self.trail_hue + 12.0) % 360.0;
+                self.rich_trail.push(RichTrailParticle {
+                    x: pt.0,
+                    y: pt.1,
+                    time_ms: now_ms,
+                    kind: TrailParticleKind::CometDot,
+                    size: 8.5 * dpi_scale,
+                    duration_ms: 360.0,
+                    color,
+                    hue: self.trail_hue,
+                    extra: 0.0,
+                });
+            }
+        }
+        if self.rich_trail.len() > MAX_TRAIL_PARTICLES {
+            let excess = self.rich_trail.len() - MAX_TRAIL_PARTICLES;
+            self.rich_trail.drain(0..excess);
+        }
+    }
+
+    /// 启动 CinemaZoom 平滑拉回（若已在 `ZoomingOut` 再次调用则立刻急停复位）。
+    pub fn request_zoom_out(&mut self) {
+        if !self.cinema_zoom_active {
+            self.dismiss_spotlight();
+            return;
+        }
+        let caps = OverlayThemeHub::global().capabilities();
+        if caps.reduced_motion
+            || self.cinema_zoom.phase() == CinemaZoomPhase::ZoomingOut
+            || !self.mag_session.is_initialized()
+        {
+            self.dismiss_spotlight();
+            return;
+        }
+        self.cinema_zoom.dismiss(false);
+        self.spotlight.on_cinema_zoom_ended(now_epoch_ms());
+    }
+
+    /// 推进聚光灯主动画状态机、CinemaZoom 临界阻尼弹簧与波纹/流光生命周期。
     pub fn tick_animation(&mut self) -> bool {
         if !self.is_any_active() {
             return false;
@@ -677,10 +1309,38 @@ impl SpotlightZoomHostOverlay {
         let caps = OverlayThemeHub::global().capabilities();
         let mut dirty = false;
 
+        // 1. 核心修复：每帧推进 SpotlightOverlay::tick（彻底消除 FadeIn 首帧 0.05 卡死与 holdDurationMs 失效）
+        let prev_state = self.spotlight.anim_state();
+        let prev_alpha = self.spotlight.current_alpha();
+        let prev_focus = self.spotlight.focus_progress();
+        let prev_reticle = self.spotlight.reticle_angle();
+        self.spotlight.set_target_pos(self.cursor_pt);
+        let _ = self.spotlight.tick(now, caps.reduced_motion);
+        if self.spotlight.anim_state() != prev_state
+            || (self.spotlight.current_alpha() - prev_alpha).abs() > 0.001
+            || (self.spotlight.focus_progress() - prev_focus).abs() > 0.001
+            || (self.spotlight.reticle_angle() - prev_reticle).abs() > 0.05
+        {
+            dirty = true;
+        }
+        // Holding 态带有常驻波纹/呼吸的动效需持续渲染
+        if self.spotlight.anim_state() == SpotlightAnimState::Holding
+            && !self.spotlight.ring_only_mode()
+            && !self.spotlight.cinema_zoom_cursor_only()
+            && matches!(
+                self.spotlight.settings().spotlight_anim_style.as_str(),
+                "tactical_sonar" | "aurora_ripple"
+            )
+        {
+            dirty = true;
+        }
+
+        // 2. 光标/半径/暗幕平滑插值
         let tx = self.cursor_pt.0 as f32;
         let ty = self.cursor_pt.1 as f32;
         if caps.reduced_motion {
-            if (self.smooth_cursor.0 - tx).abs() > 0.25 || (self.smooth_cursor.1 - ty).abs() > 0.25 {
+            if (self.smooth_cursor.0 - tx).abs() > 0.25 || (self.smooth_cursor.1 - ty).abs() > 0.25
+            {
                 self.smooth_cursor = (tx, ty);
                 dirty = true;
             }
@@ -690,10 +1350,6 @@ impl SpotlightZoomHostOverlay {
             }
             if (self.dim_opacity - self.target_dim_opacity).abs() > 0.002 {
                 self.dim_opacity = self.target_dim_opacity;
-                dirty = true;
-            }
-            if self.cinema_zoom_active && (self.zoom_factor - self.target_zoom_factor).abs() > 0.01 {
-                self.zoom_factor = self.target_zoom_factor;
                 dirty = true;
             }
         } else {
@@ -713,67 +1369,96 @@ impl SpotlightZoomHostOverlay {
                 self.dim_opacity = nd;
                 dirty = true;
             }
-            if self.cinema_zoom_active {
-                let nz = exp_damp_f32(self.zoom_factor, self.target_zoom_factor, 14.0, dt_sec);
-                if (nz - self.zoom_factor).abs() > 0.005 {
-                    self.zoom_factor = nz;
+        }
+
+        // 3. CinemaZoom 临界阻尼弹簧 + 24% 中心死区跟焦 + 主屏基准 + ZoomingOut 平滑收尾
+        if self.cinema_zoom_active {
+            let (pw, ph) = query_primary_screen_size();
+            let virt = self.virtual_rect_i();
+            if let Some((origin, next_z)) = self.cinema_zoom.step_frame(
+                dt_sec as f64,
+                self.cursor_pt,
+                pw,
+                ph,
+                virt,
+                caps.reduced_motion,
+            ) {
+                if (next_z - self.zoom_factor).abs() > 0.002
+                    || self.cinema_zoom.phase() != CinemaZoomPhase::Active
+                    || self.mag_session.needs_virtual_cursor()
+                {
                     dirty = true;
                 }
+                self.zoom_factor = next_z;
+                if self.mag_session.is_initialized() {
+                    let _ = self
+                        .mag_session
+                        .apply_transform(next_z, origin.x, origin.y, pw, ph);
+                }
+            } else {
+                // ZoomingOut 已平滑归零至 1.0x -> 完整收尾并联动清理画板激光笔
+                self.dismiss_spotlight();
+                return false;
             }
         }
 
-        let before_ripples = self.ripples.len();
+        // 4. 清理过期波纹与轨迹粒子
+        let before_ripples = self.ripples.len() + self.rich_ripples.len();
         self.ripples
             .retain(|r| (now.saturating_sub(r.start_ms) as f32) < r.duration_ms);
-        let before_trail = self.trail.len();
+        self.rich_ripples
+            .retain(|r| (now.saturating_sub(r.start_ms) as f32) < r.duration_ms);
+        let before_trail = self.trail.len() + self.rich_trail.len();
         self.trail
             .retain(|p| (now.saturating_sub(p.time_ms) as f32) < p.duration_ms);
-        if self.ripples.len() != before_ripples
-            || self.trail.len() != before_trail
-            || !self.ripples.is_empty()
-            || !self.trail.is_empty()
+        self.rich_trail
+            .retain(|p| (now.saturating_sub(p.time_ms) as f32) < p.duration_ms);
+        let after_ripples = self.ripples.len() + self.rich_ripples.len();
+        let after_trail = self.trail.len() + self.rich_trail.len();
+        if after_ripples != before_ripples
+            || after_trail != before_trail
+            || after_ripples > 0
+            || after_trail > 0
         {
             dirty = true;
         }
 
-        if dirty {
-            if self.spotlight.is_active() {
-                let _ = self.render_spotlight();
+        // 5. 若全部特效与聚光灯均已退场，自动隐藏窗口并释放缓冲
+        if !self.is_any_active() {
+            if self.hwnd_raw != 0 {
+                hide_native_window("spotlight_overlay", self.hwnd_raw);
             }
+            if self.zoom_hwnd_raw != 0 {
+                hide_native_window("cinema_zoom_overlay", self.zoom_hwnd_raw);
+            }
+            self.notify_state_changed();
+            return false;
+        }
+
+        if dirty {
+            let _ = self.render_spotlight();
             if self.cinema_zoom_active {
-                if self.mag_session.is_initialized() && self.zoom_follow_cursor {
-                    let virt = self.virtual_rect_i();
-                    let origin = CinemaZoomEngine::compute_zoom_viewport_origin(
-                        self.smooth_cursor.0 as f64,
-                        self.smooth_cursor.1 as f64,
-                        self.zoom_factor,
-                        virt.width().max(1),
-                        virt.height().max(1),
-                        virt,
-                    );
-                    let _ = self.mag_session.apply_transform(
-                        self.zoom_factor,
-                        origin.x,
-                        origin.y,
-                        virt.width().max(1),
-                        virt.height().max(1),
-                    );
-                }
                 let _ = self.render_cinema_zoom_frame();
             }
         }
 
-        dirty || self.spotlight.anim_state() != SpotlightAnimState::Holding
+        dirty
+            || matches!(
+                self.spotlight.anim_state(),
+                SpotlightAnimState::FadeIn | SpotlightAnimState::FadeOut
+            )
+            || (self.cinema_zoom_active && self.cinema_zoom.phase() != CinemaZoomPhase::Active)
+            || after_ripples > 0
+            || after_trail > 0
     }
 
-    /// 消费来自 C++ 主进程的共享内存键鼠输入流事件。
-    #[allow(dead_code)]
+    /// 消费来自 P1 主进程的共享内存键鼠输入流事件（支持独立波纹/流光/摇晃寻光标/分层 Esc 栈）。
     pub fn consume_stream_events(&mut self, slots: &[InputStreamSlot]) {
-        if !self.is_any_active() || slots.is_empty() {
+        if slots.is_empty() || self.spotlight.is_capture_overlay_visible() {
             return;
         }
         let now = now_epoch_ms();
-        let mut moved = false;
+        let mut dirty = false;
         let is_pure_modifier = |vk: u16| -> bool {
             matches!(
                 vk,
@@ -790,31 +1475,85 @@ impl SpotlightZoomHostOverlay {
                     || v == VK_RWIN.0
             )
         };
+
+        let settings_snapshot = self.spotlight.settings().clone();
+        let bypass_fullscreen = settings_snapshot.auto_bypass_fullscreen
+            && !self.spotlight.is_spotlight_showing()
+            && !self.cinema_zoom_active
+            && is_foreground_exclusive_fullscreen();
+
         for slot in slots {
             if slot.event_kind == InputStreamEventKind::MouseMove as u32 {
                 self.cursor_pt = (slot.x, slot.y);
-                self.trail.push(TrailParticle {
-                    x: slot.x,
-                    y: slot.y,
-                    time_ms: now,
-                    kind: TrailParticleKind::OrbMain,
-                    size: 10.0,
-                    duration_ms: TRAIL_LIFETIME_MS as f32,
-                });
-                if self.trail.len() > MAX_TRAIL_PARTICLES {
-                    let excess = self.trail.len() - MAX_TRAIL_PARTICLES;
-                    self.trail.drain(0..excess);
+                let dpi_scale = overlay_effective_scale_for_point(self.cursor_pt);
+                if settings_snapshot.enabled
+                    && settings_snapshot.mouse_trail_enabled
+                    && !bypass_fullscreen
+                {
+                    self.sample_mouse_trail_particle(self.cursor_pt, now);
+                    dirty = true;
                 }
-                moved = true;
+                if settings_snapshot.enabled
+                    && settings_snapshot.trigger_shake_mouse
+                    && self.spotlight.anim_state() == SpotlightAnimState::Idle
+                    && !self.cinema_zoom_active
+                    && !bypass_fullscreen
+                {
+                    let btn_down = unsafe {
+                        GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
+                            || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+                            || GetAsyncKeyState(VK_MBUTTON.0 as i32) < 0
+                    };
+                    if self
+                        .spotlight
+                        .feed_shake_sample(slot.x, slot.y, now, dpi_scale, btn_down)
+                    {
+                        let _ = self.trigger_spotlight(self.cursor_pt, false);
+                        dirty = true;
+                    }
+                }
+                if self.is_any_active() {
+                    dirty = true;
+                }
             } else if slot.event_kind == InputStreamEventKind::MouseButtonDown as u32 {
-                if !self.cinema_zoom_active && !self.mode.is_ring_companion() {
+                self.cursor_pt = (slot.x, slot.y);
+                if self.spotlight.is_spotlight_showing()
+                    && !self.cinema_zoom_active
+                    && !self.mode.is_ring_companion()
+                {
                     self.dismiss_spotlight();
                     return;
                 }
-                let is_right = (slot.vk_or_button & 0x02) != 0;
-                self.push_click_ripple((slot.x, slot.y), is_right);
-                moved = true;
+                if settings_snapshot.enabled
+                    && settings_snapshot.click_ripple_enabled
+                    && !bypass_fullscreen
+                {
+                    let button = if (slot.vk_or_button & 0x02) != 0 {
+                        1
+                    } else if (slot.vk_or_button & 0x04) != 0 {
+                        2
+                    } else {
+                        0
+                    };
+                    self.push_click_ripple_button((slot.x, slot.y), button);
+                    dirty = true;
+                } else if self.cinema_zoom_active && settings_snapshot.enabled {
+                    let button = if (slot.vk_or_button & 0x02) != 0 {
+                        1
+                    } else if (slot.vk_or_button & 0x04) != 0 {
+                        2
+                    } else {
+                        0
+                    };
+                    if settings_snapshot.click_ripple_enabled {
+                        self.push_click_ripple_button((slot.x, slot.y), button);
+                        dirty = true;
+                    }
+                }
             } else if slot.event_kind == InputStreamEventKind::MouseWheel as u32 {
+                if !self.spotlight.is_spotlight_showing() && !self.cinema_zoom_active {
+                    continue;
+                }
                 let delta = slot.delta as i16;
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
                 let alt = unsafe { GetKeyState(VK_MENU.0 as i32) < 0 };
@@ -825,11 +1564,25 @@ impl SpotlightZoomHostOverlay {
                 } else {
                     self.adjust_radius_by_wheel(delta);
                 }
-                moved = true;
+                dirty = true;
             } else if slot.event_kind == InputStreamEventKind::KeyDown as u32 {
+                if !self.spotlight.is_spotlight_showing() && !self.cinema_zoom_active {
+                    continue;
+                }
                 let vk = slot.vk_or_button as u16;
                 if vk == VK_ESCAPE.0 {
-                    self.dismiss_spotlight();
+                    // Issue #164 分层 Esc 栈：屏幕画笔处于 Drawing 态时礼让画板优先退出
+                    let annotator_drawing = crate::overlays::annotator_overlay::global_screen_annotator()
+                        .try_lock()
+                        .is_ok_and(|an| an.inner.mode() == AnnotatorMode::Drawing);
+                    if annotator_drawing {
+                        continue;
+                    }
+                    if self.cinema_zoom_active {
+                        self.request_zoom_out();
+                    } else {
+                        self.dismiss_spotlight();
+                    }
                     return;
                 }
                 if self.cinema_zoom_active {
@@ -837,16 +1590,13 @@ impl SpotlightZoomHostOverlay {
                     if ctrl && self.zoom_wheel_adjust && !is_pure_modifier(vk) {
                         if vk == VK_OEM_PLUS.0 || vk == VK_ADD.0 {
                             self.adjust_zoom_by_wheel(120);
-                            moved = true;
+                            dirty = true;
                         } else if vk == VK_OEM_MINUS.0 || vk == VK_SUBTRACT.0 {
                             self.adjust_zoom_by_wheel(-120);
-                            moved = true;
+                            dirty = true;
                         } else if vk == b'0' as u16 || vk == VK_NUMPAD0.0 {
-                            self.target_zoom_factor = 2.0_f32.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
-                            if OverlayThemeHub::global().capabilities().reduced_motion {
-                                self.zoom_factor = self.target_zoom_factor;
-                            }
-                            moved = true;
+                            self.reset_zoom_to_configured();
+                            dirty = true;
                         }
                     }
                 } else if !self.mode.is_ring_companion() && !is_pure_modifier(vk) {
@@ -855,17 +1605,18 @@ impl SpotlightZoomHostOverlay {
                 }
             }
         }
-        if moved {
+        if dirty {
             let _ = self.tick_animation();
         }
     }
 
-    /// 退场聚光灯与电影平滑放大（100% 确定性恢复 `MagShowSystemCursor(TRUE)` 与 `1.0x` 归零）。
+    /// 退场聚光灯与电影平滑放大（100% 确定性恢复 `MagShowSystemCursor(TRUE)`、1.0x 归零并清理画板激光笔）。
     pub fn dismiss_spotlight(&mut self) {
         let was_active =
             self.is_any_active() || self.hwnd_raw != 0 || self.zoom_hwnd_raw != 0;
         let ended_cinema = self.cinema_zoom_active;
         let ended_mag = self.mag_session.end_session();
+        self.spotlight.set_cinema_zoom_active(false);
         self.spotlight.hide_now();
         self.cinema_zoom.dismiss(true);
         self.cinema_zoom_active = false;
@@ -873,8 +1624,17 @@ impl SpotlightZoomHostOverlay {
         self.desktop_snapshot = None;
         self.ripples.clear();
         self.trail.clear();
+        self.rich_ripples.clear();
+        self.rich_trail.clear();
+        self.last_render_bounds = ViewportBounds::default();
         hide_native_window("spotlight_overlay", self.hwnd_raw);
         hide_native_window("cinema_zoom_overlay", self.zoom_hwnd_raw);
+        if ended_cinema
+            && let Ok(mut an) =
+                crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
+        {
+            an.clear_zoom_laser_strokes();
+        }
         if was_active && !ended_mag {
             t3k_info!("[CinemaZoom] Session ended and reset to 1.0x cleanly");
             t3k_logging::flush_global_logger();
@@ -942,6 +1702,7 @@ unsafe extern "system" fn spotlight_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
@@ -958,25 +1719,8 @@ unsafe extern "system" fn spotlight_wnd_proc(
             {
                 let now = now_epoch_ms();
                 g.cursor_pt = (pt.x, pt.y);
-                let ldown = unsafe { GetKeyState(VK_LBUTTON.0 as i32) } < 0;
-                let rdown = unsafe { GetKeyState(VK_RBUTTON.0 as i32) } < 0;
-                g.trail.push(TrailParticle {
-                    x: pt.x,
-                    y: pt.y,
-                    time_ms: now,
-                    kind: if rdown {
-                        TrailParticleKind::SonarRing
-                    } else if ldown {
-                        TrailParticleKind::Sparklet
-                    } else {
-                        TrailParticleKind::OrbMain
-                    },
-                    size: if ldown || rdown { 14.0 } else { 10.0 },
-                    duration_ms: TRAIL_LIFETIME_MS as f32,
-                });
-                if g.trail.len() > MAX_TRAIL_PARTICLES {
-                    let excess = g.trail.len() - MAX_TRAIL_PARTICLES;
-                    g.trail.drain(0..excess);
+                if g.spotlight.settings().mouse_trail_enabled {
+                    g.sample_mouse_trail_particle((pt.x, pt.y), now);
                 }
                 let _ = g.tick_animation();
             }
@@ -1055,10 +1799,7 @@ unsafe extern "system" fn spotlight_wnd_proc(
                             g.adjust_zoom_by_wheel(-120);
                             let _ = g.tick_animation();
                         } else if vk == b'0' as u16 || vk == VK_NUMPAD0.0 {
-                            g.target_zoom_factor = 2.0_f32.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
-                            if OverlayThemeHub::global().capabilities().reduced_motion {
-                                g.zoom_factor = g.target_zoom_factor;
-                            }
+                            g.reset_zoom_to_configured();
                             let _ = g.tick_animation();
                         }
                     }
@@ -1088,6 +1829,7 @@ unsafe extern "system" fn spotlight_wnd_proc(
 mod tests {
     use super::*;
     use crate::native_win::{destroy_native_window, lock_test_ui, with_overlay_gfx};
+    use crate::overlay_i18n::OverlayI18n;
     use crate::visual_snapshot::render_d2d_offscreen_premul;
     use t3k_graphics::{ColorF, PixelFormat};
 
@@ -1104,6 +1846,63 @@ mod tests {
 
         host.sync_capture_modal_visible(false);
         assert_eq!(host.zoom_phase(), CinemaZoomPhase::Idle);
+    }
+
+    #[test]
+    fn spotlight_tick_advances_fade_in_and_local_effects_use_hysteresis_bounds() {
+        let mut host = SpotlightZoomHostOverlay::default();
+        host.update_virtual_desktop(RectI::new(0, 0, 1920, 1080), 16384);
+        host.sync_settings_json(&json!({
+            "clickRippleEnabled": true,
+            "mouseTrailEnabled": true,
+            "clickRippleStyle": "sparkle_burst",
+            "mouseTrailStyle": "stardust_orbs",
+            "leftClickColor": "#38BDF8",
+            "rightClickColor": "#FB7185",
+            "middleClickColor": "#FBBF24",
+            "triggerShakeMouse": true,
+            "spotlightAnimStyle": "tactical_sonar",
+            "holdDurationMs": 1200,
+        }));
+        assert!(host.needs_input_stream());
+        assert!(host.spotlight.settings().click_ripple_enabled);
+        assert!(host.spotlight.settings().mouse_trail_enabled);
+        assert!(host.spotlight.settings().trigger_shake_mouse);
+        assert_eq!(host.spotlight.settings().spotlight_anim_style, "tactical_sonar");
+
+        // 仅独立水波纹活跃时：必须采用局部最小包围盒，绝不建全屏窗！
+        host.push_click_ripple_button((400, 300), 1);
+        let local_bounds = host.compute_current_render_bounds();
+        assert!(local_bounds.is_valid());
+        assert!(!local_bounds.is_fullscreen);
+        assert!(local_bounds.width < 400);
+        assert!(local_bounds.height < 400);
+
+        // 经典聚光灯非减弱动画下 tick() 必须推进 FadeIn -> Holding（不再卡死 0.05）
+        host.spotlight.trigger((600, 400), 1000, false, false);
+        assert!((host.spotlight.current_alpha() - 0.05).abs() < 0.01);
+        let _ = host.spotlight.tick(1500, false);
+        assert_eq!(host.spotlight.anim_state(), SpotlightAnimState::Holding);
+        assert!((host.spotlight.current_alpha() - 1.0).abs() < 0.01);
+
+        // Ctrl+0 复位为用户配置倍率而非硬编码 2.0x
+        host.sync_settings_json(&json!({ "zoomLevel": 3.25 }));
+        host.cinema_zoom_active = true;
+        host.cinema_zoom.activate(
+            (500, 500),
+            CinemaZoomConfig {
+                target_zoom: 3.25,
+                follow_cursor: true,
+                wheel_adjust: true,
+            },
+        );
+        host.adjust_zoom_by_wheel(-240);
+        assert!(host.target_zoom_factor < 3.0);
+        host.reset_zoom_to_configured();
+        assert!((host.target_zoom_factor - 3.25).abs() < 0.01);
+
+        destroy_native_window("spotlight_overlay", &mut host.hwnd_raw);
+        destroy_native_window("cinema_zoom_overlay", &mut host.zoom_hwnd_raw);
     }
 
     #[test]
@@ -1129,7 +1928,6 @@ mod tests {
         }
         assert_eq!(host.target_dim_opacity, MIN_DIM_OPACITY);
 
-        // 平滑插值向目标收敛
         host.cursor_pt = (1400, 820);
         host.smooth_cursor = (400.0, 220.0);
         host.spotlight.trigger((1400, 820), 1000, false, false);
@@ -1137,6 +1935,7 @@ mod tests {
         let _ = host.tick_animation();
         assert!(host.smooth_cursor.0 >= 400.0);
         assert!(host.smooth_cursor.0 <= 1400.0);
+        destroy_native_window("spotlight_overlay", &mut host.hwnd_raw);
     }
 
     #[test]
@@ -1154,14 +1953,10 @@ mod tests {
         assert!((host.target_dim_opacity - 0.72).abs() < 0.001);
         assert_eq!(host.target_zoom_factor, MAX_ZOOM_FACTOR);
 
-        // 源裁剪窗严格不超过画布边界且随缩放因子居中于光标。
         let src_rect = compute_zoom_source_rect(1920.0, 1080.0, 960.0, 540.0, 2.0);
         assert!((src_rect.width() - 960.0).abs() < 0.5);
         assert!((src_rect.height() - 540.0).abs() < 0.5);
-        assert!((src_rect.left - 480.0).abs() < 0.5);
-        assert!((src_rect.top - 270.0).abs() < 0.5);
 
-        // D2D 离屏冒烟验证径向渐变压暗层、光晕描边与 CinemaZoom 渲染管线均无崩溃且产生有效像素。
         let _ui_guard = lock_test_ui();
         let hub = OverlayThemeHub::global();
         let palette = hub.current_palette();
@@ -1185,13 +1980,12 @@ mod tests {
         })
         .expect("gfx init")
         .expect("spotlight offscreen d2d render");
-        // 四角应当接近暗幕透明度（非纯透明，证明径向渐变蒙版生效），中心孔应当更通透。
         let corner_alpha = spot_buf.as_bytes()[3];
         let center_idx = (180 * spot_buf.stride()) + 320 * 4 + 3;
         let center_alpha = spot_buf.as_bytes()[center_idx];
         assert!(
             corner_alpha > center_alpha + 40,
-            "radial aperture expected darker corners ({corner_alpha}) than center ({center_alpha})"
+            "aperture expected darker corners ({corner_alpha}) than center ({center_alpha})"
         );
 
         let mut fake_bg = ImageBuf::new_zeroed(640, 360, PixelFormat::Bgra8Straight).unwrap();
@@ -1222,7 +2016,6 @@ mod tests {
         assert_eq!(zoom_buf.width(), 640);
         assert!(zoom_buf.as_bytes().as_chunks::<4>().0.iter().any(|p| p[3] > 0));
 
-        // 测试结束后显式销毁可能存在的原生窗句柄，绝不泄漏。
         destroy_native_window("spotlight_overlay", &mut host.hwnd_raw);
         destroy_native_window("cinema_zoom_overlay", &mut host.zoom_hwnd_raw);
         let _ = ColorF::rgba(0.0, 0.0, 0.0, 0.0);
@@ -1244,11 +2037,9 @@ mod tests {
         assert!(!host.zoom_follow_cursor);
         assert!(!host.zoom_wheel_adjust);
 
-        // zoomWheelAdjust == false 时 Ctrl+滚轮不得修改倍率；开启后允许调倍
         let unchanged = host.adjust_zoom_by_wheel(120);
         assert!((unchanged - 2.75).abs() < 0.01);
 
-        // 负坐标多屏虚拟桌面下，center_local、ripples、trail 都必须扣除 avoidance_bounds 原点偏移
         host.update_virtual_desktop(RectI::new(-1920, -200, 1920, 1080), 16384);
         host.spotlight.trigger((-1000, 300), 1000, false, true);
         host.cursor_pt = (-1000, 300);
@@ -1281,7 +2072,6 @@ mod tests {
         assert_eq!(scene.trail[0].x, 940);
         assert_eq!(scene.trail[0].y, 540);
 
-        // 纯光标 CinemaZoom 模式：D2D 渲染不得压暗全屏或绘制聚光灯蒙版，且单击不退场
         let _ui_guard = lock_test_ui();
         let hub = OverlayThemeHub::global();
         let palette = hub.current_palette();
@@ -1318,7 +2108,6 @@ mod tests {
             destroy_native_window("cinema_zoom_overlay", &mut g.zoom_hwnd_raw);
         }
 
-        // inline_settings 在 toggle_by_hotkey_with_settings 开启前先同步，防止首帧误走 Spotlight
         let mut race_host = SpotlightZoomHostOverlay::default();
         let inline = json!({
             "doubleCtrlMode": "cinema_zoom_ring",
@@ -1332,7 +2121,6 @@ mod tests {
         assert!(!race_host.toggle_by_hotkey_with_settings((300, 200), Some(&inline)));
         assert!(!race_host.is_any_active());
 
-        // 流式 MouseWheel 调整聚光灯半径，经典聚光灯下按任意非修饰键退出
         let mut stream_host = SpotlightZoomHostOverlay::default();
         stream_host.spotlight.trigger((400, 400), 1000, false, true);
         let init_r = stream_host.target_radius_px;

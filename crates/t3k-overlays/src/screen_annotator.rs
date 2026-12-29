@@ -1132,6 +1132,15 @@ impl ScreenAnnotatorOverlay {
         self.mode
     }
 
+    /// 强制退场并清空当前会话笔迹，严禁篡改用户持久化的 `settings.exit_behavior`。
+    pub fn force_exit_and_clear(&mut self) {
+        self.mode = AnnotatorMode::Inactive;
+        self.document.reset_all();
+        self.last_passthrough_esc_ms = 0;
+        self.zoom_quick_draw_active = false;
+        self.zoom_laser_strokes.clear();
+    }
+
     pub fn on_passthrough_escape(&mut self, now_ms: u64) -> bool {
         if self.mode != AnnotatorMode::Passthrough {
             return false;

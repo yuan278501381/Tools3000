@@ -32,14 +32,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, GetWindowRect, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDC_CROSS,
-    IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE, SetCursor,
+    DefWindowProcW, GetCursorPos, GetMessageExtraInfo, GetWindowRect, HTCLIENT, HTTRANSPARENT,
+    IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IsWindow, IsWindowVisible, KillTimer,
+    LoadCursorW, MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE, SetCursor,
     SetWindowPos, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP, WM_IME_CHAR, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
 };
 use windows::core::{PCSTR, PCWSTR};
 
@@ -58,6 +58,15 @@ const WM_POINTERUPDATE_RAW: u32 = 0x0245;
 const WM_POINTERDOWN_RAW: u32 = 0x0246;
 const WM_POINTERUP_RAW: u32 = 0x0247;
 const PEN_MASK_PRESSURE: u32 = 0x0000_0001;
+const PEN_FLAG_ERASER: u32 = 0x0000_0004;
+const MI_WP_SIGNATURE_MASK: usize = 0xFFFF_FF00;
+const MI_WP_SIGNATURE: usize = 0xFF51_5700;
+
+#[inline]
+fn is_synthesized_pen_mouse_message() -> bool {
+    let extra = unsafe { GetMessageExtraInfo() }.0 as usize;
+    (extra & MI_WP_SIGNATURE_MASK) == MI_WP_SIGNATURE
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -106,13 +115,19 @@ fn load_get_pointer_pen_info() -> Option<GetPointerPenInfoFn> {
     addr.map(|a| unsafe { std::mem::transmute::<usize, GetPointerPenInfoFn>(a) })
 }
 
-fn try_query_pointer_pen_pressure(wparam: WPARAM) -> Option<f32> {
+fn try_query_pointer_pen_info(wparam: WPARAM) -> Option<(Option<f32>, bool)> {
     let func = load_get_pointer_pen_info()?;
     let pointer_id = (wparam.0 & 0xFFFF) as u32;
     let mut info = PointerPenInfoRaw::default();
     let ok = unsafe { func(pointer_id, &mut info) };
-    if ok != 0 && (info.pen_mask & PEN_MASK_PRESSURE) != 0 {
-        Some(normalize_pen_pressure_raw(info.pressure))
+    if ok != 0 {
+        let pressure = if (info.pen_mask & PEN_MASK_PRESSURE) != 0 {
+            Some(normalize_pen_pressure_raw(info.pressure))
+        } else {
+            None
+        };
+        let is_eraser = (info.pen_flags & PEN_FLAG_ERASER) != 0;
+        Some((pressure, is_eraser))
     } else {
         None
     }
@@ -244,6 +259,75 @@ impl InlineTextEditor {
         self.chars.remove(self.caret);
         self.preferred_col = None;
         true
+    }
+
+    pub fn delete_word_forward(&mut self) -> bool {
+        let (start, end) = self.selection_range();
+        if start < end {
+            self.chars.drain(start..end);
+            self.caret = start;
+            self.anchor = start;
+            self.preferred_col = None;
+            return true;
+        }
+        if self.caret >= self.chars.len() {
+            return false;
+        }
+        let mut pos = self.caret;
+        while pos < self.chars.len() && self.chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        while pos < self.chars.len() && !self.chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        self.chars.drain(self.caret..pos);
+        self.anchor = self.caret;
+        self.preferred_col = None;
+        true
+    }
+
+    pub fn move_word_left(&mut self, extend: bool) {
+        self.preferred_col = None;
+        let mut pos = self.caret;
+        while pos > 0 && self.chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        while pos > 0 && !self.chars[pos - 1].is_whitespace() {
+            pos -= 1;
+        }
+        self.set_caret(pos, extend);
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        self.preferred_col = None;
+        let mut pos = self.caret;
+        while pos < self.chars.len() && !self.chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        while pos < self.chars.len() && self.chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        self.set_caret(pos, extend);
+    }
+
+    pub fn select_word_at(&mut self, pos: usize) {
+        let len = self.chars.len();
+        if len == 0 {
+            return;
+        }
+        let idx = pos.min(len.saturating_sub(1));
+        let is_ws = self.chars[idx].is_whitespace();
+        let mut start = idx;
+        while start > 0 && self.chars[start - 1].is_whitespace() == is_ws {
+            start -= 1;
+        }
+        let mut end = idx + 1;
+        while end < len && self.chars[end].is_whitespace() == is_ws {
+            end += 1;
+        }
+        self.anchor = start;
+        self.caret = end;
+        self.preferred_col = None;
     }
 
     pub fn move_left(&mut self, extend: bool) {
@@ -710,13 +794,31 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                     return LRESULT(0);
                 }
                 if g.is_editing_text {
-                    g.text_editor.select_all();
-                    g.text_caret_blink_ms = now_epoch_ms();
-                    let _ = g.render_canvas();
-                    return LRESULT(0);
+                    if let Some(box_rc) = g.active_text_box_rect()
+                        && mx >= box_rc.left
+                        && mx <= box_rc.right
+                        && my >= box_rc.top
+                        && my <= box_rc.bottom
+                    {
+                        if let Some(pos) = g.hit_test_active_text_char_index(mx, my) {
+                            g.text_editor.select_word_at(pos);
+                        } else {
+                            g.text_editor.select_all();
+                        }
+                        g.text_caret_blink_ms = now_epoch_ms();
+                        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
+                        let _ = g.render_canvas();
+                        return LRESULT(0);
+                    }
+                    g.commit_active_text_edit(true);
+                    sync_window_ime_enabled(hwnd, false);
                 }
                 if let Some(tid) = find_topmost_hit_text_stroke(g.inner.document().strokes(), mx, my, 6.0) {
-                    g.begin_reedit_text_stroke(tid);
+                    g.begin_reedit_text_stroke_at(tid, Some((mx, my)));
+                    sync_window_ime_enabled(hwnd, true);
+                    let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                    sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
                     let _ = g.render_canvas();
                     let _ = g.render_toolbar();
                 }
@@ -724,15 +826,35 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
             LRESULT(0)
         }
         WM_POINTERDOWN_RAW | WM_POINTERUPDATE_RAW => {
-            let pen_pressure = try_query_pointer_pen_pressure(wparam);
+            let pen_info = try_query_pointer_pen_info(wparam);
             if let Ok(mut g) = global_screen_annotator().lock() {
-                g.active_pen_pressure = pen_pressure;
+                g.last_pen_pointer_ms = now_epoch_ms();
+                if let Some((pressure, is_eraser)) = pen_info {
+                    g.active_pen_pressure = pressure;
+                    if is_eraser {
+                        if g.active_tool != AnnotatorTool::Eraser {
+                            g.pen_eraser_saved_tool = Some(g.active_tool);
+                            g.active_tool = AnnotatorTool::Eraser;
+                            g.inner.set_active_tool(AnnotatorTool::Eraser);
+                            let _ = g.render_toolbar();
+                        }
+                    } else if let Some(saved) = g.pen_eraser_saved_tool.take() {
+                        g.active_tool = saved;
+                        g.inner.set_active_tool(saved);
+                        let _ = g.render_toolbar();
+                    }
+                }
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_POINTERUP_RAW => {
             if let Ok(mut g) = global_screen_annotator().lock() {
                 g.active_pen_pressure = None;
+                if let Some(saved) = g.pen_eraser_saved_tool.take() {
+                    g.active_tool = saved;
+                    g.inner.set_active_tool(saved);
+                    let _ = g.render_toolbar();
+                }
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -742,14 +864,40 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                 if g.effective_mode() != AnnotatorMode::Drawing {
                     return LRESULT(0);
                 }
+                if is_synthesized_pen_mouse_message()
+                    && g.active_stroke_doc.is_some()
+                    && now_epoch_ms().saturating_sub(g.last_pen_pointer_ms) < 25
+                {
+                    return LRESULT(0);
+                }
                 if !cfg!(test) {
                     unsafe {
                         let _ = SetFocus(Some(hwnd));
                     }
                 }
-                // 优先：若正处于内联编辑态，点框外提交
+                // 优先：若正处于内联编辑态，点框内精确 HitTest 定位光标并支持拖选，仅点框外才提交
                 if g.is_editing_text {
+                    if let Some(box_rc) = g.active_text_box_rect()
+                        && mx >= box_rc.left
+                        && mx <= box_rc.right
+                        && my >= box_rc.top
+                        && my <= box_rc.bottom
+                    {
+                        if let Some(pos) = g.hit_test_active_text_char_index(mx, my) {
+                            g.text_editor.set_caret(pos, is_shift_down());
+                            g.text_selecting = true;
+                            g.text_caret_blink_ms = now_epoch_ms();
+                            unsafe {
+                                let _ = SetCapture(hwnd);
+                            }
+                            let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                            sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
+                            let _ = g.render_canvas();
+                        }
+                        return LRESULT(0);
+                    }
                     g.commit_active_text_edit(true);
+                    sync_window_ime_enabled(hwnd, false);
                 }
                 // 文本工具：命中已有文本块 -> 拖动；否则在点击处新建内联编辑框
                 if !g.laser_active && g.active_tool == AnnotatorTool::Text {
@@ -764,7 +912,8 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                     }
                     g.begin_text_edit_at(mx, my);
                     sync_window_ime_enabled(hwnd, true);
-                    sync_text_ime_candidate_pos(hwnd, mx as i32, my as i32, g.font_size as i32);
+                    let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                    sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
                     let _ = g.render_canvas();
                     let _ = g.render_toolbar();
                     return LRESULT(0);
@@ -794,18 +943,36 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                 if g.effective_mode() != AnnotatorMode::Drawing {
                     return LRESULT(0);
                 }
+                if g.is_editing_text && g.text_selecting {
+                    if let Some(pos) = g.hit_test_active_text_char_index(mx, my) {
+                        g.text_editor.set_caret(pos, true);
+                        g.text_caret_blink_ms = now_epoch_ms();
+                        let _ = g.render_canvas_throttled();
+                    }
+                    return LRESULT(0);
+                }
                 if g.dragging_stroke_id.is_some() {
                     g.update_drag_existing_stroke(mx, my);
-                    let _ = g.render_canvas();
+                    let _ = g.render_canvas_throttled();
                     return LRESULT(0);
                 }
                 g.update_input_stroke(mx, my, is_shift_down());
-                let _ = g.render_canvas();
+                let _ = g.render_canvas_throttled();
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             if let Ok(mut g) = global_screen_annotator().lock() {
+                if g.text_selecting {
+                    g.text_selecting = false;
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                    sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
+                    let _ = g.render_canvas();
+                    return LRESULT(0);
+                }
                 if g.dragging_stroke_id.is_some() {
                     g.end_drag_existing_stroke();
                     unsafe {
@@ -864,12 +1031,8 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
             if let Ok(g) = global_screen_annotator().lock()
                 && g.is_editing_text
             {
-                sync_text_ime_candidate_pos(
-                    hwnd,
-                    g.text_origin.x as i32,
-                    g.text_origin.y as i32,
-                    g.font_size as i32,
-                );
+                let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -913,6 +1076,8 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                                 g.text_editor.clear_ime_composition();
                                 g.text_editor.insert_text(&String::from_utf16_lossy(&buf));
                                 g.text_caret_blink_ms = now_epoch_ms();
+                                let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                                sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
                                 let _ = g.render_canvas();
                             }
                             handled_result = true;
@@ -955,6 +1120,8 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                     let mut buf = [0u8; 4];
                     g.text_editor.insert_text(ch.encode_utf8(&mut buf));
                     g.text_caret_blink_ms = now_epoch_ms();
+                    let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                    sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
                     let _ = g.render_canvas();
                 }
                 return LRESULT(0);
@@ -974,7 +1141,28 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                     }
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
+                if vk == VK_SHIFT.0
+                    && g.active_stroke_doc.is_some()
+                    && let Some(pt) = g.cursor_canvas_pt
+                {
+                    g.update_input_stroke(pt.x, pt.y, true);
+                    let _ = g.render_canvas();
+                    return LRESULT(0);
+                }
                 handle_canvas_keydown(&mut g, vk);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u16;
+            if vk == VK_SHIFT.0
+                && let Ok(mut g) = global_screen_annotator().lock()
+                && !g.is_editing_text
+                && g.active_stroke_doc.is_some()
+                && let Some(pt) = g.cursor_canvas_pt
+            {
+                g.update_input_stroke(pt.x, pt.y, false);
+                let _ = g.render_canvas();
             }
             LRESULT(0)
         }
@@ -1069,58 +1257,120 @@ fn handle_inline_text_keydown(
                 if let Some(txt) = read_clipboard_text(hwnd) {
                     g.text_editor.insert_text(&txt);
                     g.text_caret_blink_ms = now_epoch_ms();
+                    let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+                    sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
                     let _ = g.render_canvas();
                 }
                 return true;
             }
+            b'Z' => {
+                g.commit_active_text_edit(true);
+                sync_window_ime_enabled(hwnd, false);
+                if shift {
+                    g.redo();
+                } else {
+                    g.undo();
+                }
+                return true;
+            }
+            b'Y' => {
+                g.commit_active_text_edit(true);
+                sync_window_ime_enabled(hwnd, false);
+                g.redo();
+                return true;
+            }
             _ => {}
+        }
+        if vk == VK_OEM_PLUS.0 || vk == VK_ADD.0 {
+            g.adjust_size_by_delta(2.0);
+            let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+            sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
+            let _ = g.render_canvas();
+            let _ = g.render_toolbar();
+            return true;
+        }
+        if vk == VK_OEM_MINUS.0 || vk == VK_SUBTRACT.0 {
+            g.adjust_size_by_delta(-2.0);
+            let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+            sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
+            let _ = g.render_canvas();
+            let _ = g.render_toolbar();
+            return true;
         }
     }
     if vk == VK_BACK.0 {
         g.text_editor.backspace(ctrl);
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_DELETE.0 {
-        g.text_editor.delete_forward();
+        if ctrl {
+            g.text_editor.delete_word_forward();
+        } else {
+            g.text_editor.delete_forward();
+        }
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_LEFT.0 {
-        g.text_editor.move_left(shift);
+        if ctrl {
+            g.text_editor.move_word_left(shift);
+        } else {
+            g.text_editor.move_left(shift);
+        }
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_RIGHT.0 {
-        g.text_editor.move_right(shift);
+        if ctrl {
+            g.text_editor.move_word_right(shift);
+        } else {
+            g.text_editor.move_right(shift);
+        }
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_UP.0 {
         g.text_editor.move_vertical(-1, shift);
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_DOWN.0 {
         g.text_editor.move_vertical(1, shift);
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_HOME.0 {
         g.text_editor.move_home(shift);
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
     if vk == VK_END.0 {
         g.text_editor.move_end(shift);
         g.text_caret_blink_ms = now_epoch_ms();
+        let (ix, iy, lh) = g.active_text_caret_canvas_pos();
+        sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
         let _ = g.render_canvas();
         return true;
     }
@@ -1165,14 +1415,20 @@ fn handle_canvas_keydown(g: &mut ScreenAnnotatorHostOverlay, vk: u16) {
             _ => {}
         }
     }
+    // 1:1 对齐 main：[ / ] 线宽步进 ±1.0，字号步进 ±2.0
+    let delta = if g.active_tool == AnnotatorTool::Text {
+        2.0
+    } else {
+        1.0
+    };
     if vk == VK_OEM_4.0 || vk == VK_OEM_MINUS.0 || vk == VK_SUBTRACT.0 {
-        g.adjust_size_by_delta(-2.0);
+        g.adjust_size_by_delta(-delta);
         let _ = g.render_canvas();
         let _ = g.render_toolbar();
         return;
     }
     if vk == VK_OEM_6.0 || vk == VK_OEM_PLUS.0 || vk == VK_ADD.0 {
-        g.adjust_size_by_delta(2.0);
+        g.adjust_size_by_delta(delta);
         let _ = g.render_canvas();
         let _ = g.render_toolbar();
         return;
@@ -1187,7 +1443,9 @@ fn handle_canvas_keydown(g: &mut ScreenAnnotatorHostOverlay, vk: u16) {
         0x36 | 0x66 => g.select_tool(AnnotatorTool::Ellipse),
         0x37 | 0x67 | 0x54 => g.select_tool(AnnotatorTool::Text),
         0x38 | 0x68 | 0x4C => g.select_laser(),
-        0x39 | 0x69 | 0x45 => g.select_tool(AnnotatorTool::Eraser),
+        0x39 | 0x69 => g.select_tool(AnnotatorTool::Eraser),
+        // 1:1 恢复键盘一键清屏热键（E / Delete）
+        0x45 | 0x2E => g.clear_strokes(),
         0x57 => {
             if ctrl {
                 let next = g.board_mode.next();

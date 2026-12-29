@@ -18,7 +18,15 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SolidColorBrush,
 };
 
-use super::{FOOTER_HEIGHT_BASE, HEADER_HEIGHT_BASE, OcrResultWindow, SPLIT_GAP_BASE};
+use super::{
+    CanvasBarAction, CanvasBarHitItem, FOOTER_HEIGHT_BASE, HEADER_HEIGHT_BASE, OcrResultWindow,
+    SPLIT_GAP_BASE,
+};
+
+/// 画布上方 30px 上下文工具条基准高度（1:1 对齐 `main`）。
+pub const CANVAS_BAR_HEIGHT_BASE: f32 = 30.0;
+/// Split 视图左画布分栏比例（1:1 对齐 `main` 0.52 / 0.48）。
+pub const SPLIT_LEFT_RATIO: f32 = 0.52;
 use crate::capture::inplace_translate_flow::OcrLineBox;
 use crate::capture::pin_window_native::draw_image_buf_high_quality_d2d;
 use crate::native_win::{
@@ -114,7 +122,7 @@ pub fn canvas_pane_rect_for_size(
 
     let gap = SPLIT_GAP_BASE * s;
     let usable_w = (total_w - pad * 2.0 - gap).max(200.0 * s);
-    let left_w = (usable_w * 0.48).max(160.0 * s);
+    let left_w = (usable_w * SPLIT_LEFT_RATIO).max(160.0 * s);
     let right_w = (usable_w - left_w).max(160.0 * s);
     if OverlayI18n::global().is_rtl() {
         let left = pad + right_w + gap;
@@ -133,6 +141,16 @@ pub fn canvas_pane_rect(win: &OcrResultWindow) -> FloatRect {
     )
 }
 
+/// 扣除顶部 30px 上下文工具条后的画布有效图像视口。
+pub fn canvas_image_viewport_for_pane(win: &OcrResultWindow, pane: FloatRect) -> FloatRect {
+    if !pane.is_valid() {
+        return FloatRect::default();
+    }
+    let s = OcrResultViewMath::safe_scale(win.dpi_scale);
+    let bar_h = CANVAS_BAR_HEIGHT_BASE * s;
+    FloatRect::new(pane.left, (pane.top + bar_h).min(pane.bottom), pane.right, pane.bottom)
+}
+
 pub fn current_canvas_metrics_for_pane(
     win: &OcrResultWindow,
     pane: FloatRect,
@@ -141,9 +159,10 @@ pub fn current_canvas_metrics_for_pane(
         return OcrCanvasImageMetrics::default();
     };
     let s = OcrResultViewMath::safe_scale(win.dpi_scale);
+    let img_vp = canvas_image_viewport_for_pane(win, pane);
     let bottom_clearance = (OcrResultViewMath::ZOOM_BAR_HEIGHT_BASE + 14.0) * s;
     OcrResultViewMath::compute_canvas_image_metrics(
-        pane,
+        img_vp,
         img.width as i32,
         img.height as i32,
         win.zoom,
@@ -152,6 +171,57 @@ pub fn current_canvas_metrics_for_pane(
         s,
         bottom_clearance,
     )
+}
+
+/// 命中画布上的二维码/条码绿框热区索引。
+pub fn hit_test_qr_code(win: &OcrResultWindow, pane: FloatRect, x: f32, y: f32) -> Option<usize> {
+    if win.qr_codes.is_empty() || !pane.contains_point(x, y) {
+        return None;
+    }
+    let metrics = current_canvas_metrics_for_pane(win, pane);
+    if !metrics.valid {
+        return None;
+    }
+    let pad = 4.0 * OcrResultViewMath::safe_scale(win.dpi_scale);
+    for (idx, qr) in win.qr_codes.iter().enumerate() {
+        let sr = image_rect_to_screen(
+            &metrics,
+            qr.box_rect.x,
+            qr.box_rect.y,
+            qr.box_rect.width,
+            qr.box_rect.height,
+        );
+        if x >= sr.left - pad && x <= sr.right + pad && y >= sr.top - pad && y <= sr.bottom + pad {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// 将画布屏幕拖框坐标转换为原图像素 `PixelRect`（供 ROI 局部重识裁切与 `apply_roi_re_recognize` 使用）。
+pub fn screen_marquee_to_image_rect(
+    win: &OcrResultWindow,
+    pane: FloatRect,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> Option<PixelRect> {
+    let img = win.image.as_ref()?;
+    let metrics = current_canvas_metrics_for_pane(win, pane);
+    if !metrics.valid || metrics.effective_scale <= 0.001 {
+        return None;
+    }
+    let sc = metrics.effective_scale;
+    let ix0 = (((x0.min(x1) - metrics.image_rect.left) / sc).floor() as i32).clamp(0, img.width as i32);
+    let iy0 = (((y0.min(y1) - metrics.image_rect.top) / sc).floor() as i32).clamp(0, img.height as i32);
+    let ix1 = (((x0.max(x1) - metrics.image_rect.left) / sc).ceil() as i32).clamp(0, img.width as i32);
+    let iy1 = (((y0.max(y1) - metrics.image_rect.top) / sc).ceil() as i32).clamp(0, img.height as i32);
+    if ix1 > ix0 + 4 && iy1 > iy0 + 4 {
+        Some(PixelRect::new(ix0, iy0, ix1 - ix0, iy1 - iy0))
+    } else {
+        None
+    }
 }
 
 pub fn current_canvas_metrics(win: &OcrResultWindow) -> OcrCanvasImageMetrics {
@@ -317,16 +387,39 @@ pub fn selected_canvas_text(win: &OcrResultWindow) -> String {
     };
 
     if let (Some((la, ca)), Some((lc, cc))) = (win.canvas_sel_anchor, win.canvas_sel_caret)
-        && la == lc
-        && ca != cc
         && !(win.showing_translated && !win.peeking_original)
     {
-        let txt = line_text(la);
-        let start = ca.min(cc);
-        let end = ca.max(cc);
-        let slice: String = txt.chars().skip(start).take(end.saturating_sub(start)).collect();
-        if !slice.is_empty() {
-            return slice;
+        if la == lc && ca != cc {
+            let txt = line_text(la);
+            let start = ca.min(cc);
+            let end = ca.max(cc);
+            let slice: String = txt.chars().skip(start).take(end.saturating_sub(start)).collect();
+            if !slice.is_empty() {
+                return slice;
+            }
+        } else if la != lc {
+            let ((l0, c0), (l1, c1)) = if (la, ca) <= (lc, cc) {
+                ((la, ca), (lc, cc))
+            } else {
+                ((lc, cc), (la, ca))
+            };
+            let mut parts = Vec::new();
+            for li in l0..=l1.min(win.ocr_line_boxes.len().saturating_sub(1)) {
+                let txt = line_text(li);
+                let seg: String = if li == l0 {
+                    txt.chars().skip(c0).collect()
+                } else if li == l1 {
+                    txt.chars().take(c1 + 1).collect()
+                } else {
+                    txt.to_string()
+                };
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+            }
+            if !parts.is_empty() {
+                return parts.join("\n");
+            }
         }
     }
 
@@ -344,7 +437,7 @@ pub fn selected_canvas_text(win: &OcrResultWindow) -> String {
         .join("\n")
 }
 
-/// 绘制左画布完整内容（背景卡片、原图/版面、OCR 行框与同步高亮、框选矩形、底部微晶缩放条）。
+/// 绘制左画布完整内容（30px 上下文工具条、原图/版面、OCR 行框与二维码热区、内联译块编辑框、底部缩放条）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_canvas_pane(
     gfx: &SharedGraphics,
@@ -352,10 +445,11 @@ pub fn draw_canvas_pane(
     brush: &ID2D1SolidColorBrush,
     icons: &mut IconCache,
     pane: FloatRect,
-    win: &OcrResultWindow,
+    win: &mut OcrResultWindow,
     pal: &ThemePalette,
     s: f32,
 ) {
+    win.cached_canvas_bar_items.clear();
     if !pane.is_valid() {
         return;
     }
@@ -370,7 +464,16 @@ pub fn draw_canvas_pane(
         rt.DrawRoundedRectangle(&rbox, brush, 1.0 * s, None);
     }
 
-    let clip_rect = rect_f(pane.left + 1.0, pane.top + 1.0, pane.right - 1.0, pane.bottom - 1.0);
+    // 1:1 顶部 30px 画布上下文工具条（原文态：ROI/VLM/TTS/查词；译图态：复制译图/保存译图/TTS）
+    draw_canvas_context_bar(gfx, rt, brush, pane, win, pal, s);
+
+    let img_vp = canvas_image_viewport_for_pane(win, pane);
+    let clip_rect = rect_f(
+        img_vp.left + 1.0,
+        img_vp.top + 1.0,
+        img_vp.right - 1.0,
+        img_vp.bottom - 1.0,
+    );
     unsafe {
         rt.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
@@ -389,9 +492,12 @@ pub fn draw_canvas_pane(
                     draw_image_buf_high_quality_d2d(rt, buf, img_rc, 1.0);
                 }
                 draw_overlay_line_boxes(rt, brush, win, &metrics, pal, s);
+                draw_qr_code_boxes(gfx, rt, brush, win, &metrics, s);
+                draw_inline_translated_editor(gfx, rt, brush, win, &metrics, pal, s);
             }
             OcrInPlaceStyle::CleanLayout => {
                 draw_clean_layout_canvas(gfx, rt, brush, win, &metrics, pal, s);
+                draw_qr_code_boxes(gfx, rt, brush, win, &metrics, s);
             }
         }
     } else {
@@ -643,7 +749,33 @@ fn draw_clean_layout_canvas(
         } else {
             lb.text.as_str()
         };
-        let font_px = ((sr.height() * 0.72).max(MIN_ACCESSIBLE_FONT_PX)).min(48.0 * s);
+        let mut font_px = ((sr.height() * 0.72).max(MIN_ACCESSIBLE_FONT_PX)).min(48.0 * s);
+        // P2 修复：CleanLayout 测量自然宽度防溢出邻列（按 box_w / tm.width 钳制至 [0.62, 1.0] 动态缩字）
+        let box_w = sr.width().max(16.0);
+        if !display_str.is_empty()
+            && let Ok(fmt) = gfx.create_text_format_styled_raw(
+                OverlayI18n::global().preferred_font_family(),
+                OverlayI18n::global().dwrite_locale(),
+                font_px,
+                TextWeight::Medium,
+                TextAlign::Leading,
+                TextParaAlign::Center,
+                OverlayI18n::global().is_rtl(),
+                false,
+                false,
+            )
+        {
+            let wide: Vec<u16> = display_str.encode_utf16().collect();
+            if let Ok(layout) =
+                unsafe { gfx.dwrite_factory.CreateTextLayout(&wide, &fmt, 4096.0, sr.height().max(24.0)) }
+            {
+                let mut tm = Default::default();
+                if unsafe { layout.GetMetrics(&mut tm) }.is_ok() && tm.width > box_w {
+                    let shrink = (box_w / tm.width).clamp(0.62, 1.0);
+                    font_px = (font_px * shrink).max(MIN_ACCESSIBLE_FONT_PX * 0.85);
+                }
+            }
+        }
         draw_themed_text_with_options_d2d(
             gfx,
             rt,
@@ -657,6 +789,251 @@ fn draw_clean_layout_canvas(
             &opts,
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_canvas_context_bar(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    pane: FloatRect,
+    win: &mut OcrResultWindow,
+    pal: &ThemePalette,
+    s: f32,
+) {
+    let i18n = OverlayI18n::global();
+    let bar_h = CANVAS_BAR_HEIGHT_BASE * s;
+    unsafe {
+        brush.SetColor(&color_to_d2d(pal.panel_hover_bg.with_alpha(0.75)));
+        rt.FillRectangle(
+            &rect_f(pane.left + 1.0, pane.top + 1.0, pane.right - 1.0, pane.top + bar_h),
+            brush,
+        );
+        brush.SetColor(&color_to_d2d(pal.divider.with_alpha(0.55)));
+        rt.FillRectangle(
+            &rect_f(
+                pane.left + 8.0 * s,
+                pane.top + bar_h,
+                pane.right - 8.0 * s,
+                pane.top + bar_h + 1.0,
+            ),
+            brush,
+        );
+    }
+
+    let specs: Vec<(CanvasBarAction, String, bool, bool)> =
+        if win.showing_translated && !win.peeking_original {
+            vec![
+                (
+                    CanvasBarAction::CopyTranslatedImg,
+                    i18n.tr("复制译图", "Copy Image"),
+                    false,
+                    win.active_canvas_image_buf().is_some(),
+                ),
+                (
+                    CanvasBarAction::SaveTranslatedImg,
+                    i18n.tr("保存译图", "Save Image"),
+                    false,
+                    win.active_canvas_image_buf().is_some(),
+                ),
+                (CanvasBarAction::SpeakTts, i18n.tr("朗读", "Speak"), false, true),
+            ]
+        } else {
+            vec![
+                (
+                    CanvasBarAction::RoiReOcr,
+                    i18n.tr("局部重识", "ROI OCR"),
+                    win.roi_selecting,
+                    win.image.is_some(),
+                ),
+                (
+                    CanvasBarAction::VlmOcr,
+                    i18n.tr("AI 识图", "AI Vision"),
+                    win.loading_busy,
+                    win.image.is_some(),
+                ),
+                (CanvasBarAction::SpeakTts, i18n.tr("朗读", "Speak"), false, true),
+                (CanvasBarAction::LookupSearch, i18n.tr("查词", "Lookup"), false, true),
+            ]
+        };
+
+    let mut x = pane.left + 8.0 * s;
+    let y0 = pane.top + 4.0 * s;
+    let bh = (bar_h - 8.0 * s).max(20.0 * s);
+    let opts = TextDrawOptions {
+        wrap: false,
+        ellipsis: true,
+        allow_rtl: true,
+        respect_text_scale: false,
+        ..Default::default()
+    };
+
+    for (act, label, active, enabled) in specs {
+        let cw = label
+            .chars()
+            .fold(0.0f32, |acc, c| acc + if c.is_ascii() { 6.6 * s } else { 11.4 * s });
+        let bw = (cw + 16.0 * s).max(46.0 * s);
+        if x + bw > pane.right - 8.0 * s {
+            break;
+        }
+        let r = FloatRect::new(x, y0, x + bw, y0 + bh);
+        let hov = win.hover_canvas_bar == Some(act);
+        let fill = if active {
+            pal.accent_soft_bg
+        } else if hov && enabled {
+            pal.chip_hover_bg
+        } else {
+            pal.chip_bg
+        };
+        let border = if active { pal.accent_border } else { pal.chip_border };
+        unsafe {
+            brush.SetColor(&color_to_d2d(fill));
+            rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 5.5 * s), brush);
+            brush.SetColor(&color_to_d2d(border));
+            rt.DrawRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 5.5 * s), brush, 0.85 * s, None);
+        }
+        let fg = if !enabled {
+            pal.muted_text.with_alpha(0.45)
+        } else if active {
+            pal.accent_text
+        } else {
+            pal.chip_text
+        };
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            &label,
+            RectF::new(r.left + 4.0 * s, r.top, r.right - 4.0 * s, r.bottom),
+            fg,
+            (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+            TextWeight::Medium,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            &opts,
+        );
+        win.cached_canvas_bar_items.push(CanvasBarHitItem {
+            action: act,
+            rect: r,
+            label,
+            active,
+            enabled,
+        });
+        x += bw + 5.0 * s;
+    }
+
+    if win.showing_translated && !win.peeking_original && pane.right - x > 110.0 * s {
+        let tip = i18n.tr("双击译文块可改字", "Double-click to edit");
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            &tip,
+            RectF::new(x + 6.0 * s, y0, pane.right - 8.0 * s, y0 + bh),
+            pal.muted_text,
+            (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+            TextWeight::Medium,
+            TextAlign::Trailing,
+            TextParaAlign::Center,
+            &opts,
+        );
+    }
+}
+
+fn draw_qr_code_boxes(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    win: &OcrResultWindow,
+    metrics: &OcrCanvasImageMetrics,
+    s: f32,
+) {
+    if win.qr_codes.is_empty() {
+        return;
+    }
+    let qr_green = ColorF::from_hex(0x10B981, 1.0);
+    for (idx, qr) in win.qr_codes.iter().enumerate() {
+        let sr = image_rect_to_screen(
+            metrics,
+            qr.box_rect.x,
+            qr.box_rect.y,
+            qr.box_rect.width,
+            qr.box_rect.height,
+        );
+        let hovered = win.hover_qr_index == Some(idx);
+        let rbox = rr(sr.left, sr.top, sr.right, sr.bottom, 5.0 * s);
+        unsafe {
+            brush.SetColor(&color_to_d2d(qr_green.with_alpha(if hovered { 0.24 } else { 0.12 })));
+            rt.FillRoundedRectangle(&rbox, brush);
+            brush.SetColor(&color_to_d2d(qr_green.with_alpha(0.95)));
+            rt.DrawRoundedRectangle(&rbox, brush, (if hovered { 2.4 } else { 1.8 }) * s, None);
+        }
+        let tag_r = RectF::from_xywh(sr.left, (sr.top - 18.0 * s).max(2.0), 42.0 * s, 16.0 * s);
+        unsafe {
+            brush.SetColor(&color_to_d2d(qr_green));
+            rt.FillRoundedRectangle(
+                &rr(tag_r.left, tag_r.top, tag_r.right, tag_r.bottom, 4.0 * s),
+                brush,
+            );
+        }
+        draw_themed_text_d2d(
+            gfx,
+            rt,
+            "QR",
+            tag_r,
+            ColorF::WHITE,
+            (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            TextParaAlign::Center,
+        );
+    }
+}
+
+fn draw_inline_translated_editor(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    win: &OcrResultWindow,
+    metrics: &OcrCanvasImageMetrics,
+    pal: &ThemePalette,
+    s: f32,
+) {
+    let Some(idx) = win.editing_translated_block else {
+        return;
+    };
+    let Some(lb) = win.ocr_line_boxes.get(idx) else {
+        return;
+    };
+    let sr = image_rect_i_to_screen(metrics, lb.rect);
+    let pad = 4.0 * s;
+    let box_r = FloatRect::new(
+        sr.left - pad,
+        sr.top - pad,
+        (sr.right + pad).max(sr.left + 120.0 * s),
+        (sr.bottom + pad).max(sr.top + 28.0 * s),
+    );
+    unsafe {
+        brush.SetColor(&color_to_d2d(pal.panel_bg.with_alpha(0.96)));
+        rt.FillRoundedRectangle(&rr(box_r.left, box_r.top, box_r.right, box_r.bottom, 6.0 * s), brush);
+        brush.SetColor(&color_to_d2d(pal.accent));
+        rt.DrawRoundedRectangle(
+            &rr(box_r.left, box_r.top, box_r.right, box_r.bottom, 6.0 * s),
+            brush,
+            1.8 * s,
+            None,
+        );
+    }
+    let display = format!("{}|", win.editing_translated_text);
+    draw_themed_text_d2d(
+        gfx,
+        rt,
+        &display,
+        RectF::new(box_r.left + 6.0 * s, box_r.top, box_r.right - 6.0 * s, box_r.bottom),
+        pal.primary_text,
+        (12.6 * s).max(MIN_ACCESSIBLE_FONT_PX),
+        TextWeight::Medium,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

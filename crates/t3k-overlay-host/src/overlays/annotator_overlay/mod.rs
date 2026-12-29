@@ -15,25 +15,28 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::json;
-use t3k_graphics::{ImageBuf, PixelFormat, RectI};
+use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI};
 use t3k_ipc::InputStreamEventKind;
 use t3k_ipc::shm_ring::InputStreamSlot;
 use t3k_overlays::screen_annotator::{
-    DEFAULT_FONT_SIZE, DEFAULT_HIGHLIGHTER_OPACITY, DEFAULT_STROKE_WIDTH, clamp_font_size,
-    clamp_stroke_width, normalize_annotator_hex_color, resolve_annotator_color,
+    DEFAULT_FONT_SIZE, DEFAULT_HIGHLIGHTER_OPACITY, DEFAULT_STROKE_WIDTH, DOUBLE_ESCAPE_WINDOW_MS,
+    clamp_font_size, clamp_stroke_width, normalize_annotator_hex_color, resolve_annotator_color,
     should_append_freehand_point, smooth_pen_pressure,
 };
 use t3k_overlays::{
     AnnotatorMode, AnnotatorPoint, AnnotatorStroke, AnnotatorTool, DEFAULT_MAX_TEXTURE_DIM,
     ScreenAnnotatorOverlay, ScreenAnnotatorSettings, ZOOM_LASER_FADE_MS, ZOOM_LASER_HOLD_MS,
-    ZoomLaserStroke, compute_focus_assist_safe_canvas_rect, compute_zoom_laser_stroke_opacity,
+    ZoomLaserStroke, compute_focus_assist_safe_canvas_rect, compute_zoom_compensated_stroke_width,
+    compute_zoom_laser_stroke_opacity, should_exit_passthrough_on_double_escape,
 };
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
-    IsWindow, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW,
+    IDC_CROSS, IsWindow, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::ipc_client::OverlayIpcClient;
@@ -44,8 +47,11 @@ use crate::native_win::{
     write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
-use crate::overlays::shared_ui::{overlay_effective_scale, overlay_effective_scale_for_point};
-use crate::render::d2d::SharedGraphics;
+use crate::overlays::shared_ui::{
+    create_dwrite_layout, overlay_effective_scale, overlay_effective_scale_for_point,
+    overlay_text_format,
+};
+use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 use crate::theme_sync::OverlayThemeHub;
 use crate::visual_snapshot::{composite_premul_onto, render_d2d_offscreen_premul};
 
@@ -120,6 +126,13 @@ pub struct ScreenAnnotatorHostOverlay {
     pub status_feedback: Option<(String, u64)>,
     pub passthrough_on_empty: bool,
     pub active_pen_pressure: Option<f32>,
+    pub(crate) pen_eraser_saved_tool: Option<AnnotatorTool>,
+    pub(crate) last_pen_pointer_ms: u64,
+    pub(crate) text_selecting: bool,
+    pub(crate) zoom_quick_draw_active: bool,
+    pub(crate) prev_foreground_hwnd: usize,
+    pub(crate) last_passthrough_esc_ms: u64,
+    pub(crate) last_drag_render_ms: u64,
     pub(crate) pending_foreground_claim: bool,
     pub(crate) foreground_claim_count: u32,
 }
@@ -173,6 +186,13 @@ impl Default for ScreenAnnotatorHostOverlay {
             status_feedback: None,
             passthrough_on_empty: false,
             active_pen_pressure: None,
+            pen_eraser_saved_tool: None,
+            last_pen_pointer_ms: 0,
+            text_selecting: false,
+            zoom_quick_draw_active: false,
+            prev_foreground_hwnd: 0,
+            last_passthrough_esc_ms: 0,
+            last_drag_render_ms: 0,
             pending_foreground_claim: false,
             foreground_claim_count: 0,
         }
@@ -180,6 +200,71 @@ impl Default for ScreenAnnotatorHostOverlay {
 }
 
 impl ScreenAnnotatorHostOverlay {
+    /// 是否需要接收 Channel 2 共享内存键鼠输入流（画板活跃、激光淡出或电影放大活跃期支持 Alt+左键激光画圈）。
+    pub fn needs_input_stream(&self) -> bool {
+        if self.inner.mode() != AnnotatorMode::Inactive || self.zoom_quick_draw_active {
+            return true;
+        }
+        crate::overlays::spotlight_zoom::global_spotlight_overlay()
+            .try_lock()
+            .is_ok_and(|sp| sp.is_zoom_active())
+    }
+
+    /// 是否有需要每帧推进的动画（激光笔淡出、文本闪烁、瞬态提示）。
+    pub fn has_active_animations(&self) -> bool {
+        self.inner.mode() != AnnotatorMode::Inactive
+            || !self.laser_trails.is_empty()
+            || self.status_feedback.is_some()
+    }
+
+    /// 电影放大退场时清空全部瞬态激光笔迹，若持久画板未打开则自动隐藏画布窗。
+    pub fn clear_zoom_laser_strokes(&mut self) {
+        self.zoom_quick_draw_active = false;
+        self.laser_trails.clear();
+        if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock() {
+            sp.set_follow_cursor_paused(false);
+        }
+        if self.inner.mode() == AnnotatorMode::Inactive {
+            hide_native_window("screen_annotator", self.hwnd_raw);
+        } else {
+            let _ = self.render_canvas();
+        }
+    }
+
+    fn set_cinema_zoom_follow_paused(&self, paused: bool) {
+        if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
+            && sp.is_zoom_active()
+        {
+            sp.set_follow_cursor_paused(paused);
+        }
+    }
+
+    fn capture_prev_foreground_hwnd(&mut self) {
+        if cfg!(test) {
+            return;
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.is_invalid()
+            && !fg.0.is_null()
+            && fg.0 as usize != self.hwnd_raw
+            && fg.0 as usize != self.toolbar_hwnd_raw
+        {
+            self.prev_foreground_hwnd = fg.0 as usize;
+        }
+    }
+
+    fn restore_prev_foreground_hwnd(&self) {
+        if cfg!(test) || self.prev_foreground_hwnd == 0 {
+            return;
+        }
+        let prev = HWND(self.prev_foreground_hwnd as *mut c_void);
+        unsafe {
+            if IsWindow(Some(prev)).as_bool() && IsWindowVisible(prev).as_bool() {
+                let _ = SetForegroundWindow(prev);
+            }
+        }
+    }
+
     /// 返回当前有效运行模式（兼容空画布零历史污染透传）。
     pub fn effective_mode(&self) -> AnnotatorMode {
         if self.inner.mode() == AnnotatorMode::Drawing && self.passthrough_on_empty {
@@ -235,12 +320,21 @@ impl ScreenAnnotatorHostOverlay {
             self.color_hex = norm.default_color;
             self.stroke_width = norm.default_stroke_width;
             self.font_size = norm.default_font_size;
+        } else if !norm.enabled {
+            self.dismiss();
+        } else if self.show_toolbar {
+            let _ = self.render_toolbar();
+        } else {
+            hide_native_window("annotator_toolbar", self.toolbar_hwnd_raw);
         }
     }
 
     pub fn toggle(&mut self) -> AnnotatorMode {
         if self.is_editing_text {
             self.commit_active_text_edit(true);
+        }
+        if self.inner.mode() == AnnotatorMode::Inactive {
+            self.capture_prev_foreground_hwnd();
         }
         if self.passthrough_on_empty && self.inner.mode() == AnnotatorMode::Drawing {
             self.passthrough_on_empty = false;
@@ -269,6 +363,16 @@ impl ScreenAnnotatorHostOverlay {
                 self.pending_foreground_claim = true;
             } else {
                 self.sync_canvas_ex_style(true);
+                self.restore_prev_foreground_hwnd();
+                let i18n = OverlayI18n::global();
+                self.status_feedback = Some((
+                    i18n.tr(
+                        "穿透模式 · 双击 Esc 退出",
+                        "Passthrough · Double Esc to exit",
+                    ),
+                    now_epoch_ms().saturating_add(STATUS_TOAST_DURATION_MS),
+                ));
+                self.sync_animation_timer();
             }
             let _ = self.render_canvas();
             if self.show_toolbar {
@@ -309,6 +413,17 @@ impl ScreenAnnotatorHostOverlay {
         self.sync_canvas_ex_style(passthrough);
         if !passthrough {
             self.pending_foreground_claim = true;
+        } else {
+            self.restore_prev_foreground_hwnd();
+            let i18n = OverlayI18n::global();
+            self.status_feedback = Some((
+                i18n.tr(
+                    "穿透模式 · 双击 Esc 退出",
+                    "Passthrough · Double Esc to exit",
+                ),
+                now_epoch_ms().saturating_add(STATUS_TOAST_DURATION_MS),
+            ));
+            self.sync_animation_timer();
         }
         let _ = self.render_canvas();
         if self.show_toolbar {
@@ -319,23 +434,24 @@ impl ScreenAnnotatorHostOverlay {
     }
 
     pub fn dismiss(&mut self) {
-        if self.inner.mode() == AnnotatorMode::Inactive {
+        if self.inner.mode() == AnnotatorMode::Inactive && !self.zoom_quick_draw_active {
             return;
         }
         self.passthrough_on_empty = false;
-        while self.inner.mode() != AnnotatorMode::Inactive {
-            let mut s = self.inner.settings().clone();
-            s.exit_behavior = "clear".to_string();
-            self.inner.update_settings(s);
-            let _ = self.inner.toggle();
-        }
+        // 核心修复：严禁篡改用户配置的 settings.exit_behavior，直调无副作用 force_exit_and_clear()
+        self.inner.force_exit_and_clear();
         self.cleanup_on_exit();
     }
 
     fn cleanup_on_exit(&mut self) {
+        self.set_cinema_zoom_follow_paused(false);
         self.passthrough_on_empty = false;
         self.pending_foreground_claim = false;
         self.active_pen_pressure = None;
+        self.pen_eraser_saved_tool = None;
+        self.text_selecting = false;
+        self.zoom_quick_draw_active = false;
+        self.last_passthrough_esc_ms = 0;
         self.is_editing_text = false;
         self.editing_stroke_id = None;
         self.text_editor = InlineTextEditor::default();
@@ -362,6 +478,7 @@ impl ScreenAnnotatorHostOverlay {
         }
         hide_native_window("annotator_toolbar", self.toolbar_hwnd_raw);
         hide_native_window("screen_annotator", self.hwnd_raw);
+        self.restore_prev_foreground_hwnd();
         self.notify_host_state();
     }
 
@@ -421,6 +538,15 @@ impl ScreenAnnotatorHostOverlay {
     pub fn set_color_hex(&mut self, hex: &str) {
         self.color_hex = normalize_annotator_hex_color(hex, "#EF4444");
         self.inner.set_active_color_hex(&self.color_hex);
+        // 1:1 对齐 main：选色时若当前为橡皮擦则自动切回画笔；若在穿透态则自动切回绘图态
+        if self.active_tool == AnnotatorTool::Eraser && !self.laser_active {
+            self.active_tool = AnnotatorTool::Pen;
+            self.inner.set_active_tool(AnnotatorTool::Pen);
+        }
+        if self.effective_mode() == AnnotatorMode::Passthrough {
+            self.toggle_passthrough();
+            return;
+        }
         if self.inner.mode() != AnnotatorMode::Inactive {
             let _ = self.render_canvas();
             let _ = self.render_toolbar();
@@ -481,11 +607,20 @@ impl ScreenAnnotatorHostOverlay {
         if wheel_delta == 0 {
             return;
         }
-        let step = if wheel_delta > 0 { 1.0 } else { -1.0 };
+        let dir = if wheel_delta > 0 { 1.0 } else { -1.0 };
         if self.active_tool == AnnotatorTool::Text || self.is_editing_text {
-            self.font_size = clamp_font_size(self.font_size + step * 2.0);
+            // 1:1 对齐 main 大值动态加速步进：>=40 步进 4，>=24 步进 2，其余步进 1
+            let step = if self.font_size >= 40.0 {
+                4.0
+            } else if self.font_size >= 24.0 {
+                2.0
+            } else {
+                1.0
+            };
+            self.font_size = clamp_font_size(self.font_size + dir * step);
         } else {
-            self.stroke_width = clamp_stroke_width(self.stroke_width + step);
+            let step = if self.stroke_width >= 12.0 { 2.0 } else { 1.0 };
+            self.stroke_width = clamp_stroke_width(self.stroke_width + dir * step);
         }
     }
 
@@ -510,6 +645,8 @@ impl ScreenAnnotatorHostOverlay {
     }
 
     pub fn begin_input_stroke(&mut self, cx: f32, cy: f32) {
+        // 落笔自动锁镜防放大镜头漂移（1:1 对齐 ScreenAnnotatorZoomBridge）
+        self.set_cinema_zoom_follow_paused(true);
         let pressure_enabled = self.inner.settings().enable_pen_pressure;
         let has_pen = pressure_enabled && self.active_pen_pressure.is_some();
         let pressure = if has_pen {
@@ -646,6 +783,7 @@ impl ScreenAnnotatorHostOverlay {
     }
 
     pub fn end_input_stroke(&mut self, commit: bool) {
+        self.set_cinema_zoom_follow_paused(false);
         self.last_erase_pt = None;
         if self.laser_active
             && let Some(last) = self.laser_trails.last_mut()
@@ -758,7 +896,17 @@ impl ScreenAnnotatorHostOverlay {
         self.notify_host_state();
     }
 
+    #[allow(dead_code)]
     pub fn begin_reedit_text_stroke(&mut self, stroke_id: u64) {
+        self.begin_reedit_text_stroke_at(stroke_id, None);
+    }
+
+    /// 双击已有文本块重新编辑并依据点击坐标精确定位初始光标。
+    pub fn begin_reedit_text_stroke_at(
+        &mut self,
+        stroke_id: u64,
+        click_xy: Option<(f32, f32)>,
+    ) {
         let Some(existing) = self
             .inner
             .document()
@@ -781,9 +929,210 @@ impl ScreenAnnotatorHostOverlay {
         let b = (existing.color.b * 255.0).round() as u8;
         self.color_hex = format!("#{r:02X}{g:02X}{b:02X}");
         self.text_editor = InlineTextEditor::new(&existing.text);
+        if let Some((cx, cy)) = click_xy
+            && let Some(char_idx) = self.hit_test_active_text_char_index(cx, cy)
+        {
+            self.text_editor.set_caret(char_idx, false);
+        }
         self.text_caret_blink_ms = now_epoch_ms();
         self.sync_caret_timer();
         self.notify_host_state();
+    }
+
+    fn current_canvas_dpi(&self) -> f32 {
+        let hwnd_opt = (self.hwnd_raw != 0).then_some(HWND(self.hwnd_raw as *mut c_void));
+        overlay_effective_scale(hwnd_opt)
+    }
+
+    /// 使用 DirectWrite `GetMetrics` 精确测量文本块包围盒宽高（中英文混排/大字号 0 错位）。
+    pub fn measure_text_stroke_size(&self, text: &str, font_size: f32) -> (f32, f32) {
+        let dpi = self.current_canvas_dpi();
+        let scaled = font_size.clamp(14.0, 72.0) * dpi;
+        let max_w = (self.safe_canvas_rect.width() as f32 - self.text_origin.x - 24.0 * dpi)
+            .max(220.0 * dpi);
+        let measured = with_overlay_gfx(|gfx| {
+            let i18n = OverlayI18n::global();
+            let fmt = overlay_text_format(
+                &gfx.dwrite_factory,
+                None,
+                scaled,
+                TextWeight::Bold,
+                TextAlign::Leading,
+                TextParaAlign::Near,
+                true,
+                i18n,
+            )
+            .ok()?;
+            let layout = create_dwrite_layout(&gfx.dwrite_factory, text, &fmt, max_w, 4096.0).ok()?;
+            let mut tm = Default::default();
+            if unsafe { layout.GetMetrics(&mut tm) }.is_ok() {
+                Some((
+                    tm.widthIncludingTrailingWhitespace.max(24.0 * dpi),
+                    tm.height.max(scaled * 1.25),
+                ))
+            } else {
+                None
+            }
+        })
+        .flatten();
+        if let Some(sz) = measured {
+            return sz;
+        }
+        let line_count = text.lines().count().max(1) as f32;
+        let max_chars = text.lines().map(|l| l.chars().count()).max().unwrap_or(1) as f32;
+        (
+            (max_chars * font_size * 0.65).max(32.0),
+            (line_count * font_size * 1.38).max(28.0),
+        )
+    }
+
+    /// 计算当前活动内联文本框的可点击矩形（与 `render_active_text_editor_d2d` 1:1 几何同源）。
+    pub fn active_text_box_rect(&self) -> Option<RectF> {
+        if !self.is_editing_text {
+            return None;
+        }
+        let dpi = self.current_canvas_dpi();
+        let snap = self.text_editor.composition_display();
+        let (tw, th) = if snap.display_text.is_empty() {
+            let scaled = self.font_size.clamp(14.0, 72.0) * dpi;
+            (scaled * 2.0, scaled * 1.32)
+        } else {
+            self.measure_text_stroke_size(&snap.display_text, self.font_size)
+        };
+        let pad_x = 10.0 * dpi;
+        let pad_y = 6.0 * dpi;
+        Some(RectF::new(
+            self.text_origin.x - pad_x,
+            self.text_origin.y - pad_y,
+            self.text_origin.x + tw.max(148.0 * dpi) + pad_x,
+            self.text_origin.y + th + pad_y,
+        ))
+    }
+
+    /// 使用 DirectWrite `HitTestPoint` 将画布坐标精确映射至活动文本框 UTF-8 字符索引。
+    pub fn hit_test_active_text_char_index(&self, cx: f32, cy: f32) -> Option<usize> {
+        if !self.is_editing_text {
+            return None;
+        }
+        let text = self.text_editor.text();
+        if text.is_empty() {
+            return Some(0);
+        }
+        let dpi = self.current_canvas_dpi();
+        let scaled = self.font_size.clamp(14.0, 72.0) * dpi;
+        let max_w = (self.safe_canvas_rect.width() as f32 - self.text_origin.x - 24.0 * dpi)
+            .max(220.0 * dpi);
+        let rel_x = (cx - self.text_origin.x).max(0.0);
+        let rel_y = (cy - self.text_origin.y).max(0.0);
+
+        with_overlay_gfx(|gfx| {
+            let i18n = OverlayI18n::global();
+            let fmt = overlay_text_format(
+                &gfx.dwrite_factory,
+                None,
+                scaled,
+                TextWeight::Bold,
+                TextAlign::Leading,
+                TextParaAlign::Near,
+                true,
+                i18n,
+            )
+            .ok()?;
+            let layout =
+                create_dwrite_layout(&gfx.dwrite_factory, &text, &fmt, max_w, 4096.0).ok()?;
+            let mut is_trailing = windows::core::BOOL(0);
+            let mut is_inside = windows::core::BOOL(0);
+            let mut htm = DWRITE_HIT_TEST_METRICS::default();
+            unsafe {
+                layout
+                    .HitTestPoint(rel_x, rel_y, &mut is_trailing, &mut is_inside, &mut htm)
+                    .ok()?;
+            }
+            let target_u16 = htm.textPosition + if is_trailing.as_bool() { htm.length } else { 0 };
+            let mut acc_u16 = 0u32;
+            for (char_idx, ch) in text.chars().enumerate() {
+                if acc_u16 >= target_u16 {
+                    return Some(char_idx);
+                }
+                acc_u16 += ch.len_utf16() as u32;
+            }
+            Some(text.chars().count())
+        })
+        .flatten()
+    }
+
+    /// 计算活动文本光标当前在画布上的精确 `(x, y, line_h)`（用于 IME 候选框实时跟随光标）。
+    pub fn active_text_caret_canvas_pos(&self) -> (i32, i32, i32) {
+        let dpi = self.current_canvas_dpi();
+        let scaled = self.font_size.clamp(14.0, 72.0) * dpi;
+        let snap = self.text_editor.composition_display();
+        if snap.display_text.is_empty() {
+            return (
+                self.text_origin.x as i32,
+                self.text_origin.y as i32,
+                (scaled * 1.25) as i32,
+            );
+        }
+        let max_w = (self.safe_canvas_rect.width() as f32 - self.text_origin.x - 24.0 * dpi)
+            .max(220.0 * dpi);
+        let pos = with_overlay_gfx(|gfx| {
+            let i18n = OverlayI18n::global();
+            let fmt = overlay_text_format(
+                &gfx.dwrite_factory,
+                None,
+                scaled,
+                TextWeight::Bold,
+                TextAlign::Leading,
+                TextParaAlign::Near,
+                true,
+                i18n,
+            )
+            .ok()?;
+            let layout =
+                create_dwrite_layout(&gfx.dwrite_factory, &snap.display_text, &fmt, max_w, 4096.0)
+                    .ok()?;
+            let u16_caret = snap
+                .display_text
+                .chars()
+                .take(snap.caret_chars)
+                .map(char::len_utf16)
+                .sum::<usize>() as u32;
+            let mut hx = 0.0f32;
+            let mut hy = 0.0f32;
+            let mut htm = DWRITE_HIT_TEST_METRICS::default();
+            if unsafe { layout.HitTestTextPosition(u16_caret, false, &mut hx, &mut hy, &mut htm) }
+                .is_ok()
+            {
+                let lh = if htm.height > 1.0 {
+                    htm.height
+                } else {
+                    scaled * 1.25
+                };
+                Some((
+                    (self.text_origin.x + hx) as i32,
+                    (self.text_origin.y + hy) as i32,
+                    lh as i32,
+                ))
+            } else {
+                None
+            }
+        })
+        .flatten();
+        pos.unwrap_or((
+            self.text_origin.x as i32,
+            self.text_origin.y as i32,
+            (scaled * 1.25) as i32,
+        ))
+    }
+
+    /// 1000Hz 高回报率鼠标拖拽期间按 8ms 合帧节流呈递画布，避免 D2D 过载掉帧。
+    pub fn render_canvas_throttled(&mut self) -> Result<(), String> {
+        let now = now_epoch_ms();
+        if now.saturating_sub(self.last_drag_render_ms) < 8 {
+            return Ok(());
+        }
+        self.last_drag_render_ms = now;
+        self.render_canvas()
     }
 
     pub fn commit_active_text_edit(&mut self, commit: bool) {
@@ -792,16 +1141,14 @@ impl ScreenAnnotatorHostOverlay {
         }
         let existing_id = self.editing_stroke_id.take();
         self.is_editing_text = false;
+        self.text_selecting = false;
         let text = self.text_editor.text();
         let empty = self.text_editor.is_whitespace_only();
         let origin = self.text_origin;
         self.text_editor = InlineTextEditor::default();
 
         if commit {
-            let line_count = text.lines().count().max(1) as f32;
-            let max_chars = text.lines().map(|l| l.chars().count()).max().unwrap_or(1) as f32;
-            let est_w = (max_chars * self.font_size * 0.65).max(32.0);
-            let est_h = (line_count * self.font_size * 1.38).max(28.0);
+            let (est_w, est_h) = self.measure_text_stroke_size(&text, self.font_size);
             let p1 = AnnotatorPoint::new(origin.x + est_w, origin.y + est_h, 0.5);
             let stroke = AnnotatorStroke {
                 id: existing_id.unwrap_or(0),
@@ -893,7 +1240,15 @@ impl ScreenAnnotatorHostOverlay {
         if !dirty {
             self.sync_animation_timer();
         }
-        if dirty && self.inner.mode() != AnnotatorMode::Inactive {
+        if self.inner.mode() == AnnotatorMode::Inactive {
+            if self.laser_trails.is_empty() && self.status_feedback.is_none() {
+                if self.hwnd_raw != 0 {
+                    hide_native_window("screen_annotator", self.hwnd_raw);
+                }
+            } else if dirty {
+                let _ = self.render_canvas();
+            }
+        } else if dirty {
             let _ = self.render_canvas();
         }
         dirty
@@ -1083,7 +1438,7 @@ impl ScreenAnnotatorHostOverlay {
 
     pub fn render_canvas(&mut self) -> Result<(), String> {
         let rect = self.safe_canvas_rect;
-        let passthrough = self.effective_mode() == AnnotatorMode::Passthrough;
+        let passthrough = self.effective_mode() != AnnotatorMode::Drawing;
         let was_visible = self.hwnd_raw != 0
             && unsafe { IsWindowVisible(HWND(self.hwnd_raw as *mut c_void)).as_bool() };
         let entering_drawing =
@@ -1157,14 +1512,46 @@ impl ScreenAnnotatorHostOverlay {
             return Ok(());
         }
         let i18n = OverlayI18n::global();
+        let zoom_ctx = crate::overlays::spotlight_zoom::global_spotlight_overlay()
+            .try_lock()
+            .ok()
+            .and_then(|sp| {
+                if sp.is_zoom_active() {
+                    Some((sp.current_zoom_factor(), sp.visible_logical_viewport_rect()))
+                } else {
+                    None
+                }
+            });
         let anchor_pt = self
             .toolbar_pos
             .unwrap_or((self.safe_canvas_rect.left + 320, self.safe_canvas_rect.top + 32));
-        let dpi_scale = overlay_effective_scale_for_point(anchor_pt);
+        let base_dpi = overlay_effective_scale_for_point(anchor_pt);
+        // 放大态工具栏按 1/sqrt(zoom) 柔和缩放（带下限保护），防止 2x~4x 放大后溢出视口或遮满屏幕
+        let dpi_scale = if let Some((z, _)) = zoom_ctx {
+            (base_dpi / z.max(1.0).sqrt()).max(0.55)
+        } else {
+            base_dpi
+        };
         let layout = compute_annotator_toolbar_layout(dpi_scale, i18n.is_rtl());
         self.toolbar_layout = layout.clone();
 
-        let rect = if let Some((px, py)) = self.toolbar_pos {
+        let rect = if let Some((_, Some(vp))) = zoom_ctx {
+            // 电影放大活跃时锚定到放大逻辑可见视口内（优先底边中线或用户位置夹紧在视口内）
+            if let Some((px, py)) = self.toolbar_pos {
+                let max_x = (vp.right - layout.window_width).max(vp.left);
+                let max_y = (vp.bottom - layout.window_height).max(vp.top);
+                RectI::from_xywh(
+                    px.clamp(vp.left, max_x),
+                    py.clamp(vp.top, max_y),
+                    layout.window_width,
+                    layout.window_height,
+                )
+            } else {
+                let x = vp.left + (vp.width() - layout.window_width) / 2;
+                let y = (vp.bottom - layout.window_height - (12.0 * dpi_scale) as i32).max(vp.top);
+                RectI::from_xywh(x, y, layout.window_width, layout.window_height)
+            }
+        } else if let Some((px, py)) = self.toolbar_pos {
             RectI::from_xywh(px, py, layout.window_width, layout.window_height)
         } else {
             let work = query_primary_work_area();
@@ -1190,6 +1577,15 @@ impl ScreenAnnotatorHostOverlay {
             false, // WDA_NONE：对齐 main:ScreenAnnotatorOverlay.cpp:81，允许截图/录屏捕获画板与工具栏
             0,
         )?;
+        // 内核级 Owner Z-Order 绑定：确保工具栏恒稳浮于画布上方，绝不被画布反超遮挡
+        if self.hwnd_raw != 0 {
+            let canvas_h = HWND(self.hwnd_raw as *mut c_void);
+            unsafe {
+                if IsWindow(Some(canvas_h)).as_bool() {
+                    let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, self.hwnd_raw as isize);
+                }
+            }
+        }
         sync_window_ime_enabled(hwnd, false);
 
         let state = AnnotatorToolbarRenderState {
@@ -1251,7 +1647,123 @@ impl ScreenAnnotatorHostOverlay {
 
     pub fn consume_stream_events(&mut self, slots: &[InputStreamSlot]) -> usize {
         let mut count = 0usize;
+        let now = now_epoch_ms();
+        let (zoom_active, zoom_level) = crate::overlays::spotlight_zoom::global_spotlight_overlay()
+            .try_lock()
+            .map(|sp| (sp.is_zoom_active(), sp.current_zoom_factor()))
+            .unwrap_or((false, 1.0));
+
+        // 非放大态下若残留瞬态激光画圈，立即安全收口并解锁跟焦
+        if !zoom_active && self.zoom_quick_draw_active {
+            self.zoom_quick_draw_active = false;
+            self.set_cinema_zoom_follow_paused(false);
+            if let Some(last) = self.laser_trails.last_mut()
+                && last.drawing
+            {
+                last.drawing = false;
+                last.finished_tick_ms = now;
+            }
+        }
+
         for &slot in slots {
+            // 1. 穿透模式双击 Esc 450ms 退出门控（接通 on_passthrough_escape）
+            if slot.event_kind == InputStreamEventKind::KeyDown as u32
+                && slot.vk_or_button as u16 == VK_ESCAPE.0
+                && self.effective_mode() == AnnotatorMode::Passthrough
+            {
+                let should_exit = if self.passthrough_on_empty {
+                    let hit = should_exit_passthrough_on_double_escape(
+                        self.last_passthrough_esc_ms,
+                        now,
+                        DOUBLE_ESCAPE_WINDOW_MS,
+                    );
+                    self.last_passthrough_esc_ms = if hit { 0 } else { now };
+                    hit
+                } else {
+                    self.inner.on_passthrough_escape(now)
+                };
+                if should_exit {
+                    self.dismiss();
+                    return count + 1;
+                }
+                count += 1;
+                continue;
+            }
+
+            // 2. 电影放大活跃期 + 非持久画图态：Alt+左键瞬态激光画圈（自动锁镜 + 反向倍率线宽补偿）
+            if zoom_active && self.effective_mode() != AnnotatorMode::Drawing {
+                let cx = (slot.x - self.safe_canvas_rect.left) as f32;
+                let cy = (slot.y - self.safe_canvas_rect.top) as f32;
+                if slot.event_kind == InputStreamEventKind::MouseButtonDown as u32
+                    && (slot.vk_or_button & 0x01) != 0
+                {
+                    let alt_down = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) < 0 };
+                    if alt_down {
+                        self.zoom_quick_draw_active = true;
+                        self.set_cinema_zoom_follow_paused(true);
+                        for s in &mut self.laser_trails {
+                            if s.drawing {
+                                s.drawing = false;
+                                s.finished_tick_ms = now;
+                            }
+                        }
+                        let w = compute_zoom_compensated_stroke_width(
+                            self.stroke_width.max(4.5),
+                            zoom_level,
+                        );
+                        self.laser_trails.push(ZoomLaserStroke {
+                            stroke: AnnotatorStroke {
+                                id: 0,
+                                tool: AnnotatorTool::Pen,
+                                color: resolve_annotator_color(&self.color_hex, 1.0),
+                                stroke_width: w,
+                                font_size: self.font_size,
+                                variable_width: false,
+                                points: vec![AnnotatorPoint::new(cx, cy, 0.5)],
+                                text: String::new(),
+                            },
+                            drawing: true,
+                            finished_tick_ms: 0,
+                        });
+                        if self.laser_trails.len() > 32 {
+                            self.laser_trails.remove(0);
+                        }
+                        self.sync_animation_timer();
+                        let _ = self.render_canvas();
+                        count += 1;
+                        continue;
+                    }
+                } else if slot.event_kind == InputStreamEventKind::MouseMove as u32
+                    && self.zoom_quick_draw_active
+                {
+                    let pt = AnnotatorPoint::new(cx, cy, 0.5);
+                    if let Some(last) = self.laser_trails.last_mut()
+                        && last.drawing
+                        && should_append_freehand_point(&last.stroke.points, pt, 1.75)
+                    {
+                        last.stroke.points.push(pt);
+                        let _ = self.render_canvas_throttled();
+                    }
+                    count += 1;
+                    continue;
+                } else if slot.event_kind == InputStreamEventKind::MouseButtonUp as u32
+                    && self.zoom_quick_draw_active
+                {
+                    self.zoom_quick_draw_active = false;
+                    self.set_cinema_zoom_follow_paused(false);
+                    if let Some(last) = self.laser_trails.last_mut()
+                        && last.drawing
+                    {
+                        last.drawing = false;
+                        last.finished_tick_ms = now;
+                    }
+                    self.sync_animation_timer();
+                    let _ = self.render_canvas();
+                    count += 1;
+                    continue;
+                }
+            }
+
             if slot.event_kind == InputStreamEventKind::MouseMove as u32 {
                 let cx = (slot.x - self.safe_canvas_rect.left) as f32;
                 let cy = (slot.y - self.safe_canvas_rect.top) as f32;
@@ -1268,7 +1780,7 @@ impl ScreenAnnotatorHostOverlay {
             }
         }
         if count > 0 && self.inner.mode() != AnnotatorMode::Inactive {
-            let _ = self.render_canvas();
+            let _ = self.render_canvas_throttled();
         }
         count
     }
@@ -1338,378 +1850,4 @@ pub fn render_annotator_snapshot_offscreen(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use t3k_graphics::FloatingOverlayStyle;
-    use t3k_system::SurfaceMaterialKind;
-
-    #[test]
-    fn annotator_canvas_keeps_focus_assist_safe_bounds_and_lifecycle() {
-        let _ui_guard = crate::native_win::lock_test_ui();
-        let mut host = ScreenAnnotatorHostOverlay::default();
-        host.update_virtual_desktop(RectI::new(-1920, 0, 1920, 1080));
-        assert_eq!(host.safe_canvas_rect.width(), 3839);
-        assert_eq!(host.safe_canvas_rect.height(), 1079);
-
-        let mode = host.toggle();
-        assert_eq!(mode, AnnotatorMode::Drawing);
-        assert_ne!(host.hwnd_raw, 0);
-        assert_ne!(host.toolbar_hwnd_raw, 0);
-
-        let pass = host.toggle_passthrough();
-        assert_eq!(pass, AnnotatorMode::Passthrough);
-        let back = host.toggle_passthrough();
-        assert_eq!(back, AnnotatorMode::Drawing);
-
-        let exit = host.toggle();
-        assert_eq!(exit, AnnotatorMode::Inactive);
-        crate::native_win::destroy_native_window("annotator_toolbar", &mut host.toolbar_hwnd_raw);
-        crate::native_win::destroy_native_window("screen_annotator_overlay", &mut host.hwnd_raw);
-    }
-
-    #[test]
-    fn annotator_supports_128_step_undo_redo_and_hit_test_element_drag() {
-        let mut host = ScreenAnnotatorHostOverlay::default();
-
-        // 1. 连续写入 130 笔，验证 128 步深度上限与可逆撤销/重做
-        for i in 0..130 {
-            let x = 40.0 + (i as f32) * 3.0;
-            host.select_tool(AnnotatorTool::Line);
-            host.begin_input_stroke(x, 60.0);
-            host.update_input_stroke(x + 20.0, 120.0, false);
-            host.end_input_stroke(true);
-        }
-        assert_eq!(host.inner.document().strokes().len(), 130);
-
-        let mut undo_count = 0usize;
-        while host.undo() {
-            undo_count += 1;
-        }
-        assert_eq!(undo_count, 128);
-        assert_eq!(host.inner.document().strokes().len(), 2);
-
-        let mut redo_count = 0usize;
-        while host.redo() {
-            redo_count += 1;
-        }
-        assert_eq!(redo_count, 128);
-        assert_eq!(host.inner.document().strokes().len(), 130);
-
-        // 2. 清屏 + 撤销恢复
-        host.clear_strokes();
-        assert!(host.inner.document().strokes().is_empty());
-        assert!(host.undo());
-        assert_eq!(host.inner.document().strokes().len(), 130);
-
-        // 3. 命中已有图元并拖动位移 + 撤销还原坐标
-        let target = host.inner.document().strokes().last().unwrap().clone();
-        let hit_x = target.points[0].x;
-        let hit_y = target.points[0].y;
-        let hit_id = find_topmost_hit_any_stroke(
-            host.inner.document().strokes(),
-            hit_x,
-            hit_y,
-            10.0,
-        )
-        .expect("should hit topmost stroke");
-        assert_eq!(hit_id, target.id);
-        assert!(host.begin_drag_existing_stroke(hit_id, hit_x, hit_y));
-        host.update_drag_existing_stroke(hit_x + 45.0, hit_y - 22.0);
-        assert!(host.end_drag_existing_stroke());
-
-        let moved = host
-            .inner
-            .document()
-            .strokes()
-            .iter()
-            .find(|s| s.id == hit_id)
-            .unwrap();
-        assert!((moved.points[0].x - (hit_x + 45.0)).abs() < 0.01);
-        assert!((moved.points[0].y - (hit_y - 22.0)).abs() < 0.01);
-
-        assert!(host.undo());
-        let restored = host
-            .inner
-            .document()
-            .strokes()
-            .iter()
-            .find(|s| s.id == hit_id)
-            .unwrap();
-        assert!((restored.points[0].x - hit_x).abs() < 0.01);
-    }
-
-    #[test]
-    fn annotator_inline_text_editor_and_offscreen_d2d_render_all_tools_and_materials() {
-        let mut host = ScreenAnnotatorHostOverlay::default();
-        host.set_board_mode(AnnotatorBoardMode::Blackboard);
-        host.begin_text_edit_at(120.0, 140.0);
-        host.text_editor.insert_text("Tools3000 标注");
-        host.text_editor.set_ime_composition("测试");
-        let snap = host.text_editor.composition_display();
-        assert_eq!(snap.display_text, "Tools3000 标注测试");
-        host.text_editor.clear_ime_composition();
-        host.commit_active_text_edit(true);
-        assert_eq!(host.inner.document().strokes().len(), 1);
-        assert_eq!(host.inner.document().strokes()[0].tool, AnnotatorTool::Text);
-
-        // 添加其余 7 种矢量工具图元 + 激光笔淡出轨迹
-        host.select_tool(AnnotatorTool::Pen);
-        host.begin_input_stroke(40.0, 40.0);
-        host.update_input_stroke(90.0, 80.0, false);
-        host.update_input_stroke(140.0, 60.0, false);
-        host.end_input_stroke(true);
-
-        host.select_tool(AnnotatorTool::Highlighter);
-        host.begin_input_stroke(40.0, 110.0);
-        host.update_input_stroke(180.0, 110.0, false);
-        host.end_input_stroke(true);
-
-        host.select_tool(AnnotatorTool::Arrow);
-        host.begin_input_stroke(200.0, 180.0);
-        host.update_input_stroke(340.0, 260.0, false);
-        host.end_input_stroke(true);
-
-        host.select_tool(AnnotatorTool::Rect);
-        host.begin_input_stroke(60.0, 200.0);
-        host.update_input_stroke(180.0, 300.0, true);
-        host.end_input_stroke(true);
-
-        host.select_tool(AnnotatorTool::Ellipse);
-        host.begin_input_stroke(360.0, 160.0);
-        host.update_input_stroke(460.0, 260.0, false);
-        host.end_input_stroke(true);
-
-        host.select_laser();
-        host.begin_input_stroke(280.0, 80.0);
-        host.update_input_stroke(360.0, 110.0, false);
-        host.end_input_stroke(true);
-        assert!(host.tick_animations(now_epoch_ms() + 100));
-
-        let gfx = SharedGraphics::new().expect("SharedGraphics::new");
-        let scene = host.build_render_scene(now_epoch_ms(), false);
-        let canvas_img = render_annotator_snapshot_offscreen(&gfx, &scene, 640, 400)
-            .expect("render annotator scene offscreen");
-        assert_eq!((canvas_img.width(), canvas_img.height()), (640, 400));
-
-        let layout = compute_annotator_toolbar_layout(1.0, false);
-        let hit = hit_test_toolbar_item(
-            &layout,
-            layout.save_rect.center().x,
-            layout.save_rect.center().y,
-        );
-        assert_eq!(hit, ToolbarItemKind::SaveCopy);
-
-        let i18n = OverlayI18n::global();
-        let state = AnnotatorToolbarRenderState {
-            mode: AnnotatorMode::Drawing,
-            active_tool: AnnotatorTool::Arrow,
-            laser_active: false,
-            color_hex: "#EF4444".to_string(),
-            stroke_width: 4.0,
-            font_size: 26.0,
-            is_editing_text: false,
-            board_mode: AnnotatorBoardMode::Whiteboard,
-            can_undo: true,
-            can_redo: false,
-            has_strokes: true,
-            hovered: ToolbarItemKind::ToolArrow,
-            pressed: ToolbarItemKind::None,
-            dpi_scale: 1.0,
-            show_status_pill: true,
-        };
-        let tb_img = render_d2d_offscreen_premul(
-            &gfx,
-            layout.window_width as u32,
-            layout.window_height as u32,
-            |rt| {
-                let pal = t3k_graphics::ThemePalette::resolve_for_state(
-                    false,
-                    false,
-                    crate::theme_sync::to_graphics_material(SurfaceMaterialKind::Acrylic),
-                    "blue",
-                );
-                render_annotator_toolbar_scene_d2d(
-                    &gfx,
-                    rt,
-                    (0.0, 0.0),
-                    &layout,
-                    &state,
-                    &pal,
-                    FloatingOverlayStyle::Frosted,
-                    None,
-                    i18n,
-                );
-            },
-        )
-        .expect("render annotator toolbar offscreen");
-        assert!(tb_img.width() > 300 && tb_img.height() > 50);
-    }
-
-    #[test]
-    fn empty_canvas_toggle_passthrough_keeps_undo_stack_clean() {
-        let _ui_guard = crate::native_win::lock_test_ui();
-        let mut host = ScreenAnnotatorHostOverlay::default();
-        assert_eq!(host.toggle(), AnnotatorMode::Drawing);
-        assert!(host.inner.document().strokes().is_empty());
-        assert!(!host.inner.document().can_undo());
-
-        assert_eq!(host.toggle_passthrough(), AnnotatorMode::Passthrough);
-        assert_eq!(host.effective_mode(), AnnotatorMode::Passthrough);
-        assert!(!host.inner.document().can_undo());
-        assert!(!host.inner.document().can_redo());
-
-        assert_eq!(host.toggle_passthrough(), AnnotatorMode::Drawing);
-        assert_eq!(host.effective_mode(), AnnotatorMode::Drawing);
-        assert!(!host.inner.document().can_undo());
-
-        host.dismiss();
-        crate::native_win::destroy_native_window("screen_annotator", &mut host.hwnd_raw);
-        crate::native_win::destroy_native_window("annotator_toolbar", &mut host.toolbar_hwnd_raw);
-    }
-
-    #[test]
-    fn inline_text_editor_supports_multiline_vertical_caret_navigation() {
-        // 行 0: "abcd" (0..4, '\n' at 4)
-        // 行 1: "xy"   (5..7, '\n' at 7)
-        // 行 2: "12345"(8..13)
-        let mut ed = InlineTextEditor::new("abcd\nxy\n12345");
-        // 将光标放到第 0 行第 3 列 ('d' 前, index=3)
-        ed.set_caret(3, false);
-        assert_eq!(ed.caret(), 3);
-
-        // 下移到更短的第 1 行 ("xy") -> 钳位到行尾 (5 + 2 = 7)
-        ed.move_vertical(1, false);
-        assert_eq!(ed.caret(), 7);
-
-        // 再下移到更长的第 2 行 ("12345") -> 恢复记忆列 3 (8 + 3 = 11)
-        ed.move_vertical(1, false);
-        assert_eq!(ed.caret(), 11);
-
-        // 上移回第 1 行 (index=7)，再上移回第 0 行 -> 恢复记忆列 3 (index=3)
-        ed.move_vertical(-1, false);
-        assert_eq!(ed.caret(), 7);
-        ed.move_vertical(-1, false);
-        assert_eq!(ed.caret(), 3);
-    }
-
-    #[test]
-    fn drawing_mode_canvas_window_is_interactive_and_capturable() {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
-        };
-
-        let _ui_guard = crate::native_win::lock_test_ui();
-        let mut host = ScreenAnnotatorHostOverlay::default();
-        assert_eq!(host.toggle(), AnnotatorMode::Drawing);
-        assert!(host.hwnd_raw != 0);
-
-        let hwnd = HWND(host.hwnd_raw as *mut c_void);
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        assert_eq!(
-            ex_style & WS_EX_TRANSPARENT.0,
-            0,
-            "Drawing mode canvas must NOT have WS_EX_TRANSPARENT"
-        );
-        let mut affinity: u32 = 0;
-        let ok = unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) };
-        if ok.is_ok() {
-            assert_ne!(
-                affinity, WDA_EXCLUDEFROMCAPTURE.0,
-                "Annotator canvas must NOT exclude annotations from capture/screenshots"
-            );
-        }
-        if host.toolbar_hwnd_raw != 0 {
-            let tb_hwnd = HWND(host.toolbar_hwnd_raw as *mut c_void);
-            let mut tb_affinity: u32 = 0;
-            if unsafe { GetWindowDisplayAffinity(tb_hwnd, &mut tb_affinity) }.is_ok() {
-                assert_ne!(
-                    tb_affinity, WDA_EXCLUDEFROMCAPTURE.0,
-                    "Annotator toolbar must stay WDA_NONE and never set WDA_EXCLUDEFROMCAPTURE"
-                );
-            }
-        }
-
-        // 切到 Passthrough 后应当加上 WS_EX_TRANSPARENT，但仍允许截图捕获标注内容
-        assert_eq!(host.toggle_passthrough(), AnnotatorMode::Passthrough);
-        let pass_ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-        assert_ne!(pass_ex & WS_EX_TRANSPARENT.0, 0);
-        let mut pass_affinity: u32 = 0;
-        if unsafe { GetWindowDisplayAffinity(hwnd, &mut pass_affinity) }.is_ok() {
-            assert_ne!(pass_affinity, WDA_EXCLUDEFROMCAPTURE.0);
-        }
-
-        host.dismiss();
-        crate::native_win::destroy_native_window("screen_annotator", &mut host.hwnd_raw);
-        crate::native_win::destroy_native_window("annotator_toolbar", &mut host.toolbar_hwnd_raw);
-    }
-
-    #[test]
-    fn annotator_toolbar_escape_dismisses_active_annotator() {
-        use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
-        use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
-
-        let _ui_guard = crate::native_win::lock_test_ui();
-        {
-            let mut g = global_screen_annotator().lock().unwrap();
-            g.update_virtual_desktop(RectI::new(0, 0, 1920, 1080));
-            assert_eq!(g.toggle(), AnnotatorMode::Drawing);
-            assert_ne!(g.toolbar_hwnd_raw, 0);
-        }
-        let tb_hwnd = HWND(global_screen_annotator().lock().unwrap().toolbar_hwnd_raw as *mut c_void);
-        unsafe {
-            let _ = input::annotator_toolbar_wnd_proc(
-                tb_hwnd,
-                WM_KEYDOWN,
-                WPARAM(VK_ESCAPE.0 as usize),
-                LPARAM(0),
-            );
-        }
-        let mut g = global_screen_annotator().lock().unwrap();
-        assert_eq!(g.inner.mode(), AnnotatorMode::Inactive);
-        crate::native_win::destroy_native_window("screen_annotator", &mut g.hwnd_raw);
-        crate::native_win::destroy_native_window("annotator_toolbar", &mut g.toolbar_hwnd_raw);
-    }
-
-    #[test]
-    fn annotator_canvas_redraw_claims_foreground_once_on_entry_and_keeps_toolbar_above_canvas() {
-        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
-
-        let _ui_guard = crate::native_win::lock_test_ui();
-        let mut host = ScreenAnnotatorHostOverlay::default();
-        host.update_virtual_desktop(RectI::new(0, 0, 1920, 1080));
-        assert_eq!(host.toggle(), AnnotatorMode::Drawing);
-        let claims_on_entry = host.foreground_claim_count;
-        assert_eq!(claims_on_entry, 1);
-
-        // 连续多次画布重绘：不应重复触发授焦，且工具栏恒在画布之上
-        for _ in 0..3 {
-            let _ = host.render_canvas();
-        }
-        assert_eq!(host.foreground_claim_count, claims_on_entry);
-
-        // 校验 Z-Order 链上 toolbar 排在 canvas 之前（即浮于画布上方）
-        let canvas_hwnd = HWND(host.hwnd_raw as *mut c_void);
-        let toolbar_hwnd = HWND(host.toolbar_hwnd_raw as *mut c_void);
-        let mut toolbar_above_canvas = false;
-        let mut cur = toolbar_hwnd;
-        for _ in 0..64 {
-            cur = unsafe { GetWindow(cur, GW_HWNDNEXT) }.unwrap_or_default();
-            if cur.0.is_null() {
-                break;
-            }
-            if cur == canvas_hwnd {
-                toolbar_above_canvas = true;
-                break;
-            }
-        }
-        assert!(
-            toolbar_above_canvas,
-            "toolbar must stay above annotator canvas in Win32 Z-Order"
-        );
-
-        host.dismiss();
-        crate::native_win::destroy_native_window("screen_annotator", &mut host.hwnd_raw);
-        crate::native_win::destroy_native_window("annotator_toolbar", &mut host.toolbar_hwnd_raw);
-    }
-}
+mod tests;

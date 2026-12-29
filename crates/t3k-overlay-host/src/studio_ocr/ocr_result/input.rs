@@ -24,32 +24,38 @@ use windows::Win32::UI::Input::Ime::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F3,
-    VK_F11, VK_HOME, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP,
+    VK_F11, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_HAND,
     IDC_IBEAM, IDC_SIZEALL, IsZoomed, LoadCursorW, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS,
     PostMessageW, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
-    SetWindowPos, ShowWindow, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_HELP, WM_IME_COMPOSITION,
+    SetWindowPos, ShowWindow, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_DWMCOMPOSITIONCHANGED, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCMBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_THEMECHANGED,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 use super::{
-    HEADER_HEIGHT_BASE, HeaderAction, MIN_WINDOW_H_DIP, MIN_WINDOW_W_DIP, OcrResultWindow,
-    SubBarAction, WM_APP_OCR_TRANSLATE_DONE, canvas_view, global_ocr_result_window, render,
+    FooterButton, HEADER_HEIGHT_BASE, HeaderAction, MIN_WINDOW_H_DIP, MIN_WINDOW_W_DIP,
+    OcrResultWindow, SubBarAction, WM_APP_OCR_ROI_DONE, WM_APP_OCR_TEXT_TRANSLATE_DONE,
+    WM_APP_OCR_TRANSLATE_DONE, canvas_view, extras, global_ocr_result_window, render,
     workbench_pane,
 };
 use crate::capture::pin_window_native::write_unicode_text_to_clipboard;
+use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{compute_effective_ui_scale, now_epoch_ms, query_primary_work_area};
 use crate::overlay_i18n::OverlayI18n;
+use crate::overlays::annotator_overlay::input::{
+    sync_text_ime_candidate_pos, sync_window_ime_enabled,
+};
 use crate::surface_host::mark_window_hidden;
 use crate::theme_sync::{
     DwmBackdropCache, apply_overlay_rounded_corners, handle_overlay_nc_message,
@@ -118,29 +124,102 @@ pub fn classify_nchittest(
     HTCLIENT
 }
 
-/// 纯策略：求解 OCR 结果工作台客户区鼠标光标。
+/// 纯策略：求解 OCR 结果工作台客户区鼠标光标（覆盖底栏按钮、滚动条、行号槽、画布上下文条、二维码与放大可平移画布）。
 pub fn classify_ocr_cursor(win: &OcrResultWindow, cx: f32, cy: f32) -> windows::core::PCWSTR {
     if win.is_panning_canvas {
         return IDC_SIZEALL;
     }
-    if win.is_marquee_selecting {
+    if win.is_marquee_selecting || win.roi_selecting {
         return IDC_CROSS;
     }
     if win.hover_header_action.is_some()
         || win.hover_zoom_btn != OcrZoomBarButton::None
         || win.hover_sub_action.is_some()
         || win.hover_line_copy_btn.is_some()
+        || win.hover_canvas_bar.is_some()
+        || win.hover_qr_index.is_some()
+        || win.hover_footer_btn != FooterButton::None
+        || (win.cached_scrollbar_track.is_valid() && win.cached_scrollbar_track.contains_point(cx, cy))
     {
         return IDC_HAND;
+    }
+    let wp = workbench_pane::workbench_pane_rect(win);
+    if wp.is_valid() {
+        let gutter = workbench_pane::gutter_rect_for_pane(win, wp);
+        if gutter.is_valid() && gutter.contains_point(cx, cy) {
+            return IDC_HAND;
+        }
     }
     if win.hover_canvas_line.is_some() || win.hover_line_index.is_some() {
         return IDC_IBEAM;
     }
-    let wp = workbench_pane::workbench_pane_rect(win);
+    let cp = canvas_view::canvas_pane_rect(win);
+    if cp.is_valid() && cp.contains_point(cx, cy) && win.zoom > 1.01 {
+        return IDC_SIZEALL;
+    }
     if wp.contains_point(cx, cy) {
         return IDC_IBEAM;
     }
     IDC_ARROW
+}
+
+/// 恢复工作台自适应默认尺寸并居中显示（`Ctrl+双击顶栏` / `中键双击顶栏`）。
+fn reset_window_to_centered_default(hwnd: HWND, win: &mut OcrResultWindow) {
+    let work = monitor_work_area_for_hwnd(hwnd);
+    let s = OcrResultViewMath::safe_scale(win.dpi_scale);
+    let def_w = ((1040.0 * s).round() as i32).min(work.width.max(MIN_WINDOW_W_DIP));
+    let def_h = ((680.0 * s).round() as i32).min(work.height.max(MIN_WINDOW_H_DIP));
+    let nx = work.x + (work.width - def_w) / 2;
+    let ny = work.y + (work.height - def_h) / 2;
+    win.maximized = false;
+    win.window_rect = t3k_ocr::types::PixelRect::new(nx, ny, def_w, def_h);
+    win.restore_rect = win.window_rect;
+    if !cfg!(test) && !hwnd.is_invalid() && !hwnd.0.is_null() {
+        unsafe {
+            let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
+            let _ = SetWindowPos(hwnd, None, nx, ny, def_w, def_h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        let radius = (10.0 * s).round() as i32;
+        let _ = apply_overlay_rounded_corners(hwnd, def_w, def_h, radius);
+    }
+    extras::persist_window_geometry(win);
+    if win.visible {
+        let _ = win.render_workbench_window();
+    }
+}
+
+/// 根据当前焦点同步 IME 门控与候选框跟随（非编辑态彻底屏蔽 IME，编辑态精准跟随光标）。
+fn sync_ocr_ime_state(hwnd: HWND, win: &OcrResultWindow) {
+    if cfg!(test) || hwnd.is_invalid() || hwnd.0.is_null() {
+        return;
+    }
+    let editing = win.has_caret
+        || (win.show_find_bar && win.find_focus_field <= 1)
+        || win.editing_translated_block.is_some();
+    sync_window_ime_enabled(hwnd, editing);
+    if !editing {
+        return;
+    }
+    if win.show_find_bar && win.find_focus_field <= 1 {
+        let rc = if win.find_focus_field == 0 {
+            win.cached_find_rect
+        } else {
+            win.cached_replace_rect
+        };
+        if rc.is_valid() {
+            sync_text_ime_candidate_pos(
+                hwnd,
+                (rc.left + 8.0) as i32,
+                rc.top as i32,
+                rc.height().max(18.0) as i32,
+            );
+        }
+    } else if win.has_caret {
+        let wp = workbench_pane::workbench_pane_rect(win);
+        if let Some((ix, iy, lh)) = workbench_pane::active_caret_client_pos(win, wp) {
+            sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
+        }
+    }
 }
 
 fn monitor_work_area_for_hwnd(hwnd: HWND) -> t3k_ocr::types::PixelRect {
@@ -374,6 +453,47 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_NCLBUTTONDBLCLK => {
+            if wparam.0 as u32 == HTCAPTION && is_vk_down(VK_CONTROL) {
+                if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                    reset_window_to_centered_default(hwnd, &mut win);
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCMBUTTONDBLCLK => {
+            if wparam.0 as u32 == HTCAPTION {
+                if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                    reset_window_to_centered_default(hwnd, &mut win);
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_EXITSIZEMOVE => {
+            let mut wr = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut wr).is_ok() }
+                && let Ok(mut win) = global_ocr_result_window().try_lock()
+                && !win.maximized
+            {
+                win.window_rect = t3k_ocr::types::PixelRect::new(
+                    wr.left,
+                    wr.top,
+                    (wr.right - wr.left).max(MIN_WINDOW_W_DIP),
+                    (wr.bottom - wr.top).max(MIN_WINDOW_H_DIP),
+                );
+                win.restore_rect = win.window_rect;
+                extras::persist_window_geometry(&win);
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                extras::handle_drop_files(&mut win, wparam.0);
+            }
+            LRESULT(0)
+        }
         WM_MOUSELEAVE_MSG => {
             TRACKING_MOUSE_LEAVE.with(|t| *t.borrow_mut() = false);
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
@@ -382,13 +502,19 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
                     || win.hover_sub_action.is_some()
                     || win.hover_canvas_line.is_some()
                     || win.hover_line_index.is_some()
-                    || win.hover_line_copy_btn.is_some();
+                    || win.hover_line_copy_btn.is_some()
+                    || win.hover_canvas_bar.is_some()
+                    || win.hover_qr_index.is_some()
+                    || win.hover_footer_btn != FooterButton::None;
                 win.hover_header_action = None;
                 win.hover_zoom_btn = OcrZoomBarButton::None;
                 win.hover_sub_action = None;
                 win.hover_canvas_line = None;
                 win.hover_line_index = None;
                 win.hover_line_copy_btn = None;
+                win.hover_canvas_bar = None;
+                win.hover_qr_index = None;
+                win.hover_footer_btn = FooterButton::None;
                 if changed && win.visible {
                     let _ = win.render_workbench_window();
                 }
@@ -400,14 +526,36 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
                 let _ = ReleaseCapture();
             }
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
-                let need_render = win.is_marquee_selecting || win.dragging_scrollbar;
+                let was_roi = win.roi_selecting && win.is_marquee_selecting;
+                let roi_rect = if was_roi {
+                    let cp = canvas_view::canvas_pane_rect(&win);
+                    canvas_view::screen_marquee_to_image_rect(
+                        &win,
+                        cp,
+                        win.marquee_start.0,
+                        win.marquee_start.1,
+                        win.marquee_curr.0,
+                        win.marquee_curr.1,
+                    )
+                } else {
+                    None
+                };
+                let need_render = win.is_marquee_selecting
+                    || win.dragging_scrollbar
+                    || win.is_panning_canvas
+                    || win.is_char_selecting_canvas;
                 win.is_selecting_text = false;
                 win.is_selecting_rows = false;
                 win.is_marquee_selecting = false;
+                win.is_panning_canvas = false;
+                win.is_char_selecting_canvas = false;
                 win.dragging_scrollbar = false;
-                if need_render && win.visible {
+                if let Some(rr) = roi_rect {
+                    extras::trigger_roi_re_recognize(&mut win, rr);
+                } else if need_render && win.visible {
                     let _ = win.render_workbench_window();
                 }
+                sync_ocr_ime_state(hwnd, &win);
             }
             LRESULT(0)
         }
@@ -420,6 +568,7 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
                     win.is_panning_canvas = true;
                     win.pan_start_pt = (x, y);
                     win.pan_start_offset = (win.pan_x, win.pan_y);
+                    win.middle_down_pt = Some((x, y));
                     unsafe {
                         let _ = SetCapture(hwnd);
                     }
@@ -431,14 +580,21 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             unsafe {
                 let _ = ReleaseCapture();
             }
+            let x = signed_x_lparam(lparam) as f32;
+            let y = signed_y_lparam(lparam) as f32;
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
                 win.is_panning_canvas = false;
-            }
-            LRESULT(0)
-        }
-        WM_RBUTTONUP => {
-            if let Ok(mut win) = global_ocr_result_window().try_lock() {
-                let _ = win.copy_all_or_selection();
+                // 1:1 轻击中键（移动 < 4px）一键复位缩放至 1:1 / 适应
+                if let Some((dx0, dy0)) = win.middle_down_pt.take()
+                    && (x - dx0).hypot(y - dy0) < 4.0
+                {
+                    win.zoom = OcrResultViewMath::DEFAULT_CANVAS_ZOOM;
+                    win.pan_x = 0.0;
+                    win.pan_y = 0.0;
+                    if win.visible {
+                        let _ = win.render_workbench_window();
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -467,10 +623,14 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = VIRTUAL_KEY(wparam.0 as u16);
+            if msg == WM_SYSKEYDOWN && vk != VK_RETURN {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
                 handle_key_down(&mut win, vk);
+                sync_ocr_ime_state(hwnd, &win);
             }
             LRESULT(0)
         }
@@ -563,6 +723,21 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_OCR_TEXT_TRANSLATE_DONE => {
+            let req_id = wparam.0 as u64;
+            let posted_token = lparam.0 as u64;
+            if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                extras::consume_pending_text_translate_result(&mut win, req_id, posted_token);
+            }
+            LRESULT(0)
+        }
+        WM_APP_OCR_ROI_DONE => {
+            let posted_token = lparam.0 as u64;
+            if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                extras::consume_pending_roi_result(&mut win, posted_token);
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
                 PENDING_OCR_CLOSE.store(false, Ordering::Release);
@@ -615,7 +790,20 @@ fn handle_left_button_down(
         return;
     }
 
-    // 2. 底部快捷按钮区
+    // 2. 底部快捷按钮与高精度离线 OCR 引导胶囊
+    if win.cached_footer_guide_rect.is_valid() && win.cached_footer_guide_rect.contains_point(x, y) {
+        if OverlayIpcClient::global().has_pipe_session() {
+            let _ = OverlayIpcClient::global().notify_host(
+                "settings.openPage",
+                serde_json::json!({ "page": "ocr" }),
+            );
+        }
+        win.set_transient_notice(i18n.tr("已跳转 OCR 离线模型设置", "Opening OCR model settings"), 1800);
+        if win.visible {
+            let _ = win.render_workbench_window();
+        }
+        return;
+    }
     if win.cached_footer_copy_rect.contains_point(x, y) {
         let _ = win.copy_all_or_selection();
         return;
@@ -629,10 +817,26 @@ fn handle_left_button_down(
         return;
     }
 
-    // 3. 左画布区（缩放条 -> 双击缩放 -> 行点选与框选）
+    // 3. 左画布区（30px 上下文条 -> 二维码绿框 -> 缩放条 -> 译图双击改字 -> ROI 拖框 -> 字符划选/平移）
     let cp = canvas_view::canvas_pane_rect(win);
     if cp.contains_point(x, y) {
+        if win.editing_translated_block.is_some() {
+            extras::commit_inline_translated_block_edit(win, true);
+        }
         win.find_focus_field = 255;
+
+        // 3.1 顶部 30px 画布上下文工具条
+        if let Some(act) = win
+            .cached_canvas_bar_items
+            .iter()
+            .find(|i| i.enabled && i.rect.contains_point(x, y))
+            .map(|i| i.action)
+        {
+            extras::dispatch_canvas_bar_action(win, act);
+            return;
+        }
+
+        // 3.2 缩放胶囊
         let zbar = canvas_view::zoom_bar_layout_for_pane(win, cp);
         match zbar.hit_test(x, y) {
             OcrZoomBarButton::ZoomOut => {
@@ -657,17 +861,113 @@ fn handle_left_button_down(
             OcrZoomBarButton::None => {}
         }
 
-        if click_count == 2 && canvas_view::hit_test_canvas_line(win, cp, x, y).is_none() {
+        // 3.3 二维码绿框单击即复制
+        if let Some(qr_idx) = canvas_view::hit_test_qr_code(win, cp, x, y)
+            && let Some(qr) = win.qr_codes.get(qr_idx).cloned()
+        {
+            if !qr.text.is_empty() && write_unicode_text_to_clipboard(&qr.text) {
+                win.set_transient_notice(i18n.tr("二维码内容已复制", "QR code copied"), 1800);
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
+            }
+            return;
+        }
+
+        // 3.4 ROI 局部重识框选态
+        if win.roi_selecting {
+            win.is_marquee_selecting = true;
+            win.marquee_start = (x, y);
+            win.marquee_curr = (x, y);
+            unsafe {
+                let _ = SetCapture(hwnd);
+            }
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
+            return;
+        }
+
+        let hit_line = canvas_view::hit_test_canvas_line(win, cp, x, y);
+
+        // 3.5 译图模式下双击译文块启动内联改字
+        if click_count == 2
+            && win.showing_translated
+            && !win.peeking_original
+            && let Some(line_idx) = hit_line
+        {
+            let cur_tr = win
+                .translate_state
+                .translated_lines
+                .get(line_idx)
+                .cloned()
+                .unwrap_or_default();
+            win.editing_translated_block = Some(line_idx);
+            win.editing_translated_text = cur_tr;
+            sync_ocr_ime_state(hwnd, win);
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
+            return;
+        }
+
+        // 3.6 空白区双击快速 1x <-> 2x 缩放
+        if click_count == 2 && hit_line.is_none() {
             let target = OcrResultViewMath::compute_double_click_zoom_target(win.zoom);
             apply_zoom_at(win, cp, x, y, target);
             return;
         }
 
-        if let Some(line_idx) = canvas_view::hit_test_canvas_line(win, cp, x, y) {
+        // 3.7 按住 Space 或放大态点空白区 -> 拖拽平移画布
+        if is_vk_down(VK_SPACE) || (win.zoom > 1.01 && hit_line.is_none()) {
+            win.is_panning_canvas = true;
+            win.pan_start_pt = (x, y);
+            win.pan_start_offset = (win.pan_x, win.pan_y);
+            unsafe {
+                let _ = SetCapture(hwnd);
+            }
+            return;
+        }
+
+        // 3.8 命中字符盒 -> 精确字符级划选（双击选词 / 三击选整行 / 拖动跨行字符划选）
+        if let Some(line_idx) = hit_line {
             win.selected_canvas_lines = vec![line_idx];
             if let Some((li, ci)) = canvas_view::hit_test_canvas_char(win, cp, x, y) {
-                win.canvas_sel_anchor = Some((li, ci));
-                win.canvas_sel_caret = Some((li, ci));
+                if click_count >= 3 {
+                    let len = win
+                        .ocr_line_boxes
+                        .get(li)
+                        .map_or(0, |b| b.text.chars().count());
+                    win.canvas_sel_anchor = Some((li, 0));
+                    win.canvas_sel_caret = Some((li, len));
+                    win.is_char_selecting_canvas = false;
+                } else if click_count == 2 {
+                    let text = win.ocr_line_boxes.get(li).map_or("", |b| b.text.as_str());
+                    let chars: Vec<char> = text.chars().collect();
+                    if !chars.is_empty() {
+                        let idx = ci.min(chars.len() - 1);
+                        let is_w = |c: char| c.is_alphanumeric() || c == '_';
+                        let kind = is_w(chars[idx]);
+                        let mut lo = idx;
+                        while lo > 0 && is_w(chars[lo - 1]) == kind && chars[lo - 1] != ' ' {
+                            lo -= 1;
+                        }
+                        let mut hi = idx + 1;
+                        while hi < chars.len() && is_w(chars[hi]) == kind && chars[hi] != ' ' {
+                            hi += 1;
+                        }
+                        win.canvas_sel_anchor = Some((li, lo));
+                        win.canvas_sel_caret = Some((li, hi));
+                    }
+                    win.is_char_selecting_canvas = false;
+                } else {
+                    win.canvas_sel_anchor = Some((li, ci));
+                    win.canvas_sel_caret = Some((li, ci));
+                    win.is_char_selecting_canvas = true;
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                }
             }
             let linked_rows = win.document.text_rows_for_ocr_line(line_idx as i32);
             if let Some(&first_r) = linked_rows.first() {
@@ -678,12 +978,16 @@ fn handle_left_button_down(
                 win.has_caret = true;
                 workbench_pane::scroll_caret_into_view(win);
             }
-        } else {
-            win.selected_canvas_lines.clear();
-            win.canvas_sel_anchor = None;
-            win.canvas_sel_caret = None;
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
+            return;
         }
 
+        // 未放大空白区：允许矩形框选多行
+        win.selected_canvas_lines.clear();
+        win.canvas_sel_anchor = None;
+        win.canvas_sel_caret = None;
         win.is_marquee_selecting = true;
         win.marquee_start = (x, y);
         win.marquee_curr = (x, y);
@@ -771,7 +1075,7 @@ fn handle_left_button_down(
         return;
     }
 
-    // 30px 左侧行号槽整行点击选择
+    // 30px 左侧行号槽整行点击选择（支持 Shift+点击连续多选 + 双击一键复制该行）
     let gutter = workbench_pane::gutter_rect_for_pane(win, wp);
     if gutter.is_valid() && gutter.contains_point(x, y) {
         if let Some((row_idx, _)) = win
@@ -780,15 +1084,26 @@ fn handle_left_button_down(
             .find(|(_, r)| y >= r.top && y <= r.bottom)
             .copied()
         {
-            win.selected_row_anchor = row_idx as i32;
-            win.selected_row_end = row_idx as i32;
-            win.is_selecting_rows = true;
+            if click_count >= 2 {
+                let txt = workbench_pane::block_text_for_row(win, row_idx);
+                if !txt.is_empty() && write_unicode_text_to_clipboard(&txt) {
+                    win.copied_line_index = Some(row_idx);
+                    win.copied_feedback_until_ms = now_epoch_ms().saturating_add(1400);
+                    win.set_transient_notice(i18n.tr("已复制该行", "Line copied"), 1400);
+                }
+            } else if is_vk_down(VK_SHIFT) && win.selected_row_anchor >= 0 {
+                win.selected_row_end = row_idx as i32;
+            } else {
+                win.selected_row_anchor = row_idx as i32;
+                win.selected_row_end = row_idx as i32;
+                win.is_selecting_rows = true;
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+            }
             win.text_caret = DocumentTextPos::new(row_idx as i32, 0);
             win.text_anchor = win.text_caret;
             win.has_caret = true;
-            unsafe {
-                let _ = SetCapture(hwnd);
-            }
             if win.visible {
                 let _ = win.render_workbench_window();
             }
@@ -851,19 +1166,37 @@ fn handle_mouse_move(win: &mut OcrResultWindow, x: f32, y: f32) {
         return;
     }
 
+    if win.is_char_selecting_canvas {
+        let cp = canvas_view::canvas_pane_rect(win);
+        if let Some((li, ci)) = canvas_view::hit_test_canvas_char(win, cp, x, y) {
+            win.canvas_sel_caret = Some((li, ci));
+            if let Some((la, _)) = win.canvas_sel_anchor {
+                let lo = la.min(li);
+                let hi = la.max(li);
+                win.selected_canvas_lines = (lo..=hi).collect();
+            }
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
+        }
+        return;
+    }
+
     if win.is_marquee_selecting {
         win.marquee_curr = (x, y);
-        let cp = canvas_view::canvas_pane_rect(win);
-        let dist = ((x - win.marquee_start.0).powi(2) + (y - win.marquee_start.1).powi(2)).sqrt();
-        if dist > 4.0 {
-            canvas_view::select_canvas_lines_in_marquee(
-                win,
-                cp,
-                win.marquee_start.0,
-                win.marquee_start.1,
-                x,
-                y,
-            );
+        if !win.roi_selecting {
+            let cp = canvas_view::canvas_pane_rect(win);
+            let dist = ((x - win.marquee_start.0).powi(2) + (y - win.marquee_start.1).powi(2)).sqrt();
+            if dist > 4.0 {
+                canvas_view::select_canvas_lines_in_marquee(
+                    win,
+                    cp,
+                    win.marquee_start.0,
+                    win.marquee_start.1,
+                    x,
+                    y,
+                );
+            }
         }
         if win.visible {
             let _ = win.render_workbench_window();
@@ -922,10 +1255,40 @@ fn handle_mouse_move(win: &mut OcrResultWindow, x: f32, y: f32) {
     } else {
         OcrZoomBarButton::None
     };
-    let next_canvas_line = if next_zoom == OcrZoomBarButton::None && cp.contains_point(x, y) {
+    let next_canvas_bar = win
+        .cached_canvas_bar_items
+        .iter()
+        .find(|i| i.rect.contains_point(x, y))
+        .map(|i| i.action);
+    let next_qr = if next_zoom == OcrZoomBarButton::None
+        && next_canvas_bar.is_none()
+        && cp.contains_point(x, y)
+    {
+        canvas_view::hit_test_qr_code(win, cp, x, y)
+    } else {
+        None
+    };
+    let next_canvas_line = if next_zoom == OcrZoomBarButton::None
+        && next_canvas_bar.is_none()
+        && next_qr.is_none()
+        && cp.contains_point(x, y)
+    {
         canvas_view::hit_test_canvas_line(win, cp, x, y)
     } else {
         None
+    };
+    let next_footer_btn = if win.cached_footer_guide_rect.is_valid()
+        && win.cached_footer_guide_rect.contains_point(x, y)
+    {
+        FooterButton::OfflineGuide
+    } else if win.cached_footer_copy_rect.contains_point(x, y) {
+        FooterButton::CopyAll
+    } else if win.cached_footer_md_rect.contains_point(x, y) {
+        FooterButton::ExportMd
+    } else if win.cached_footer_close_rect.contains_point(x, y) {
+        FooterButton::Close
+    } else {
+        FooterButton::None
     };
     let next_sub = win
         .cached_sub_items
@@ -945,7 +1308,10 @@ fn handle_mouse_move(win: &mut OcrResultWindow, x: f32, y: f32) {
 
     let changed = next_header != win.hover_header_action
         || next_zoom != win.hover_zoom_btn
+        || next_canvas_bar != win.hover_canvas_bar
+        || next_qr != win.hover_qr_index
         || next_canvas_line != win.hover_canvas_line
+        || next_footer_btn != win.hover_footer_btn
         || next_sub != win.hover_sub_action
         || next_row != win.hover_line_index
         || next_copy_btn != win.hover_line_copy_btn;
@@ -953,7 +1319,10 @@ fn handle_mouse_move(win: &mut OcrResultWindow, x: f32, y: f32) {
     if changed {
         win.hover_header_action = next_header;
         win.hover_zoom_btn = next_zoom;
+        win.hover_canvas_bar = next_canvas_bar;
+        win.hover_qr_index = next_qr;
         win.hover_canvas_line = next_canvas_line;
+        win.hover_footer_btn = next_footer_btn;
         win.hover_sub_action = next_sub;
         win.hover_line_index = next_row;
         win.hover_line_copy_btn = next_copy_btn;
@@ -965,6 +1334,21 @@ fn handle_mouse_move(win: &mut OcrResultWindow, x: f32, y: f32) {
 
 fn dispatch_header_action(hwnd: HWND, win: &mut OcrResultWindow, act: HeaderAction) {
     match act {
+        HeaderAction::HistoryMenu => {
+            if let Some(item) = win
+                .cached_header_items
+                .iter()
+                .find(|i| i.action == HeaderAction::HistoryMenu)
+                .cloned()
+            {
+                extras::show_history_popup_menu(
+                    hwnd,
+                    win,
+                    item.rect.left.round() as i32,
+                    item.rect.bottom.round() as i32,
+                );
+            }
+        }
         HeaderAction::ViewInPlace => win.set_view_mode(OcrViewMode::InPlace),
         HeaderAction::ViewSplit => win.set_view_mode(OcrViewMode::Split),
         HeaderAction::ViewText => win.set_view_mode(OcrViewMode::Text),
@@ -985,7 +1369,7 @@ fn dispatch_header_action(hwnd: HWND, win: &mut OcrResultWindow, act: HeaderActi
             let _ = win.promote_to_pin();
         }
         HeaderAction::MergeLines => win.toggle_merge_paragraphs(),
-        HeaderAction::Translate => win.trigger_translate(),
+        HeaderAction::Translate => win.trigger_top_bar_translate(),
         HeaderAction::ToggleFindReplace => {
             win.show_find_bar = !win.show_find_bar;
             if win.show_find_bar {
@@ -1035,6 +1419,30 @@ fn dispatch_sub_action(win: &mut OcrResultWindow, act: SubBarAction) {
             if win.document.collapse_extra_spaces() {
                 workbench_pane::recompute_find_matches(win);
             }
+        }
+        SubBarAction::ConvertChineseScript => {
+            let _ = extras::run_convert_chinese_script(win);
+            return;
+        }
+        SubBarAction::CleanCopy => {
+            let _ = extras::run_clean_copy(win);
+            return;
+        }
+        SubBarAction::ToggleTextTranslation => {
+            extras::toggle_text_pane_translation(win);
+            return;
+        }
+        SubBarAction::SpeakTts => {
+            extras::dispatch_canvas_bar_action(win, super::CanvasBarAction::SpeakTts);
+            return;
+        }
+        SubBarAction::LookupSearch => {
+            extras::dispatch_canvas_bar_action(win, super::CanvasBarAction::LookupSearch);
+            return;
+        }
+        SubBarAction::ToggleRegexMode => {
+            win.regex_mode = !win.regex_mode;
+            workbench_pane::recompute_find_matches(win);
         }
         SubBarAction::ToggleTable => {
             win.toggle_table_preview();
@@ -1121,9 +1529,69 @@ fn apply_zoom_at(win: &mut OcrResultWindow, cp: FloatRect, ax: f32, ay: f32, tar
 fn handle_key_down(win: &mut OcrResultWindow, vk: VIRTUAL_KEY) {
     let ctrl = is_vk_down(VK_CONTROL);
     let shift = is_vk_down(VK_SHIFT);
+    let alt = is_vk_down(VK_MENU);
+
+    // 译图块双击内联改字快捷键拦截
+    if win.editing_translated_block.is_some() {
+        match vk {
+            VK_RETURN => extras::commit_inline_translated_block_edit(win, true),
+            VK_ESCAPE => extras::commit_inline_translated_block_edit(win, false),
+            VK_BACK => {
+                win.editing_translated_text.pop();
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    // Alt+Enter 最大化/还原切换
+    if alt && vk == VK_RETURN {
+        let hw = HWND(win.hwnd_raw as *mut c_void);
+        let work = if !hw.is_invalid() && !hw.0.is_null() {
+            monitor_work_area_for_hwnd(hw)
+        } else {
+            let r = query_primary_work_area();
+            t3k_ocr::types::PixelRect::new(r.left, r.top, r.width(), r.height())
+        };
+        win.toggle_maximize_restore(work);
+        return;
+    }
 
     if ctrl {
         match vk.0 {
+            0x4D => {
+                // Ctrl+M -> 合并段落切换
+                win.toggle_merge_paragraphs();
+                return;
+            }
+            0x4B if shift => {
+                // Ctrl+Shift+K -> 删除当前或选中行（入撤销栈）
+                let (lo, hi) = if win.selected_row_anchor >= 0 && win.selected_row_end >= 0 {
+                    (win.selected_row_anchor, win.selected_row_end)
+                } else if win.has_caret && win.text_caret.line >= 0 {
+                    (win.text_caret.line, win.text_caret.line)
+                } else {
+                    (-1, -1)
+                };
+                if lo >= 0 {
+                    let out = win.document.delete_row_range(lo, hi);
+                    if out.changed {
+                        win.text_anchor = out.new_anchor;
+                        win.text_caret = out.new_caret;
+                        win.has_caret = out.new_caret.is_valid();
+                        win.selected_row_anchor = -1;
+                        win.selected_row_end = -1;
+                        workbench_pane::recompute_find_matches(win);
+                        if win.visible {
+                            let _ = win.render_workbench_window();
+                        }
+                    }
+                }
+                return;
+            }
             0x46 => {
                 // Ctrl+F
                 win.show_find_bar = true;
@@ -1257,8 +1725,31 @@ fn handle_key_down(win: &mut OcrResultWindow, vk: VIRTUAL_KEY) {
             };
             win.toggle_maximize_restore(work);
         }
+        VK_PRIOR => {
+            // PageUp 正文向上翻页
+            let wp = workbench_pane::workbench_pane_rect(win);
+            let page_h = workbench_pane::text_content_viewport_rect(win, wp).height().max(120.0) * 0.85;
+            win.text_scroll_y = (win.text_scroll_y - page_h).clamp(0.0, win.text_max_scroll);
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
+        }
+        VK_NEXT => {
+            // PageDown 正文向下翻页
+            let wp = workbench_pane::workbench_pane_rect(win);
+            let page_h = workbench_pane::text_content_viewport_rect(win, wp).height().max(120.0) * 0.85;
+            win.text_scroll_y = (win.text_scroll_y + page_h).clamp(0.0, win.text_max_scroll);
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
+        }
         VK_ESCAPE => {
-            if win.show_find_bar {
+            if win.roi_selecting {
+                win.roi_selecting = false;
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
+            } else if win.show_find_bar {
                 win.show_find_bar = false;
                 win.find_focus_field = 255;
                 if win.visible {
@@ -1382,6 +1873,13 @@ fn handle_wm_char(win: &mut OcrResultWindow, code_unit: u16) {
     };
 
     if ch.is_control() {
+        return;
+    }
+    if win.editing_translated_block.is_some() {
+        win.editing_translated_text.push(ch);
+        if win.visible {
+            let _ = win.render_workbench_window();
+        }
         return;
     }
     let mut buf = [0u8; 4];
