@@ -175,6 +175,9 @@ pub enum OverlayUiCommand {
         source: String,
         translated: String,
         zh_convert_dir: String,
+        is_zh_convert: bool,
+        to_traditional: Option<bool>,
+        from_clipboard: bool,
         x: i32,
         y: i32,
     },
@@ -191,6 +194,7 @@ pub enum OverlayUiCommand {
         work_area: RectI,
     },
     ClipboardHoverPreviewHide,
+    ClipboardHoverPreviewSetSuppressed { suppressed: bool },
     FileLocksmithShow { path: String },
     FileLocksmithClose,
     WindowStartPick,
@@ -997,7 +1001,17 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let translated = payload
+            let mode = payload
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let converted = payload
+                .get("convertedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let translated_raw = payload
                 .get("translatedText")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
@@ -1007,7 +1021,19 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .or_else(|| payload.get("direction"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
+                .trim()
                 .to_string();
+            let is_zh_convert = mode.eq_ignore_ascii_case("zh_convert") || !zh_convert_dir.is_empty();
+            let translated = if is_zh_convert && !converted.is_empty() {
+                converted
+            } else {
+                translated_raw
+            };
+            let to_traditional = payload.get("toTraditional").and_then(|v| v.as_bool());
+            let from_clipboard = payload
+                .get("fromClipboard")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let fallback = query_cursor_pos_or((480, 320));
             let x = payload
                 .get("x")
@@ -1023,6 +1049,9 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 source,
                 translated,
                 zh_convert_dir,
+                is_zh_convert,
+                to_traditional,
+                from_clipboard,
                 x,
                 y,
             });
@@ -1068,6 +1097,15 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         }
         ("clipboard", "hoverPreviewHide") | (_, "clipboard.hoverPreviewHide") => {
             push_ui_command(OverlayUiCommand::ClipboardHoverPreviewHide);
+        }
+        ("clipboard", "hoverPreviewSetSuppressed")
+        | (_, "clipboard.hoverPreviewSetSuppressed") => {
+            let suppressed = payload
+                .get("suppressed")
+                .or_else(|| payload.get("value"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            push_ui_command(OverlayUiCommand::ClipboardHoverPreviewSetSuppressed { suppressed });
         }
 
         ("fileLocksmith", "show" | "open") | (_, "fileLocksmith.show" | "fileLocksmith.open") => {
@@ -1192,26 +1230,53 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let translated = payload
+            let mode = payload
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let converted = payload
+                .get("convertedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let translated_raw = payload
                 .get("translatedText")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
             let zh_convert_dir = payload
                 .get("zhConvertDirection")
+                .or_else(|| payload.get("direction"))
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
+                .map(|s| s.trim().to_string())
                 .unwrap_or_else(|| {
-                    if name == "QuickTranslateZhConvert" {
+                    if name == "QuickTranslateZhConvert" || mode.eq_ignore_ascii_case("zh_convert") {
                         "auto".to_string()
                     } else {
                         String::new()
                     }
                 });
+            let is_zh_convert = name == "QuickTranslateZhConvert"
+                || mode.eq_ignore_ascii_case("zh_convert")
+                || !zh_convert_dir.is_empty();
+            let translated = if is_zh_convert && !converted.is_empty() {
+                converted
+            } else {
+                translated_raw
+            };
+            let to_traditional = payload.get("toTraditional").and_then(|v| v.as_bool());
+            let from_clipboard = payload
+                .get("fromClipboard")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
                 source: src,
                 translated,
                 zh_convert_dir,
+                is_zh_convert,
+                to_traditional,
+                from_clipboard,
                 x,
                 y,
             });
@@ -1811,12 +1876,36 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             source,
             translated,
             zh_convert_dir,
+            is_zh_convert,
+            to_traditional,
+            from_clipboard,
             x,
             y,
         } => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
-                if !zh_convert_dir.trim().is_empty() {
-                    g.show_zh_convert_at_cursor(&source, &zh_convert_dir, (x, y), work);
+                g.from_clipboard = from_clipboard;
+                if is_zh_convert {
+                    if !translated.is_empty() {
+                        g.show_preconverted_zh_at_cursor(
+                            &source,
+                            &translated,
+                            &zh_convert_dir,
+                            to_traditional,
+                            (x, y),
+                            work,
+                        );
+                    } else {
+                        let dir = if !zh_convert_dir.is_empty() {
+                            zh_convert_dir.as_str()
+                        } else if to_traditional == Some(true) {
+                            "trad"
+                        } else if to_traditional == Some(false) {
+                            "simp"
+                        } else {
+                            "auto"
+                        };
+                        g.show_zh_convert_at_cursor(&source, dir, (x, y), work);
+                    }
                 } else if !translated.is_empty() {
                     g.show_pretranslated_at_cursor(&source, &translated, (x, y), work);
                 } else {
@@ -1868,6 +1957,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         OverlayUiCommand::ClipboardHoverPreviewHide => {
             if let Ok(mut g) = global_clipboard_hover_preview().lock() {
                 g.hide();
+            }
+        }
+        OverlayUiCommand::ClipboardHoverPreviewSetSuppressed { suppressed } => {
+            if let Ok(mut g) = global_clipboard_hover_preview().lock() {
+                g.set_suppressed(suppressed);
             }
         }
         OverlayUiCommand::FileLocksmithShow { path } => {

@@ -33,11 +33,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, VK_CONTROL, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZEALL, KillTimer,
-    LoadCursorW, MNC_CLOSE, PostMessageW, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
+    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, KillTimer, MNC_CLOSE, PostMessageW,
+    SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+    SetTimer, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DPICHANGED, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
 };
 
 #[allow(unused_imports)]
@@ -48,7 +48,8 @@ pub use super::quick_translate_ui::{
 };
 use super::quick_translate_ui::{
     ProviderMenuChoice, SourceMenuChoice, TargetMenuChoice, build_convert_chinese_script_payload,
-    is_single_lookup_word, parse_dictionary_response,
+    build_convert_chinese_script_payload_for_mode, is_single_lookup_word,
+    measure_quick_translate_desired_size_px, parse_dictionary_response,
     render_quick_translate_scene_with_scroll_and_extras_d2d, show_provider_popup_menu,
     show_source_lang_popup_menu, show_target_lang_popup_menu, write_text_to_clipboard_utf16,
 };
@@ -59,6 +60,7 @@ use crate::native_win::{
     present_layered_glass_d2d_window,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::ui_native::chrome::{NativeCursorKind, apply_native_cursor};
 use crate::overlays::shared_ui::{
     clamp_popup_rect_to_work_area, overlay_effective_scale_for_point,
     query_monitor_work_area_at_point,
@@ -83,6 +85,9 @@ enum QuickTranslateAsyncMsg {
         seq: u64,
         translated: String,
         detected_lang: Option<String>,
+        effective_target: Option<String>,
+        provider_label: Option<String>,
+        provider_detail: Option<String>,
     },
     TranslationErr {
         seq: u64,
@@ -100,6 +105,9 @@ enum QuickTranslateAsyncMsg {
     ZhConvertReady {
         seq: u64,
         converted: String,
+        to_traditional: Option<bool>,
+        source_script: Option<String>,
+        used_opencc: Option<bool>,
     },
     TtsFinished {
         seq: u64,
@@ -107,6 +115,25 @@ enum QuickTranslateAsyncMsg {
     ProvidersSynced {
         providers: Vec<QuickTranslateProviderOption>,
         preferred_id: Option<String>,
+    },
+}
+
+enum PendingQuickTranslateMenu {
+    SourceLang {
+        hwnd_raw: usize,
+        anchor: RectF,
+        current: String,
+    },
+    TargetLang {
+        hwnd_raw: usize,
+        anchor: RectF,
+        current: String,
+    },
+    EngineSelector {
+        hwnd_raw: usize,
+        anchor: RectF,
+        current: String,
+        providers: Vec<QuickTranslateProviderOption>,
     },
 }
 
@@ -209,6 +236,10 @@ pub struct QuickTranslatePopupWindow {
     pub source_expanded: bool,
     pub zh_convert_mode: bool,
     pub can_replace_in_place: bool,
+    pub from_clipboard: bool,
+    pub loading_stage_text: String,
+    pub effective_target_lang: String,
+    pub last_distinct_target: String,
     pub dictionary_entry: Option<QuickDictionaryEntry>,
     pub tts_speaking: bool,
     pub copied_feedback: bool,
@@ -253,6 +284,10 @@ impl Default for QuickTranslatePopupWindow {
             source_expanded: false,
             zh_convert_mode: false,
             can_replace_in_place: false,
+            from_clipboard: false,
+            loading_stage_text: String::new(),
+            effective_target_lang: "zh-CN".to_string(),
+            last_distinct_target: String::new(),
             dictionary_entry: None,
             tts_speaking: false,
             copied_feedback: false,
@@ -279,32 +314,20 @@ impl Default for QuickTranslatePopupWindow {
 
 impl QuickTranslatePopupWindow {
     fn compute_desired_size(&self, scale: f32) -> (i32, i32) {
-        let w = (460.0 * scale).round() as i32;
-        let mut h = 256.0;
-        if self.source_expanded {
-            h += 62.0;
-        }
-        if self.dictionary_entry.is_some() {
-            h += 76.0;
-        }
-        if self.translated_text.chars().count() > 110 {
-            h += 54.0;
-        }
-        (
-            w.max(360),
-            (h * scale).round().clamp(224.0, 520.0 * scale) as i32,
-        )
+        let model = self.to_scene_model(scale);
+        let extras = self.render_extras();
+        measure_quick_translate_desired_size_px(&model, &extras, scale, OverlayI18n::global())
     }
 
-    fn update_rect_preserving_user_drag(&mut self) {
-        let scale = overlay_effective_scale_for_point(if self.user_dragged {
+    fn update_rect_for_layout(&mut self, reposition_at_anchor: bool) {
+        let scale = overlay_effective_scale_for_point(if !reposition_at_anchor || self.user_dragged {
             (self.rect.left, self.rect.top)
         } else {
             self.last_cursor_pt
         });
         let (pw, ph) = self.compute_desired_size(scale);
-        if self.user_dragged {
-            // QT-08: 用户拖拽过位置后仅调整高度并在当前工作区做最小防溢出钳制，绝不弹回原光标处
+        if !reposition_at_anchor || self.user_dragged {
+            // 窗口已可见或用户拖拽过位置后仅同步高度并在当前工作区做最小防溢出钳制，绝不跳位
             let work = query_monitor_work_area_at_point((self.rect.left, self.rect.top));
             let desired = RectI::from_xywh(self.rect.left, self.rect.top, pw, ph);
             self.rect = clamp_popup_rect_to_work_area(desired, None, work, 8);
@@ -316,6 +339,11 @@ impl QuickTranslatePopupWindow {
                 self.last_work_area,
             );
         }
+    }
+
+    fn update_rect_preserving_user_drag(&mut self) {
+        let was_visible = self.state != QuickTranslatePopupState::Hidden;
+        self.update_rect_for_layout(!was_visible);
     }
 
     fn sync_spinner_timer(&self) {
@@ -384,18 +412,25 @@ impl QuickTranslatePopupWindow {
         QuickTranslateRenderExtras {
             zh_convert_mode: self.zh_convert_mode,
             can_replace_in_place: self.can_replace_in_place,
+            from_clipboard: self.from_clipboard,
             pressed_target: self.pressed_target,
             provider_detail: self.engine_detail.clone(),
+            loading_stage_text: self.loading_stage_text.clone(),
+            effective_target_lang: self.effective_target_lang.clone(),
         }
     }
 
-    fn reset_common_for_show(&mut self, cursor_pt: (i32, i32), work_area: RectI) {
+    fn reset_common_for_show(&mut self, cursor_pt: (i32, i32), work_area: RectI) -> bool {
+        let was_visible = self.state != QuickTranslatePopupState::Hidden;
         self.error_message.clear();
+        self.loading_stage_text.clear();
         self.dictionary_entry = None;
         self.copied_feedback = false;
         self.in_vocab = false;
         self.dragging = false;
-        self.user_dragged = false;
+        if !was_visible {
+            self.user_dragged = false;
+        }
         self.pressed_target = None;
         self.scroll_offset_dip = 0.0;
         self.max_scroll_dip = 0.0;
@@ -407,10 +442,11 @@ impl QuickTranslatePopupWindow {
         } else {
             query_monitor_work_area_at_point(cursor_pt)
         };
+        was_visible
     }
 
     pub fn show_at_cursor(&mut self, raw_text: &str, cursor_pt: (i32, i32), work_area: RectI) {
-        self.reset_common_for_show(cursor_pt, work_area);
+        let was_visible = self.reset_common_for_show(cursor_pt, work_area);
         self.source_text = QuickTranslatePopup::sanitize_and_trim_input(raw_text, 4000);
         self.translated_text.clear();
         self.zh_convert_mode =
@@ -418,7 +454,7 @@ impl QuickTranslatePopupWindow {
         self.can_replace_in_place = self.zh_convert_mode;
         self.state = QuickTranslatePopupState::Loading;
 
-        self.update_rect_preserving_user_drag();
+        self.update_rect_for_layout(!was_visible);
         let _ = self.render_popup();
         self.focus_popup_window();
         self.sync_spinner_timer();
@@ -427,10 +463,11 @@ impl QuickTranslatePopupWindow {
             self.spawn_sync_providers();
         }
         if !self.source_text.is_empty() && OverlayIpcClient::global().has_pipe_session() {
+            self.spawn_async_vocab_status_check();
             if self.zh_convert_mode {
                 self.spawn_async_zh_convert();
             } else {
-                self.spawn_async_translation_and_lookup();
+                self.spawn_async_translation_and_lookup(false);
             }
         }
     }
@@ -443,17 +480,66 @@ impl QuickTranslatePopupWindow {
         cursor_pt: (i32, i32),
         work_area: RectI,
     ) {
-        self.reset_common_for_show(cursor_pt, work_area);
+        let was_visible = self.reset_common_for_show(cursor_pt, work_area);
         self.source_text = QuickTranslatePopup::sanitize_and_trim_input(source_text, 4000);
         self.translated_text = QuickTranslatePopup::sanitize_and_trim_input(translated_text, 8000);
         self.zh_convert_mode = false;
         self.can_replace_in_place = false;
         self.state = QuickTranslatePopupState::Ready;
 
-        self.update_rect_preserving_user_drag();
+        self.update_rect_for_layout(!was_visible);
         let _ = self.render_popup();
         self.focus_popup_window();
         self.sync_spinner_timer();
+        if !self.source_text.is_empty() && OverlayIpcClient::global().has_pipe_session() {
+            self.spawn_async_vocab_status_check();
+        }
+    }
+
+    /// P0-QT-2: 接收 P1 简繁热键 (`mode == "zh_convert"` + `convertedText`) 直走离线简繁 Ready 展示（零多余 RPC）。
+    pub fn show_preconverted_zh_at_cursor(
+        &mut self,
+        source_text: &str,
+        converted_text: &str,
+        direction: &str,
+        to_traditional: Option<bool>,
+        cursor_pt: (i32, i32),
+        work_area: RectI,
+    ) {
+        let was_visible = self.reset_common_for_show(cursor_pt, work_area);
+        self.source_text = QuickTranslatePopup::sanitize_and_trim_input(source_text, 4000);
+        self.translated_text = QuickTranslatePopup::sanitize_and_trim_input(converted_text, 8000);
+        self.zh_convert_mode = true;
+        self.can_replace_in_place = true;
+        self.lang_pair.source_lang = "auto".to_string();
+        self.lang_pair.target_lang = match direction.trim().to_ascii_lowercase().as_str() {
+            "trad" | "s2t" | "zh-tw" | ZH_CONVERT_TARGET_TRAD => ZH_CONVERT_TARGET_TRAD.to_string(),
+            "simp" | "t2s" | "zh-cn" | ZH_CONVERT_TARGET_SIMP => ZH_CONVERT_TARGET_SIMP.to_string(),
+            _ => ZH_CONVERT_TARGET_AUTO.to_string(),
+        };
+        self.effective_target_lang = match to_traditional {
+            Some(true) => ZH_CONVERT_TARGET_TRAD.to_string(),
+            Some(false) => ZH_CONVERT_TARGET_SIMP.to_string(),
+            None => self.lang_pair.target_lang.clone(),
+        };
+        self.is_traditional_chinese = self.effective_target_lang == ZH_CONVERT_TARGET_TRAD;
+        self.detected_source_lang = if self.is_traditional_chinese {
+            "zh-CN".to_string()
+        } else {
+            "zh-TW".to_string()
+        };
+        let i18n = OverlayI18n::global();
+        self.engine_label = i18n.tr("OpenCC · 离线", "OpenCC · Offline");
+        self.engine_detail = i18n.tr("OpenCC 离线繁简转换词库", "OpenCC Offline Converter");
+        self.state = QuickTranslatePopupState::Ready;
+
+        self.update_rect_for_layout(!was_visible);
+        let _ = self.render_popup();
+        self.focus_popup_window();
+        self.sync_spinner_timer();
+        if !self.source_text.is_empty() && OverlayIpcClient::global().has_pipe_session() {
+            self.spawn_async_vocab_status_check();
+        }
     }
 
     /// QT-03 / QT-06: 离线 OpenCC 简繁转换模式弹窗入口（带「替换原文」按钮，绝不发起远程翻译 RPC）。
@@ -464,26 +550,28 @@ impl QuickTranslatePopupWindow {
         cursor_pt: (i32, i32),
         work_area: RectI,
     ) {
-        self.reset_common_for_show(cursor_pt, work_area);
+        let was_visible = self.reset_common_for_show(cursor_pt, work_area);
         self.source_text = QuickTranslatePopup::sanitize_and_trim_input(raw_text, 4000);
         self.translated_text.clear();
         self.zh_convert_mode = true;
         self.can_replace_in_place = true;
         self.lang_pair.source_lang = "auto".to_string();
         self.lang_pair.target_lang = match direction.trim().to_ascii_lowercase().as_str() {
-            "trad" | "zh-tw" | ZH_CONVERT_TARGET_TRAD => ZH_CONVERT_TARGET_TRAD.to_string(),
-            "simp" | "zh-cn" | ZH_CONVERT_TARGET_SIMP => ZH_CONVERT_TARGET_SIMP.to_string(),
+            "trad" | "s2t" | "zh-tw" | ZH_CONVERT_TARGET_TRAD => ZH_CONVERT_TARGET_TRAD.to_string(),
+            "simp" | "t2s" | "zh-cn" | ZH_CONVERT_TARGET_SIMP => ZH_CONVERT_TARGET_SIMP.to_string(),
             _ => ZH_CONVERT_TARGET_AUTO.to_string(),
         };
+        self.effective_target_lang = self.lang_pair.target_lang.clone();
         self.is_traditional_chinese = self.lang_pair.target_lang == ZH_CONVERT_TARGET_TRAD;
         self.state = QuickTranslatePopupState::Loading;
 
-        self.update_rect_preserving_user_drag();
+        self.update_rect_for_layout(!was_visible);
         let _ = self.render_popup();
         self.focus_popup_window();
         self.sync_spinner_timer();
 
         if !self.source_text.is_empty() && OverlayIpcClient::global().has_pipe_session() {
+            self.spawn_async_vocab_status_check();
             self.spawn_async_zh_convert();
         }
     }
@@ -595,19 +683,49 @@ impl QuickTranslatePopupWindow {
             });
     }
 
+    /// P1-QT-3: 对任意语种/短语异步核查生词本初始星标状态（不仅限于英文单词）。
+    fn spawn_async_vocab_status_check(&self) {
+        let seq = self.request_seq;
+        let query = self.source_text.trim().to_string();
+        let hwnd_raw = self.hwnd_raw;
+        if query.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name(format!("t3k-qt-vocab-init-{seq}"))
+            .spawn(move || {
+                if let Ok(resp) = OverlayIpcClient::global().call_host_rpc_sync(
+                    "translate",
+                    "translate.getVocab",
+                    json!({}),
+                    2000,
+                ) && let Some(items) = resp.get("items").and_then(|v| v.as_array())
+                {
+                    let saved = items.iter().any(|item| {
+                        item.get("word")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|w| w.trim().eq_ignore_ascii_case(&query))
+                    });
+                    if saved {
+                        enqueue_qt_async_msg(
+                            hwnd_raw,
+                            seq,
+                            QuickTranslateAsyncMsg::VocabSynced { seq, saved: true },
+                        );
+                    }
+                }
+            });
+    }
+
     fn spawn_async_zh_convert(&self) {
         let seq = self.request_seq;
         let text = self.source_text.clone();
-        let to_trad = self.lang_pair.target_lang == ZH_CONVERT_TARGET_TRAD;
         let mode_code = self.lang_pair.target_lang.clone();
         let hwnd_raw = self.hwnd_raw;
         let _ = std::thread::Builder::new()
             .name(format!("t3k-qt-zh-{seq}"))
             .spawn(move || {
-                let mut payload = build_convert_chinese_script_payload(&text, to_trad);
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert("mode".to_string(), json!(mode_code));
-                }
+                let payload = build_convert_chinese_script_payload_for_mode(&text, &mode_code);
                 match OverlayIpcClient::global().call_host_rpc_sync(
                     "translate",
                     "translate.convertChineseScript",
@@ -616,16 +734,29 @@ impl QuickTranslatePopupWindow {
                 ) {
                     Ok(resp) => {
                         if let Some(converted) = resp
-                            .get("text")
+                            .get("convertedText")
+                            .or_else(|| resp.get("text"))
                             .or_else(|| resp.get("converted"))
                             .and_then(|v| v.as_str())
                         {
+                            let to_traditional =
+                                resp.get("toTraditional").and_then(|v| v.as_bool());
+                            let source_script = resp
+                                .get("sourceScript")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            let used_opencc = resp
+                                .get("usedOpenCcDictionary")
+                                .and_then(|v| v.as_bool());
                             enqueue_qt_async_msg(
                                 hwnd_raw,
                                 seq,
                                 QuickTranslateAsyncMsg::ZhConvertReady {
                                     seq,
                                     converted: converted.to_string(),
+                                    to_traditional,
+                                    source_script,
+                                    used_opencc,
                                 },
                             );
                         } else {
@@ -651,7 +782,7 @@ impl QuickTranslatePopupWindow {
     }
 
     /// QT-04: 后台翻译与词典线程严禁锁住并渲染 UI，统一经 `enqueue_qt_async_msg` 封送主线程！
-    fn spawn_async_translation_and_lookup(&self) {
+    fn spawn_async_translation_and_lookup(&self, bypass_cache: bool) {
         let seq = self.request_seq;
         let text = self.source_text.clone();
         let src = self.lang_pair.source_lang.clone();
@@ -671,6 +802,7 @@ impl QuickTranslatePopupWindow {
                         "sourceLang": src,
                         "targetLang": dst,
                         "engineId": eng,
+                        "bypassCache": bypass_cache,
                     }),
                     8000,
                 ) {
@@ -689,6 +821,21 @@ impl QuickTranslatePopupWindow {
                             .and_then(|a| a.first())
                             .and_then(|v| v.as_str())
                             .map(str::to_string);
+                        let effective_target = resp
+                            .get("effectiveTargetLang")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let provider_label = resp
+                            .get("providerLabel")
+                            .or_else(|| resp.get("providerUsed"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string);
+                        let provider_detail = resp
+                            .get("providerDetail")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string);
                         if ok && !translated.is_empty() {
                             enqueue_qt_async_msg(
                                 hwnd_raw,
@@ -697,6 +844,9 @@ impl QuickTranslatePopupWindow {
                                     seq,
                                     translated,
                                     detected_lang: detected,
+                                    effective_target,
+                                    provider_label,
+                                    provider_detail,
                                 },
                             );
                         } else {
@@ -785,6 +935,9 @@ impl QuickTranslatePopupWindow {
                     seq,
                     translated,
                     detected_lang,
+                    effective_target,
+                    provider_label,
+                    provider_detail,
                 } => {
                     // QT-04 防诈尸：过期 seq 或已关闭隐藏的窗口绝不复弹
                     if seq != self.request_seq || self.state == QuickTranslatePopupState::Hidden {
@@ -793,11 +946,31 @@ impl QuickTranslatePopupWindow {
                     if let Some(det) = detected_lang {
                         self.detected_source_lang = det;
                     }
+                    if let Some(eff) = effective_target
+                        && !eff.trim().is_empty()
+                    {
+                        if !self.effective_target_lang.is_empty()
+                            && !self.effective_target_lang.eq_ignore_ascii_case(&eff)
+                            && !QuickTranslatePopup::is_zh_convert_target_code(
+                                &self.effective_target_lang,
+                            )
+                        {
+                            self.last_distinct_target = self.effective_target_lang.clone();
+                        }
+                        self.effective_target_lang = eff;
+                    }
+                    if let Some(pl) = provider_label {
+                        self.engine_label = pl;
+                    }
+                    if let Some(pd) = provider_detail {
+                        self.engine_detail = pd;
+                    }
                     self.translated_text = translated;
                     self.error_message.clear();
+                    self.loading_stage_text.clear();
                     self.scroll_offset_dip = 0.0;
                     self.state = QuickTranslatePopupState::Ready;
-                    self.update_rect_preserving_user_drag();
+                    self.update_rect_for_layout(false);
                     self.sync_spinner_timer();
                     need_render = true;
                 }
@@ -806,7 +979,9 @@ impl QuickTranslatePopupWindow {
                         continue;
                     }
                     self.error_message = error;
+                    self.loading_stage_text.clear();
                     self.state = QuickTranslatePopupState::Error;
+                    self.update_rect_for_layout(false);
                     self.sync_spinner_timer();
                     need_render = true;
                 }
@@ -822,7 +997,7 @@ impl QuickTranslatePopupWindow {
                     if let Some(saved) = in_vocab {
                         self.in_vocab = saved;
                     }
-                    self.update_rect_preserving_user_drag();
+                    self.update_rect_for_layout(false);
                     need_render = true;
                 }
                 QuickTranslateAsyncMsg::VocabSynced { seq, saved } => {
@@ -832,15 +1007,45 @@ impl QuickTranslatePopupWindow {
                     self.in_vocab = saved;
                     need_render = true;
                 }
-                QuickTranslateAsyncMsg::ZhConvertReady { seq, converted } => {
+                QuickTranslateAsyncMsg::ZhConvertReady {
+                    seq,
+                    converted,
+                    to_traditional,
+                    source_script,
+                    used_opencc,
+                } => {
                     if seq != self.request_seq || self.state == QuickTranslatePopupState::Hidden {
                         continue;
                     }
+                    if let Some(to_trad) = to_traditional {
+                        self.is_traditional_chinese = to_trad;
+                        self.effective_target_lang = if to_trad {
+                            ZH_CONVERT_TARGET_TRAD.to_string()
+                        } else {
+                            ZH_CONVERT_TARGET_SIMP.to_string()
+                        };
+                    }
+                    if let Some(src_s) = source_script {
+                        if src_s.eq_ignore_ascii_case("traditional") {
+                            self.detected_source_lang = "zh-TW".to_string();
+                        } else if src_s.eq_ignore_ascii_case("simplified") {
+                            self.detected_source_lang = "zh-CN".to_string();
+                        }
+                    }
+                    if let Some(opencc) = used_opencc {
+                        let i18n = OverlayI18n::global();
+                        self.engine_label = if opencc {
+                            i18n.tr("OpenCC · 离线", "OpenCC · Offline")
+                        } else {
+                            i18n.tr("系统词库 · 离线", "OS Map · Offline")
+                        };
+                    }
                     self.translated_text = converted;
                     self.error_message.clear();
+                    self.loading_stage_text.clear();
                     self.scroll_offset_dip = 0.0;
                     self.state = QuickTranslatePopupState::Ready;
-                    self.update_rect_preserving_user_drag();
+                    self.update_rect_for_layout(false);
                     self.sync_spinner_timer();
                     need_render = true;
                 }
@@ -884,10 +1089,11 @@ impl QuickTranslatePopupWindow {
         }
     }
 
-    fn restart_translation_for_current_settings(&mut self) {
+    fn restart_translation_for_current_settings(&mut self, bypass_cache: bool) {
         self.zh_convert_mode =
             QuickTranslatePopup::is_zh_convert_target_code(&self.lang_pair.target_lang);
         self.can_replace_in_place = self.zh_convert_mode;
+        self.loading_stage_text.clear();
         self.request_seq = self.request_seq.wrapping_add(1);
         if !self.source_text.is_empty() && OverlayIpcClient::global().has_pipe_session() {
             self.state = QuickTranslatePopupState::Loading;
@@ -895,29 +1101,100 @@ impl QuickTranslatePopupWindow {
             if self.zh_convert_mode {
                 self.spawn_async_zh_convert();
             } else {
-                self.spawn_async_translation_and_lookup();
+                self.spawn_async_translation_and_lookup(bypass_cache);
             }
         }
         if self.state != QuickTranslatePopupState::Hidden {
+            self.update_rect_for_layout(false);
             let _ = self.render_popup();
         }
     }
 
     pub fn swap_languages(&mut self) {
+        // 简繁模式：只在 trad <-> simp 之间翻转，严禁将 zh-convert:* 写入 source_lang，且回填当前转换结果
+        if QuickTranslatePopup::is_zh_convert_target_code(&self.lang_pair.target_lang) {
+            let cur_eff = if QuickTranslatePopup::is_zh_convert_target_code(&self.effective_target_lang)
+            {
+                self.effective_target_lang.as_str()
+            } else {
+                self.lang_pair.target_lang.as_str()
+            };
+            let next_target = if self.lang_pair.target_lang == ZH_CONVERT_TARGET_TRAD
+                || cur_eff == ZH_CONVERT_TARGET_TRAD
+            {
+                ZH_CONVERT_TARGET_SIMP
+            } else {
+                ZH_CONVERT_TARGET_TRAD
+            };
+            self.lang_pair.source_lang = "auto".to_string();
+            self.lang_pair.target_lang = next_target.to_string();
+            self.effective_target_lang = next_target.to_string();
+            self.is_traditional_chinese = next_target == ZH_CONVERT_TARGET_TRAD;
+            if self.state == QuickTranslatePopupState::Ready
+                && !self.translated_text.is_empty()
+                && self.translated_text != self.source_text
+            {
+                self.source_text = self.translated_text.clone();
+            }
+            self.restart_translation_for_current_settings(false);
+            return;
+        }
+
         let cur_src = self.lang_pair.source_lang.trim().to_string();
-        let cur_dst = self.lang_pair.target_lang.trim().to_string();
+        let cur_eff_dst = if !self.effective_target_lang.trim().is_empty()
+            && !self.effective_target_lang.eq_ignore_ascii_case("auto")
+            && !QuickTranslatePopup::is_zh_convert_target_code(&self.effective_target_lang)
+        {
+            self.effective_target_lang.trim().to_string()
+        } else if !self.lang_pair.target_lang.trim().is_empty()
+            && !self.lang_pair.target_lang.eq_ignore_ascii_case("auto")
+        {
+            self.lang_pair.target_lang.trim().to_string()
+        } else {
+            "zh-CN".to_string()
+        };
+
         if cur_src.eq_ignore_ascii_case("auto") || cur_src.is_empty() {
-            self.lang_pair.source_lang = cur_dst.clone();
-            self.lang_pair.target_lang = if cur_dst.eq_ignore_ascii_case("en") {
+            // 自动检测源语种模式：保持 source_lang = "auto" 不锁死，仅在最近对偶目标或中英间切换
+            let next_dst = if !self.last_distinct_target.trim().is_empty()
+                && !self.last_distinct_target.eq_ignore_ascii_case("auto")
+                && !self.last_distinct_target.eq_ignore_ascii_case(&cur_eff_dst)
+                && !QuickTranslatePopup::is_zh_convert_target_code(&self.last_distinct_target)
+            {
+                self.last_distinct_target.clone()
+            } else if cur_eff_dst.eq_ignore_ascii_case("en") {
                 "zh-CN".to_string()
             } else {
                 "en".to_string()
             };
+            self.last_distinct_target = cur_eff_dst;
+            self.lang_pair.source_lang = "auto".to_string();
+            self.lang_pair.target_lang = next_dst.clone();
+            self.effective_target_lang = next_dst;
+        } else if cur_src.eq_ignore_ascii_case(&cur_eff_dst) {
+            let fallback = if cur_eff_dst.eq_ignore_ascii_case("en") {
+                "zh-CN".to_string()
+            } else {
+                "en".to_string()
+            };
+            self.last_distinct_target = cur_eff_dst;
+            self.lang_pair.source_lang = "auto".to_string();
+            self.lang_pair.target_lang = fallback.clone();
+            self.effective_target_lang = fallback;
         } else {
-            self.lang_pair.source_lang = cur_dst;
-            self.lang_pair.target_lang = cur_src;
+            // 显式源语种模式：互换源/目标并把已有译文回填为新原文
+            self.last_distinct_target = cur_eff_dst.clone();
+            self.lang_pair.source_lang = cur_eff_dst;
+            self.lang_pair.target_lang = cur_src.clone();
+            self.effective_target_lang = cur_src;
+            if self.state == QuickTranslatePopupState::Ready
+                && !self.translated_text.is_empty()
+                && self.translated_text != self.source_text
+            {
+                self.source_text = self.translated_text.clone();
+            }
         }
-        self.restart_translation_for_current_settings();
+        self.restart_translation_for_current_settings(false);
     }
 
     pub fn cycle_target_language(&mut self) {
@@ -929,8 +1206,14 @@ impl QuickTranslatePopupWindow {
             Some(i) => SUPPORTED_QUICK_LANGS[(i + 1) % SUPPORTED_QUICK_LANGS.len()],
             None => SUPPORTED_QUICK_LANGS[0],
         };
+        if !self.effective_target_lang.eq_ignore_ascii_case(next)
+            && !QuickTranslatePopup::is_zh_convert_target_code(&self.effective_target_lang)
+        {
+            self.last_distinct_target = self.effective_target_lang.clone();
+        }
         self.lang_pair.target_lang = next.to_string();
-        self.restart_translation_for_current_settings();
+        self.effective_target_lang = next.to_string();
+        self.restart_translation_for_current_settings(false);
     }
 
     pub fn cycle_engine(&mut self) {
@@ -949,7 +1232,7 @@ impl QuickTranslatePopupWindow {
         self.engine_id = next.id;
         self.engine_label = next.label;
         self.engine_detail = next.detail;
-        self.restart_translation_for_current_settings();
+        self.restart_translation_for_current_settings(false);
     }
 
     /// QT-08: 词典/英文单词查询优先朗读英文原文，其他场景朗读译文；TTS 结束后自动复位 `tts_speaking`。
@@ -1132,7 +1415,8 @@ impl QuickTranslatePopupWindow {
                         build_convert_chinese_script_payload(&text, to_trad),
                         2000,
                     ) && let Some(converted) = resp
-                        .get("text")
+                        .get("convertedText")
+                        .or_else(|| resp.get("text"))
                         .or_else(|| resp.get("converted"))
                         .and_then(|v| v.as_str())
                     {
@@ -1142,6 +1426,11 @@ impl QuickTranslatePopupWindow {
                             QuickTranslateAsyncMsg::ZhConvertReady {
                                 seq,
                                 converted: converted.to_string(),
+                                to_traditional: Some(to_trad),
+                                source_script: None,
+                                used_opencc: resp
+                                    .get("usedOpenCcDictionary")
+                                    .and_then(|v| v.as_bool()),
                             },
                         );
                     }
@@ -1220,8 +1509,126 @@ impl QuickTranslatePopupWindow {
 
     pub fn is_in_header_drag_zone(&self, x_dip: f32, y_dip: f32) -> bool {
         let scale = overlay_effective_scale_for_point((self.rect.left, self.rect.top));
-        let header_h = 40.0 * scale.clamp(0.85, 3.0);
+        let header_h = 44.0 * scale.clamp(0.85, 3.0);
         y_dip >= 0.0 && y_dip <= header_h && self.hit_test(x_dip, y_dip).is_none()
+    }
+
+    fn prepare_popup_menu_unlocked(
+        &mut self,
+        hit: QuickTranslateHitTarget,
+    ) -> Option<PendingQuickTranslateMenu> {
+        if cfg!(test) || self.hwnd_raw == 0 {
+            return None;
+        }
+        match hit {
+            QuickTranslateHitTarget::SourceLang => {
+                let anchor = self.hit_box_rect(QuickTranslateHitTarget::SourceLang);
+                self.menu_open = true;
+                Some(PendingQuickTranslateMenu::SourceLang {
+                    hwnd_raw: self.hwnd_raw,
+                    anchor,
+                    current: self.lang_pair.source_lang.clone(),
+                })
+            }
+            QuickTranslateHitTarget::TargetLang => {
+                let anchor = self.hit_box_rect(QuickTranslateHitTarget::TargetLang);
+                self.menu_open = true;
+                Some(PendingQuickTranslateMenu::TargetLang {
+                    hwnd_raw: self.hwnd_raw,
+                    anchor,
+                    current: self.lang_pair.target_lang.clone(),
+                })
+            }
+            QuickTranslateHitTarget::EngineSelector => {
+                let anchor = self.hit_box_rect(QuickTranslateHitTarget::EngineSelector);
+                self.menu_open = true;
+                Some(PendingQuickTranslateMenu::EngineSelector {
+                    hwnd_raw: self.hwnd_raw,
+                    anchor,
+                    current: self.engine_id.clone(),
+                    providers: self.providers.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn apply_source_menu_choice(&mut self, choice: Option<SourceMenuChoice>) {
+        self.menu_open = false;
+        match choice {
+            Some(SourceMenuChoice::Auto) => {
+                self.lang_pair.source_lang = "auto".to_string();
+                self.restart_translation_for_current_settings(false);
+            }
+            Some(SourceMenuChoice::Lang(code)) => {
+                self.lang_pair.source_lang = code.to_string();
+                if self.lang_pair.target_lang.eq_ignore_ascii_case(code) {
+                    let next_dst = if code == "en" { "zh-CN" } else { "en" };
+                    self.lang_pair.target_lang = next_dst.to_string();
+                    self.effective_target_lang = next_dst.to_string();
+                }
+                self.restart_translation_for_current_settings(false);
+            }
+            None => {
+                if self.state != QuickTranslatePopupState::Hidden {
+                    let _ = self.render_popup();
+                }
+            }
+        }
+    }
+
+    fn apply_target_menu_choice(&mut self, choice: Option<TargetMenuChoice>) {
+        self.menu_open = false;
+        match choice {
+            Some(TargetMenuChoice::Auto) => {
+                self.lang_pair.target_lang = "auto".to_string();
+                self.restart_translation_for_current_settings(false);
+            }
+            Some(TargetMenuChoice::Lang(code)) => {
+                if self.lang_pair.source_lang.eq_ignore_ascii_case(code) {
+                    self.lang_pair.source_lang = "auto".to_string();
+                }
+                if !self.effective_target_lang.eq_ignore_ascii_case(code)
+                    && !QuickTranslatePopup::is_zh_convert_target_code(&self.effective_target_lang)
+                {
+                    self.last_distinct_target = self.effective_target_lang.clone();
+                }
+                self.lang_pair.target_lang = code.to_string();
+                self.effective_target_lang = code.to_string();
+                self.restart_translation_for_current_settings(false);
+            }
+            Some(TargetMenuChoice::ZhConvert(zh_code)) => {
+                self.lang_pair.source_lang = "auto".to_string();
+                self.lang_pair.target_lang = zh_code.to_string();
+                self.effective_target_lang = zh_code.to_string();
+                self.is_traditional_chinese = zh_code == ZH_CONVERT_TARGET_TRAD;
+                self.restart_translation_for_current_settings(false);
+            }
+            Some(TargetMenuChoice::OpenSettings) => self.open_translate_settings(),
+            None => {
+                if self.state != QuickTranslatePopupState::Hidden {
+                    let _ = self.render_popup();
+                }
+            }
+        }
+    }
+
+    fn apply_provider_menu_choice(&mut self, choice: Option<ProviderMenuChoice>) {
+        self.menu_open = false;
+        match choice {
+            Some(ProviderMenuChoice::Select(id, label, detail)) => {
+                self.engine_id = id;
+                self.engine_label = label;
+                self.engine_detail = detail;
+                self.restart_translation_for_current_settings(false);
+            }
+            Some(ProviderMenuChoice::OpenSettings) => self.open_translate_settings(),
+            None => {
+                if self.state != QuickTranslatePopupState::Hidden {
+                    let _ = self.render_popup();
+                }
+            }
+        }
     }
 
     pub fn execute_hit_action(&mut self, hit: QuickTranslateHitTarget) {
@@ -1234,7 +1641,7 @@ impl QuickTranslatePopupWindow {
                     } else {
                         "auto".to_string()
                     };
-                    self.restart_translation_for_current_settings();
+                    self.restart_translation_for_current_settings(false);
                 } else {
                     let anchor = self.hit_box_rect(QuickTranslateHitTarget::SourceLang);
                     self.menu_open = true;
@@ -1244,25 +1651,7 @@ impl QuickTranslatePopupWindow {
                         &self.lang_pair.source_lang,
                         i18n,
                     );
-                    self.menu_open = false;
-                    match choice {
-                        Some(SourceMenuChoice::Auto) => {
-                            self.lang_pair.source_lang = "auto".to_string();
-                            self.restart_translation_for_current_settings();
-                        }
-                        Some(SourceMenuChoice::Lang(code)) => {
-                            self.lang_pair.source_lang = code.to_string();
-                            if self.lang_pair.target_lang.eq_ignore_ascii_case(code) {
-                                self.lang_pair.target_lang = if code == "en" {
-                                    "zh-CN".to_string()
-                                } else {
-                                    "en".to_string()
-                                };
-                            }
-                            self.restart_translation_for_current_settings();
-                        }
-                        None => {}
-                    }
+                    self.apply_source_menu_choice(choice);
                 }
             }
             QuickTranslateHitTarget::SwapLang => self.swap_languages(),
@@ -1278,28 +1667,7 @@ impl QuickTranslatePopupWindow {
                         &self.lang_pair.target_lang,
                         i18n,
                     );
-                    self.menu_open = false;
-                    match choice {
-                        Some(TargetMenuChoice::Auto) => {
-                            self.lang_pair.target_lang = "auto".to_string();
-                            self.restart_translation_for_current_settings();
-                        }
-                        Some(TargetMenuChoice::Lang(code)) => {
-                            if self.lang_pair.source_lang.eq_ignore_ascii_case(code) {
-                                self.lang_pair.source_lang = "auto".to_string();
-                            }
-                            self.lang_pair.target_lang = code.to_string();
-                            self.restart_translation_for_current_settings();
-                        }
-                        Some(TargetMenuChoice::ZhConvert(zh_code)) => {
-                            self.lang_pair.source_lang = "auto".to_string();
-                            self.lang_pair.target_lang = zh_code.to_string();
-                            self.is_traditional_chinese = zh_code == ZH_CONVERT_TARGET_TRAD;
-                            self.restart_translation_for_current_settings();
-                        }
-                        Some(TargetMenuChoice::OpenSettings) => self.open_translate_settings(),
-                        None => {}
-                    }
+                    self.apply_target_menu_choice(choice);
                 }
             }
             QuickTranslateHitTarget::EngineSelector => {
@@ -1316,17 +1684,7 @@ impl QuickTranslatePopupWindow {
                         &providers,
                         i18n,
                     );
-                    self.menu_open = false;
-                    match choice {
-                        Some(ProviderMenuChoice::Select(id, label, detail)) => {
-                            self.engine_id = id;
-                            self.engine_label = label;
-                            self.engine_detail = detail;
-                            self.restart_translation_for_current_settings();
-                        }
-                        Some(ProviderMenuChoice::OpenSettings) => self.open_translate_settings(),
-                        None => {}
-                    }
+                    self.apply_provider_menu_choice(choice);
                 }
             }
             QuickTranslateHitTarget::Pin => self.toggle_pin(),
@@ -1334,7 +1692,7 @@ impl QuickTranslatePopupWindow {
             QuickTranslateHitTarget::Close => self.force_hide(),
             QuickTranslateHitTarget::SourceExpandToggle => {
                 self.source_expanded = !self.source_expanded;
-                self.update_rect_preserving_user_drag();
+                self.update_rect_for_layout(false);
                 let _ = self.render_popup();
             }
             QuickTranslateHitTarget::SpeakTts => {
@@ -1348,7 +1706,7 @@ impl QuickTranslatePopupWindow {
             QuickTranslateHitTarget::ReplaceText => self.request_in_place_replace(None),
             QuickTranslateHitTarget::Retry => {
                 self.error_message.clear();
-                self.restart_translation_for_current_settings();
+                self.restart_translation_for_current_settings(true);
             }
         }
     }
@@ -1454,6 +1812,9 @@ impl QuickTranslatePopupWindow {
         self.request_seq = self.request_seq.wrapping_add(1);
         self.dragging = false;
         self.pressed_target = None;
+        self.hovered_target = None;
+        self.from_clipboard = false;
+        self.loading_stage_text.clear();
         self.stop_all_timers();
         self.stop_tts_if_speaking();
         if self.state != QuickTranslatePopupState::Hidden {
@@ -1546,7 +1907,7 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
         }
         WM_SETCURSOR => {
             let mut pt = POINT::default();
-            let mut cid = IDC_ARROW;
+            let mut kind = NativeCursorKind::Arrow;
             if unsafe { GetCursorPos(&mut pt) }.is_ok() {
                 let mut rc = RECT::default();
                 if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
@@ -1554,18 +1915,16 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
                     let y = (pt.y - rc.top) as f32;
                     if let Ok(g) = global_quick_translate_popup().lock() {
                         if g.dragging {
-                            cid = IDC_SIZEALL;
+                            kind = NativeCursorKind::Grabbing;
                         } else if g.hit_test(x, y).is_some() {
-                            cid = IDC_HAND;
+                            kind = NativeCursorKind::Hand;
                         } else if g.is_in_header_drag_zone(x, y) {
-                            cid = IDC_SIZEALL;
+                            kind = NativeCursorKind::Grab;
                         }
                     }
                 }
             }
-            if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
-                unsafe { SetCursor(Some(cur)) };
-            }
+            apply_native_cursor(hwnd, kind);
             LRESULT(1)
         }
         WM_LBUTTONDOWN => {
@@ -1574,6 +1933,7 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
             let mut cursor = POINT::default();
             let _ = unsafe { GetCursorPos(&mut cursor) };
             let mut want_capture = false;
+            let mut started_drag = false;
             if let Ok(mut g) = global_quick_translate_popup().lock() {
                 if let Some(hit) = g.hit_test(x, y) {
                     g.pressed_target = Some(hit);
@@ -1586,7 +1946,11 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
                     g.drag_start_cursor = (cursor.x, cursor.y);
                     g.drag_start_rect = g.rect;
                     want_capture = true;
+                    started_drag = true;
                 }
+            }
+            if started_drag {
+                apply_native_cursor(hwnd, NativeCursorKind::Grabbing);
             }
             if want_capture {
                 unsafe {
@@ -1668,28 +2032,84 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut need_release = false;
-            if let Ok(mut g) = global_quick_translate_popup().lock() {
-                if g.dragging {
-                    g.dragging = false;
-                    need_release = true;
-                } else if let Some(pressed) = g.pressed_target.take() {
-                    need_release = true;
-                    let verified = g.hit_test_with_slop(x, y, 5.0);
-                    if verified == Some(pressed) {
-                        g.execute_hit_action(pressed);
-                    } else if g.state != QuickTranslatePopupState::Hidden {
-                        let _ = g.render_popup();
+            let mut pending_menu: Option<PendingQuickTranslateMenu> = None;
+            let mut non_menu_hit: Option<QuickTranslateHitTarget> = None;
+            {
+                if let Ok(mut g) = global_quick_translate_popup().lock() {
+                    if g.dragging {
+                        g.dragging = false;
+                        need_release = true;
+                    } else if let Some(pressed) = g.pressed_target.take() {
+                        need_release = true;
+                        let verified = g.hit_test_with_slop(x, y, 5.0);
+                        g.hovered_target = g.hit_test(x, y);
+                        if verified == Some(pressed) {
+                            if let Some(menu_req) = g.prepare_popup_menu_unlocked(pressed) {
+                                pending_menu = Some(menu_req);
+                            } else {
+                                non_menu_hit = Some(pressed);
+                            }
+                        } else if g.state != QuickTranslatePopupState::Hidden {
+                            let _ = g.render_popup();
+                        }
+                    } else if let Some(hit) = g.hit_test(x, y) {
+                        if let Some(menu_req) = g.prepare_popup_menu_unlocked(hit) {
+                            pending_menu = Some(menu_req);
+                        } else {
+                            non_menu_hit = Some(hit);
+                        }
                     }
-                } else {
-                    let _ = g.handle_click_at(x, y);
                 }
             }
+            // P0-QT-1 关键死锁防线：彻底释放 MutexGuard 后再执行 ReleaseCapture 与 TrackPopupMenuEx，
+            // 防止菜单模态循环同步重入 WM_ACTIVATE / WM_SETCURSOR / WM_MOUSEMOVE 造成 100% 自死锁！
             if need_release && unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
             }
+            if let Some(menu_req) = pending_menu {
+                let i18n = OverlayI18n::global();
+                match menu_req {
+                    PendingQuickTranslateMenu::SourceLang {
+                        hwnd_raw,
+                        anchor,
+                        current,
+                    } => {
+                        let choice = show_source_lang_popup_menu(hwnd_raw, anchor, &current, i18n);
+                        if let Ok(mut g) = global_quick_translate_popup().lock() {
+                            g.apply_source_menu_choice(choice);
+                        }
+                    }
+                    PendingQuickTranslateMenu::TargetLang {
+                        hwnd_raw,
+                        anchor,
+                        current,
+                    } => {
+                        let choice = show_target_lang_popup_menu(hwnd_raw, anchor, &current, i18n);
+                        if let Ok(mut g) = global_quick_translate_popup().lock() {
+                            g.apply_target_menu_choice(choice);
+                        }
+                    }
+                    PendingQuickTranslateMenu::EngineSelector {
+                        hwnd_raw,
+                        anchor,
+                        current,
+                        providers,
+                    } => {
+                        let choice =
+                            show_provider_popup_menu(hwnd_raw, anchor, &current, &providers, i18n);
+                        if let Ok(mut g) = global_quick_translate_popup().lock() {
+                            g.apply_provider_menu_choice(choice);
+                        }
+                    }
+                }
+            } else if let Some(hit) = non_menu_hit
+                && let Ok(mut g) = global_quick_translate_popup().lock()
+            {
+                g.execute_hit_action(hit);
+            }
             LRESULT(0)
         }
-        WM_CAPTURECHANGED => {
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
                 let changed = g.dragging || g.pressed_target.is_some();
                 g.dragging = false;
@@ -1697,6 +2117,9 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
                 if changed && g.state != QuickTranslatePopupState::Hidden {
                     let _ = g.render_popup();
                 }
+            }
+            if msg == WM_CANCELMODE && unsafe { GetCapture() } == hwnd {
+                let _ = unsafe { ReleaseCapture() };
             }
             LRESULT(0)
         }
@@ -1737,314 +2160,5 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::global_selection_translate_badge;
-    use super::super::quick_translate_ui::selection_badge_wnd_proc;
-    use super::*;
-    use std::path::PathBuf;
-    use t3k_graphics::{FloatingOverlayStyle, SurfaceMaterial, ThemePalette};
-    use t3k_i18n::UiLanguage;
-    use windows::Win32::UI::WindowsAndMessaging::{MA_NOACTIVATE, WM_MOUSEACTIVATE};
-    use crate::render::d2d::SharedGraphics;
-
-    fn test_i18n(lang: UiLanguage) -> OverlayI18n {
-        let cat = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|root| root.join("resources").join("locales").join("native"));
-        OverlayI18n::with_dirs(cat, None, lang)
-    }
-
-    #[test]
-    fn quick_translate_state_swap_tts_vocab_and_offscreen_d2d_work() {
-        let _ui = crate::native_win::lock_test_ui();
-        let mut qt = QuickTranslatePopupWindow::default();
-        qt.show_at_cursor("  render\r\n  ", (1880, 1020), RectI::new(0, 0, 1920, 1040));
-        assert_eq!(qt.source_text, "render");
-        assert_eq!(qt.state, QuickTranslatePopupState::Loading);
-        assert!(qt.rect.right <= 1920 - QuickTranslatePopup::WORK_AREA_MARGIN_PX);
-
-        qt.apply_translation("渲染；呈现");
-        assert_eq!(qt.state, QuickTranslatePopupState::Ready);
-
-        qt.apply_dictionary_entry(QuickDictionaryEntry {
-            word: "render".to_string(),
-            phonetic: "/ˈrɛndər/".to_string(),
-            part_of_speech: "v.".to_string(),
-            definitions: vec!["提供；呈现；渲染".to_string()],
-            examples: vec!["Render a rounded glass panel.".to_string()],
-        });
-
-        // QT-08: 词典单词模式 TTS 必须优先朗读英文原文而非中文译文
-        let (tts_txt, tts_lang) = qt.resolve_tts_target();
-        assert_eq!(tts_txt, "render");
-        assert_eq!(tts_lang, "en");
-
-        assert!(qt.toggle_tts());
-        assert!(qt.tts_speaking);
-        assert!(!qt.toggle_tts());
-
-        qt.toggle_vocab();
-        assert!(qt.in_vocab);
-        qt.toggle_chinese_script();
-        assert!(qt.is_traditional_chinese);
-
-        qt.swap_languages();
-        assert_eq!(qt.lang_pair.source_lang, "zh-CN");
-        assert_eq!(qt.lang_pair.target_lang, "en");
-
-        let gfx = SharedGraphics::new().expect("SharedGraphics");
-        let i18n = test_i18n(UiLanguage::ZhCN);
-        let pal = ThemePalette::resolve_for_state(true, false, SurfaceMaterial::Acrylic, "blue");
-        let model = qt.to_scene_model(1.0);
-        let mut boxes = Vec::new();
-        let img = crate::visual_snapshot::render_d2d_offscreen_premul(&gfx, 460, 360, |rt| {
-            boxes = render_quick_translate_scene_d2d(
-                &gfx,
-                rt,
-                RectF::from_xywh(0.0, 0.0, 460.0, 360.0),
-                &model,
-                &pal,
-                FloatingOverlayStyle::Frosted,
-                None,
-                &i18n,
-            );
-        })
-        .expect("offscreen quick translate");
-        assert_eq!((img.width(), img.height()), (460, 360));
-        assert!(boxes.iter().any(|b| b.target == QuickTranslateHitTarget::SpeakTts));
-        assert!(boxes.iter().any(|b| b.target == QuickTranslateHitTarget::SwapLang));
-
-        // QT-03: Error 态必须绘制并注册 Retry 命中框
-        let mut err_model = model.clone();
-        err_model.state = QuickTranslatePopupState::Error;
-        err_model.error_message = "Timeout".to_string();
-        let mut err_boxes = Vec::new();
-        let _ = crate::visual_snapshot::render_d2d_offscreen_premul(&gfx, 460, 320, |rt| {
-            err_boxes = render_quick_translate_scene_d2d(
-                &gfx,
-                rt,
-                RectF::from_xywh(0.0, 0.0, 460.0, 320.0),
-                &err_model,
-                &pal,
-                FloatingOverlayStyle::Frosted,
-                None,
-                &i18n,
-            );
-        })
-        .expect("offscreen error quick translate");
-        assert!(
-            err_boxes
-                .iter()
-                .any(|b| b.target == QuickTranslateHitTarget::Retry),
-            "Error state must register Retry hit target"
-        );
-
-        let mut badge = SelectionTranslateBadge::default();
-        badge.show_near_selection((1915, 1035), RectI::new(0, 0, 1920, 1040), "hello");
-        assert!(badge.visible);
-        assert!(badge.rect.right <= 1920 - 6);
-        let ma = unsafe {
-            selection_badge_wnd_proc(HWND::default(), WM_MOUSEACTIVATE, WPARAM(0), LPARAM(0))
-        };
-        assert_eq!(ma.0, MA_NOACTIVATE as isize);
-
-        badge.hide();
-        qt.force_hide();
-        crate::native_win::destroy_native_window("selection_translate_badge", &mut badge.hwnd_raw);
-        crate::native_win::destroy_native_window("quick_translate_popup", &mut qt.hwnd_raw);
-    }
-
-    #[test]
-    fn quick_translate_hide_invalidates_inflight_seq_and_pretranslated_skips_loading() {
-        let _ui = crate::native_win::lock_test_ui();
-        let mut qt = QuickTranslatePopupWindow::default();
-        qt.show_at_cursor("hello", (400, 300), RectI::new(0, 0, 1920, 1040));
-        let seq_loading = qt.request_seq;
-        qt.hide();
-        assert_eq!(qt.state, QuickTranslatePopupState::Hidden);
-        assert!(qt.request_seq > seq_loading, "hide() must bump request_seq to prevent zombie re-popup");
-
-        // 模拟迟到 RPC 消息到达：必须被静默丢弃，窗口仍保持 Hidden
-        enqueue_qt_async_msg(
-            0,
-            seq_loading,
-            QuickTranslateAsyncMsg::TranslationOk {
-                seq: seq_loading,
-                translated: "迟到译文".to_string(),
-                detected_lang: Some("en".to_string()),
-            },
-        );
-        qt.drain_async_messages_on_ui_thread();
-        assert_eq!(qt.state, QuickTranslatePopupState::Hidden);
-
-        // QT-06: 预译结果直接进入 Ready，不退回 Loading
-        qt.show_pretranslated_at_cursor("hello", "你好", (400, 300), RectI::new(0, 0, 1920, 1040));
-        assert_eq!(qt.state, QuickTranslatePopupState::Ready);
-        assert_eq!(qt.translated_text, "你好");
-
-        // QT-08: 拖拽位置在高度变化后必须保持
-        qt.user_dragged = true;
-        qt.rect = RectI::from_xywh(120, 140, 460, 260);
-        qt.apply_translation("一段很长的译文".repeat(25));
-        assert_eq!(qt.rect.left, 120);
-        assert_eq!(qt.rect.top, 140);
-
-        qt.force_hide();
-        crate::native_win::destroy_native_window("quick_translate_popup", &mut qt.hwnd_raw);
-    }
-
-    #[test]
-    fn parse_dictionary_response_handles_word_lookup_result_and_flat_fallback() {
-        let real_schema = json!({
-            "success": true,
-            "isWord": true,
-            "word": "resilient",
-            "phoneticUs": "/rɪˈzɪliənt/",
-            "phoneticUk": "/rɪˈzɪliənt/",
-            "meanings": [{
-                "partOfSpeech": "adj.",
-                "definitions": ["able to recover quickly"],
-                "examples": ["A resilient pipeline recovers fast."]
-            }]
-        });
-        let entry = parse_dictionary_response(&real_schema, "resilient").expect("real schema");
-        assert_eq!(entry.phonetic, "/rɪˈzɪliənt/");
-        assert_eq!(entry.part_of_speech, "adj.");
-        assert_eq!(entry.definitions, vec!["able to recover quickly"]);
-        assert_eq!(entry.examples, vec!["A resilient pipeline recovers fast."]);
-
-        let flat_schema = json!({
-            "ok": true,
-            "word": "test",
-            "phonetic": "/tɛst/",
-            "pos": "n.",
-            "definitions": ["trial"],
-            "examples": ["Run a test."]
-        });
-        let flat = parse_dictionary_response(&flat_schema, "test").expect("flat fallback");
-        assert_eq!(flat.phonetic, "/tɛst/");
-        assert_eq!(flat.part_of_speech, "n.");
-        assert_eq!(flat.definitions, vec!["trial"]);
-    }
-
-    #[test]
-    fn convert_chinese_script_payload_and_cycle_requests_work() {
-        let to_simp = build_convert_chinese_script_payload("繁體中文", false);
-        assert_eq!(to_simp["toTraditional"], json!(false));
-        assert_eq!(to_simp["target"], json!("zh-CN"));
-
-        let to_trad = build_convert_chinese_script_payload("简体中文", true);
-        assert_eq!(to_trad["toTraditional"], json!(true));
-        assert_eq!(to_trad["target"], json!("zh-TW"));
-
-        let mut qt = QuickTranslatePopupWindow {
-            source_text: "hello".to_string(),
-            ..Default::default()
-        };
-        let seq0 = qt.request_seq;
-        qt.cycle_target_language();
-        assert!(qt.request_seq > seq0);
-        let seq1 = qt.request_seq;
-        qt.cycle_engine();
-        assert!(qt.request_seq > seq1);
-    }
-
-    #[test]
-    fn selection_badge_click_with_empty_text_triggers_orb_clicked_fallback() {
-        let mut badge = SelectionTranslateBadge {
-            visible: true,
-            anchor_pt: (640, 420),
-            selected_text: "   ".to_string(),
-            ..Default::default()
-        };
-        let outcome = badge.handle_click();
-        assert!(!badge.visible);
-        assert_eq!(
-            outcome,
-            SelectionBadgeClickOutcome::NotifyOrbClicked { x: 640, y: 420 }
-        );
-        let payload = SelectionTranslateBadge::build_selection_orb_clicked_payload(640, 420);
-        assert_eq!(payload, json!({ "x": 640, "y": 420 }));
-
-        let mut badge_text = SelectionTranslateBadge {
-            visible: true,
-            anchor_pt: (300, 200),
-            selected_text: "  pipeline  ".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(
-            badge_text.handle_click(),
-            SelectionBadgeClickOutcome::OpenDirectPopup {
-                pt: (300, 200),
-                text: "pipeline".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn quick_translate_wheel_scroll_and_badge_hover_leave_work() {
-        let _ui = crate::native_win::lock_test_ui();
-        {
-            {
-                let mut b = global_selection_translate_badge().lock().unwrap();
-                b.hovered = false;
-                b.visible = false;
-            }
-            unsafe {
-                let _ =
-                    selection_badge_wnd_proc(HWND::default(), WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
-            }
-            assert!(global_selection_translate_badge().lock().unwrap().hovered);
-            unsafe {
-                let _ =
-                    selection_badge_wnd_proc(HWND::default(), WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
-            }
-            assert!(!global_selection_translate_badge().lock().unwrap().hovered);
-            let mut b = global_selection_translate_badge().lock().unwrap();
-            b.hide();
-            crate::native_win::destroy_native_window("selection_translate_badge", &mut b.hwnd_raw);
-        }
-
-        {
-            let mut qt = global_quick_translate_popup().lock().unwrap();
-            qt.show_at_cursor("long", (400, 300), RectI::new(0, 0, 1920, 1040));
-            let long_tr = "Line\n".repeat(48);
-            qt.apply_translation(long_tr);
-            assert_eq!(qt.scroll_offset_dip, 0.0);
-            drop(qt);
-
-            let wheel_down = (-120i16 as u16 as usize) << 16;
-            unsafe {
-                let _ = quick_translate_wnd_proc(
-                    HWND::default(),
-                    WM_MOUSEWHEEL,
-                    WPARAM(wheel_down),
-                    LPARAM(0),
-                );
-            }
-            let scrolled = global_quick_translate_popup()
-                .lock()
-                .unwrap()
-                .scroll_offset_dip;
-            assert!(
-                scrolled > 0.0,
-                "expected scroll_offset_dip > 0 after wheel down"
-            );
-
-            let wheel_up = (240i16 as u16 as usize) << 16;
-            unsafe {
-                let _ = quick_translate_wnd_proc(
-                    HWND::default(),
-                    WM_MOUSEWHEEL,
-                    WPARAM(wheel_up),
-                    LPARAM(0),
-                );
-            }
-            let mut qt = global_quick_translate_popup().lock().unwrap();
-            assert_eq!(qt.scroll_offset_dip, 0.0);
-            qt.force_hide();
-            crate::native_win::destroy_native_window("quick_translate_popup", &mut qt.hwnd_raw);
-        }
-    }
-}
+#[path = "quick_translate_tests.rs"]
+mod tests;

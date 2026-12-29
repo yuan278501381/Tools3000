@@ -38,14 +38,15 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
-    RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-    SM_REMOTESESSION, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA,
-    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE,
-    WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible,
+    LoadCursorW, PostMessageW, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXSCREEN,
+    SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_REMOTESESSION, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{Interface, PCWSTR};
 use windows_numerics::Vector2;
@@ -406,6 +407,33 @@ pub fn query_primary_work_area() -> RectI {
     }
 }
 
+/// 动态切换原生窗口置顶状态 (`HWND_TOPMOST` / `HWND_NOTOPMOST`)，不改变窗口几何与激活状态。
+pub fn set_native_window_topmost(hwnd_raw: usize, topmost: bool) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return;
+    }
+    let insert_after = if topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(insert_after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
 /// 创建或复用 `WS_EX_LAYERED` 原生浮窗（支持点击穿透、不抢焦、隐藏/显式显示、显示亲和性与通用圆角）。
 #[allow(clippy::too_many_arguments)]
 pub fn ensure_layered_popup_window(
@@ -420,14 +448,61 @@ pub fn ensure_layered_popup_window(
     exclude_from_capture: bool,
     param_lparam: isize,
 ) -> Result<HWND, String> {
+    ensure_layered_popup_window_ex(
+        existing,
+        class_name,
+        title,
+        wnd_proc,
+        cursor_id,
+        rect,
+        click_through,
+        no_activate,
+        exclude_from_capture,
+        true,
+        false,
+        false,
+        param_lparam,
+    )
+}
+
+/// 创建或复用 `WS_EX_LAYERED` 原生浮窗/可缩放工具窗（支持可选非强制 `TOPMOST`、任务栏 `WS_EX_APPWINDOW` 与 8 向拉伸）。
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_layered_popup_window_ex(
+    existing: &mut usize,
+    class_name: &str,
+    title: &str,
+    wnd_proc: WNDPROC,
+    cursor_id: PCWSTR,
+    rect: RectI,
+    click_through: bool,
+    no_activate: bool,
+    exclude_from_capture: bool,
+    topmost: bool,
+    app_window: bool,
+    resizable: bool,
+    param_lparam: isize,
+) -> Result<HWND, String> {
     let hinst = ensure_class_registered(class_name, wnd_proc, cursor_id)?;
-    let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+    let mut ex = WS_EX_LAYERED;
+    if app_window {
+        ex |= WS_EX_APPWINDOW;
+    } else {
+        ex |= WS_EX_TOOLWINDOW;
+    }
+    if topmost {
+        ex |= WS_EX_TOPMOST;
+    }
     if no_activate {
         ex |= WS_EX_NOACTIVATE;
     }
     if click_through {
         ex |= WS_EX_TRANSPARENT;
     }
+    let style = if resizable {
+        WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN | WS_CLIPSIBLINGS
+    } else {
+        WS_POPUP
+    };
 
     let cur_tid = unsafe { GetCurrentThreadId() };
     let hwnd = if *existing != 0 {
@@ -463,7 +538,7 @@ pub fn ensure_layered_popup_window(
                     ex,
                     PCWSTR(cls_ptr),
                     PCWSTR(title_ptr),
-                    WS_POPUP,
+                    style,
                     rect.left,
                     rect.top,
                     w,
@@ -480,12 +555,16 @@ pub fn ensure_layered_popup_window(
         created
     } else {
         // 严禁在 UpdateLayeredWindow 提交有效像素缓冲前提前携带 SWP_SHOWWINDOW，彻底消灭黑框闪现
-        let flags = if cfg!(test) {
+        let flags = if cfg!(test) || !topmost {
             SWP_NOACTIVATE | SWP_NOZORDER
         } else {
             SWP_NOACTIVATE | SWP_NOOWNERZORDER
         };
-        let insert_after = if cfg!(test) { None } else { Some(HWND_TOPMOST) };
+        let insert_after = if cfg!(test) || !topmost {
+            None
+        } else {
+            Some(HWND_TOPMOST)
+        };
         unsafe {
             let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
         }
@@ -517,6 +596,44 @@ where
         Option<&GlassBackdropContext>,
     ),
 {
+    present_layered_glass_d2d_window_with_topmost(
+        tag,
+        hwnd,
+        rect,
+        radius_px,
+        alpha,
+        no_activate,
+        Some(true),
+        backdrop_query,
+        draw_fn,
+    )
+}
+
+/// 带可选 Z-Order 置顶控制的分层玻璃 D2D 上屏入口：
+/// - `Some(true)`: 保持 `HWND_TOPMOST`；
+/// - `Some(false)`: 首次展示置于 `HWND_NOTOPMOST`，已可见态保持当前 Z 序绝不强制置顶；
+/// - `None`: 全程保持当前 Z 序 (`SWP_NOZORDER`)。
+#[allow(clippy::too_many_arguments)]
+pub fn present_layered_glass_d2d_window_with_topmost<F>(
+    tag: &str,
+    hwnd: HWND,
+    rect: RectI,
+    radius_px: i32,
+    alpha: u8,
+    no_activate: bool,
+    topmost: Option<bool>,
+    backdrop_query: Option<&BackdropCacheQuery>,
+    draw_fn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(
+        &SharedGraphics,
+        &ID2D1RenderTarget,
+        &ThemePalette,
+        FloatingOverlayStyle,
+        Option<&GlassBackdropContext>,
+    ),
+{
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return Ok(());
     }
@@ -525,19 +642,17 @@ where
     let palette = hub.current_palette();
     let floating_style = hub.current_floating_style();
 
-    let effective_bq = backdrop_query.map(|q| {
-        let is_vis = unsafe { IsWindowVisible(hwnd).as_bool() };
-        BackdropCacheQuery {
-            target_screen_rect: q.target_screen_rect,
-            window_visible: is_vis,
-            current_visible_window_rect: if is_vis { Some(q.target_screen_rect) } else { None },
-            is_dragging: q.is_dragging,
-            is_dark: snap.effective_dark,
-            overlay_style: floating_style,
-            material: to_graphics_material(snap.surface_material),
-            high_contrast: snap.capabilities.high_contrast,
-            transparency_enabled: snap.capabilities.transparency_enabled,
-        }
+    let is_vis = unsafe { IsWindowVisible(hwnd).as_bool() };
+    let effective_bq = backdrop_query.map(|q| BackdropCacheQuery {
+        target_screen_rect: q.target_screen_rect,
+        window_visible: is_vis,
+        current_visible_window_rect: if is_vis { Some(q.target_screen_rect) } else { None },
+        is_dragging: q.is_dragging,
+        is_dark: snap.effective_dark,
+        overlay_style: floating_style,
+        material: to_graphics_material(snap.surface_material),
+        high_contrast: snap.capabilities.high_contrast,
+        transparency_enabled: snap.capabilities.transparency_enabled,
     });
 
     with_overlay_gfx(|gfx| {
@@ -557,14 +672,25 @@ where
         if cfg!(test) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         } else {
-            let show_flags = if no_activate {
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            let (insert_after, z_flag) = match topmost {
+                Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
+                Some(false) => {
+                    if is_vis {
+                        (None, SWP_NOZORDER)
+                    } else {
+                        (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+                    }
+                }
+                None => (None, SWP_NOZORDER),
+            };
+            let show_flags = if no_activate || is_vis {
+                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
             } else {
-                SWP_SHOWWINDOW | SWP_NOOWNERZORDER
+                SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
             };
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOPMOST),
+                insert_after,
                 rect.left,
                 rect.top,
                 rect.width().max(1),
