@@ -13,6 +13,14 @@ pub const MIN_CLAMPED_SPATIAL_CAPTURE_EDGE_PX: i32 = 8;
 
 pub const MAX_REGEX_PATTERN_BYTES: usize = 2_048;
 pub const MAX_PIPELINE_STEPS: usize = 32;
+pub const MAX_FILE_HASH_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_FILE_HASH_COUNT: usize = 32;
+pub const TAG_INTERNAL_KB_EXTRA_INFO: usize = 0x5433_4B42; // "T3KB"
+
+pub const EXTERNAL_SCRIPT_MIN_TIMEOUT_MS: u32 = 500;
+pub const EXTERNAL_SCRIPT_DEFAULT_TIMEOUT_MS: u32 = 5_000;
+pub const EXTERNAL_SCRIPT_MAX_TIMEOUT_MS: u32 = 30_000;
+pub const EXTERNAL_SCRIPT_MAX_PIPE_BYTES: usize = 2 * 1024 * 1024;
 
 pub const CFG_WORKFLOWS_ITEMS: &str = "/workflows/items";
 pub const CFG_WORKFLOWS_PRESET_OVERRIDES: &str = "/workflows/presetOverrides";

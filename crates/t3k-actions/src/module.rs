@@ -14,8 +14,8 @@ use crate::builtin_bus::{
 };
 use crate::constants::ACTIONS_MODULE_ID;
 use crate::pipeline::{
-    ActionPipelineEngine, DetectedContextSnapshot, WorkflowDefinition,
-    resolve_super_panel_builtin_action_id,
+    ActionPipelineEngine, DetectedContextSnapshot, resolve_super_panel_builtin_action_id,
+    workflow_from_json, workflow_to_json,
 };
 use crate::smart_scroll::{SmartScrollController, SmartScrollProbe};
 
@@ -107,12 +107,11 @@ impl FeatureModule for ActionsFeatureModule {
 
         let pipe = Arc::clone(&self.pipeline);
         router.register_fn(owner, "workflow.save", move |req| {
-            let wf: WorkflowDefinition = serde_json::from_value(req.payload.clone())
-                .map_err(|e| RpcError::new("INVALID_WORKFLOW", e.to_string()))?;
+            let wf = workflow_from_json(&req.payload);
             let saved = pipe
                 .save_user_workflow(wf)
                 .map_err(|e| RpcError::new("SAVE_WORKFLOW_FAILED", e))?;
-            Ok(json!({ "success": true, "workflow": saved }))
+            Ok(json!({ "success": true, "workflow": workflow_to_json(&saved) }))
         })?;
 
         let pipe = Arc::clone(&self.pipeline);
@@ -195,16 +194,91 @@ impl FeatureModule for ActionsFeatureModule {
 
         let pipe = Arc::clone(&self.pipeline);
         router.register_fn(owner, "workflow.dryRun", move |req| {
-            let wf: WorkflowDefinition = if let Some(wf_val) = req.payload.get("workflow") {
-                serde_json::from_value(wf_val.clone())
-                    .map_err(|e| RpcError::new("INVALID_WORKFLOW", e.to_string()))?
+            let has_draft = req.payload.as_object().is_some_and(|o| {
+                [
+                    "steps",
+                    "workflow",
+                    "luaScript",
+                    "externalScript",
+                    "externalInterpreter",
+                    "externalInterpreterPath",
+                    "externalScriptPath",
+                    "externalScriptBody",
+                    "externalScriptCode",
+                    "externalTimeoutMs",
+                    "stepPattern",
+                    "stepReplacement",
+                ]
+                .iter()
+                .any(|k| o.contains_key(*k))
+            });
+            let mut wf = if has_draft {
+                let mut base = req
+                    .payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| pipe.find_workflow_by_id(id))
+                    .unwrap_or_default();
+                if let Some(wf_val) = req.payload.get("workflow") {
+                    base = workflow_from_json(wf_val);
+                } else {
+                    let parsed = workflow_from_json(&req.payload);
+                    if !parsed.id.is_empty() {
+                        base.id = parsed.id;
+                    }
+                    if !parsed.name.is_empty() {
+                        base.name = parsed.name;
+                    }
+                    if req.payload.get("input").is_some() || req.payload.get("inputSource").is_some()
+                    {
+                        base.input_source = parsed.input_source;
+                    }
+                    if req.payload.get("output").is_some()
+                        || req.payload.get("outputAction").is_some()
+                    {
+                        base.output_action = parsed.output_action;
+                    }
+                    if req.payload.get("steps").is_some() {
+                        base.steps = parsed.steps;
+                    }
+                    if req.payload.get("targetLang").is_some() {
+                        base.target_lang = parsed.target_lang;
+                    }
+                    if req.payload.get("category").is_some() {
+                        base.category = parsed.category;
+                    }
+                    if req.payload.get("luaScript").is_some() {
+                        base.lua_script = parsed.lua_script;
+                    }
+                    if req.payload.get("stepPattern").is_some() {
+                        base.step_pattern = parsed.step_pattern;
+                    }
+                    if req.payload.get("stepReplacement").is_some() {
+                        base.step_replacement = parsed.step_replacement;
+                    }
+                    if req.payload.get("externalScript").is_some()
+                        || req.payload.get("externalInterpreter").is_some()
+                        || req.payload.get("externalInterpreterPath").is_some()
+                        || req.payload.get("externalScriptPath").is_some()
+                        || req.payload.get("externalScriptBody").is_some()
+                        || req.payload.get("externalScriptCode").is_some()
+                        || req.payload.get("externalTimeoutMs").is_some()
+                    {
+                        base.external_script = parsed.external_script;
+                        base.external_interpreter_path = parsed.external_interpreter_path;
+                    }
+                }
+                if base.id.is_empty() {
+                    base.id = "draft".to_string();
+                }
+                base
             } else if let Some(id) = req.payload.get("id").and_then(Value::as_str) {
                 pipe.find_workflow_by_id(id)
                     .ok_or_else(|| RpcError::new("WORKFLOW_NOT_FOUND", id))?
             } else {
-                serde_json::from_value(req.payload.clone())
-                    .map_err(|e| RpcError::new("INVALID_WORKFLOW", e.to_string()))?
+                workflow_from_json(&req.payload)
             };
+            wf.enabled = true;
             let sample = req
                 .payload
                 .get("sampleInput")
@@ -235,9 +309,15 @@ impl FeatureModule for ActionsFeatureModule {
                 .unwrap_or_default();
             pipe.set_super_panel_hidden_builtin_ids(&hidden)
                 .map_err(|e| RpcError::new("CONFIG_ERROR", e))?;
+            let is_zh = req
+                .payload
+                .get("isChineseUi")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             Ok(json!({
                 "success": true,
                 "hiddenBuiltinIds": pipe.get_super_panel_hidden_builtin_ids(),
+                "superPanelBuiltins": pipe.build_super_panel_builtins_json(is_zh),
             }))
         })?;
 
