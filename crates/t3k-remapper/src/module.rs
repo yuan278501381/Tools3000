@@ -127,7 +127,7 @@ impl FeatureModule for RemapperModule {
             "keyboardRemapper.testLaunchProgram",
             move |req| {
                 let target = req.payload.get("program").unwrap_or(&req.payload);
-                Ok(kb.validate_program_launch(target))
+                Ok(kb.test_launch_program(target))
             },
         )?;
 

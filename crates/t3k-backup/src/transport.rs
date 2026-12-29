@@ -5,14 +5,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use std::time::UNIX_EPOCH;
+
 use t3k_system::atomic_write_str;
 
 use crate::constants::{
-    BACKUP_FILE_EXTENSION, ENCRYPTED_BACKUP_FILE_EXTENSION, HTTP_CONNECT_TIMEOUT_MS,
-    HTTP_REQUEST_TIMEOUT_MS, LEGACY_BACKUP_FILE_EXTENSION, LEGACY_ENCRYPTED_BACKUP_FILE_EXTENSION,
-    MAX_BACKUP_WIRE_BYTES,
+    BACKUP_FILE_EXTENSION, BACKUP_FILE_PREFIX, ENCRYPTED_BACKUP_FILE_EXTENSION,
+    HTTP_CONNECT_TIMEOUT_MS, HTTP_REQUEST_TIMEOUT_MS, LEGACY_BACKUP_FILE_EXTENSION,
+    LEGACY_ENCRYPTED_BACKUP_FILE_EXTENSION, MAX_BACKUP_WIRE_BYTES,
 };
-use crate::crypto::{S3SigV4Params, base64_encode, build_s3_sigv4_headers, sha256_hex, uri_encode};
+use crate::crypto::{
+    S3SigV4Params, base64_encode, build_s3_sigv4_headers, format_unix_as_amz_date, sha256_hex,
+    uri_encode,
+};
 use crate::package::{BackupProviderType, BackupSnapshotEntry, ResolvedBackupConfig};
 
 /// 安全备份文件名校验（严防路径穿越、`..`、驱动器前缀与控制字符）。
@@ -28,12 +33,37 @@ pub fn is_safe_backup_file_name(file_name: &str) -> bool {
         .all(|b| b >= 0x20 && !matches!(b, b'<' | b'>' | b'"' | b'|' | b'?' | b'*'))
 }
 
-/// 判断文件名是否为受管备份快照（兼容 `.t3kpack` / `.enc.t3kpack` / 旧 `.t3kbak` / `.enc.t3kbak` / `.json`）。
+/// 校验本地导入/导出备份文件路径安全性（拒绝空路径、相对路径、UNC/设备路径与不可信重解析点）。
+pub fn is_safe_backup_local_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !path.is_absolute() {
+        return false;
+    }
+    if t3k_system::is_unc_or_device_path(trimmed) {
+        return false;
+    }
+    if let Some(parent) = path.parent()
+        && parent.exists()
+        && t3k_system::path_contains_reparse_point(parent)
+    {
+        return false;
+    }
+    if path.exists() && t3k_system::path_contains_reparse_point(path) {
+        return false;
+    }
+    true
+}
+
+/// 判断文件名是否为受管备份快照（强制校验 `tools3000-backup-` 前缀，防止 `keep_count` 裁剪误删用户自有 `.json`）。
 pub fn is_managed_backup_file_name(file_name: &str) -> bool {
     if !is_safe_backup_file_name(file_name) {
         return false;
     }
     let low = file_name.to_ascii_lowercase();
+    if !low.starts_with(BACKUP_FILE_PREFIX) {
+        return false;
+    }
     low.ends_with(BACKUP_FILE_EXTENSION)
         || low.ends_with(ENCRYPTED_BACKUP_FILE_EXTENSION)
         || low.ends_with(LEGACY_BACKUP_FILE_EXTENSION)
@@ -46,6 +76,37 @@ pub fn is_encrypted_backup_file_name(file_name: &str) -> bool {
     let low = file_name.to_ascii_lowercase();
     low.ends_with(ENCRYPTED_BACKUP_FILE_EXTENSION)
         || low.ends_with(LEGACY_ENCRYPTED_BACKUP_FILE_EXTENSION)
+        || low.ends_with(".enc.json")
+}
+
+fn format_unix_to_utc_iso(unix_secs: i64) -> String {
+    let amz = format_unix_as_amz_date(unix_secs);
+    if amz.len() >= 15 {
+        format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &amz[0..4],
+            &amz[4..6],
+            &amz[6..8],
+            &amz[9..11],
+            &amz[11..13],
+            &amz[13..15]
+        )
+    } else {
+        String::new()
+    }
+}
+
+fn sniff_file_encrypted_envelope(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 256];
+    let Ok(n) = f.read(&mut head) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&head[..n]);
+    text.contains("\"encrypted\":true") || text.contains("\"encrypted\": true")
 }
 
 /// 标准化 HTTP 请求载荷（供 WebDAV 与 S3 策略共享，DIP 可替换 WinHTTP 或离线 Mock）。
@@ -332,12 +393,20 @@ impl BackupTransport for FolderBackupTransport {
             }
             let meta = item.metadata().ok();
             let size_bytes = meta.as_ref().map_or(0, fs::Metadata::len);
+            let modified_at_iso = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| format_unix_to_utc_iso(d.as_secs() as i64))
+                .unwrap_or_default();
+            let encrypted =
+                is_encrypted_backup_file_name(name) || sniff_file_encrypted_envelope(&path);
             entries.push(BackupSnapshotEntry {
                 id: name.to_string(),
                 file_name: name.to_string(),
                 size_bytes,
-                modified_at_iso: String::new(),
-                encrypted: is_encrypted_backup_file_name(name),
+                modified_at_iso,
+                encrypted,
             });
         }
         entries.sort_by(|a, b| b.id.cmp(&a.id));
@@ -408,6 +477,21 @@ impl<C: BackupHttpClient> WebDavBackupTransport<C> {
             request_timeout_ms: HTTP_REQUEST_TIMEOUT_MS,
         }
     }
+    fn ensure_remote_directory(&self) -> Result<(), String> {
+        let req = self.build_request("MKCOL", format!("{}/", self.base_url), Vec::new(), Vec::new());
+        let resp = self.client.execute(&req)?;
+        if resp.status_code == 401 || resp.status_code == 403 {
+            return Err("webdav_auth_failed".to_string());
+        }
+        // 200..299=新建成功，405/301/302/409=目录已存在或父路径已就绪
+        if (200..300).contains(&resp.status_code)
+            || matches!(resp.status_code, 301 | 302 | 405 | 409)
+        {
+            Ok(())
+        } else {
+            Err(format!("webdav_mkcol_http_{}", resp.status_code))
+        }
+    }
 }
 
 impl<C: BackupHttpClient> BackupTransport for WebDavBackupTransport<C> {
@@ -415,6 +499,7 @@ impl<C: BackupHttpClient> BackupTransport for WebDavBackupTransport<C> {
         if self.base_url.is_empty() {
             return Err("missing_webdav_url".to_string());
         }
+        self.ensure_remote_directory()?;
         let req = self.build_request(
             "PROPFIND",
             format!("{}/", self.base_url),
@@ -422,6 +507,9 @@ impl<C: BackupHttpClient> BackupTransport for WebDavBackupTransport<C> {
             Vec::new(),
         );
         let resp = self.client.execute(&req)?;
+        if resp.status_code == 401 || resp.status_code == 403 {
+            return Err("webdav_auth_failed".to_string());
+        }
         if (200..300).contains(&resp.status_code) || resp.status_code == 207 {
             Ok(format!("http_{}", resp.status_code))
         } else {
@@ -433,6 +521,7 @@ impl<C: BackupHttpClient> BackupTransport for WebDavBackupTransport<C> {
         if !is_safe_backup_file_name(file_name) {
             return Err("unsafe_file_name".to_string());
         }
+        self.ensure_remote_directory()?;
         let req = self.build_request(
             "PUT",
             format!("{}/{}", self.base_url, uri_encode(file_name, true)),
@@ -443,6 +532,9 @@ impl<C: BackupHttpClient> BackupTransport for WebDavBackupTransport<C> {
             payload_utf8.as_bytes().to_vec(),
         );
         let resp = self.client.execute(&req)?;
+        if resp.status_code == 401 || resp.status_code == 403 {
+            return Err("webdav_auth_failed".to_string());
+        }
         if (200..300).contains(&resp.status_code) {
             Ok(())
         } else {
@@ -451,13 +543,26 @@ impl<C: BackupHttpClient> BackupTransport for WebDavBackupTransport<C> {
     }
 
     fn list_snapshots(&self) -> Result<Vec<BackupSnapshotEntry>, String> {
+        const PROPFIND_BODY: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>"#;
         let req = self.build_request(
             "PROPFIND",
             format!("{}/", self.base_url),
-            vec![("Depth".to_string(), "1".to_string())],
-            Vec::new(),
+            vec![
+                ("Depth".to_string(), "1".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/xml; charset=utf-8".to_string(),
+                ),
+            ],
+            PROPFIND_BODY.to_vec(),
         );
         let resp = self.client.execute(&req)?;
+        if resp.status_code == 404 {
+            return Ok(Vec::new());
+        }
+        if resp.status_code == 401 || resp.status_code == 403 {
+            return Err("webdav_auth_failed".to_string());
+        }
         if !(200..300).contains(&resp.status_code) && resp.status_code != 207 {
             return Err(format!("webdav_list_http_{}", resp.status_code));
         }
@@ -823,29 +928,128 @@ pub fn create_backup_transport(
     }
 }
 
-fn parse_webdav_href_snapshots(xml: &str) -> Vec<BackupSnapshotEntry> {
-    let mut entries = Vec::new();
+fn xml_decode_basic(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn url_decode_simple(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+fn extract_xml_blocks_by_local_tag<'a>(xml: &'a str, local_tag: &str) -> Vec<&'a str> {
     let lower = xml.to_ascii_lowercase();
+    let tag_low = local_tag.to_ascii_lowercase();
+    let mut blocks = Vec::new();
     let mut cursor = 0usize;
-    while let Some(open_rel) = lower[cursor..].find("href>") {
-        let start = cursor + open_rel + 5;
-        let Some(close_rel) = lower[start..].find("</") else {
+
+    while cursor < lower.len() {
+        let Some(lt_rel) = lower[cursor..].find('<') else {
             break;
         };
-        let href = xml[start..start + close_rel].trim().trim_end_matches('/');
-        if let Some(leaf) = href.rsplit('/').next()
-            && is_managed_backup_file_name(leaf)
-            && !entries.iter().any(|e: &BackupSnapshotEntry| e.id == leaf)
-        {
-            entries.push(BackupSnapshotEntry {
-                id: leaf.to_string(),
-                file_name: leaf.to_string(),
-                size_bytes: 0,
-                modified_at_iso: String::new(),
-                encrypted: is_encrypted_backup_file_name(leaf),
-            });
+        let open_pos = cursor + lt_rel;
+        if lower[open_pos..].starts_with("</") {
+            cursor = open_pos + 2;
+            continue;
         }
-        cursor = start + close_rel + 2;
+        let Some(gt_rel) = lower[open_pos..].find('>') else {
+            break;
+        };
+        let open_end = open_pos + gt_rel;
+        let header = lower[open_pos + 1..open_end].trim();
+        let name_tok = header.split_whitespace().next().unwrap_or("");
+        let local = name_tok.rsplit(':').next().unwrap_or(name_tok);
+        if local != tag_low || header.ends_with('/') {
+            cursor = open_end + 1;
+            continue;
+        }
+        let content_start = open_end + 1;
+        let mut search = content_start;
+        let mut found_end = None;
+        while let Some(cl_rel) = lower[search..].find("</") {
+            let cl_pos = search + cl_rel;
+            let Some(cl_gt_rel) = lower[cl_pos..].find('>') else {
+                break;
+            };
+            let cl_name = lower[cl_pos + 2..cl_pos + cl_gt_rel].trim();
+            let cl_local = cl_name.rsplit(':').next().unwrap_or(cl_name);
+            if cl_local == tag_low {
+                found_end = Some((cl_pos, cl_pos + cl_gt_rel + 1));
+                break;
+            }
+            search = cl_pos + cl_gt_rel + 1;
+        }
+        if let Some((content_end, next_cursor)) = found_end {
+            blocks.push(&xml[content_start..content_end]);
+            cursor = next_cursor;
+        } else {
+            break;
+        }
+    }
+    blocks
+}
+
+fn extract_first_xml_value(block: &str, local_tag: &str) -> String {
+    extract_xml_blocks_by_local_tag(block, local_tag)
+        .into_iter()
+        .next()
+        .map(|s| xml_decode_basic(s.trim()))
+        .unwrap_or_default()
+}
+
+fn parse_webdav_href_snapshots(xml: &str) -> Vec<BackupSnapshotEntry> {
+    let mut entries = Vec::new();
+    let responses = extract_xml_blocks_by_local_tag(xml, "response");
+    for block in responses {
+        let href = extract_first_xml_value(block, "href");
+        let trimmed = href.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let raw_leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
+        let leaf = url_decode_simple(raw_leaf);
+        if !is_managed_backup_file_name(&leaf)
+            || entries.iter().any(|e: &BackupSnapshotEntry| e.id == leaf)
+        {
+            continue;
+        }
+        let size_bytes = extract_first_xml_value(block, "getcontentlength")
+            .parse::<u64>()
+            .unwrap_or(0);
+        let modified_at_iso = extract_first_xml_value(block, "getlastmodified");
+        entries.push(BackupSnapshotEntry {
+            id: leaf.clone(),
+            file_name: leaf.clone(),
+            size_bytes,
+            modified_at_iso,
+            encrypted: is_encrypted_backup_file_name(&leaf),
+        });
     }
     entries.sort_by(|a, b| b.id.cmp(&a.id));
     entries
@@ -853,26 +1057,25 @@ fn parse_webdav_href_snapshots(xml: &str) -> Vec<BackupSnapshotEntry> {
 
 fn parse_s3_list_xml_snapshots(xml: &str) -> Vec<BackupSnapshotEntry> {
     let mut entries = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(open_rel) = xml[cursor..].find("<Key>") {
-        let start = cursor + open_rel + 5;
-        let Some(close_rel) = xml[start..].find("</Key>") else {
-            break;
-        };
-        let key = xml[start..start + close_rel].trim();
-        let leaf = key.rsplit('/').next().unwrap_or(key);
-        if is_managed_backup_file_name(leaf)
-            && !entries.iter().any(|e: &BackupSnapshotEntry| e.id == leaf)
+    for block in extract_xml_blocks_by_local_tag(xml, "Contents") {
+        let key = extract_first_xml_value(block, "Key");
+        let leaf = key.rsplit('/').next().unwrap_or(&key).trim();
+        if !is_managed_backup_file_name(leaf)
+            || entries.iter().any(|e: &BackupSnapshotEntry| e.id == leaf)
         {
-            entries.push(BackupSnapshotEntry {
-                id: leaf.to_string(),
-                file_name: leaf.to_string(),
-                size_bytes: 0,
-                modified_at_iso: String::new(),
-                encrypted: is_encrypted_backup_file_name(leaf),
-            });
+            continue;
         }
-        cursor = start + close_rel + 6;
+        let size_bytes = extract_first_xml_value(block, "Size")
+            .parse::<u64>()
+            .unwrap_or(0);
+        let modified_at_iso = extract_first_xml_value(block, "LastModified");
+        entries.push(BackupSnapshotEntry {
+            id: leaf.to_string(),
+            file_name: leaf.to_string(),
+            size_bytes,
+            modified_at_iso,
+            encrypted: is_encrypted_backup_file_name(leaf),
+        });
     }
     entries.sort_by(|a, b| b.id.cmp(&a.id));
     entries

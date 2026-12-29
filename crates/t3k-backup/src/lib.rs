@@ -17,21 +17,23 @@ pub use crypto::{
     encrypt_envelope, format_unix_as_amz_date, generate_random_bytes, hmac_sha256_hex,
     hmac_sha256_raw, protect_app_secret_dpapi, sha256_hex, unprotect_app_secret_dpapi, uri_encode,
 };
-pub use module::{BackupFeatureModule, BackupService};
+pub use module::{BackupFeatureModule, BackupService, ClipboardBackupProvider};
 pub use package::{
-    AutoBackupExitAction, AutoBackupExitEvaluation, BackupPackageSummary, BackupProviderType,
-    BackupScope, ClipboardBackupCounts, CloudBackupSettings, ConfigMergeOptions, ConfigMergeResult,
-    ExtractedBackupPackage, ResolvedBackupConfig, build_snapshot_envelope, canonical_json_string,
-    clamp_keep_count, compute_normalized_config_fingerprint, create_pre_restore_snapshot,
-    evaluate_auto_backup_on_exit, inspect_package_bytes, is_supported_v2_schema,
-    merge_restored_config_json, sanitize_and_extract_api_secrets, serialize_backup_wire_bytes,
-    verify_and_extract_package,
+    AutoBackupExitAction, AutoBackupExitEvaluation, BackupExtraSidecars, BackupPackageSummary,
+    BackupProviderType, BackupScope, ClipboardBackupCounts, CloudBackupSettings,
+    ConfigMergeOptions, ConfigMergeResult, DetectedSyncFolder, ExtractedBackupPackage,
+    ResolvedBackupConfig, build_snapshot_envelope, build_snapshot_envelope_with_sidecars,
+    canonical_json_string, clamp_keep_count, compact_todo_database_with_wal,
+    compute_normalized_config_fingerprint, create_pre_restore_snapshot, detect_local_sync_folders,
+    evaluate_auto_backup_on_exit, has_scope_data_modified_after_sync, inspect_package_bytes,
+    is_supported_v2_schema, merge_restored_config_json, migrate_restored_config_schema,
+    sanitize_and_extract_api_secrets, serialize_backup_wire_bytes, verify_and_extract_package,
 };
 pub use transport::{
     BackupHttpClient, BackupHttpRequest, BackupHttpResponse, BackupTransport,
     FolderBackupTransport, InMemoryMockTransport, S3BackupTransport, WebDavBackupTransport,
     WinHttpBackupClient, create_backup_transport, is_encrypted_backup_file_name,
-    is_managed_backup_file_name, is_safe_backup_file_name,
+    is_managed_backup_file_name, is_safe_backup_file_name, is_safe_backup_local_path,
 };
 
 #[cfg(test)]
@@ -219,7 +221,7 @@ mod tests {
                 self.0.lock().unwrap().push(request.clone());
                 Ok(BackupHttpResponse {
                     status_code: 200,
-                    body: b"<ListBucketResult><Contents><Key>p/a.t3kpack</Key></Contents></ListBucketResult>".to_vec(),
+                    body: b"<ListBucketResult><Contents><Key>p/tools3000-backup-a.t3kpack</Key><Size>512</Size><LastModified>2026-12-26T00:00:00Z</LastModified></Contents><Contents><Key>p/user_notes.json</Key><Size>99</Size></Contents></ListBucketResult>".to_vec(),
                 })
             }
         }
@@ -236,7 +238,9 @@ mod tests {
         );
         let listed = s3.list_snapshots().unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "a.t3kpack");
+        assert_eq!(listed[0].id, "tools3000-backup-a.t3kpack");
+        assert_eq!(listed[0].size_bytes, 512);
+        assert_eq!(listed[0].modified_at_iso, "2026-12-26T00:00:00Z");
         assert!(
             log.lock().unwrap()[0]
                 .headers
@@ -290,27 +294,40 @@ mod tests {
         let folder = FolderBackupTransport::new(&temp_dir);
         folder.test_connection().expect("folder test_connection");
         folder
-            .upload_snapshot("snap1.t3kpack", r#"{"format":"tools3000-backup-pack"}"#)
+            .upload_snapshot(
+                "tools3000-backup-snap1.t3kpack",
+                r#"{"format":"tools3000-backup-pack"}"#,
+            )
             .expect("folder upload");
+        // 用户自有非受管 .json 文件不得被列为受管快照
+        std::fs::write(temp_dir.join("user_personal.json"), r#"{"keep":true}"#).unwrap();
         let listed = folder.list_snapshots().expect("folder list");
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "snap1.t3kpack");
+        assert_eq!(listed[0].id, "tools3000-backup-snap1.t3kpack");
+        assert!(!listed[0].modified_at_iso.is_empty());
         let body = folder
-            .download_snapshot("snap1.t3kpack")
+            .download_snapshot("tools3000-backup-snap1.t3kpack")
             .expect("folder download");
         assert!(body.contains("tools3000-backup-pack"));
-        folder.delete_snapshot("snap1.t3kpack").expect("folder delete");
+        folder
+            .delete_snapshot("tools3000-backup-snap1.t3kpack")
+            .expect("folder delete");
         assert!(folder.list_snapshots().unwrap().is_empty());
+        assert!(temp_dir.join("user_personal.json").is_file());
         let _ = std::fs::remove_dir_all(&temp_dir);
 
-        // 2. WebDAV Mock HTTP PROPFIND / PUT / GET 往返
+        // 2. WebDAV Mock HTTP MKCOL / PROPFIND / PUT / GET 往返
         struct MockWebDav;
         impl BackupHttpClient for MockWebDav {
             fn execute(&self, request: &BackupHttpRequest) -> Result<BackupHttpResponse, String> {
                 match request.method.as_str() {
+                    "MKCOL" => Ok(BackupHttpResponse {
+                        status_code: 405,
+                        body: Vec::new(),
+                    }),
                     "PROPFIND" => Ok(BackupHttpResponse {
                         status_code: 207,
-                        body: b"<d:multistatus><d:response><d:href>/dav/20261226.t3kpack</d:href></d:response></d:multistatus>".to_vec(),
+                        body: b"<d:multistatus><d:response><d:href>/dav/tools3000-backup-20261226.t3kpack</d:href><d:propstat><d:prop><d:getcontentlength>1024</d:getcontentlength><d:getlastmodified>Sat, 26 Dec 2026 00:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response></d:multistatus>".to_vec(),
                     }),
                     "PUT" => Ok(BackupHttpResponse {
                         status_code: 201,
@@ -334,13 +351,15 @@ mod tests {
             MockWebDav,
         );
         dav.test_connection().expect("webdav test");
-        dav.upload_snapshot("20261226.t3kpack", "{\"ok\":true}")
+        dav.upload_snapshot("tools3000-backup-20261226.t3kpack", "{\"ok\":true}")
             .expect("webdav upload");
         let dav_list = dav.list_snapshots().expect("webdav list");
         assert_eq!(dav_list.len(), 1);
-        assert_eq!(dav_list[0].id, "20261226.t3kpack");
+        assert_eq!(dav_list[0].id, "tools3000-backup-20261226.t3kpack");
+        assert_eq!(dav_list[0].size_bytes, 1024);
+        assert_eq!(dav_list[0].modified_at_iso, "Sat, 26 Dec 2026 00:00:00 GMT");
         assert_eq!(
-            dav.download_snapshot("20261226.t3kpack").unwrap(),
+            dav.download_snapshot("tools3000-backup-20261226.t3kpack").unwrap(),
             "{\"ok\":true}"
         );
     }

@@ -256,21 +256,41 @@ impl VirtualDesktopController {
         }
     }
 
-    /// 纯只读从 Windows 注册表读取虚拟桌面列表与当前激活索引（支持注入注册表根路径做隔离测试）。
+    /// 纯只读从 Windows 注册表读取虚拟桌面列表与当前激活索引（支持注入注册表根路径做隔离测试，
+    /// 真实系统查询自动补 Win10 `SessionInfo\<sid>\VirtualDesktops` 回退）。
     pub fn query_registry_topology(registry_base: Option<&str>) -> VirtualDesktopTopologySnapshot {
         let base = registry_base.unwrap_or(DEFAULT_VIRTUAL_DESKTOPS_REG_BASE);
         let mut snap = VirtualDesktopTopologySnapshot::default();
         #[cfg(windows)]
         {
-            let Ok(root_key) = windows_registry::CURRENT_USER.open(base) else {
-                return snap;
-            };
-            let current_guid = root_key
-                .get_value("CurrentVirtualDesktop")
-                .ok()
+            let root_key_opt = windows_registry::CURRENT_USER.open(base).ok();
+            let mut current_guid = root_key_opt
+                .as_ref()
+                .and_then(|rk| rk.get_value("CurrentVirtualDesktop").ok())
                 .and_then(|v| guid_from_le_bytes(&v));
 
-            if let Ok(ids_val) = root_key.get_value("VirtualDesktopIDs") {
+            // Win10 回退：当主路径下无 CurrentVirtualDesktop 时查 SessionInfo\<sid>\VirtualDesktops
+            if current_guid.is_none() && registry_base.is_none() {
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+                }
+                let mut sid = 0u32;
+                if unsafe { ProcessIdToSessionId(std::process::id(), &mut sid) } != 0 {
+                    let session_key = format!(
+                        r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}\VirtualDesktops"
+                    );
+                    current_guid = windows_registry::CURRENT_USER
+                        .open(&session_key)
+                        .ok()
+                        .and_then(|sk| sk.get_value("CurrentVirtualDesktop").ok())
+                        .and_then(|v| guid_from_le_bytes(&v));
+                }
+            }
+
+            if let Some(root_key) = root_key_opt
+                && let Ok(ids_val) = root_key.get_value("VirtualDesktopIDs")
+            {
                 let raw: &[u8] = &ids_val;
                 for (idx, chunk) in raw.as_chunks::<16>().0.iter().enumerate() {
                     if let Some(guid) = guid_from_le_bytes(chunk) {
@@ -529,26 +549,74 @@ impl VirtualDesktopController {
         }
     }
 
+    /// 判定给定进程名是否属于 19 款会拦截 `Win+Ctrl+Arrow` 的虚拟机/远控客户端。
+    pub fn is_remote_or_vm_process_name(exe_name: &str) -> bool {
+        let lower = exe_name.trim().to_ascii_lowercase();
+        const VM_OR_REMOTE_EXES: [&str; 19] = [
+            "vmconnect.exe",
+            "mstsc.exe",
+            "msrdc.exe",
+            "msrdcw.exe",
+            "vmware.exe",
+            "vmware-vmx.exe",
+            "vmware-remotemks.exe",
+            "vmware-view.exe",
+            "virtualboxvm.exe",
+            "virtualbox.exe",
+            "parsec.exe",
+            "moonlight.exe",
+            "wfica32.exe",
+            "cdviewer.exe",
+            "qemu-system-x86_64.exe",
+            "qemu-system-aarch64.exe",
+            "anydesk.exe",
+            "teamviewer.exe",
+            "todesk.exe",
+        ];
+        VM_OR_REMOTE_EXES.iter().any(|&name| name == lower)
+    }
+
     /// 切换虚拟桌面：优先 5 组多代 COM `IVirtualDesktopManagerInternal::SwitchDesktop` 零键盘直切，
-    /// 未知 Build 自动降级分步 `Win+Ctrl+Left/Right` 快捷键。
+    /// 未知 Build 自动降级分步 `Win+Ctrl+Left/Right` 快捷键（含 19 款 VM/远控焦点让渡与防卡键自愈）。
     pub fn switch_desktop(&self, next: bool) -> bool {
         let wrap = self.is_loop_enabled();
+        Self::execute_switch_sync(next, wrap)
+    }
+
+    /// 异步非阻塞切换虚拟桌面（适合低级键鼠钩子 / 热键热路径，不阻塞主消息循环）。
+    pub fn switch_desktop_async(&self, next: bool) {
+        let wrap = self.is_loop_enabled();
+        let _ = std::thread::Builder::new()
+            .name("t3k-vdesktop-switch".to_string())
+            .spawn(move || {
+                let _ = Self::execute_switch_sync(next, wrap);
+            });
+    }
+
+    fn execute_switch_sync(next: bool, wrap: bool) -> bool {
         #[cfg(windows)]
         {
             if let Some(switched) = win_com::try_switch_desktop_com(next, wrap) {
                 return switched;
             }
             let topo = Self::query_registry_topology(None);
-            let plan = Self::compute_switch_plan(
-                topo.current_index,
-                topo.desktop_ids.len() as i32,
-                next,
-                wrap,
-            );
-            if !plan.should_switch || plan.key_steps == 0 {
-                return false;
-            }
-            win_com::send_win_ctrl_arrow_fallback(plan.key_steps)
+            let steps = if !topo.desktop_ids.is_empty() && topo.current_index >= 0 {
+                let plan = Self::compute_switch_plan(
+                    topo.current_index,
+                    topo.desktop_ids.len() as i32,
+                    next,
+                    wrap,
+                );
+                if !plan.should_switch || plan.key_steps == 0 {
+                    return false;
+                }
+                plan.key_steps
+            } else if next {
+                1
+            } else {
+                -1
+            };
+            win_com::send_win_ctrl_arrow_fallback(steps)
         }
         #[cfg(not(windows))]
         {
@@ -762,6 +830,15 @@ mod win_com {
                         }
                     }
                 }
+                // 当 COM `GetCurrentDesktop` 返回 ID 未命中时，回退注册表权威当前索引（对齐 main）
+                if cur_idx < 0 && !desktops.is_empty() {
+                    let reg_topo = super::VirtualDesktopController::query_registry_topology(None);
+                    if reg_topo.current_index >= 0
+                        && (reg_topo.current_index as usize) < desktops.len()
+                    {
+                        cur_idx = reg_topo.current_index;
+                    }
+                }
 
                 if probe_only {
                     result = Some((desktops.len(), cur_idx, false));
@@ -818,7 +895,66 @@ mod win_com {
         result
     }
 
+    fn is_foreground_remote_or_vm_client() -> bool {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+        };
+        use windows::core::PWSTR;
+
+        let mut fg = unsafe { GetForegroundWindow() };
+        if fg.0.is_null() || !unsafe { IsWindow(Some(fg)) }.as_bool() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(fg, GA_ROOT) };
+        if !root.0.is_null() && unsafe { IsWindow(Some(root)) }.as_bool() {
+            fg = root;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+        }
+        if pid == 0 {
+            return false;
+        }
+        let Ok(hproc) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            return false;
+        };
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                hproc,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .is_ok();
+        let _ = unsafe { CloseHandle(hproc) };
+        if !ok || len == 0 {
+            return false;
+        }
+        let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe_name = std::path::Path::new(&full_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        super::VirtualDesktopController::is_remote_or_vm_process_name(exe_name)
+    }
+
     pub fn send_win_ctrl_arrow_fallback(steps: i32) -> bool {
+        use std::time::Duration;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, FindWindowW, SetForegroundWindow,
+        };
+        use windows::core::PCWSTR;
+
         if steps == 0 {
             return false;
         }
@@ -846,48 +982,83 @@ mod win_com {
         #[link(name = "user32")]
         unsafe extern "system" {
             fn SendInput(c_inputs: u32, p_inputs: *const RawInput, cb_size: i32) -> u32;
+            fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
+            fn GetAsyncKeyState(v_key: i32) -> i16;
         }
 
         const INPUT_KEYBOARD: u32 = 1;
+        const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
         const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const MAPVK_VK_TO_VSC: u32 = 0;
+        const VK_CONTROL: u16 = 0x11;
         const VK_LWIN: u16 = 0x5B;
-        const VK_LCONTROL: u16 = 0xA2;
+        const VK_RWIN: u16 = 0x5C;
         const VK_LEFT: u16 = 0x25;
         const VK_RIGHT: u16 = 0x27;
 
         let arrow = if steps > 0 { VK_RIGHT } else { VK_LEFT };
-        let count = steps.unsigned_abs().min(16);
-        let mk = |vk: u16, flags: u32| RawInput {
-            r#type: INPUT_KEYBOARD,
-            u: InputUnion {
-                ki: KeybdInput {
-                    w_vk: vk,
-                    w_scan: 0,
-                    dw_flags: flags,
-                    time: 0,
-                    dw_extra_info: 0,
-                },
-            },
-        };
+        let abs_steps = steps.unsigned_abs().clamp(1, 8);
 
-        let mut seq = Vec::with_capacity(4 + count as usize * 2);
-        seq.push(mk(VK_LWIN, 0));
-        seq.push(mk(VK_LCONTROL, 0));
-        for _ in 0..count {
-            seq.push(mk(arrow, 0));
-            seq.push(mk(arrow, KEYEVENTF_KEYUP));
+        // 兜底抗 VM/远控键盘劫持：若前台正聚焦 19 款 VM/远控客户端，短暂让渡焦点至宿主机任务栏释放捕获
+        if is_foreground_remote_or_vm_client() {
+            let class_w: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+            if let Ok(taskbar) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) }
+                && !taskbar.0.is_null()
+            {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    let _ = SetForegroundWindow(taskbar);
+                }
+                std::thread::sleep(Duration::from_millis(18));
+            }
         }
-        seq.push(mk(VK_LCONTROL, KEYEVENTF_KEYUP));
-        seq.push(mk(VK_LWIN, KEYEVENTF_KEYUP));
 
-        let sent = unsafe {
-            SendInput(
-                seq.len() as u32,
-                seq.as_ptr(),
-                std::mem::size_of::<RawInput>() as i32,
-            )
+        let send_key = |vk: u16, up: bool, extended: bool| -> bool {
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+            let flags = (if up { KEYEVENTF_KEYUP } else { 0 })
+                | (if extended { KEYEVENTF_EXTENDEDKEY } else { 0 });
+            let inp = RawInput {
+                r#type: INPUT_KEYBOARD,
+                u: InputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk,
+                        w_scan: scan,
+                        dw_flags: flags,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            };
+            unsafe { SendInput(1, &inp, core::mem::size_of::<RawInput>() as i32) == 1 }
         };
-        sent == seq.len() as u32
+
+        let mut ok = true;
+        ok &= send_key(VK_LWIN, false, true);
+        ok &= send_key(VK_CONTROL, false, false);
+        for i in 0..abs_steps {
+            ok &= send_key(arrow, false, true);
+            std::thread::sleep(Duration::from_millis(25));
+            ok &= send_key(arrow, true, true);
+            if i + 1 < abs_steps {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(35));
+        ok &= send_key(VK_CONTROL, true, false);
+        ok &= send_key(VK_LWIN, true, true);
+
+        // 120ms 防卡键自愈检测
+        std::thread::sleep(Duration::from_millis(120));
+        let lwin_down = (unsafe { GetAsyncKeyState(VK_LWIN as i32) } as u16 & 0x8000) != 0;
+        let rwin_down = (unsafe { GetAsyncKeyState(VK_RWIN as i32) } as u16 & 0x8000) != 0;
+        if lwin_down || rwin_down {
+            let _ = send_key(VK_LWIN, true, true);
+            let _ = send_key(VK_RWIN, true, true);
+        }
+        if (unsafe { GetAsyncKeyState(VK_CONTROL as i32) } as u16 & 0x8000) != 0 {
+            let _ = send_key(VK_CONTROL, true, false);
+        }
+        ok
     }
 }
 

@@ -5,7 +5,12 @@
 //! - 统一路径存在性探测经 `t3k_system::safe_path::probe_path_safe`（0 裸 `GetFileAttributesW`）；
 //! - 启动计划严格经 `CreateProcessW` Unicode 静默拉起（0 裸 `ShellExecuteW` / `SHOpenFolderAndSelectItems`）。
 
+#[cfg(windows)]
+mod win32_exec;
+
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +19,25 @@ use t3k_system::safe_path::{SafeProbeOptions, probe_path_safe};
 
 use crate::constants::DIALOG_SAFE_PROBE_TIMEOUT_MS;
 use crate::policy::FileManagerKind;
+
+const DETECTED_MANAGERS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct DetectedManagersCacheState {
+    updated_at: Option<Instant>,
+    sys_default_exe: String,
+    managers: Vec<DetectedFileManager>,
+}
+
+fn detected_managers_cache() -> &'static Mutex<DetectedManagersCacheState> {
+    static CACHE: OnceLock<Mutex<DetectedManagersCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(DetectedManagersCacheState {
+            updated_at: None,
+            sys_default_exe: String::new(),
+            managers: Vec::new(),
+        })
+    })
+}
 
 /// 文件管理器集成支持等级分级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -990,9 +1014,8 @@ impl FileManagerLauncher {
                     } else {
                         spec.open_folder_args
                     }
-                } else if want_reveal {
-                    "/select,\"{path}\""
                 } else {
+                    // 未知第三方管理器统一回退目录参数 `"{dir}"`（对齐 main:FileManagerLauncher.cpp:1075-1079）
                     "\"{dir}\""
                 };
                 plan.use_native_shell_select = false;
@@ -1023,19 +1046,55 @@ impl FileManagerLauncher {
         }
     }
 
-    /// 探测本机已安装的主流文件管理器清单。
-    pub fn detect_installed_managers() -> Vec<DetectedFileManager> {
-        #[cfg(windows)]
-        {
-            win32_fm::detect_installed_managers_win32()
-        }
-        #[cfg(not(windows))]
-        {
-            Vec::new()
+    /// 主动失效 60s 文件管理器探测缓存（配置更新或用户手动刷新时调用）。
+    pub fn invalidate_detected_managers_cache() {
+        if let Ok(mut g) = detected_managers_cache().lock() {
+            g.updated_at = None;
         }
     }
 
-    /// 静默执行启动计划（纯 `CreateProcessW` Unicode 拉起，0 `ShellExecuteW`）。
+    /// 探测本机已安装的主流文件管理器清单（60s 进程级缓存，默认不强刷）。
+    pub fn detect_installed_managers() -> Vec<DetectedFileManager> {
+        Self::detect_installed_managers_cached(false)
+    }
+
+    /// 探测本机已安装的主流文件管理器清单（带 60s 缓存与 `force_refresh` 控制）。
+    pub fn detect_installed_managers_cached(force_refresh: bool) -> Vec<DetectedFileManager> {
+        Self::detect_installed_managers_with_sys_default(force_refresh).1
+    }
+
+    fn detect_installed_managers_with_sys_default(
+        force_refresh: bool,
+    ) -> (String, Vec<DetectedFileManager>) {
+        let now = Instant::now();
+        if !force_refresh
+            && let Ok(g) = detected_managers_cache().lock()
+            && let Some(updated) = g.updated_at
+            && now.duration_since(updated) < DETECTED_MANAGERS_CACHE_TTL
+        {
+            return (g.sys_default_exe.clone(), g.managers.clone());
+        }
+
+        let (sys_def, managers) = {
+            #[cfg(windows)]
+            {
+                win32_fm::detect_installed_managers_with_sys_default_win32()
+            }
+            #[cfg(not(windows))]
+            {
+                (String::new(), Vec::new())
+            }
+        };
+
+        if let Ok(mut g) = detected_managers_cache().lock() {
+            g.updated_at = Some(Instant::now());
+            g.sys_default_exe = sys_def.clone();
+            g.managers = managers.clone();
+        }
+        (sys_def, managers)
+    }
+
+    /// 静默执行启动计划（提权环境下优先 Medium-IL 降权启动保 OLE 拖放，失败再降级静默拉起）。
     pub fn execute_plan_silently(plan: &FileManagerLaunchPlan, target_path: &str) -> bool {
         #[cfg(windows)]
         {
@@ -1050,8 +1109,7 @@ impl FileManagerLauncher {
 
     /// 按配置打开目录。
     pub fn open_directory(cfg: &FileManagerConfig, dir_path: &str) -> bool {
-        let sys_def = Self::detect_system_default_exe_path();
-        let detected = Self::detect_installed_managers();
+        let (sys_def, detected) = Self::detect_installed_managers_with_sys_default(false);
         let plan = Self::resolve_launch_plan(
             dir_path,
             true,
@@ -1065,8 +1123,7 @@ impl FileManagerLauncher {
 
     /// 按配置在父目录高亮定位文件。
     pub fn reveal_item_in_folder(cfg: &FileManagerConfig, item_path: &str) -> bool {
-        let sys_def = Self::detect_system_default_exe_path();
-        let detected = Self::detect_installed_managers();
+        let (sys_def, detected) = Self::detect_installed_managers_with_sys_default(false);
         let plan = Self::resolve_launch_plan(
             item_path,
             false,
@@ -1078,10 +1135,17 @@ impl FileManagerLauncher {
         Self::execute_plan_silently(&plan, item_path)
     }
 
-    /// 构建标准前端状态 JSON（与原 `FileManagerLauncher::getConfigAndDetectedJson` 对齐）。
+    /// 构建标准前端状态 JSON（使用 60s 缓存，向后兼容旧签名）。
     pub fn get_config_and_detected_json(cfg: &FileManagerConfig) -> Value {
-        let sys_def = Self::detect_system_default_exe_path();
-        let detected = Self::detect_installed_managers();
+        Self::get_config_and_detected_json_with_refresh(cfg, false)
+    }
+
+    /// 构建标准前端状态 JSON（支持 `force_refresh` 强制穿透 60s 缓存，对齐 `main:FileManagerLauncher::getConfigAndDetectedJson(bool)`）。
+    pub fn get_config_and_detected_json_with_refresh(
+        cfg: &FileManagerConfig,
+        force_refresh: bool,
+    ) -> Value {
+        let (sys_def, detected) = Self::detect_installed_managers_with_sys_default(force_refresh);
         let sys_preset = Self::match_preset_id_by_exe_path(&sys_def);
         let effective = Self::evaluate_effective_manager(cfg, &sys_def, &detected, true);
         let detected_arr: Vec<Value> = detected
@@ -1222,23 +1286,30 @@ mod win32_fm {
     use std::collections::{HashMap, HashSet};
     use std::path::Path;
 
-    use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
-    use windows::Win32::Storage::FileSystem::SearchPathW;
+    use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ,
         REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     };
-    use windows::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
-        STARTUPINFOW,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{PCWSTR, PWSTR};
 
+    use super::win32_exec::{launch_third_party_silent, spawn_process_w};
     use super::{
         DetectedFileManager, FileManagerLaunchPlan, FileManagerLauncher, PRESETS, base_file_name,
         dir_exists_safe, expand_env_vars, file_exists_safe,
     };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SearchPathW(
+            lppath: *const u16,
+            lpfilename: *const u16,
+            lpextension: *const u16,
+            nbufferlength: u32,
+            lpbuffer: *mut u16,
+            lpfilepart: *mut *mut u16,
+        ) -> u32;
+    }
 
     fn to_wide_nul(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -1519,11 +1590,12 @@ mod win32_fm {
             let mut out = vec![0u16; 520];
             let written = unsafe {
                 SearchPathW(
-                    PCWSTR::null(),
-                    PCWSTR(exe_w.as_ptr()),
-                    PCWSTR::null(),
-                    Some(&mut out),
-                    None,
+                    std::ptr::null(),
+                    exe_w.as_ptr(),
+                    std::ptr::null(),
+                    out.len() as u32,
+                    out.as_mut_ptr(),
+                    std::ptr::null_mut(),
                 )
             };
             if written > 0 && (written as usize) < out.len() {
@@ -1655,12 +1727,13 @@ mod win32_fm {
             .unwrap_or_default()
     }
 
-    pub(super) fn detect_installed_managers_win32() -> Vec<DetectedFileManager> {
+    pub(super) fn detect_installed_managers_with_sys_default_win32()
+    -> (String, Vec<DetectedFileManager>) {
         let sys_def = detect_system_default_exe_path_win32();
         let sys_preset = FileManagerLauncher::match_preset_id_by_exe_path(&sys_def);
         let reg_index = build_registry_exe_index();
 
-        let mut out = Vec::with_capacity(PRESETS.len());
+        let mut out = Vec::with_capacity(PRESETS.len() + 1);
         for spec in &PRESETS {
             let mut is_sys_def = false;
             let found_exe = if !sys_def.is_empty()
@@ -1687,45 +1760,27 @@ mod win32_fm {
                 is_system_default: is_sys_def,
             });
         }
-        out
-    }
 
-    fn spawn_process_w(exe_path: Option<&str>, cmd_line: &str) -> bool {
-        let exe_w = exe_path.map(to_wide_nul);
-        let exe_ptr = exe_w
-            .as_ref()
-            .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
-        let mut cmd_w = to_wide_nul(cmd_line);
-        let si = STARTUPINFOW {
-            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-            dwFlags: STARTF_USESHOWWINDOW,
-            wShowWindow: SW_SHOWNORMAL.0 as u16,
-            ..Default::default()
-        };
-        let mut pi = PROCESS_INFORMATION::default();
-        let ok = unsafe {
-            CreateProcessW(
-                exe_ptr,
-                Some(PWSTR(cmd_w.as_mut_ptr())),
-                None,
-                None,
-                false,
-                CREATE_UNICODE_ENVIRONMENT,
-                None,
-                PCWSTR::null(),
-                &si,
-                &mut pi,
-            )
-        };
-        if ok.is_ok() {
-            unsafe {
-                let _ = CloseHandle(pi.hThread);
-                let _ = CloseHandle(pi.hProcess);
-            }
-            true
-        } else {
-            false
+        // 若系统默认是一个不在 14 项预设清单中的小众第三方管理器，如实追加 `system_third_party`
+        if !sys_def.is_empty() && sys_preset.is_empty() && file_exists_safe(&sys_def) {
+            let disp_name = Path::new(&sys_def)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("System File Manager")
+                .to_string();
+            out.push(DetectedFileManager {
+                id: "system_third_party".to_string(),
+                name: disp_name,
+                exe_path: sys_def.clone(),
+                open_folder_args: "\"{dir}\"".to_string(),
+                select_file_args: "\"{dir}\"".to_string(),
+                installed: true,
+                is_system_default: true,
+            });
         }
+
+        (sys_def, out)
     }
 
     pub(super) fn execute_plan_silently_win32(
@@ -1757,19 +1812,7 @@ mod win32_fm {
         if !is_bare_explorer && !file_exists_safe(&clean_exe) {
             return false;
         }
-        let cmd = if plan.args.is_empty() {
-            format!("\"{clean_exe}\"")
-        } else {
-            format!("\"{clean_exe}\" {}", plan.args)
-        };
-        spawn_process_w(
-            if is_bare_explorer {
-                None
-            } else {
-                Some(&clean_exe)
-            },
-            &cmd,
-        )
+        launch_third_party_silent(&clean_exe, &plan.args, is_bare_explorer)
     }
 }
 
@@ -1882,5 +1925,18 @@ mod tests {
         assert!(plan.reveal_in_parent);
         assert_eq!(plan.resolved_id, "totalcmd");
         assert_eq!(plan.args, r#"/O /T /L="D:\Repo\file.txt""#);
+
+        // auto 模式未知第三方管理器 RevealItem 时参数必须是 "{dir}"，绝非 Explorer 专属 /select
+        let cfg_auto = FileManagerConfig::default();
+        let unknown_plan = FileManagerLauncher::resolve_launch_plan(
+            r"D:\Repo\file.txt",
+            false,
+            &cfg_auto,
+            r"D:\CustomApps\MyNicheFM.exe",
+            &[],
+            FileManagerAction::RevealItem,
+        );
+        assert_eq!(unknown_plan.resolved_id, "system_third_party");
+        assert_eq!(unknown_plan.args, r#""D:\Repo""#);
     }
 }

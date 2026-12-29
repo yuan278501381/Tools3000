@@ -150,15 +150,35 @@ pub struct BackupPackageSummary {
     pub clipboard_counts: ClipboardBackupCounts,
 }
 
+/// 自动探测到的本机云同步盘候选目录（供 `backup.getSettings` 返回 `detectedFolders`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedSyncFolder {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+}
+
 /// 解包校验通过后的完整备份载荷。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExtractedBackupPackage {
     pub summary: BackupPackageSummary,
     pub config_json: Value,
     pub portable_secrets_json: Value,
+    pub text_expander_rules_json: Value,
+    pub translate_history_json: Value,
+    pub translate_vocab_json: Value,
     pub custom_scripts_json: BTreeMap<String, String>,
     pub todo_db_json: Value,
     pub clipboard_json: Value,
+}
+
+/// 打包时的附加配置域 JSON 附属文件（`text_expander_rules.json`、`translate/history.json`、`translate/vocab.json`）。
+#[derive(Debug, Clone, Default)]
+pub struct BackupExtraSidecars<'a> {
+    pub text_expander_rules: Option<&'a Value>,
+    pub translate_history: Option<&'a Value>,
+    pub translate_vocab: Option<&'a Value>,
 }
 
 /// 云备份设置快照（永不向前端暴露明文密钥）。
@@ -466,11 +486,35 @@ pub fn build_snapshot_envelope(
     clipboard_payload: Option<&Value>,
     allow_portable_api_secrets: bool,
 ) -> Value {
+    build_snapshot_envelope_with_sidecars(
+        full_config_json,
+        scope,
+        custom_scripts,
+        todo_db,
+        clipboard_payload,
+        &BackupExtraSidecars::default(),
+        allow_portable_api_secrets,
+    )
+}
+
+/// 构造 `.t3kpack` v2 完整快照 JSON（包含 `textExpanderRules` / `translateHistory` / `translateVocab`，与 v1.7.25 100% 互通）。
+pub fn build_snapshot_envelope_with_sidecars(
+    full_config_json: &Value,
+    scope: &BackupScope,
+    custom_scripts: &BTreeMap<String, String>,
+    todo_db: Option<&Value>,
+    clipboard_payload: Option<&Value>,
+    extra_sidecars: &BackupExtraSidecars<'_>,
+    allow_portable_api_secrets: bool,
+) -> Value {
     let scope = scope.sanitized();
     let mut payload = Map::new();
     let mut has_settings = false;
     let mut api_secret_count = 0i32;
     let mut workflow_count = 0i32;
+    let mut text_expander_rule_count = 0i32;
+    let mut translate_history_count = 0i32;
+    let mut translate_vocab_count = 0i32;
     let mut content_fingerprint = String::new();
 
     if scope.include_settings {
@@ -500,6 +544,37 @@ pub fn build_snapshot_envelope(
         workflow_count = count_workflows_in_config(&sanitized);
         payload.insert("config".to_string(), sanitized);
         has_settings = true;
+
+        if let Some(te) = extra_sidecars.text_expander_rules
+            && !te.is_null()
+        {
+            text_expander_rule_count = te
+                .get("rules")
+                .and_then(Value::as_array)
+                .or_else(|| te.as_array())
+                .map_or(0, |a| a.len() as i32);
+            payload.insert("textExpanderRules".to_string(), te.clone());
+        }
+        if let Some(hist) = extra_sidecars.translate_history
+            && !hist.is_null()
+        {
+            translate_history_count = hist
+                .get("items")
+                .and_then(Value::as_array)
+                .or_else(|| hist.as_array())
+                .map_or(0, |a| a.len() as i32);
+            payload.insert("translateHistory".to_string(), hist.clone());
+        }
+        if let Some(vocab) = extra_sidecars.translate_vocab
+            && !vocab.is_null()
+        {
+            translate_vocab_count = vocab
+                .get("items")
+                .and_then(Value::as_array)
+                .or_else(|| vocab.as_array())
+                .map_or(0, |a| a.len() as i32);
+            payload.insert("translateVocab".to_string(), vocab.clone());
+        }
     }
 
     let mut gesture_script_count = 0i32;
@@ -559,6 +634,9 @@ pub fn build_snapshot_envelope(
             "hasSettings": has_settings,
             "apiSecretCount": api_secret_count,
             "workflowCount": workflow_count,
+            "textExpanderRuleCount": text_expander_rule_count,
+            "translateHistoryCount": translate_history_count,
+            "translateVocabCount": translate_vocab_count,
             "gestureScriptCount": gesture_script_count,
             "hasTodo": has_todo,
             "todoTaskCount": todo_task_count,
@@ -744,6 +822,15 @@ pub fn verify_and_extract_package(
             pkg.summary.api_secret_count = ps.as_object().map_or(0, |m| m.len() as i32);
             pkg.portable_secrets_json = ps.clone();
         }
+        if let Some(te) = payload.get("textExpanderRules").filter(|v| !v.is_null()) {
+            pkg.text_expander_rules_json = te.clone();
+        }
+        if let Some(th) = payload.get("translateHistory").filter(|v| !v.is_null()) {
+            pkg.translate_history_json = th.clone();
+        }
+        if let Some(tv) = payload.get("translateVocab").filter(|v| !v.is_null()) {
+            pkg.translate_vocab_json = tv.clone();
+        }
         if let Some(scripts) = payload
             .get("customGestureScripts")
             .and_then(Value::as_object)
@@ -842,7 +929,22 @@ pub fn verify_and_extract_package(
     Err("unsupported_backup_schema")
 }
 
-/// 受控深度合并恢复配置：永远保护本机 `/backup`、`/update` 与本机密钥/路径，自动复位缺失的 `*Migrated` 哨兵。
+/// 平滑迁移历史版本配置 Schema（对齐 `main:BackupMergeCompat.cpp:491-506`）。
+pub fn migrate_restored_config_schema(in_out_config: &mut Value) {
+    let Some(root) = in_out_config.as_object_mut() else {
+        return;
+    };
+    if let Some(clip) = root.get_mut("clipboard").and_then(Value::as_object_mut)
+        && !clip.contains_key("splitPaneWidthDip")
+        && let Some(w) = clip.get("popupWidthDip").and_then(Value::as_i64)
+        && (540..=1600).contains(&w)
+    {
+        clip.insert("splitPaneWidthDip".to_string(), Value::from(w));
+    }
+}
+
+/// 受控深度合并恢复配置：永远保护本机 `/backup`、`/update`、`/translate/profiles` 槽位凭据与本机路径，
+/// 恢复 `translate.profile.<id>.{apiKey,appId}` 并执行 schema 迁移与 `*Migrated` 哨兵复位。
 pub fn merge_restored_config_json(
     local_config: &Value,
     restored_config: &Value,
@@ -855,11 +957,12 @@ pub fn merge_restored_config_json(
     } else {
         Value::Object(Map::new())
     };
-    let incoming = if restored_config.is_object() {
+    let mut incoming = if restored_config.is_object() {
         restored_config.clone()
     } else {
         Value::Object(Map::new())
     };
+    migrate_restored_config_schema(&mut incoming);
 
     let mut preserved_paths = 0i32;
     deep_merge_config_object(
@@ -892,6 +995,39 @@ pub fn merge_restored_config_json(
                     .expect("section is object")
                     .insert(key.to_string(), Value::String(reencrypted));
                 restored_api_secrets += 1;
+            }
+        }
+
+        // 恢复多服务翻译槽位可移植密钥 (`translate.profile.<id>.apiKey` / `.appId`)
+        if let Some(profiles) = base
+            .get_mut("translate")
+            .and_then(Value::as_object_mut)
+            .and_then(|t| t.get_mut("profiles"))
+            .and_then(Value::as_array_mut)
+        {
+            for prof in profiles {
+                let Some(pobj) = prof.as_object_mut() else {
+                    continue;
+                };
+                let prof_id = pobj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if prof_id.is_empty() {
+                    continue;
+                }
+                for (suffix, enc_key) in [(".apiKey", "apiKeyEnc"), (".appId", "appIdEnc")] {
+                    let portable_id = format!("translate.profile.{prof_id}{suffix}");
+                    if let Some(plain) = ps_map.get(&portable_id).and_then(Value::as_str)
+                        && !plain.trim().is_empty()
+                        && let Ok(reencrypted) = protect_app_secret_dpapi(plain.trim())
+                        && !reencrypted.is_empty()
+                    {
+                        pobj.insert(enc_key.to_string(), Value::String(reencrypted));
+                        restored_api_secrets += 1;
+                    }
+                }
             }
         }
     }
@@ -952,6 +1088,75 @@ fn deep_merge_config_object(
             {
                 t_map.insert(key.clone(), Value::String(enc));
             }
+            continue;
+        }
+
+        // 保护本机多服务翻译槽位凭据：合并 /translate/profiles 按 id+kind 保留目标机 apiKeyEnc/appIdEnc
+        if depth == 1 && sec == "translate" && key == "profiles" && val.is_array() {
+            let prev_profiles = t_map
+                .get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut merged_profiles = Vec::new();
+            for item in val.as_array().expect("checked is_array") {
+                let Some(item_obj) = item.as_object() else {
+                    continue;
+                };
+                let mut next_obj = item_obj.clone();
+                let item_id = next_obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let item_kind = next_obj
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let prev_match = prev_profiles.iter().find_map(|p| {
+                    let po = p.as_object()?;
+                    let pid = po.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let pkind = po.get("kind").and_then(Value::as_str).unwrap_or_default();
+                    (pid == item_id && pkind == item_kind).then_some(po)
+                });
+
+                for (enc_key, plain_key) in [("apiKeyEnc", "apiKey"), ("appIdEnc", "appId")] {
+                    let mut imported_plain = String::new();
+                    if let Some(cand) = next_obj
+                        .remove(plain_key)
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        && !cand.is_empty()
+                        && !is_likely_dpapi_token(&cand)
+                    {
+                        imported_plain = cand;
+                    }
+                    if let Some(enc_cand) = next_obj
+                        .remove(enc_key)
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        && imported_plain.is_empty()
+                        && !enc_cand.is_empty()
+                        && !is_likely_dpapi_token(&enc_cand)
+                    {
+                        imported_plain = enc_cand;
+                    }
+
+                    if let Some(prev_val) = prev_match
+                        .and_then(|pm| pm.get(enc_key))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        next_obj.insert(enc_key.to_string(), Value::String(prev_val.to_string()));
+                    } else if !imported_plain.is_empty()
+                        && let Ok(enc) = protect_app_secret_dpapi(&imported_plain)
+                        && !enc.is_empty()
+                    {
+                        next_obj.insert(enc_key.to_string(), Value::String(enc));
+                    }
+                }
+                merged_profiles.push(Value::Object(next_obj));
+            }
+            t_map.insert(key.clone(), Value::Array(merged_profiles));
             continue;
         }
 
@@ -1165,4 +1370,349 @@ fn format_utc_iso_now() -> String {
     } else {
         "1970-01-01T00:00:00Z".to_string()
     }
+}
+
+/// 归一化 To Do 数据库结构并 1:1 重放合并 `todo.wal.jsonl` 全部 9 类事务操作（零 WAL 丢失）。
+pub fn compact_todo_database_with_wal(base_db: Option<&Value>, wal_text: &str) -> Value {
+    fn normalize_todo_db(raw: Option<&Value>) -> Value {
+        let mut db = json!({
+            "schema_version": 2,
+            "groups": [],
+            "lists": [],
+            "tasks": [],
+            "view_prefs": {},
+        });
+        let Some(obj) = raw.and_then(Value::as_object) else {
+            return db;
+        };
+        if let Some(sv) = obj.get("schema_version").and_then(Value::as_i64)
+            && sv >= 1
+        {
+            db["schema_version"] = Value::from(sv);
+        }
+        if let Some(arr) = obj.get("groups").and_then(Value::as_array) {
+            db["groups"] = Value::Array(arr.clone());
+        }
+        if let Some(arr) = obj.get("lists").and_then(Value::as_array) {
+            db["lists"] = Value::Array(arr.clone());
+        }
+        if let Some(arr) = obj.get("tasks").and_then(Value::as_array) {
+            db["tasks"] = Value::Array(arr.clone());
+        }
+        if let Some(vp) = obj.get("view_prefs").and_then(Value::as_object) {
+            db["view_prefs"] = Value::Object(vp.clone());
+        }
+        db
+    }
+
+    fn upsert_by_id(arr: &mut Value, item: &Value) {
+        let Some(list) = arr.as_array_mut() else {
+            return;
+        };
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if id.is_empty() {
+            return;
+        }
+        if let Some(slot) = list
+            .iter_mut()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+        {
+            *slot = item.clone();
+        } else {
+            list.push(item.clone());
+        }
+    }
+
+    fn erase_by_id(arr: &mut Value, target_id: &str) {
+        if let Some(list) = arr.as_array_mut() {
+            list.retain(|e| e.get("id").and_then(Value::as_str) != Some(target_id));
+        }
+    }
+
+    let mut db = normalize_todo_db(base_db);
+    for line in wal_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(op) = rec.get("op").and_then(Value::as_str) else {
+            continue;
+        };
+        match op {
+            "upsert_group" => {
+                if let Some(g) = rec.get("group").filter(|v| v.is_object()) {
+                    upsert_by_id(&mut db["groups"], g);
+                }
+            }
+            "delete_group" => {
+                let gid = rec
+                    .get("group_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !gid.is_empty() {
+                    erase_by_id(&mut db["groups"], gid);
+                    if let Some(lists) = db["lists"].as_array_mut() {
+                        for l in lists {
+                            if l.get("group_id").and_then(Value::as_str) == Some(gid)
+                                && let Some(lo) = l.as_object_mut()
+                            {
+                                lo.insert("group_id".to_string(), Value::String(String::new()));
+                            }
+                        }
+                    }
+                }
+            }
+            "upsert_list" => {
+                if let Some(l) = rec.get("list").filter(|v| v.is_object()) {
+                    upsert_by_id(&mut db["lists"], l);
+                }
+            }
+            "delete_list" => {
+                let lid = rec
+                    .get("list_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !lid.is_empty() {
+                    erase_by_id(&mut db["lists"], lid);
+                    if let Some(tasks) = db["tasks"].as_array_mut() {
+                        for t in tasks {
+                            if t.get("list_id").and_then(Value::as_str) == Some(lid)
+                                && let Some(to) = t.as_object_mut()
+                            {
+                                to.insert("list_id".to_string(), Value::String("tasks".to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            "delete_list_with_tasks" => {
+                let lid = rec
+                    .get("list_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let delete_tasks = rec
+                    .get("delete_tasks")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !lid.is_empty() {
+                    erase_by_id(&mut db["lists"], lid);
+                    if let Some(tasks) = db["tasks"].as_array_mut() {
+                        if delete_tasks {
+                            tasks.retain(|t| t.get("list_id").and_then(Value::as_str) != Some(lid));
+                        } else {
+                            for t in tasks {
+                                if t.get("list_id").and_then(Value::as_str) == Some(lid)
+                                    && let Some(to) = t.as_object_mut()
+                                {
+                                    to.insert(
+                                        "list_id".to_string(),
+                                        Value::String("tasks".to_string()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "upsert_task" => {
+                if let Some(t) = rec.get("task").filter(|v| v.is_object()) {
+                    upsert_by_id(&mut db["tasks"], t);
+                }
+            }
+            "delete_task" => {
+                let tid = rec
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !tid.is_empty() {
+                    erase_by_id(&mut db["tasks"], tid);
+                }
+            }
+            "set_view_prefs" => {
+                if let Some(vp) = rec.get("view_prefs").filter(|v| v.is_object()) {
+                    db["view_prefs"] = vp.clone();
+                }
+            }
+            "replace_all" => {
+                if let Some(new_db) = rec.get("db").filter(|v| v.is_object()) {
+                    db = normalize_todo_db(Some(new_db));
+                }
+            }
+            _ => {}
+        }
+    }
+    db
+}
+
+/// 探测本机常见云同步盘目录（OneDrive / Google Drive / Dropbox / iCloud Drive / 坚果云），
+/// 带 10 分钟内存缓存，避免打开设置页重复触碰磁盘。
+pub fn detect_local_sync_folders() -> Vec<DetectedSyncFolder> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    struct CacheState {
+        key: String,
+        at: Option<Instant>,
+        folders: Vec<DetectedSyncFolder>,
+    }
+
+    static CACHE: OnceLock<Mutex<CacheState>> = OnceLock::new();
+    let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
+    let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let onedrive = std::env::var("OneDrive").unwrap_or_default();
+    let onedrive_consumer = std::env::var("OneDriveConsumer").unwrap_or_default();
+    let onedrive_commercial = std::env::var("OneDriveCommercial").unwrap_or_default();
+    let cache_key = format!(
+        "{user_profile}|{local_app_data}|{onedrive}|{onedrive_consumer}|{onedrive_commercial}"
+    );
+
+    let lock = CACHE.get_or_init(|| {
+        Mutex::new(CacheState {
+            key: String::new(),
+            at: None,
+            folders: Vec::new(),
+        })
+    });
+    if let Ok(guard) = lock.lock()
+        && guard.key == cache_key
+        && guard
+            .at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(600))
+    {
+        return guard.folders.clone();
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut try_add = |id: &str, label: &str, base: PathBuf| {
+        if base.as_os_str().is_empty() || !base.is_dir() {
+            return;
+        }
+        let target = base.join("Tools3000Backups");
+        let path_str = target.to_string_lossy().into_owned();
+        if seen.insert(path_str.to_ascii_lowercase()) {
+            out.push(DetectedSyncFolder {
+                id: id.to_string(),
+                label: label.to_string(),
+                path: path_str,
+            });
+        }
+    };
+
+    for v in [&onedrive, &onedrive_consumer, &onedrive_commercial] {
+        if !v.trim().is_empty() {
+            try_add("onedrive", "Microsoft OneDrive", PathBuf::from(v));
+        }
+    }
+    if !user_profile.trim().is_empty() {
+        let home = PathBuf::from(&user_profile);
+        try_add("onedrive", "Microsoft OneDrive", home.join("OneDrive"));
+        try_add("google-drive", "Google Drive", home.join("Google Drive"));
+        try_add("google-drive", "Google Drive", home.join("My Drive"));
+        try_add("dropbox", "Dropbox", home.join("Dropbox"));
+        try_add("icloud", "iCloud Drive", home.join("iCloudDrive"));
+        try_add("nutstore", "Nutstore", home.join("Nutstore"));
+    }
+
+    if let Ok(mut guard) = lock.lock() {
+        guard.key = cache_key;
+        guard.at = Some(Instant::now());
+        guard.folders = out.clone();
+    }
+    out
+}
+
+/// 判定附属数据文件（短语规则/翻译历史/生词本/手势脚本/To Do）在上次同步时间戳之后是否发生修改。
+pub fn has_scope_data_modified_after_sync(
+    scope: &BackupScope,
+    data_dir: &Path,
+    last_synced_at_iso: &str,
+) -> bool {
+    let Some(sync_epoch) = parse_iso_utc_to_unix_secs(last_synced_at_iso) else {
+        return false;
+    };
+    let is_newer = |p: &Path| -> bool {
+        fs::metadata(p)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|d| (d.as_secs() as i64) > sync_epoch)
+    };
+    if scope.include_settings {
+        for cand in [
+            data_dir.join("config").join("text_expander_rules.json"),
+            data_dir.join("translate").join("history.json"),
+            data_dir.join("translate").join("vocab.json"),
+        ] {
+            if is_newer(&cand) {
+                return true;
+            }
+        }
+    }
+    if scope.include_gesture_scripts {
+        let dir = data_dir.join("gestures").join("scripts");
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                if is_newer(&ent.path()) {
+                    return true;
+                }
+            }
+        }
+    }
+    if scope.include_todo {
+        let todo_dir = data_dir.join("todo");
+        if is_newer(&todo_dir.join("todo.db.json")) || is_newer(&todo_dir.join("todo.wal.jsonl")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_iso_utc_to_unix_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 15 {
+        return None;
+    }
+    let (year, month, day, hour, minute, second): (i32, u32, u32, i64, i64, i64) =
+        if s.len() >= 19 && s.as_bytes()[4] == b'-' {
+            (
+                s[0..4].parse().ok()?,
+                s[5..7].parse().ok()?,
+                s[8..10].parse().ok()?,
+                s[11..13].parse().ok()?,
+                s[14..16].parse().ok()?,
+                s[17..19].parse().ok()?,
+            )
+        } else if s.as_bytes()[8] == b'T' {
+            // AMZ compact timestamp YYYYMMDDTHHMMSSZ
+            (
+                s[0..4].parse().ok()?,
+                s[4..6].parse().ok()?,
+                s[6..8].parse().ok()?,
+                s[9..11].parse().ok()?,
+                s[11..13].parse().ok()?,
+                s[13..15].parse().ok()?,
+            )
+        } else {
+            return None;
+        };
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }

@@ -16,15 +16,37 @@ use t3k_system::fs_atomic::atomic_write_str;
 
 use crate::constants::{
     BACKUP_FILE_EXTENSION, BACKUP_FILE_PREFIX, BACKUP_MODULE_ID, ENCRYPTED_BACKUP_FILE_EXTENSION,
+    PRE_RESTORE_FILE_PREFIX,
 };
 use crate::crypto::{dpapi_protect_utf8, dpapi_unprotect_utf8, format_unix_as_amz_date};
 use crate::package::{
-    BackupPackageSummary, BackupProviderType, BackupScope, CloudBackupSettings, ConfigMergeOptions,
-    ExtractedBackupPackage, ResolvedBackupConfig, build_snapshot_envelope, clamp_keep_count,
-    compute_normalized_config_fingerprint, create_pre_restore_snapshot, inspect_package_bytes,
-    merge_restored_config_json, serialize_backup_wire_bytes, verify_and_extract_package,
+    BackupExtraSidecars, BackupPackageSummary, BackupProviderType, BackupScope,
+    CloudBackupSettings, ConfigMergeOptions, ExtractedBackupPackage, ResolvedBackupConfig,
+    build_snapshot_envelope_with_sidecars, clamp_keep_count, compact_todo_database_with_wal,
+    compute_normalized_config_fingerprint, create_pre_restore_snapshot, detect_local_sync_folders,
+    inspect_package_bytes, merge_restored_config_json, serialize_backup_wire_bytes,
+    verify_and_extract_package,
 };
-use crate::transport::{BackupTransport, create_backup_transport};
+use crate::transport::{
+    BackupTransport, create_backup_transport, is_safe_backup_file_name, is_safe_backup_local_path,
+};
+
+const MAX_GESTURE_SCRIPT_BYTES: u64 = 256 * 1024;
+
+/// 剪贴板备份/还原依赖倒置 Provider 抽象（供 P1 `t3k-app` 注入真实 `t3k-clipboard` SQLite 读写）。
+pub trait ClipboardBackupProvider: Send + Sync {
+    fn export_clipboard(&self, scope: &BackupScope) -> Result<Value, String>;
+    fn restore_clipboard(&self, payload: &Value, scope: &BackupScope) -> Result<usize, String>;
+}
+
+struct CollectedSidecars {
+    scripts: BTreeMap<String, String>,
+    todo_json: Option<Value>,
+    clipboard_json: Option<Value>,
+    text_expander_rules: Option<Value>,
+    translate_history: Option<Value>,
+    translate_vocab: Option<Value>,
+}
 
 /// 配置备份领域服务门面。
 pub struct BackupService {
@@ -32,7 +54,9 @@ pub struct BackupService {
     config_file_path: Mutex<Option<PathBuf>>,
     data_dir: Mutex<Option<PathBuf>>,
     transport_override: Mutex<Option<Arc<dyn BackupTransport>>>,
+    clipboard_provider: Mutex<Option<Arc<dyn ClipboardBackupProvider>>>,
     on_todo_restored: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    on_config_restored: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl BackupService {
@@ -42,7 +66,9 @@ impl BackupService {
             config_file_path: Mutex::new(None),
             data_dir: Mutex::new(None),
             transport_override: Mutex::new(None),
+            clipboard_provider: Mutex::new(None),
             on_todo_restored: Mutex::new(None),
+            on_config_restored: Mutex::new(None),
         }
     }
 
@@ -62,8 +88,26 @@ impl BackupService {
         *guard = Some(dir);
     }
 
+    /// 注入真实 SQLite 剪贴板备份/还原 Provider（DIP）。
+    pub fn set_clipboard_provider(&self, provider: Arc<dyn ClipboardBackupProvider>) {
+        let mut guard = match self.clipboard_provider.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *guard = Some(provider);
+    }
+
     pub fn set_on_todo_restored(&self, cb: Arc<dyn Fn() + Send + Sync>) {
         let mut guard = match self.on_todo_restored.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *guard = Some(cb);
+    }
+
+    /// 注册配置还原完成回调（供 P1 触发 `domain_sync` 热重载）。
+    pub fn set_on_config_restored(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        let mut guard = match self.on_config_restored.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
@@ -94,83 +138,144 @@ impl BackupService {
             .and_then(|p| p.parent().map(Path::to_path_buf))
     }
 
-    fn collect_sidecar_assets(
-        &self,
-        scope: &BackupScope,
-    ) -> (BTreeMap<String, String>, Option<Value>, Option<Value>) {
-        let mut scripts = BTreeMap::new();
-        let mut todo_json = None;
-        let mut clipboard_json = None;
-        let Some(data_dir) = self.effective_data_dir() else {
-            return (scripts, todo_json, clipboard_json);
+    fn collect_sidecar_assets(&self, scope: &BackupScope) -> CollectedSidecars {
+        let mut out = CollectedSidecars {
+            scripts: BTreeMap::new(),
+            todo_json: None,
+            clipboard_json: None,
+            text_expander_rules: None,
+            translate_history: None,
+            translate_vocab: None,
         };
+        let data_dir_opt = self.effective_data_dir();
 
-        if scope.include_gesture_scripts {
-            for sub in ["gesture_scripts", "scripts"] {
-                let dir = data_dir.join(sub);
-                if let Ok(rd) = fs::read_dir(&dir) {
-                    for ent in rd.flatten() {
-                        let p = ent.path();
-                        if p.is_file()
-                            && let Some(name) = p.file_name().and_then(|s| s.to_str())
-                            && let Ok(content) = fs::read_to_string(&p)
-                        {
-                            scripts.insert(format!("{sub}/{name}"), content);
-                        }
-                    }
-                }
-            }
-        }
-
-        if scope.include_todo {
-            let todo_dir = data_dir.join("todo");
-            let db_path = todo_dir.join("todo.db.json");
-            let wal_path = todo_dir.join("todo.wal.jsonl");
-            let base_db = fs::read_to_string(&db_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-            let wal_lines: Vec<String> = fs::read_to_string(&wal_path)
-                .ok()
-                .map(|raw| {
-                    raw.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(mut db) = base_db {
-                if !wal_lines.is_empty()
-                    && let Some(obj) = db.as_object_mut()
-                {
-                    obj.insert("_walLines".to_string(), json!(wal_lines));
-                }
-                todo_json = Some(db);
-            }
-        }
-
-        if scope.include_clipboard {
+        if scope.include_settings
+            && let Some(ref data_dir) = data_dir_opt
+        {
             for cand in [
-                data_dir.join("clipboard").join("clipboard_history.json"),
-                data_dir.join("clipboard_history.json"),
+                data_dir.join("config").join("text_expander_rules.json"),
+                data_dir.join("text_expander_rules.json"),
             ] {
                 if let Ok(raw) = fs::read_to_string(&cand)
                     && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
                 {
-                    clipboard_json = Some(parsed);
+                    out.text_expander_rules = Some(parsed);
+                    break;
+                }
+            }
+            for cand in [
+                data_dir.join("translate").join("history.json"),
+                data_dir.join("translate_history.json"),
+            ] {
+                if let Ok(raw) = fs::read_to_string(&cand)
+                    && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                {
+                    out.translate_history = Some(parsed);
+                    break;
+                }
+            }
+            for cand in [
+                data_dir.join("translate").join("vocab.json"),
+                data_dir.join("translate_vocab.json"),
+            ] {
+                if let Ok(raw) = fs::read_to_string(&cand)
+                    && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                {
+                    out.translate_vocab = Some(parsed);
                     break;
                 }
             }
         }
 
-        (scripts, todo_json, clipboard_json)
+        // 自定义手势脚本：严格扫描 data_dir/gestures/scripts/*.lua (<=256KB)，key 用纯文件名不带 '/'
+        if scope.include_gesture_scripts
+            && let Some(ref data_dir) = data_dir_opt
+        {
+            let scripts_dir = data_dir.join("gestures").join("scripts");
+            if let Ok(rd) = fs::read_dir(&scripts_dir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if !name.to_ascii_lowercase().ends_with(".lua")
+                        || !is_safe_backup_file_name(name)
+                    {
+                        continue;
+                    }
+                    let Ok(meta) = fs::metadata(&p) else {
+                        continue;
+                    };
+                    if meta.len() > MAX_GESTURE_SCRIPT_BYTES {
+                        continue;
+                    }
+                    if let Ok(content) = fs::read_to_string(&p) {
+                        out.scripts.insert(name.to_string(), content);
+                    }
+                }
+            }
+        }
+
+        // To Do 数据库：1:1 重放合并 WAL 事务，杜绝非标准 `_walLines`
+        if scope.include_todo
+            && let Some(ref data_dir) = data_dir_opt
+        {
+            let todo_dir = data_dir.join("todo");
+            let db_path = todo_dir.join("todo.db.json");
+            let wal_path = todo_dir.join("todo.wal.jsonl");
+            let has_snapshot = db_path.is_file();
+            let wal_text = fs::read_to_string(&wal_path).unwrap_or_default();
+            if has_snapshot || !wal_text.trim().is_empty() {
+                let base_db = fs::read_to_string(&db_path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+                out.todo_json = Some(compact_todo_database_with_wal(base_db.as_ref(), &wal_text));
+            }
+        }
+
+        // 剪贴板：优先调用注入的真实 SQLite Provider，无注入时回退历史 JSON
+        if scope.include_clipboard {
+            let prov_opt = self
+                .clipboard_provider
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(prov) = prov_opt {
+                if let Ok(val) = prov.export_clipboard(scope)
+                    && val.is_object()
+                {
+                    out.clipboard_json = Some(val);
+                }
+            } else if let Some(ref data_dir) = data_dir_opt {
+                for cand in [
+                    data_dir.join("clipboard").join("clipboard_history.json"),
+                    data_dir.join("clipboard_history.json"),
+                ] {
+                    if let Ok(raw) = fs::read_to_string(&cand)
+                        && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+                    {
+                        out.clipboard_json = Some(parsed);
+                        break;
+                    }
+                }
+            }
+        }
+
+        out
     }
 
     fn apply_extracted_package(
         &self,
         extracted: &ExtractedBackupPackage,
         resolved: &ResolvedBackupConfig,
-    ) -> Result<(String, i32, bool, usize), String> {
+        scope_override: Option<&BackupScope>,
+    ) -> Result<(String, i32, bool, usize, usize), String> {
+        let effective_scope = scope_override
+            .map(BackupScope::sanitized)
+            .unwrap_or_else(|| resolved.settings.scope.sanitized());
         let local_full = self.config.snapshot();
         let local_backup = local_full
             .get("backup")
@@ -189,63 +294,143 @@ impl BackupService {
             pre_restore_path = p.to_string_lossy().to_string();
         }
 
-        let merged = merge_restored_config_json(
-            &local_full,
-            &extracted.config_json,
-            &local_backup,
-            &extracted.portable_secrets_json,
-            ConfigMergeOptions {
-                preserve_machine_local_paths: resolved.settings.scope.preserve_machine_local_paths,
-                apply_portable_api_secrets: extracted.summary.encrypted
-                    && resolved.settings.scope.include_api_secrets,
-            },
-        );
-        self.config.set_value("/", merged.merged_config)?;
+        let mut restored_api_secrets = 0i32;
+        if effective_scope.include_settings && extracted.config_json.is_object() {
+            let merged = merge_restored_config_json(
+                &local_full,
+                &extracted.config_json,
+                &local_backup,
+                &extracted.portable_secrets_json,
+                ConfigMergeOptions {
+                    preserve_machine_local_paths: effective_scope.preserve_machine_local_paths,
+                    apply_portable_api_secrets: extracted.summary.encrypted
+                        && effective_scope.include_api_secrets,
+                },
+            );
+            restored_api_secrets = merged.restored_api_secrets;
+            self.config.set_value("/", merged.merged_config)?;
+        }
 
         let mut todo_restored = false;
         let mut scripts_restored = 0usize;
+        let mut clipboard_restored_items = 0usize;
         if let Some(data_dir) = self.effective_data_dir() {
-            // 还原自定义脚本（拒绝路径穿越）
-            for (rel, body) in &extracted.custom_scripts_json {
-                if rel.contains("..") || rel.starts_with(['/', '\\']) || rel.contains(':') {
-                    continue;
+            // 还原配置域附属文件（text_expander_rules.json / translate/history.json / translate/vocab.json）
+            if effective_scope.include_settings {
+                if !extracted.text_expander_rules_json.is_null()
+                    && let Ok(s) = serde_json::to_string_pretty(&extracted.text_expander_rules_json)
+                {
+                    let cfg_dir = data_dir.join("config");
+                    let _ = fs::create_dir_all(&cfg_dir);
+                    let _ = atomic_write_str(&cfg_dir.join("text_expander_rules.json"), &s);
                 }
-                let dst = data_dir.join(rel);
-                if atomic_write_str(&dst, body).is_ok() {
-                    scripts_restored += 1;
+                if !extracted.translate_history_json.is_null()
+                    && let Ok(s) = serde_json::to_string_pretty(&extracted.translate_history_json)
+                {
+                    let tr_dir = data_dir.join("translate");
+                    let _ = fs::create_dir_all(&tr_dir);
+                    let _ = atomic_write_str(&tr_dir.join("history.json"), &s);
+                }
+                if !extracted.translate_vocab_json.is_null()
+                    && let Ok(s) = serde_json::to_string_pretty(&extracted.translate_vocab_json)
+                {
+                    let tr_dir = data_dir.join("translate");
+                    let _ = fs::create_dir_all(&tr_dir);
+                    let _ = atomic_write_str(&tr_dir.join("vocab.json"), &s);
                 }
             }
 
-            // 还原 To Do 数据库与附带 WAL
-            if !extracted.todo_db_json.is_null() && extracted.todo_db_json.is_object() {
+            // 还原自定义手势脚本：严格限定 gestures/scripts/<safe_name>.lua
+            if effective_scope.include_gesture_scripts && !extracted.custom_scripts_json.is_empty()
+            {
+                let scripts_dir = data_dir.join("gestures").join("scripts");
+                let _ = fs::create_dir_all(&scripts_dir);
+                for (raw_name, body) in &extracted.custom_scripts_json {
+                    let leaf = raw_name.rsplit(['/', '\\']).next().unwrap_or(raw_name);
+                    if !is_safe_backup_file_name(leaf)
+                        || !leaf.to_ascii_lowercase().ends_with(".lua")
+                        || (body.len() as u64) > MAX_GESTURE_SCRIPT_BYTES
+                    {
+                        continue;
+                    }
+                    let dst = scripts_dir.join(leaf);
+                    if atomic_write_str(&dst, body).is_ok() {
+                        scripts_restored += 1;
+                    }
+                }
+            }
+
+            // 还原 To Do 数据库：恢复前先写 todo.pre-restore-* 保险快照，写入标准压实库并清空旧 WAL
+            if effective_scope.include_todo
+                && !extracted.todo_db_json.is_null()
+                && extracted.todo_db_json.is_object()
+            {
                 let todo_dir = data_dir.join("todo");
                 let _ = fs::create_dir_all(&todo_dir);
+                let db_path = todo_dir.join("todo.db.json");
+                let wal_path = todo_dir.join("todo.wal.jsonl");
+                if db_path.is_file() || wal_path.is_file() {
+                    let old_db = fs::read_to_string(&db_path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+                    let old_wal = fs::read_to_string(&wal_path).unwrap_or_default();
+                    let compacted_old = compact_todo_database_with_wal(old_db.as_ref(), &old_wal);
+                    if let Ok(old_str) = serde_json::to_string_pretty(&compacted_old) {
+                        let now_unix = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let stamp = format_unix_as_amz_date(now_unix);
+                        let pre_todo = todo_dir.join(format!("{PRE_RESTORE_FILE_PREFIX}todo-{stamp}.json"));
+                        let _ = atomic_write_str(&pre_todo, &old_str);
+                    }
+                }
+
+                // 兼容还原旧版含 _walLines 的包或标准压实包
                 let mut db_clean = extracted.todo_db_json.clone();
-                let wal_lines = db_clean
+                let wal_text = db_clean
                     .as_object_mut()
                     .and_then(|obj| obj.remove("_walLines"))
                     .and_then(|v| v.as_array().cloned())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
                     .unwrap_or_default();
-                if let Ok(db_str) = serde_json::to_string_pretty(&db_clean)
-                    && atomic_write_str(&todo_dir.join("todo.db.json"), &db_str).is_ok()
+                let compacted = compact_todo_database_with_wal(Some(&db_clean), &wal_text);
+                if let Ok(db_str) = serde_json::to_string_pretty(&compacted)
+                    && atomic_write_str(&db_path, &db_str).is_ok()
                 {
-                    let wal_body: String = wal_lines
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(|l| format!("{l}\n"))
-                        .collect();
-                    let _ = atomic_write_str(&todo_dir.join("todo.wal.jsonl"), &wal_body);
+                    let _ = atomic_write_str(&wal_path, "");
                     todo_restored = true;
                 }
             }
 
-            // 还原剪贴板历史文件（若包含）
-            if !extracted.clipboard_json.is_null()
-                && let Ok(cb_str) = serde_json::to_string_pretty(&extracted.clipboard_json)
-            {
-                let cb_dir = data_dir.join("clipboard");
-                let _ = fs::create_dir_all(&cb_dir);
-                let _ = atomic_write_str(&cb_dir.join("clipboard_history.json"), &cb_str);
+            // 还原剪贴板历史（优先调用注入的真实 SQLite Provider，否则回退 JSON 文件）
+            if effective_scope.include_clipboard && !extracted.clipboard_json.is_null() {
+                let prov_opt = self
+                    .clipboard_provider
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                if let Some(prov) = prov_opt {
+                    if let Ok(cnt) = prov.restore_clipboard(&extracted.clipboard_json, &effective_scope)
+                    {
+                        clipboard_restored_items = cnt;
+                    }
+                } else if let Ok(cb_str) = serde_json::to_string_pretty(&extracted.clipboard_json) {
+                    let cb_dir = data_dir.join("clipboard");
+                    let _ = fs::create_dir_all(&cb_dir);
+                    if atomic_write_str(&cb_dir.join("clipboard_history.json"), &cb_str).is_ok() {
+                        clipboard_restored_items = extracted
+                            .clipboard_json
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .map_or(1, Vec::len);
+                    }
+                }
             }
         }
 
@@ -258,12 +443,22 @@ impl BackupService {
         {
             cb();
         }
+        if effective_scope.include_settings
+            && let Some(cb) = self
+                .on_config_restored
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        {
+            cb();
+        }
 
         Ok((
             pre_restore_path,
-            merged.restored_api_secrets,
+            restored_api_secrets,
             todo_restored,
             scripts_restored,
+            clipboard_restored_items,
         ))
     }
 
@@ -333,10 +528,38 @@ impl BackupService {
         }
     }
 
-    /// 保存云备份设置并强制使用 Windows DPAPI 加密凭据落盘。
+    /// 保存云备份设置并强制使用 Windows DPAPI 加密凭据落盘（支持 `preserveEmptyConnectionFields`/`fromSyncAction`/`clear*`）。
     pub fn save_settings_from_json(&self, params: &Value) -> Result<CloudBackupSettings, String> {
         let mut s = self.get_settings();
         if let Some(obj) = params.as_object() {
+            let preserve_empty = obj
+                .get("preserveEmptyConnectionFields")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || obj
+                    .get("fromSyncAction")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+            let apply_conn_str = |key: &str, clear_key: &str, target: &mut String| {
+                if obj
+                    .get(clear_key)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    target.clear();
+                    return;
+                }
+                let Some(incoming) = obj.get(key).and_then(Value::as_str) else {
+                    return;
+                };
+                let trimmed = incoming.trim();
+                if preserve_empty && trimmed.is_empty() && !target.trim().is_empty() {
+                    return;
+                }
+                *target = trimmed.to_string();
+            };
+
             if let Some(v) = obj.get("enabled").and_then(Value::as_bool) {
                 s.enabled = v;
             }
@@ -355,30 +578,16 @@ impl BackupService {
             if let Some(v) = obj.get("encryptionEnabled").and_then(Value::as_bool) {
                 s.encryption_enabled = v;
             }
-            if let Some(v) = obj.get("folderPath").and_then(Value::as_str) {
-                s.folder_path = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("webdavUrl").and_then(Value::as_str) {
-                s.webdav_url = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("webdavUsername").and_then(Value::as_str) {
-                s.webdav_username = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("s3Endpoint").and_then(Value::as_str) {
-                s.s3_endpoint = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("s3Region").and_then(Value::as_str) {
-                s.s3_region = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("s3Bucket").and_then(Value::as_str) {
-                s.s3_bucket = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("s3Prefix").and_then(Value::as_str) {
-                s.s3_prefix = v.trim().to_string();
-            }
-            if let Some(v) = obj.get("s3AccessKeyId").and_then(Value::as_str) {
-                s.s3_access_key_id = v.trim().to_string();
-            }
+
+            apply_conn_str("folderPath", "clearFolderPath", &mut s.folder_path);
+            apply_conn_str("webdavUrl", "clearWebdavUrl", &mut s.webdav_url);
+            apply_conn_str("webdavUsername", "clearWebdavUsername", &mut s.webdav_username);
+            apply_conn_str("s3Endpoint", "clearS3Endpoint", &mut s.s3_endpoint);
+            apply_conn_str("s3Region", "clearS3Region", &mut s.s3_region);
+            apply_conn_str("s3Bucket", "clearS3Bucket", &mut s.s3_bucket);
+            apply_conn_str("s3Prefix", "clearS3Prefix", &mut s.s3_prefix);
+            apply_conn_str("s3AccessKeyId", "clearS3AccessKeyId", &mut s.s3_access_key_id);
+
             if let Some(v) = obj.get("s3ForcePathStyle").and_then(Value::as_bool) {
                 s.s3_force_path_style = v;
             }
@@ -479,6 +688,14 @@ impl BackupService {
     }
 
     pub fn resolve_runtime_config(&self) -> ResolvedBackupConfig {
+        self.resolve_runtime_config_with_draft(None)
+    }
+
+    /// 解析运行时云备份配置，支持前端未保存的 `draft` 临时覆盖（用于 testConnection/listSnapshots/checkSyncStatus/syncNow）。
+    pub fn resolve_runtime_config_with_draft(
+        &self,
+        draft_override: Option<&Value>,
+    ) -> ResolvedBackupConfig {
         let settings = self.get_settings();
         let webdav_enc: String = self
             .config
@@ -488,12 +705,81 @@ impl BackupService {
             .config
             .get_or("/backup/encryptionPassphraseEnc", String::new());
 
-        ResolvedBackupConfig {
+        let mut resolved = ResolvedBackupConfig {
             settings,
             webdav_password: dpapi_unprotect_utf8(&webdav_enc).unwrap_or_default(),
             s3_secret_key: dpapi_unprotect_utf8(&s3_enc).unwrap_or_default(),
             encryption_passphrase: dpapi_unprotect_utf8(&pass_enc).unwrap_or_default(),
+        };
+
+        if let Some(d) = draft_override.and_then(Value::as_object) {
+            let preserve_empty = d
+                .get("preserveEmptyConnectionFields")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || d.get("fromSyncAction")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let apply_str = |key: &str, target: &mut String, keep_non_empty_default: bool| {
+                if let Some(val) = d.get(key).and_then(Value::as_str) {
+                    let trimmed = val.trim();
+                    if (preserve_empty || keep_non_empty_default)
+                        && trimmed.is_empty()
+                        && !target.trim().is_empty()
+                    {
+                        return;
+                    }
+                    *target = trimmed.to_string();
+                }
+            };
+            if let Some(p) = d.get("provider").and_then(Value::as_str) {
+                let parsed = BackupProviderType::parse(p);
+                if parsed != BackupProviderType::None {
+                    resolved.settings.provider = parsed;
+                }
+            }
+            if let Some(v) = d.get("keepCount").and_then(Value::as_i64) {
+                resolved.settings.keep_count = clamp_keep_count(v as i32);
+            }
+            if let Some(v) = d.get("encryptionEnabled").and_then(Value::as_bool) {
+                resolved.settings.encryption_enabled = v;
+            }
+            if let Some(scope_val) = d.get("scope")
+                && let Ok(sc) = serde_json::from_value::<BackupScope>(scope_val.clone())
+            {
+                resolved.settings.scope = sc.sanitized();
+            }
+            apply_str("folderPath", &mut resolved.settings.folder_path, false);
+            apply_str("webdavUrl", &mut resolved.settings.webdav_url, false);
+            apply_str("webdavUsername", &mut resolved.settings.webdav_username, false);
+            if let Some(pw) = d.get("webdavPassword").and_then(Value::as_str)
+                && !pw.is_empty()
+            {
+                resolved.webdav_password = pw.to_string();
+            }
+            apply_str("s3Endpoint", &mut resolved.settings.s3_endpoint, false);
+            apply_str("s3Region", &mut resolved.settings.s3_region, true);
+            apply_str("s3Bucket", &mut resolved.settings.s3_bucket, false);
+            apply_str("s3Prefix", &mut resolved.settings.s3_prefix, true);
+            apply_str("s3AccessKeyId", &mut resolved.settings.s3_access_key_id, false);
+            if let Some(sk) = d.get("s3SecretKey").and_then(Value::as_str)
+                && !sk.is_empty()
+            {
+                resolved.s3_secret_key = sk.to_string();
+            }
+            if let Some(v) = d.get("s3ForcePathStyle").and_then(Value::as_bool) {
+                resolved.settings.s3_force_path_style = v;
+            }
+            if let Some(pp) = d
+                .get("encryptionPassphrase")
+                .or_else(|| d.get("passphrase"))
+                .and_then(Value::as_str)
+                && !pp.is_empty()
+            {
+                resolved.encryption_passphrase = pp.to_string();
+            }
         }
+        resolved
     }
 
     fn resolve_transport(&self, resolved: &ResolvedBackupConfig) -> Result<Box<dyn BackupTransport>, String> {
@@ -508,23 +794,40 @@ impl BackupService {
     }
 
     pub fn backup_now(&self) -> Result<Value, String> {
-        let resolved = self.resolve_runtime_config();
-        let transport = self.resolve_transport(&resolved)?;
+        self.backup_now_with_resolved(&self.resolve_runtime_config(), "")
+    }
+
+    pub fn backup_now_with_resolved(
+        &self,
+        resolved: &ResolvedBackupConfig,
+        passphrase_override: &str,
+    ) -> Result<Value, String> {
+        let transport = self.resolve_transport(resolved)?;
         let full_cfg = self.config.snapshot();
-        let (scripts, todo_json, clipboard_json) =
-            self.collect_sidecar_assets(&resolved.settings.scope);
-        let envelope = build_snapshot_envelope(
+        let sidecars = self.collect_sidecar_assets(&resolved.settings.scope);
+        let extra = BackupExtraSidecars {
+            text_expander_rules: sidecars.text_expander_rules.as_ref(),
+            translate_history: sidecars.translate_history.as_ref(),
+            translate_vocab: sidecars.translate_vocab.as_ref(),
+        };
+        let envelope = build_snapshot_envelope_with_sidecars(
             &full_cfg,
             &resolved.settings.scope,
-            &scripts,
-            todo_json.as_ref(),
-            clipboard_json.as_ref(),
+            &sidecars.scripts,
+            sidecars.todo_json.as_ref(),
+            sidecars.clipboard_json.as_ref(),
+            &extra,
             resolved.settings.encryption_enabled,
         );
+        let effective_pass = if passphrase_override.is_empty() {
+            resolved.encryption_passphrase.as_str()
+        } else {
+            passphrase_override
+        };
         let wire = serialize_backup_wire_bytes(
             &envelope,
             resolved.settings.encryption_enabled,
-            &resolved.encryption_passphrase,
+            effective_pass,
         )
         .map_err(str::to_string)?;
 
@@ -546,7 +849,7 @@ impl BackupService {
             return Err(err);
         }
 
-        // 按 keep_count 自动裁剪远端最旧快照（按 id/last_modified 降序保留最新 N 份）
+        // 按 keep_count 自动裁剪远端最旧受管快照（按 id 降序保留最新 N 份）
         let mut pruned_count = 0usize;
         let keep = clamp_keep_count(resolved.settings.keep_count) as usize;
         if let Ok(mut list) = transport.list_snapshots()
@@ -567,6 +870,9 @@ impl BackupService {
         let _ = self
             .config
             .set_value("/backup/lastSyncedConfigSha256", Value::String(fp));
+        let _ = self
+            .config
+            .set_value("/backup/lastSyncedAtIso", Value::String(stamp.clone()));
         let _ = self
             .config
             .set_value("/backup/lastBackupAtIso", Value::String(stamp.clone()));
@@ -607,6 +913,15 @@ impl BackupService {
         path: &Path,
         passphrase_override: &str,
     ) -> Result<Value, String> {
+        self.import_local_package_with_scope(path, passphrase_override, None)
+    }
+
+    pub fn import_local_package_with_scope(
+        &self,
+        path: &Path,
+        passphrase_override: &str,
+        scope_override: Option<&BackupScope>,
+    ) -> Result<Value, String> {
         let raw = fs::read_to_string(path).map_err(|e| format!("read backup file failed: {e}"))?;
         let resolved = self.resolve_runtime_config();
         let effective_pass = if passphrase_override.is_empty() {
@@ -615,8 +930,8 @@ impl BackupService {
             passphrase_override
         };
         let extracted = verify_and_extract_package(&raw, effective_pass).map_err(str::to_string)?;
-        let (pre_restore_path, restored_secrets, todo_restored, scripts_restored) =
-            self.apply_extracted_package(&extracted, &resolved)?;
+        let (pre_restore_path, restored_secrets, todo_restored, scripts_restored, clip_items) =
+            self.apply_extracted_package(&extracted, &resolved, scope_override)?;
         Ok(json!({
             "success": true,
             "path": path.display().to_string(),
@@ -624,63 +939,231 @@ impl BackupService {
             "restoredApiSecrets": restored_secrets,
             "todoRestored": todo_restored,
             "scriptsRestored": scripts_restored,
+            "clipboardRestoredItems": clip_items,
             "summary": extracted.summary,
         }))
     }
 
-    pub fn sync_now(&self, force_upload: bool) -> Result<Value, String> {
-        let resolved = self.resolve_runtime_config();
+    /// 真连远端探测云端快照状态（返回 `syncState` / `remoteHasNewerSnapshot` / `remoteLatestSnapshotId` / `snapshots`）。
+    pub fn check_sync_status_with_draft(
+        &self,
+        draft_override: Option<&Value>,
+        passphrase_override: &str,
+    ) -> Result<Value, String> {
+        let resolved = self.resolve_runtime_config_with_draft(draft_override);
         let transport = self.resolve_transport(&resolved)?;
-        let full_cfg = self.config.snapshot();
-        let local_fp = compute_normalized_config_fingerprint(&full_cfg);
-        let local_dirty = !resolved.settings.last_synced_config_sha256.is_empty()
-            && local_fp != resolved.settings.last_synced_config_sha256;
-
         let mut snapshots = transport.list_snapshots()?;
         snapshots.sort_by(|a, b| b.id.cmp(&a.id));
-        let remote_latest = snapshots.first().cloned();
-        let remote_changed = remote_latest.as_ref().is_some_and(|r| {
-            !resolved.settings.last_synced_snapshot_id.is_empty()
-                && r.id != resolved.settings.last_synced_snapshot_id
-        });
 
-        if !force_upload && local_dirty && remote_changed {
+        let full_cfg = self.config.snapshot();
+        let local_fp = compute_normalized_config_fingerprint(&full_cfg);
+        let last_synced_sha = &resolved.settings.last_synced_config_sha256;
+        let last_synced_id = &resolved.settings.last_synced_snapshot_id;
+        let local_changed = !last_synced_sha.is_empty() && local_fp != *last_synced_sha;
+
+        if snapshots.is_empty() {
             return Ok(json!({
-                "success": false,
-                "conflict": true,
+                "success": true,
+                "syncState": "no_remote",
+                "syncDirection": "push",
                 "localFingerprint": local_fp,
-                "remoteLatestSnapshotId": remote_latest.as_ref().map(|r| r.id.as_str()).unwrap_or(""),
-                "lastSyncedSnapshotId": resolved.settings.last_synced_snapshot_id,
-                "error": "sync_conflict_both_sides_modified",
+                "localHasUnsyncedChanges": true,
+                "remoteHasNewerSnapshot": false,
+                "remoteLatestSnapshotId": "",
+                "remoteLatestModifiedAt": "",
+                "remoteLatestMachine": "",
+                "remoteLatestAppVersion": "",
+                "snapshots": snapshots,
+                "message": "no_remote",
             }));
         }
 
-        if !force_upload
-            && !local_dirty
-            && remote_changed
-            && let Some(latest) = remote_latest
+        let latest = snapshots[0].clone();
+        let effective_pass = if passphrase_override.is_empty() {
+            resolved.encryption_passphrase.as_str()
+        } else {
+            passphrase_override
+        };
+
+        let mut remote_fp = String::new();
+        let mut remote_machine = String::new();
+        let mut remote_app_ver = String::new();
+        let mut summary_opt: Option<BackupPackageSummary> = None;
+        if let Ok(wire) = transport.download_snapshot(&latest.id)
+            && let Ok(summary) = inspect_package_bytes(&wire, effective_pass)
         {
-            let mut res = self.restore_snapshot(&latest.id, "")?;
-            let new_fp = compute_normalized_config_fingerprint(&self.config.snapshot());
-            let _ = self
-                .config
-                .set_value("/backup/lastSyncedSnapshotId", Value::String(latest.id.clone()));
-            let _ = self
-                .config
-                .set_value("/backup/lastSyncedConfigSha256", Value::String(new_fp));
+            remote_machine = summary.machine_name.clone();
+            remote_app_ver = summary.app_version.clone();
+            if !summary.requires_passphrase {
+                remote_fp = summary.content_fingerprint.clone();
+            }
+            summary_opt = Some(summary);
+        }
+
+        if !remote_fp.is_empty() && remote_fp == local_fp {
+            return Ok(json!({
+                "success": true,
+                "syncState": "in_sync",
+                "syncDirection": "none",
+                "localFingerprint": local_fp,
+                "localHasUnsyncedChanges": false,
+                "remoteHasNewerSnapshot": false,
+                "remoteLatestSnapshotId": latest.id,
+                "remoteLatestModifiedAt": latest.modified_at_iso,
+                "remoteLatestMachine": remote_machine,
+                "remoteLatestAppVersion": remote_app_ver,
+                "summary": summary_opt,
+                "snapshots": snapshots,
+                "message": "in_sync",
+            }));
+        }
+
+        let remote_changed = last_synced_id.is_empty() || latest.id != *last_synced_id;
+        let local_has_unsynced = local_changed || last_synced_sha.is_empty();
+        let (sync_state, sync_dir, msg) = if last_synced_id.is_empty() {
+            // 首次建链且本地与远端指纹不一致：强制冲突确认，绝不静默互相覆盖
+            ("conflict", "conflict", "sync_first_link_confirm")
+        } else if local_changed && remote_changed {
+            ("conflict", "conflict", "sync_conflict")
+        } else if remote_changed && !local_changed {
+            ("pull_recommended", "pull", "pull_recommended")
+        } else {
+            ("push_recommended", "push", "push_recommended")
+        };
+
+        Ok(json!({
+            "success": true,
+            "syncState": sync_state,
+            "syncDirection": sync_dir,
+            "localFingerprint": local_fp,
+            "localHasUnsyncedChanges": local_has_unsynced,
+            "remoteHasNewerSnapshot": remote_changed,
+            "remoteLatestSnapshotId": latest.id,
+            "remoteLatestModifiedAt": latest.modified_at_iso,
+            "remoteLatestMachine": remote_machine,
+            "remoteLatestAppVersion": remote_app_ver,
+            "summary": summary_opt,
+            "snapshots": snapshots,
+            "message": msg,
+        }))
+    }
+
+    pub fn sync_now(&self, force_upload: bool) -> Result<Value, String> {
+        let dir = if force_upload { "push" } else { "auto" };
+        self.sync_now_with_options(dir, "", None, force_upload)
+    }
+
+    /// 完整双向同步引擎：支持 `direction` (`"auto"|"push"|"pull_latest"`), `passphrase`, `draft` 与首次建链冲突检测。
+    pub fn sync_now_with_options(
+        &self,
+        direction: &str,
+        passphrase_override: &str,
+        draft_override: Option<&Value>,
+        force_upload: bool,
+    ) -> Result<Value, String> {
+        let resolved = self.resolve_runtime_config_with_draft(draft_override);
+        let dir_norm = direction.trim().to_ascii_lowercase();
+
+        if force_upload || dir_norm == "push" {
+            let mut res = self.backup_now_with_resolved(&resolved, passphrase_override)?;
             if let Some(obj) = res.as_object_mut() {
-                obj.insert("direction".to_string(), json!("pulled"));
+                obj.insert("direction".to_string(), json!("pushed"));
+                obj.insert("syncState".to_string(), json!("in_sync"));
                 obj.insert("conflict".to_string(), json!(false));
             }
             return Ok(res);
         }
 
-        let mut res = self.backup_now()?;
-        if let Some(obj) = res.as_object_mut() {
-            obj.insert("direction".to_string(), json!("pushed"));
-            obj.insert("conflict".to_string(), json!(false));
+        let status = self.check_sync_status_with_draft(draft_override, passphrase_override)?;
+        let sync_state = status
+            .get("syncState")
+            .and_then(Value::as_str)
+            .unwrap_or("push_recommended");
+        let latest_id = status
+            .get("remoteLatestSnapshotId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        if dir_norm == "pull_latest" || dir_norm == "pull" {
+            if latest_id.is_empty() {
+                return Err("no_remote_snapshots".to_string());
+            }
+            let mut res = self.restore_snapshot_with_options(
+                &latest_id,
+                passphrase_override,
+                draft_override,
+                None,
+            )?;
+            let new_fp = compute_normalized_config_fingerprint(&self.config.snapshot());
+            let _ = self
+                .config
+                .set_value("/backup/lastSyncedSnapshotId", Value::String(latest_id));
+            let _ = self
+                .config
+                .set_value("/backup/lastSyncedConfigSha256", Value::String(new_fp));
+            if let Some(obj) = res.as_object_mut() {
+                obj.insert("direction".to_string(), json!("pulled"));
+                obj.insert("syncState".to_string(), json!("in_sync"));
+                obj.insert("conflict".to_string(), json!(false));
+            }
+            return Ok(res);
         }
-        Ok(res)
+
+        // direction == "auto"
+        match sync_state {
+            "in_sync" => Ok(json!({
+                "success": true,
+                "direction": "none",
+                "syncState": "in_sync",
+                "conflict": false,
+                "remoteLatestSnapshotId": latest_id,
+                "message": "already_in_sync",
+            })),
+            "conflict" => Ok(json!({
+                "success": false,
+                "conflict": true,
+                "syncState": "conflict",
+                "direction": "conflict",
+                "localFingerprint": status["localFingerprint"],
+                "remoteLatestSnapshotId": latest_id,
+                "remoteLatestModifiedAt": status["remoteLatestModifiedAt"],
+                "remoteLatestMachine": status["remoteLatestMachine"],
+                "remoteLatestAppVersion": status["remoteLatestAppVersion"],
+                "lastSyncedSnapshotId": resolved.settings.last_synced_snapshot_id,
+                "error": status["message"],
+            })),
+            "pull_recommended" if !latest_id.is_empty() => {
+                let mut res = self.restore_snapshot_with_options(
+                    &latest_id,
+                    passphrase_override,
+                    draft_override,
+                    None,
+                )?;
+                let new_fp = compute_normalized_config_fingerprint(&self.config.snapshot());
+                let _ = self
+                    .config
+                    .set_value("/backup/lastSyncedSnapshotId", Value::String(latest_id));
+                let _ = self
+                    .config
+                    .set_value("/backup/lastSyncedConfigSha256", Value::String(new_fp));
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert("direction".to_string(), json!("pulled"));
+                    obj.insert("syncState".to_string(), json!("in_sync"));
+                    obj.insert("conflict".to_string(), json!(false));
+                }
+                Ok(res)
+            }
+            _ => {
+                let mut res = self.backup_now_with_resolved(&resolved, passphrase_override)?;
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert("direction".to_string(), json!("pushed"));
+                    obj.insert("syncState".to_string(), json!("in_sync"));
+                    obj.insert("conflict".to_string(), json!(false));
+                }
+                Ok(res)
+            }
+        }
     }
 
     pub fn restore_snapshot(
@@ -688,7 +1171,17 @@ impl BackupService {
         snapshot_id: &str,
         passphrase_override: &str,
     ) -> Result<Value, String> {
-        let resolved = self.resolve_runtime_config();
+        self.restore_snapshot_with_options(snapshot_id, passphrase_override, None, None)
+    }
+
+    pub fn restore_snapshot_with_options(
+        &self,
+        snapshot_id: &str,
+        passphrase_override: &str,
+        draft_override: Option<&Value>,
+        scope_override: Option<&BackupScope>,
+    ) -> Result<Value, String> {
+        let resolved = self.resolve_runtime_config_with_draft(draft_override);
         let transport = self.resolve_transport(&resolved)?;
         let raw = transport.download_snapshot(snapshot_id)?;
         let effective_pass = if passphrase_override.is_empty() {
@@ -697,8 +1190,8 @@ impl BackupService {
             passphrase_override
         };
         let extracted = verify_and_extract_package(&raw, effective_pass).map_err(str::to_string)?;
-        let (pre_restore_path, restored_secrets, todo_restored, scripts_restored) =
-            self.apply_extracted_package(&extracted, &resolved)?;
+        let (pre_restore_path, restored_secrets, todo_restored, scripts_restored, clip_items) =
+            self.apply_extracted_package(&extracted, &resolved, scope_override)?;
 
         Ok(json!({
             "success": true,
@@ -707,7 +1200,10 @@ impl BackupService {
             "restoredApiSecrets": restored_secrets,
             "todoRestored": todo_restored,
             "scriptsRestored": scripts_restored,
-            "preservedLocalPaths": resolved.settings.scope.preserve_machine_local_paths,
+            "clipboardRestoredItems": clip_items,
+            "preservedLocalPaths": scope_override
+                .map(|s| s.preserve_machine_local_paths)
+                .unwrap_or(resolved.settings.scope.preserve_machine_local_paths),
         }))
     }
 }
@@ -780,7 +1276,15 @@ impl FeatureModule for BackupFeatureModule {
         let svc = Arc::clone(&self.service);
         router.register_fn(owner, "backup.getSettings", move |_req| {
             let s = svc.get_settings();
-            serde_json::to_value(s).map_err(|e| RpcError::new("SERIALIZE_ERROR", e.to_string()))
+            let mut val = serde_json::to_value(s)
+                .map_err(|e| RpcError::new("SERIALIZE_ERROR", e.to_string()))?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "detectedFolders".to_string(),
+                    json!(detect_local_sync_folders()),
+                );
+            }
+            Ok(val)
         })?;
 
         let svc = Arc::clone(&self.service);
@@ -792,8 +1296,14 @@ impl FeatureModule for BackupFeatureModule {
         })?;
 
         let svc = Arc::clone(&self.service);
-        router.register_fn(owner, "backup.testConnection", move |_req| {
-            let resolved = svc.resolve_runtime_config();
+        router.register_fn(owner, "backup.testConnection", move |req| {
+            let draft = req.payload.get("draft").or_else(|| {
+                req.payload
+                    .as_object()
+                    .filter(|m| !m.is_empty())
+                    .map(|_| &req.payload)
+            });
+            let resolved = svc.resolve_runtime_config_with_draft(draft);
             let transport = svc
                 .resolve_transport(&resolved)
                 .map_err(|e| RpcError::new("TRANSPORT_ERROR", e))?;
@@ -804,14 +1314,22 @@ impl FeatureModule for BackupFeatureModule {
         })?;
 
         let svc = Arc::clone(&self.service);
-        router.register_fn(owner, "backup.backupNow", move |_req| {
-            svc.backup_now()
+        router.register_fn(owner, "backup.backupNow", move |req| {
+            let draft = req.payload.get("draft");
+            let passphrase = req
+                .payload
+                .get("passphrase")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let resolved = svc.resolve_runtime_config_with_draft(draft);
+            svc.backup_now_with_resolved(&resolved, passphrase)
                 .map_err(|e| RpcError::new("BACKUP_FAILED", e))
         })?;
 
         let svc = Arc::clone(&self.service);
-        router.register_fn(owner, "backup.listSnapshots", move |_req| {
-            let resolved = svc.resolve_runtime_config();
+        router.register_fn(owner, "backup.listSnapshots", move |req| {
+            let draft = req.payload.get("draft");
+            let resolved = svc.resolve_runtime_config_with_draft(draft);
             let transport = svc
                 .resolve_transport(&resolved)
                 .map_err(|e| RpcError::new("TRANSPORT_ERROR", e))?;
@@ -833,7 +1351,8 @@ impl FeatureModule for BackupFeatureModule {
                 .get("passphrase")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let resolved = svc.resolve_runtime_config();
+            let draft = req.payload.get("draft");
+            let resolved = svc.resolve_runtime_config_with_draft(draft);
             let transport = svc
                 .resolve_transport(&resolved)
                 .map_err(|e| RpcError::new("TRANSPORT_ERROR", e))?;
@@ -862,8 +1381,19 @@ impl FeatureModule for BackupFeatureModule {
                 .get("passphrase")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            svc.restore_snapshot(snapshot_id, passphrase)
-                .map_err(|e| RpcError::new("RESTORE_FAILED", e))
+            let draft = req.payload.get("draft");
+            let scope_override = req
+                .payload
+                .get("scope")
+                .and_then(|v| serde_json::from_value::<BackupScope>(v.clone()).ok())
+                .map(|sc| sc.sanitized());
+            svc.restore_snapshot_with_options(
+                snapshot_id,
+                passphrase,
+                draft,
+                scope_override.as_ref(),
+            )
+            .map_err(|e| RpcError::new("RESTORE_FAILED", e))
         })?;
 
         let svc = Arc::clone(&self.service);
@@ -887,13 +1417,19 @@ impl FeatureModule for BackupFeatureModule {
                 .map(|sc| sc.sanitized())
                 .unwrap_or_else(|| resolved.settings.scope.clone());
             let full_cfg = svc.config.snapshot();
-            let (scripts, todo_json, clipboard_json) = svc.collect_sidecar_assets(&scope);
-            let env = build_snapshot_envelope(
+            let sidecars = svc.collect_sidecar_assets(&scope);
+            let extra = BackupExtraSidecars {
+                text_expander_rules: sidecars.text_expander_rules.as_ref(),
+                translate_history: sidecars.translate_history.as_ref(),
+                translate_vocab: sidecars.translate_vocab.as_ref(),
+            };
+            let env = build_snapshot_envelope_with_sidecars(
                 &full_cfg,
                 &scope,
-                &scripts,
-                todo_json.as_ref(),
-                clipboard_json.as_ref(),
+                &sidecars.scripts,
+                sidecars.todo_json.as_ref(),
+                sidecars.clipboard_json.as_ref(),
+                &extra,
                 encrypt,
             );
             let wire = serialize_backup_wire_bytes(&env, encrypt, passphrase)
@@ -907,6 +1443,12 @@ impl FeatureModule for BackupFeatureModule {
                 .filter(|s| !s.is_empty())
             {
                 let p = PathBuf::from(target_path);
+                if !is_safe_backup_local_path(&p) {
+                    return Err(RpcError::new(
+                        "UNSAFE_EXPORT_PATH",
+                        "export target path must be a safe local absolute path",
+                    ));
+                }
                 atomic_write_str(&p, &wire)
                     .map_err(|e| RpcError::new("EXPORT_WRITE_FAILED", e.to_string()))?;
                 return Ok(json!({
@@ -921,17 +1463,15 @@ impl FeatureModule for BackupFeatureModule {
         })?;
 
         let svc = Arc::clone(&self.service);
-        router.register_fn(owner, "backup.checkSyncStatus", move |_req| {
-            let resolved = svc.resolve_runtime_config();
-            let full_cfg = svc.config.snapshot();
-            let local_fp = compute_normalized_config_fingerprint(&full_cfg);
-            let has_local_changes = resolved.settings.last_synced_config_sha256.is_empty()
-                || local_fp != resolved.settings.last_synced_config_sha256;
-            Ok(json!({
-                "success": true,
-                "localFingerprint": local_fp,
-                "localHasUnsyncedChanges": has_local_changes,
-            }))
+        router.register_fn(owner, "backup.checkSyncStatus", move |req| {
+            let draft = req.payload.get("draft");
+            let passphrase = req
+                .payload
+                .get("passphrase")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            svc.check_sync_status_with_draft(draft, passphrase)
+                .map_err(|e| RpcError::new("SYNC_STATUS_FAILED", e))
         })?;
 
         Ok(())

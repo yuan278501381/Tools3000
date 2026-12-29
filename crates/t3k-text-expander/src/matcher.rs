@@ -98,7 +98,11 @@ pub struct ScriptExpansionResult {
     pub error: String,
 }
 
-/// 动态模板求值器抽象（依赖倒置接口，支持内置 Lua 沙箱或测试替身注入）。
+/// 可插拔外部脚本执行器回调（依赖倒置，供 `t3k-app` 或测试替身接管 `ContentMode::ExternalScript`）。
+pub type ExternalScriptRunner =
+    Arc<dyn Fn(&TextExpanderRule, &str, &[String], &str) -> ScriptExpansionResult + Send + Sync>;
+
+/// 动态模板求值器抽象（依赖倒置接口，支持内置 Lua 沙箱、外部脚本执行器或测试替身注入）。
 pub trait DynamicTemplateEvaluator: Send + Sync {
     fn evaluate_lua(
         &self,
@@ -107,6 +111,232 @@ pub trait DynamicTemplateEvaluator: Send + Sync {
         captures: &[String],
         clipboard_text: &str,
     ) -> ScriptExpansionResult;
+
+    /// 求值 `ContentMode::ExternalScript` 规则（默认回退内置跨解释器管道执行器，保持所有已有实现向后兼容）。
+    fn evaluate_external_script(
+        &self,
+        rule: &TextExpanderRule,
+        matched_text: &str,
+        captures: &[String],
+        clipboard_text: &str,
+    ) -> ScriptExpansionResult {
+        run_builtin_external_script(rule, matched_text, captures, clipboard_text)
+    }
+}
+
+/// 读取当前 Windows 用户名（`USERNAME` -> `USER` -> `"user"`），供 `{{user}}` 宏展开使用。
+pub fn resolve_current_user_name() -> String {
+    for key in ["USERNAME", "USER"] {
+        if let Ok(v) = std::env::var(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    "user".to_string()
+}
+
+/// 内置外部脚本管道执行器（1:1 对齐 `main:TextExpanderManager.cpp:209-270`）：
+/// 支持 `powershell` / `pwsh`（未安装 PowerShell 7 时自动平滑回退 Windows PowerShell 5.1）/
+/// `python` / `node` / `ahk` / `custom`，注入 `TOOLS3000_*` 环境变量并提取 stdout 中的 `$|` 光标定位。
+pub fn run_builtin_external_script(
+    rule: &TextExpanderRule,
+    matched_text: &str,
+    captures: &[String],
+    clipboard_text: &str,
+) -> ScriptExpansionResult {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let code = rule.external_script.code.trim();
+    if code.is_empty() {
+        return ScriptExpansionResult {
+            success: false,
+            output: String::new(),
+            move_left_steps: 0,
+            error: "empty_external_script".to_string(),
+        };
+    }
+
+    let lang = rule.external_script.language.trim().to_ascii_lowercase();
+    let custom_interp = rule.external_script.interpreter_path.trim();
+    let timeout_ms = rule.external_script.timeout_ms.clamp(500, 15_000) as u64;
+
+    let run_once = |interp_kind: &str| -> Result<String, String> {
+        let mut cmd = match interp_kind {
+            "pwsh" => {
+                let exe = if custom_interp.is_empty() { "pwsh.exe" } else { custom_interp };
+                let mut c = Command::new(exe);
+                c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", code]);
+                c
+            }
+            "powershell" | "ps" => {
+                let exe = if custom_interp.is_empty() {
+                    "powershell.exe"
+                } else {
+                    custom_interp
+                };
+                let mut c = Command::new(exe);
+                c.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    code,
+                ]);
+                c
+            }
+            "python" | "py" => {
+                let exe = if custom_interp.is_empty() { "python.exe" } else { custom_interp };
+                let mut c = Command::new(exe);
+                c.args(["-c", code]);
+                c
+            }
+            "node" | "nodejs" | "js" | "javascript" => {
+                let exe = if custom_interp.is_empty() { "node.exe" } else { custom_interp };
+                let mut c = Command::new(exe);
+                c.args(["-e", code]);
+                c
+            }
+            "ahk" | "autohotkey" => {
+                let exe = if custom_interp.is_empty() {
+                    "AutoHotkey.exe"
+                } else {
+                    custom_interp
+                };
+                let mut c = Command::new(exe);
+                c.arg("*");
+                c
+            }
+            "cmd" | "bat" => {
+                let mut c = Command::new("cmd.exe");
+                c.args(["/C", code]);
+                c
+            }
+            _ => {
+                if custom_interp.is_empty() {
+                    return Err(format!("unsupported_interpreter:{interp_kind}"));
+                }
+                let mut c = Command::new(custom_interp);
+                c.arg(code);
+                c
+            }
+        };
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("TOOLS3000_TRIGGER", matched_text)
+            .env("TOOLS3000_ARG_COUNT", captures.len().to_string())
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1");
+
+        let clip_truncated: String = clipboard_text.chars().take(16_384).collect();
+        cmd.env("TOOLS3000_CLIPBOARD", clip_truncated);
+        for (idx, cap) in captures.iter().take(16).enumerate() {
+            cmd.env(format!("TOOLS3000_ARG{}", idx + 1), cap);
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("interpreter_not_found:{interp_kind}")
+            } else {
+                format!("spawn_failed:{e}")
+            }
+        })?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            if interp_kind == "ahk" || interp_kind == "autohotkey" {
+                let _ = stdin.write_all(code.as_bytes());
+            } else {
+                let _ = stdin.write_all(matched_text.as_bytes());
+            }
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut out_bytes = Vec::new();
+                    if let Some(mut out) = child.stdout.take() {
+                        let _ = out.read_to_end(&mut out_bytes);
+                    }
+                    if !status.success() {
+                        let mut err_bytes = Vec::new();
+                        if let Some(mut err) = child.stderr.take() {
+                            let _ = err.read_to_end(&mut err_bytes);
+                        }
+                        let err_msg = String::from_utf8_lossy(&err_bytes).trim().to_string();
+                        return Err(if err_msg.is_empty() {
+                            format!("exit_status:{}", status.code().unwrap_or(-1))
+                        } else {
+                            err_msg
+                        });
+                    }
+                    let mut stdout_str = String::from_utf8_lossy(&out_bytes).into_owned();
+                    while stdout_str.ends_with('\n') || stdout_str.ends_with('\r') {
+                        stdout_str.pop();
+                    }
+                    return Ok(stdout_str);
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("external_script_timeout".to_string());
+                    }
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+                Err(e) => return Err(format!("wait_failed:{e}")),
+            }
+        }
+    };
+
+    let mut run_res = run_once(&lang);
+    if let Err(ref err) = run_res
+        && lang == "pwsh"
+        && custom_interp.is_empty()
+        && err == "interpreter_not_found:pwsh"
+    {
+        run_res = run_once("powershell");
+    }
+
+    match run_res {
+        Ok(stdout_text) => {
+            if stdout_text.is_empty() {
+                return ScriptExpansionResult {
+                    success: false,
+                    output: String::new(),
+                    move_left_steps: 0,
+                    error: "external_script_empty_output".to_string(),
+                };
+            }
+            let parsed = extract_cursor_placeholders(&stdout_text);
+            ScriptExpansionResult {
+                success: !parsed.text.is_empty(),
+                output: parsed.text,
+                move_left_steps: parsed.move_left_steps,
+                error: String::new(),
+            }
+        }
+        Err(err) => ScriptExpansionResult {
+            success: false,
+            output: String::new(),
+            move_left_steps: 0,
+            error: err,
+        },
+    }
 }
 
 /// 默认 Lua 模板求值器：
@@ -179,10 +409,11 @@ impl DynamicTemplateEvaluator for DefaultLuaTemplateEvaluator {
                 .collect::<Vec<_>>()
                 .join(", ");
             let wrapped = format!(
-                "trigger = {trigger:?}\nmatch = trigger\nclipboard = {clip:?}\nargs = {{{args}}}\nlocal __fn = function()\n{body}\nend\nlocal __res = __fn()\nif __res ~= nil then t3k.log.info(tostring(__res)) elseif output ~= nil then t3k.log.info(tostring(output)) end\n",
+                "trigger = {trigger:?}\nmatch = trigger\nclipboard = {clip:?}\nargs = {{{args}}}\nctx = {{ ruleId = {rule_id:?}, trigger = trigger, args = args, clipboard = clipboard }}\nlocal __fn = function()\n{body}\nend\nlocal __res = __fn()\nif __res ~= nil then t3k.log.info(tostring(__res)) elseif output ~= nil then t3k.log.info(tostring(output)) end\n",
                 trigger = matched_text,
                 clip = clipboard_text,
                 args = args_lua,
+                rule_id = rule.id,
                 body = rule.lua_script,
             );
             let timeout = Duration::from_millis(u64::from(rule.external_script.timeout_ms.max(500)));
@@ -1436,7 +1667,7 @@ impl TextExpanderMatcher {
     }
 }
 
-/// 统一规则展开求值入口（组合静态宏模板与可选 Lua 动态求值器）。
+/// 统一规则展开求值入口（组合静态宏模板、可选 Lua 动态求值器与外部脚本管道执行器）。
 pub fn evaluate_rule_expansion(
     rule: &TextExpanderRule,
     matched_text: &str,
@@ -1446,12 +1677,37 @@ pub fn evaluate_rule_expansion(
     locale_code: &str,
     evaluator: Option<&Arc<dyn DynamicTemplateEvaluator>>,
 ) -> ScriptExpansionResult {
+    evaluate_rule_expansion_with_external_runner(
+        rule,
+        matched_text,
+        captures,
+        clipboard_text,
+        now,
+        locale_code,
+        evaluator,
+        None,
+    )
+}
+
+/// 支持注入独立外部脚本执行器回调的规则展开求值入口。
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_rule_expansion_with_external_runner(
+    rule: &TextExpanderRule,
+    matched_text: &str,
+    captures: &[String],
+    clipboard_text: &str,
+    now: LocalDateTime,
+    locale_code: &str,
+    evaluator: Option<&Arc<dyn DynamicTemplateEvaluator>>,
+    external_runner: Option<&ExternalScriptRunner>,
+) -> ScriptExpansionResult {
     match rule.content_mode {
         ContentMode::Text => {
+            let current_user = resolve_current_user_name();
             let ctx = TemplateExpansionContext {
                 now,
                 clipboard_text,
-                user_name: "user",
+                user_name: &current_user,
                 locale_code,
                 max_clipboard_chars: DEFAULT_MAX_CLIPBOARD_CHARS,
                 matched_text,
@@ -1473,11 +1729,14 @@ pub fn evaluate_rule_expansion(
                 DefaultLuaTemplateEvaluator.evaluate_lua(rule, matched_text, captures, clipboard_text)
             }
         }
-        ContentMode::ExternalScript => ScriptExpansionResult {
-            success: false,
-            output: String::new(),
-            move_left_steps: 0,
-            error: "external_script_requires_host_runner".to_string(),
-        },
+        ContentMode::ExternalScript => {
+            if let Some(runner) = external_runner {
+                runner(rule, matched_text, captures, clipboard_text)
+            } else if let Some(eval) = evaluator {
+                eval.evaluate_external_script(rule, matched_text, captures, clipboard_text)
+            } else {
+                run_builtin_external_script(rule, matched_text, captures, clipboard_text)
+            }
+        }
     }
 }
