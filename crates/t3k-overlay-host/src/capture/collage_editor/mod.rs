@@ -54,8 +54,7 @@ use windows::core::{HRESULT, Interface, PCSTR, PCWSTR};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     compute_effective_ui_scale, compute_effective_ui_scale_for_point, now_epoch_ms,
-    query_primary_work_area, resolve_capture_save_dir, to_wide_null, with_overlay_gfx,
-    write_image_png_to_dir, write_image_to_clipboard_dib,
+    query_primary_work_area, to_wide_null, with_overlay_gfx, write_image_to_clipboard_dib,
 };
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics};
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
@@ -633,13 +632,21 @@ impl CollageEditorWindow {
             return;
         };
         let work = export::query_work_area_for_hwnd_or_rect(self.hwnd_raw, self.window_rect);
-        let rect = export::compute_centered_markup_rect(
-            img.width().max(1) as i32,
-            img.height().max(1) as i32,
-            work,
-        );
+        let tile_count = self.tiles.len().max(1);
+        let cfg = export::CaptureExportConfig::load_current();
         self.close();
-        let _ = crate::capture::live_window::begin_modeless_pin_edit_live(0, rect, img);
+        let req = crate::capture::scroll_overlay::build_standalone_edit_request(
+            img,
+            None,
+            work,
+            tile_count,
+            crate::capture::scroll_overlay::StandaloneEditSourceKind::CollageWorkbench,
+            cfg.format,
+            cfg.quality,
+            cfg.filename_template,
+            Some(cfg.save_dir),
+        );
+        let _ = crate::capture::scroll_overlay::launch_standalone_edit(req);
     }
 
     pub fn action_pin_to_desktop(&mut self) {
@@ -667,27 +674,35 @@ impl CollageEditorWindow {
         let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) else {
             return;
         };
-        let save_dir = resolve_capture_save_dir();
-        let def_name = format!("Tools3000_Collage_{}.png", now_epoch_ms());
+        let cfg = export::CaptureExportConfig::load_current();
+        let ext = export::normalize_capture_format(&cfg.format);
+        let def_name = export::format_capture_export_filename(
+            &cfg.save_as_filename_template,
+            "Tools3000_Collage",
+            &ext,
+            img.width(),
+            img.height(),
+            None,
+        );
+        let anchor_rect = self.window_rect;
         let client = OverlayIpcClient::global();
         if client.has_pipe_session() && !cfg!(test) {
-            let dir_str = save_dir.display().to_string();
+            let dir_str = cfg.save_dir.display().to_string();
             let gen_token = self.generation_token;
             let hwnd_raw = self.hwnd_raw;
+            let quality = cfg.quality;
+            let init_filter_idx = export::filter_index_for_format(&ext);
             let _ = client.delegate_to_worker(
                 "shell-dialog",
                 "saveFile",
                 json!({
                     "mode": "saveFile",
                     "defaultFileName": def_name,
-                    "defaultExtension": "png",
+                    "defaultExtension": ext,
                     "initialDirectory": dir_str,
+                    "initialFilterIndex": init_filter_idx,
                     "ownerHwnd": hwnd_raw as u64,
-                    "filters": [
-                        { "label": "PNG (*.png)", "pattern": "*.png" },
-                        { "label": "JPEG (*.jpg)", "pattern": "*.jpg" },
-                        { "label": "WebP (*.webp)", "pattern": "*.webp" }
-                    ]
+                    "filters": export::save_dialog_filters_json()
                 }),
                 move |resp| {
                     let accepted = resp
@@ -700,68 +715,62 @@ impl CollageEditorWindow {
                     let filter_idx = resp
                         .get("selectedFilterIndex")
                         .and_then(|v| v.as_u64())
-                        .unwrap_or(1) as u32;
+                        .unwrap_or(u64::from(init_filter_idx)) as u32;
                     if let Some(path_str) = resp.get("selectedPath").and_then(|v| v.as_str())
                         && !path_str.trim().is_empty()
                     {
-                        let target_path = export::resolve_save_path_with_extension(path_str, filter_idx);
-                        if let Ok(bytes) = export::encode_image_for_path(&img, &target_path)
+                        let target_path =
+                            export::resolve_save_path_with_extension(path_str, filter_idx);
+                        if let Ok(bytes) =
+                            export::encode_image_for_path_with_quality(&img, &target_path, quality)
                             && t3k_system::fs_atomic::atomic_write_bytes(
                                 &target_path,
                                 &bytes,
                                 false,
                             )
                             .is_ok()
-                            && let Ok(mut g) = CollageEditorWindow::global().lock()
-                            && g.generation_token == gen_token
                         {
                             let msg = crate::overlay_i18n::OverlayI18n::global()
                                 .tr("拼图已保存", "Collage saved");
-                            g.show_toast(msg);
-                            if g.hwnd_raw != 0 {
-                                unsafe {
-                                    let _ = InvalidateRect(
-                                        Some(HWND(g.hwnd_raw as *mut c_void)),
-                                        None,
-                                        false,
-                                    );
+                            if let Ok(mut g) = CollageEditorWindow::global().lock()
+                                && g.generation_token == gen_token
+                            {
+                                g.show_toast(msg.clone());
+                                if g.hwnd_raw != 0 {
+                                    unsafe {
+                                        let _ = InvalidateRect(
+                                            Some(HWND(g.hwnd_raw as *mut c_void)),
+                                            None,
+                                            false,
+                                        );
+                                    }
                                 }
                             }
+                            export::emit_overlay_completion_toast(&msg, anchor_rect);
                         }
                     }
                 },
             );
             return;
         }
-        if !cfg!(test) {
-            let title = crate::overlay_i18n::OverlayI18n::global()
-                .tr("另存为拼图", "Save Collage As");
-            if let Some((target_path, _filter_idx)) =
-                export::pick_save_file_native_comdlg(self.hwnd_raw, &save_dir, &def_name, &title)
-            {
-                if let Ok(bytes) = export::encode_image_for_path(&img, &target_path)
-                    && t3k_system::fs_atomic::atomic_write_bytes(&target_path, &bytes, false)
-                        .is_ok()
-                {
-                    let msg = crate::overlay_i18n::OverlayI18n::global()
-                        .tr("拼图已保存", "Collage saved");
-                    self.show_toast(msg);
-                }
-                return;
-            }
-            return;
-        }
-        if write_image_png_to_dir(&img, &save_dir, "collage").is_ok() {
+        // 无 P4 管道或测试期：严禁调用进程内 comdlg32，直接按配置模板与格式安全落盘并弹 Toast
+        if export::save_image_with_export_config(&img, &cfg, "Tools3000_Collage").is_ok() {
             let msg = crate::overlay_i18n::OverlayI18n::global().tr("拼图已保存", "Collage saved");
-            self.show_toast(msg);
+            self.show_toast(msg.clone());
+            export::emit_overlay_completion_toast(&msg, anchor_rect);
         }
     }
 
     pub fn action_copy_and_close(&mut self) {
-        if let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) {
-            let _ = write_image_to_clipboard_dib(&img);
-        }
+        let anchor_rect = self.window_rect;
+        let copied = export::compose_collage_aligned(&self.tiles, self.options)
+            .is_some_and(|img| write_image_to_clipboard_dib(&img));
         self.close();
+        if copied {
+            let msg = crate::overlay_i18n::OverlayI18n::global()
+                .tr("拼图已复制到剪贴板", "Collage copied to clipboard");
+            export::emit_overlay_completion_toast(&msg, anchor_rect);
+        }
     }
 
     pub fn close(&mut self) {
@@ -1252,6 +1261,10 @@ mod tests {
             std::path::PathBuf::from("C:\\tmp\\demo.webp")
         );
         assert_eq!(
+            export::resolve_save_path_with_extension("C:\\tmp\\demo", 4),
+            std::path::PathBuf::from("C:\\tmp\\demo.bmp")
+        );
+        assert_eq!(
             export::resolve_save_path_with_extension("C:\\tmp\\demo.JPG", 1),
             std::path::PathBuf::from("C:\\tmp\\demo.JPG")
         );
@@ -1269,8 +1282,23 @@ mod tests {
         }
         let png = export::encode_image_for_path(&img, Path::new("out.png")).expect("png");
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
-        let jpg = export::encode_image_for_path(&img, Path::new("out.jpg")).expect("jpg");
-        assert!(jpg.starts_with(&[0xFF, 0xD8, 0xFF]));
+        let jpg_hi =
+            export::encode_image_for_path_with_quality(&img, Path::new("out.jpg"), 95).expect("jpg");
+        let jpg_lo =
+            export::encode_image_for_path_with_quality(&img, Path::new("out.jpg"), 25).expect("jpg");
+        assert!(jpg_hi.starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert!(jpg_lo.starts_with(&[0xFF, 0xD8, 0xFF]));
+        let bmp = export::encode_image_for_path(&img, Path::new("out.bmp")).expect("bmp");
+        assert_eq!(&bmp[0..2], b"BM");
+        let pid = std::process::id();
+        let tmp_bmp = std::env::temp_dir().join(format!("t3k_bmp_rt_{pid}.bmp"));
+        std::fs::write(&tmp_bmp, &bmp).expect("write bmp");
+        let dec_bmp = decode_image_file_wic(&tmp_bmp.display().to_string())
+            .expect("WIC must decode 24bpp BMP");
+        let _ = std::fs::remove_file(&tmp_bmp);
+        assert_eq!((dec_bmp.width(), dec_bmp.height()), (32, 24));
+        assert_eq!(dec_bmp.row(0)[0..3], img.row(0)[0..3]);
+
         let webp = export::encode_image_vp8l_fallback(&img).expect("vp8l webp");
         assert_eq!(&webp[0..4], b"RIFF");
         assert_eq!(&webp[8..12], b"WEBP");
@@ -1279,10 +1307,9 @@ mod tests {
         let hdr_bits = u32::from_le_bytes([webp[21], webp[22], webp[23], webp[24]]);
         assert_eq!((hdr_bits & 0x3FFF) + 1, 32);
         assert_eq!(((hdr_bits >> 14) & 0x3FFF) + 1, 24);
-        // 经 Windows WIC 实测往返解码：PNG/JPG 全环境强校验；WebP 在装有 WIC WebP 扩展的机器上逐行无损强校验
-        let pid = std::process::id();
+        // 经 Windows WIC 实测往返解码：PNG/JPG/BMP 全环境强校验；WebP 在装有 WIC WebP 扩展的机器上逐行无损强校验
         let tmp_jpg = std::env::temp_dir().join(format!("t3k_jpg_rt_{pid}.jpg"));
-        std::fs::write(&tmp_jpg, &jpg).expect("write jpg");
+        std::fs::write(&tmp_jpg, &jpg_hi).expect("write jpg");
         let dec_jpg = decode_image_file_wic(&tmp_jpg.display().to_string())
             .expect("WIC must decode JPEG");
         let _ = std::fs::remove_file(&tmp_jpg);
@@ -1302,5 +1329,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn collage_enter_markup_packages_standalone_request_without_pin_id_zero() {
+        crate::capture::scroll_overlay::clear_standalone_edit_launcher_for_test();
+        let _ = crate::capture::scroll_overlay::take_pending_standalone_edit_request();
+
+        let mut editor = CollageEditorWindow::default();
+        editor.open_with_tiles(
+            vec![
+                make_tile(320, 220, [20, 60, 120, 255]),
+                make_tile(320, 220, [120, 60, 20, 255]),
+            ],
+            CollageLayoutMode::Vertical,
+        );
+        editor.action_enter_markup();
+        assert!(!editor.visible);
+
+        let req = crate::capture::scroll_overlay::take_pending_standalone_edit_request()
+            .expect("standalone edit request should be queued");
+        assert_eq!(
+            req.source_kind,
+            crate::capture::scroll_overlay::StandaloneEditSourceKind::CollageWorkbench
+        );
+        assert_eq!(req.frame_count, 2);
+        assert_eq!(req.image.width(), 320 + 20 * 2);
+        assert_eq!(req.image.height(), 220 * 2 + 12 + 20 * 2);
+        assert!(
+            !req.prefer_long_canvas,
+            "compact collage fits work area and should not force long canvas"
+        );
+
+        // 超长拼图超出工作区高度 -> 自动升级 prefer_long_canvas = true
+        let mut tall_editor = CollageEditorWindow::default();
+        tall_editor.open_with_tiles(
+            vec![
+                make_tile(400, 1600, [10, 20, 30, 255]),
+                make_tile(400, 1600, [30, 20, 10, 255]),
+            ],
+            CollageLayoutMode::Vertical,
+        );
+        tall_editor.action_enter_markup();
+        let tall_req = crate::capture::scroll_overlay::take_pending_standalone_edit_request()
+            .expect("tall standalone edit request");
+        assert!(
+            tall_req.prefer_long_canvas,
+            "oversized collage must automatically request 1:1 long canvas"
+        );
     }
 }

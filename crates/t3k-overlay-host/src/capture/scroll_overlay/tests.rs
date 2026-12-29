@@ -341,3 +341,179 @@ fn loupe_1to1_pixel_ratio_and_editor_4096_tiling_contracts_hold() {
     );
     assert_eq!(clamped.bottom_row - clamped.top_row, 24);
 }
+
+#[test]
+fn scroll_config_reads_capture_format_quality_and_filename_template() {
+    use crate::capture::collage_editor::export::{
+        CaptureExportConfig, format_capture_export_filename, take_last_test_completion_toast,
+    };
+    use t3k_capture_grab::FilenameLocalTime;
+
+    // 1. 优先读取真实键 /capture/format（覆盖旧错键 imageFormat/defaultFormat），支持 bmp/webp/jpg/png
+    let cfg_json = serde_json::json!({
+        "capture": {
+            "format": "webp",
+            "imageFormat": "png",
+            "defaultFormat": "jpg",
+            "quality": 78,
+            "filenameTemplate": "Note_{date}_{w}x{h}",
+            "saveToFile": true,
+            "copyToClipboard": false
+        }
+    });
+    let parsed = CaptureExportConfig::from_json(&cfg_json);
+    assert_eq!(parsed.format, "webp");
+    assert_eq!(parsed.quality, 78);
+    assert_eq!(parsed.filename_template, "Note_{date}_{w}x{h}");
+    assert!(parsed.save_to_file);
+    assert!(!parsed.copy_to_clipboard);
+
+    let bmp_cfg = CaptureExportConfig::from_json(&serde_json::json!({
+        "capture": { "format": "BMP", "quality": 120 }
+    }));
+    assert_eq!(bmp_cfg.format, "bmp");
+    assert_eq!(bmp_cfg.quality, 100);
+
+    let lt = FilenameLocalTime {
+        year: 2026,
+        month: 10,
+        day: 18,
+        hour: 9,
+        minute: 5,
+        second: 7,
+    };
+    let custom_name = format_capture_export_filename(
+        &parsed.filename_template,
+        "Tools3000_Scroll",
+        &parsed.format,
+        800,
+        3200,
+        Some(lt.clone()),
+    );
+    assert_eq!(custom_name, "Note_20261018_800x3200.webp");
+
+    let default_name = format_capture_export_filename(
+        "Tools3000_{datetime}",
+        "Tools3000_Scroll",
+        "bmp",
+        800,
+        3200,
+        Some(lt),
+    );
+    assert_eq!(default_name, "Tools3000_Scroll_20261018_090507.bmp");
+
+    // 2. Confirm 出口按模板命名落盘 BMP/JPG 且触发完成 Toast
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "t3k_scroll_cfg_export_{}_{}",
+        std::process::id(),
+        now_epoch_ms()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let _ = take_last_test_completion_toast();
+
+    let mut ov = ScrollCaptureOverlay::default();
+    ov.open(RectI::new(100, 100, 260, 240), ScrollOverlayMode::Vertical1D);
+    ov.export_config.format = "bmp".to_string();
+    ov.export_config.quality = 85;
+    ov.export_config.filename_template = "ScrollShot_{w}x{h}".to_string();
+    ov.export_config.save_dir = tmp_dir.clone();
+    ov.export_config.save_to_file = true;
+    ov.export_config.copy_to_clipboard = false;
+    ov.configured_image_format = "bmp".to_string();
+    ov.configured_save_dir = Some(tmp_dir.clone());
+
+    let f0 = make_pattern_frame(160, 140, 0);
+    assert!(ov.push_frame(&f0));
+    ov.finish_with_action(ScrollFinishAction::Confirm);
+    assert!(!ov.visible);
+
+    let expected_file = tmp_dir.join("ScrollShot_160x140.bmp");
+    assert!(
+        expected_file.exists(),
+        "expected templated BMP file at {}",
+        expected_file.display()
+    );
+    let raw = std::fs::read(&expected_file).expect("read bmp");
+    assert_eq!(&raw[0..2], b"BM");
+    let toast = take_last_test_completion_toast().expect("completion toast must fire");
+    assert!(!toast.is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn scroll_annotate_dispatches_1to1_long_canvas_request_directly_without_pin_id_zero() {
+    clear_standalone_edit_launcher_for_test();
+    let _ = take_pending_standalone_edit_request();
+
+    let mut ov = ScrollCaptureOverlay::default();
+    ov.open(RectI::new(100, 100, 260, 240), ScrollOverlayMode::Vertical1D);
+    let f0 = make_pattern_frame(160, 140, 0);
+    let f1 = make_pattern_frame(160, 140, 48);
+    assert!(ov.push_frame(&f0));
+    assert!(ov.push_frame(&f1));
+    ov.crop = ScrollCropRange {
+        top_row: 10,
+        bottom_row: 174,
+        left_col: 0,
+        right_col: 160,
+    };
+    ov.crop_modified = true;
+
+    ov.finish_with_action(ScrollFinishAction::Annotate);
+    assert!(!ov.visible);
+    // 不再先跳无标注纯裁剪窗 ScrollCaptureEditorWindow
+    {
+        let ed = ScrollCaptureEditorWindow::global().lock().unwrap();
+        assert!(
+            !ed.visible,
+            "Annotate must go straight to 1:1 long canvas instead of non-annotatable crop editor"
+        );
+    }
+
+    let req = take_pending_standalone_edit_request()
+        .expect("Annotate must package StandaloneEditLaunchRequest");
+    assert_eq!(req.source_kind, StandaloneEditSourceKind::ScrollCapture);
+    assert!(req.prefer_long_canvas, "scroll annotate must request 1:1 long canvas");
+    assert_eq!(req.image.width(), 160);
+    assert_eq!(req.image.height(), 188, "full uncropped 1:1 image must be preserved");
+    let crop = req.initial_crop.expect("modified crop range must be preserved");
+    assert_eq!(crop.top_row, 10);
+    assert_eq!(crop.bottom_row, 174);
+}
+
+#[test]
+fn scroll_overlay_backward_overshoot_prepends_top_and_shifts_crop_markers() {
+    let mut ov = ScrollCaptureOverlay::default();
+    ov.open(RectI::new(100, 100, 260, 240), ScrollOverlayMode::Vertical1D);
+    let f_mid = make_pattern_frame(160, 140, 80);
+    let f_down = make_pattern_frame(160, 140, 128);
+    let f_up_top = make_pattern_frame(160, 140, 32);
+
+    assert!(ov.push_frame(&f_mid));
+    assert!(ov.push_frame(&f_down));
+    assert_eq!(ov.effective_cropped_output_dimensions().1, 188);
+
+    ov.crop = ScrollCropRange {
+        top_row: 12,
+        bottom_row: 170,
+        left_col: 0,
+        right_col: 160,
+    };
+    ov.crop_modified = true;
+
+    // 先回到首帧（画布内回看，不增高）
+    assert!(!ov.push_frame(&f_mid));
+    assert_eq!(ov.vertical_session.total_rows(), 188);
+
+    // 继续向上越过首帧顶部 48px -> 无损顶扩并同步平移裁切区间 +48px
+    assert!(ov.push_frame(&f_up_top));
+    assert_eq!(ov.vertical_session.total_rows(), 236);
+    assert_eq!(ov.crop.top_row, 60);
+    assert_eq!(ov.crop.bottom_row, 218);
+
+    // 撤回刚前置的顶段恢复至 188 行
+    assert!(ov.undo_last_segment());
+    assert_eq!(ov.vertical_session.total_rows(), 188);
+    ov.close();
+}

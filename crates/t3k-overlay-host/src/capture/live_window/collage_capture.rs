@@ -532,17 +532,45 @@ pub fn try_handle_collage_window_msg(
 }
 
 /// 执行拼图捕获动作结果（导出拼接图、打开拼图工作台、直接贴图或退出覆盖层）。
+///
+/// 严格遵循 P4 `shell-dialog` 进程外隔离红线（零进程内 `comdlg32` 调用），支持 PNG/JPG/WebP/BMP、
+/// 配置命名模板与质量参数，并在复制/保存完成后弹出本地化完成 Toast。
 pub fn execute_collage_outcome(
-    hwnd: windows::Win32::Foundation::HWND,
+    _hwnd: windows::Win32::Foundation::HWND,
     outcome: CollageActionOutcome,
 ) {
+    use serde_json::json;
+
+    use crate::capture::collage_editor::export::{
+        CaptureExportConfig, emit_overlay_completion_toast, encode_image_for_path_with_quality,
+        filter_index_for_format, format_capture_export_filename, normalize_capture_format,
+        resolve_save_path_with_extension, save_dialog_filters_json, save_image_with_export_config,
+    };
     use crate::capture::live_window::{
         close_capture_overlay_with_reason, render_capture_overlay_frame,
-        toolbar_dispatch::open_save_png_file_dialog,
     };
     use crate::capture::pin_windows::create_pin_from_image;
-    use crate::native_win::{
-        now_epoch_ms, resolve_capture_save_dir, write_image_png_to_dir, write_image_to_clipboard_dib,
+    use crate::ipc_client::OverlayIpcClient;
+    use crate::native_win::{now_epoch_ms, write_image_to_clipboard_dib};
+
+    let extract_composed_and_anchor = || {
+        CaptureOverlayMultiMonitor::global()
+            .lock()
+            .ok()
+            .map(|g| {
+                let img = g
+                    .frozen_canvas
+                    .as_deref()
+                    .and_then(|fc| g.collage.compose_regions(fc, g.virtual_bounds));
+                let anchor = g
+                    .collage
+                    .regions
+                    .first()
+                    .copied()
+                    .unwrap_or(g.virtual_bounds);
+                (img, anchor)
+            })
+            .unwrap_or((None, RectI::new(200, 140, 600, 440)))
     };
 
     match outcome {
@@ -553,53 +581,91 @@ pub fn execute_collage_outcome(
             close_capture_overlay_with_reason("cancel");
         }
         CollageActionOutcome::CopyComposed => {
-            let img = CaptureOverlayMultiMonitor::global()
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.frozen_canvas
-                        .as_deref()
-                        .and_then(|fc| g.collage.compose_regions(fc, g.virtual_bounds))
-                });
+            let (img, anchor) = extract_composed_and_anchor();
             close_capture_overlay_with_reason("commit");
-            if let Some(img) = img {
+            if let Some(img) = img
+                && write_image_to_clipboard_dib(&img)
+            {
                 // 纯复制拼接图不落盘也不发无 path 旁路事件，放行 P1 WM_CLIPBOARDUPDATE 自然入库
-                let _ = write_image_to_clipboard_dib(&img);
+                let msg = OverlayI18n::global()
+                    .tr("拼图已复制到剪贴板", "Collage copied to clipboard");
+                emit_overlay_completion_toast(&msg, anchor);
             }
         }
         CollageActionOutcome::QuickSaveComposed => {
-            let img = CaptureOverlayMultiMonitor::global()
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.frozen_canvas
-                        .as_deref()
-                        .and_then(|fc| g.collage.compose_regions(fc, g.virtual_bounds))
-                });
+            let (img, anchor) = extract_composed_and_anchor();
             close_capture_overlay_with_reason("commit");
             if let Some(img) = img {
-                let save_dir = resolve_capture_save_dir();
-                let _ = write_image_png_to_dir(&img, &save_dir, "collage");
+                let cfg = CaptureExportConfig::load_current();
+                if save_image_with_export_config(&img, &cfg, "Tools3000_Collage").is_ok() {
+                    let msg = OverlayI18n::global().tr("拼图已保存", "Collage saved");
+                    emit_overlay_completion_toast(&msg, anchor);
+                }
             }
         }
         CollageActionOutcome::SaveAsComposed => {
-            let img = CaptureOverlayMultiMonitor::global()
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.frozen_canvas
-                        .as_deref()
-                        .and_then(|fc| g.collage.compose_regions(fc, g.virtual_bounds))
-                });
+            let (img, anchor) = extract_composed_and_anchor();
+            close_capture_overlay_with_reason("commit");
             if let Some(img) = img {
-                let _guard = crate::capture::live_window::live_preview::ModalSystemDialogGuard::enter();
-                if let Some(target) = open_save_png_file_dialog(hwnd) {
-                    let _ = t3k_capture_markup::encode_image_png_default(&img)
-                        .ok()
-                        .and_then(|bytes| std::fs::write(&target, bytes).ok());
-                    close_capture_overlay_with_reason("commit");
-                } else {
-                    render_capture_overlay_frame();
+                let cfg = CaptureExportConfig::load_current();
+                let ext = normalize_capture_format(&cfg.format);
+                let def_name = format_capture_export_filename(
+                    &cfg.save_as_filename_template,
+                    "Tools3000_Collage",
+                    &ext,
+                    img.width(),
+                    img.height(),
+                    None,
+                );
+                let init_filter_idx = filter_index_for_format(&ext);
+                let quality = cfg.quality;
+                let client = OverlayIpcClient::global();
+                if client.has_pipe_session() && !cfg!(test) {
+                    let _ = client.delegate_to_worker(
+                        "shell-dialog",
+                        "saveFile",
+                        json!({
+                            "mode": "saveFile",
+                            "defaultFileName": def_name,
+                            "defaultExtension": ext,
+                            "initialDirectory": cfg.save_dir.display().to_string(),
+                            "initialFilterIndex": init_filter_idx,
+                            "filters": save_dialog_filters_json()
+                        }),
+                        move |resp| {
+                            let accepted = resp
+                                .get("accepted")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false);
+                            if !accepted {
+                                return;
+                            }
+                            let filter_idx = resp
+                                .get("selectedFilterIndex")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(u64::from(init_filter_idx)) as u32;
+                            if let Some(path_str) =
+                                resp.get("selectedPath").and_then(|v| v.as_str())
+                                && !path_str.trim().is_empty()
+                            {
+                                let target = resolve_save_path_with_extension(path_str, filter_idx);
+                                if let Ok(bytes) =
+                                    encode_image_for_path_with_quality(&img, &target, quality)
+                                    && t3k_system::fs_atomic::atomic_write_bytes(
+                                        &target, &bytes, false,
+                                    )
+                                    .is_ok()
+                                {
+                                    let msg =
+                                        OverlayI18n::global().tr("拼图已保存", "Collage saved");
+                                    emit_overlay_completion_toast(&msg, anchor);
+                                }
+                            }
+                        },
+                    );
+                } else if save_image_with_export_config(&img, &cfg, "Tools3000_Collage").is_ok() {
+                    let msg = OverlayI18n::global().tr("拼图已保存", "Collage saved");
+                    emit_overlay_completion_toast(&msg, anchor);
                 }
             }
         }

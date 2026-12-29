@@ -123,14 +123,13 @@ pub fn bg_index_of(bg: CollageBackgroundStyle) -> usize {
 }
 
 pub fn swatch_color_for_bg(idx: usize) -> ColorF {
-    match idx {
-        0 => ColorF::rgba(1.0, 1.0, 1.0, 1.0),
-        1 => ColorF::rgba(0.12, 0.14, 0.18, 1.0),
-        2 => ColorF::rgba(0.84, 0.87, 0.91, 1.0),
-        3 => ColorF::rgba(0.86, 0.91, 0.99, 1.0),
-        4 => ColorF::rgba(0.99, 0.87, 0.84, 1.0),
-        _ => ColorF::rgba(0.84, 0.96, 0.91, 1.0),
-    }
+    let [r, g, b] = t3k_capture_scroll::collage_swatch_rgb(bg_style_by_index(idx));
+    ColorF::rgba(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    )
 }
 
 pub fn compute_stage_layout(

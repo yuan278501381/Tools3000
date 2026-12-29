@@ -5,13 +5,17 @@
 //! 在不越界修改 `t3k-capture-scroll` 的前提下补齐 `last_frame` 撤回恢复、手动向上回滚零误报、
 //! 容错重锚状态机、`revision` 脏标缓存与实时视口雷达。
 
+use std::collections::VecDeque;
 use std::mem::size_of;
 use std::time::Duration;
 
 use t3k_capture_scroll::{
-    ManualResyncDecision, ManualResyncGuard, ManualResyncPolicy, ScrollFrameTransition,
+    MIN_SHORT_DUP_SEGMENT_ROWS, ManualResyncDecision, ManualResyncGuard, ManualResyncPolicy,
+    STATIC_LEFT_MIN_COLS, STATIC_RIGHT_MIN_COLS, ScrollFrameTransition, SidebarSuppressionConfig,
     analyze_frame_transition, compute_absdiff_stats, compute_content_horiz_roi,
-    compute_frame_texture_std, compute_row_activity, evaluate_overlap_at_delta,
+    compute_frame_texture_std, compute_row_activity, detect_static_horizontal_margins,
+    evaluate_overlap_at_delta, is_duplicate_segment_in_tail, sample_dominant_region_color,
+    suppress_sidebars_in_patch, verify_and_clamp_sticky_bottom_trim,
 };
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use windows::Win32::Foundation::{POINT, RECT};
@@ -662,10 +666,16 @@ struct StitchSegmentRecord {
     segment: ImageBuf,
     /// 拼接本段时的完整原始帧（用于撤回后精确恢复 `last_frame`）。
     full_frame: ImageBuf,
-    /// 拼接本段前从上一段尾部剥离的固定页脚备份（撤回时无损还原上一段尾部）。
-    trimmed_prev_tail: Option<ImageBuf>,
-    /// 本段推入后视口顶部在拼接画布中的 Y 坐标。
-    view_top_y: i32,
+    /// 拼接本段前从相邻旧段剥离的固定页眉/页脚备份（撤回时无损还原）。
+    trimmed_adjacent_backup: Option<ImageBuf>,
+    /// 本段推入前上一帧的完整画面（用于精确恢复 `last_frame`）。
+    prev_full_frame: Option<ImageBuf>,
+    /// 本段推入前的世界坐标与视口游标快照（用于撤回时精确还原双向状态）。
+    prev_world_min_y: i32,
+    prev_world_max_y: i32,
+    prev_view_top_y: i32,
+    /// 是否为向上越顶前置段（`true` = 头部前插，`false` = 尾部追加）。
+    is_prepend: bool,
 }
 
 /// 1D 纵向拼接薄封装结果。
@@ -676,17 +686,41 @@ pub struct VerticalPushOutcome {
     pub overlap_lost_warning: bool,
     pub resync_recovered: bool,
     pub backward_silent: bool,
+    /// 若本次上滚越顶触发反向扩图，记录顶部新增像素行数（供外层同步平移无损裁切标尺）。
+    pub prepended_rows: usize,
 }
 
-/// 1D 纵向长截图拼接会话（在 `scroll_overlay` 内封装 `t3k-capture-scroll` 纯算法，补齐
-/// `last_frame` 撤回恢复、正常手动上滚零误报、容错重锚状态机、`revision` 脏标与视口雷达）。
+/// 1D 纵向长截图拼接会话（1:1 对齐 `main:src/capture/{ScrollCapture.cpp,ScrollCapturePan.cpp,ScrollStitchGuards.h}`）：
+/// - 加固 2：固定底栏 `trimPrevRows` 双帧原地静止实证锁 + 会话级防光标闪烁延续；
+/// - 加固 3：`24..=55px` 短段与 `>= 56px` 长段紧邻尾部防重（100% 豁免周期重复表格）；
+/// - 固定左右侧边栏检测 + 保留 1~2px 竖分隔线 + 首帧 10px 柔顺过渡无痕抑制；
+/// - 双向世界坐标追踪：画布内回看零重复零告警，上滚越顶无损 `prepend_frame` 反向扩图；
+/// - 精准撤回：按操作栈恢复 `last_frame`、被裁固定页眉/页脚与世界坐标。
 #[derive(Debug, Clone)]
 pub struct VerticalStitchSession {
     width: u32,
-    records: Vec<StitchSegmentRecord>,
+    records: VecDeque<StitchSegmentRecord>,
+    undo_stack: Vec<bool>,
+    last_frame: Option<ImageBuf>,
     total_rows: usize,
     known_sticky_top: usize,
+    known_sticky_top_hits: i32,
     known_sticky_bottom: usize,
+    known_sticky_bottom_hits: i32,
+    known_sticky_left_cols: usize,
+    known_sticky_left_divider: usize,
+    known_sticky_left_hits: i32,
+    sticky_left_bg: Option<[u8; 3]>,
+    known_sticky_right_cols: usize,
+    known_sticky_right_divider: usize,
+    known_sticky_right_hits: i32,
+    sticky_right_bg: Option<[u8; 3]>,
+    first_downward_sidebar_blended: bool,
+    first_upward_sidebar_blended: bool,
+    first_frame_bottom_row: Option<Vec<u8>>,
+    first_frame_top_row: Option<Vec<u8>>,
+    world_min_y: i32,
+    world_max_y: i32,
     resync_policy: ManualResyncPolicy,
     resync_guard: ManualResyncGuard,
     resync_active: bool,
@@ -708,10 +742,28 @@ impl VerticalStitchSession {
         let policy = ManualResyncPolicy::production();
         Self {
             width: 0,
-            records: Vec::new(),
+            records: VecDeque::new(),
+            undo_stack: Vec::new(),
+            last_frame: None,
             total_rows: 0,
             known_sticky_top: 0,
+            known_sticky_top_hits: 0,
             known_sticky_bottom: 0,
+            known_sticky_bottom_hits: 0,
+            known_sticky_left_cols: 0,
+            known_sticky_left_divider: 0,
+            known_sticky_left_hits: 0,
+            sticky_left_bg: None,
+            known_sticky_right_cols: 0,
+            known_sticky_right_divider: 0,
+            known_sticky_right_hits: 0,
+            sticky_right_bg: None,
+            first_downward_sidebar_blended: false,
+            first_upward_sidebar_blended: false,
+            first_frame_bottom_row: None,
+            first_frame_top_row: None,
+            world_min_y: 0,
+            world_max_y: 0,
             resync_policy: policy,
             resync_guard: ManualResyncGuard::new(policy),
             resync_active: false,
@@ -735,9 +787,27 @@ impl VerticalStitchSession {
     pub fn reset(&mut self) {
         self.width = 0;
         self.records.clear();
+        self.undo_stack.clear();
+        self.last_frame = None;
         self.total_rows = 0;
         self.known_sticky_top = 0;
+        self.known_sticky_top_hits = 0;
         self.known_sticky_bottom = 0;
+        self.known_sticky_bottom_hits = 0;
+        self.known_sticky_left_cols = 0;
+        self.known_sticky_left_divider = 0;
+        self.known_sticky_left_hits = 0;
+        self.sticky_left_bg = None;
+        self.known_sticky_right_cols = 0;
+        self.known_sticky_right_divider = 0;
+        self.known_sticky_right_hits = 0;
+        self.sticky_right_bg = None;
+        self.first_downward_sidebar_blended = false;
+        self.first_upward_sidebar_blended = false;
+        self.first_frame_bottom_row = None;
+        self.first_frame_top_row = None;
+        self.world_min_y = 0;
+        self.world_max_y = 0;
         self.resync_guard.reset();
         self.resync_active = false;
         self.resync_chain.clear();
@@ -763,12 +833,18 @@ impl VerticalStitchSession {
         self.known_sticky_bottom
     }
 
+    pub fn world_bounds_y(&self) -> (i32, i32) {
+        (self.world_min_y, self.world_max_y)
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
     pub fn last_frame(&self) -> Option<&ImageBuf> {
-        self.records.last().map(|r| &r.full_frame)
+        self.last_frame
+            .as_ref()
+            .or_else(|| self.records.back().map(|r| &r.full_frame))
     }
 
     pub fn resync_active(&self) -> bool {
@@ -795,17 +871,17 @@ impl VerticalStitchSession {
             return;
         }
         let max_y = (self.total_rows as i32 - self.current_view_h).max(0);
-        let vy = self.current_view_y.clamp(0, max_y);
-        self.current_view_y = vy;
+        let rel_y = (self.current_view_y - self.world_min_y).clamp(0, max_y);
         self.radar = ScrollViewportRadar {
             canvas_w: self.width as i32,
             canvas_h: self.total_rows as i32,
             view_x: 0,
-            view_y: vy,
+            view_y: rel_y,
             view_w: self.width as i32,
             view_h: self.current_view_h.min(self.total_rows as i32),
             valid: true,
-            extended_edge_flash: extended_flash || (self.radar.extended_edge_flash && now_ms < self.radar.edge_flash_until_ms),
+            extended_edge_flash: extended_flash
+                || (self.radar.extended_edge_flash && now_ms < self.radar.edge_flash_until_ms),
             edge_flash_until_ms: if extended_flash {
                 now_ms + RADAR_EDGE_FLASH_DURATION_MS
             } else {
@@ -814,87 +890,458 @@ impl VerticalStitchSession {
         };
     }
 
+    fn update_static_sidebars(
+        &mut self,
+        prev: &ImageBuf,
+        curr: &ImageBuf,
+        tr: &ScrollFrameTransition,
+    ) {
+        let hm = detect_static_horizontal_margins(
+            prev,
+            curr,
+            tr.sticky_top_rows.max(0) as usize,
+            tr.sticky_bottom_rows.max(0) as usize,
+        );
+        let ref_h = prev.height().min(curr.height()) as i32;
+        let dyn_top = tr.sticky_top_rows.clamp(0, ref_h);
+        let dyn_bottom = (ref_h - tr.sticky_bottom_rows.max(0)).clamp(dyn_top, ref_h);
+        let dyn_h = (dyn_bottom - dyn_top).max(1);
+
+        if hm.left_cols >= STATIC_LEFT_MIN_COLS {
+            if self.known_sticky_left_cols == 0 {
+                self.known_sticky_left_cols = hm.left_cols;
+                self.known_sticky_left_divider = hm.left_divider_cols;
+                self.known_sticky_left_hits = if hm.left_has_strong_evidence { 2 } else { 1 };
+            } else if self.known_sticky_left_cols.abs_diff(hm.left_cols) <= 4 {
+                self.known_sticky_left_cols = (self.known_sticky_left_cols + hm.left_cols) / 2;
+                self.known_sticky_left_divider =
+                    self.known_sticky_left_divider.max(hm.left_divider_cols);
+                self.known_sticky_left_hits += 1;
+            }
+            if self.known_sticky_left_hits >= 2 && self.sticky_left_bg.is_none() {
+                let fill_w = self
+                    .known_sticky_left_cols
+                    .saturating_sub(self.known_sticky_left_divider.min(2))
+                    .max(1) as i32;
+                self.sticky_left_bg = sample_dominant_region_color(
+                    prev,
+                    RectI::from_xywh(0, dyn_top, fill_w, dyn_h),
+                );
+            }
+        }
+
+        if hm.right_cols >= STATIC_RIGHT_MIN_COLS {
+            if self.known_sticky_right_cols == 0 {
+                self.known_sticky_right_cols = hm.right_cols;
+                self.known_sticky_right_divider = hm.right_divider_cols;
+                self.known_sticky_right_hits = if hm.right_has_strong_evidence { 2 } else { 1 };
+            } else if self.known_sticky_right_cols.abs_diff(hm.right_cols) <= 4 {
+                self.known_sticky_right_cols = (self.known_sticky_right_cols + hm.right_cols) / 2;
+                self.known_sticky_right_divider =
+                    self.known_sticky_right_divider.max(hm.right_divider_cols);
+                self.known_sticky_right_hits += 1;
+            }
+            if self.known_sticky_right_hits >= 2 && self.sticky_right_bg.is_none() {
+                let keep_div = self.known_sticky_right_divider.min(2);
+                let cols = prev.width() as i32;
+                let start_x = (cols - self.known_sticky_right_cols as i32 + keep_div as i32)
+                    .clamp(0, (cols - 1).max(0));
+                let fill_w = (cols - start_x).max(1);
+                self.sticky_right_bg = sample_dominant_region_color(
+                    prev,
+                    RectI::from_xywh(start_x, dyn_top, fill_w, dyn_h),
+                );
+            }
+        }
+    }
+
+    fn apply_sidebar_suppression(&mut self, segment: &mut ImageBuf, is_prepend: bool) {
+        let cfg = SidebarSuppressionConfig {
+            left_cols: if self.known_sticky_left_hits >= 2 {
+                self.known_sticky_left_cols
+            } else {
+                0
+            },
+            left_divider_cols: self.known_sticky_left_divider,
+            left_bg_bgr: self.sticky_left_bg,
+            right_cols: if self.known_sticky_right_hits >= 2 {
+                self.known_sticky_right_cols
+            } else {
+                0
+            },
+            right_divider_cols: self.known_sticky_right_divider,
+            right_bg_bgr: self.sticky_right_bg,
+        };
+        if cfg.left_cols == 0 && cfg.right_cols == 0 {
+            return;
+        }
+        let first_blend = if is_prepend {
+            !self.first_upward_sidebar_blended
+        } else {
+            !self.first_downward_sidebar_blended
+        };
+        let top_row = if !is_prepend && first_blend {
+            self.first_frame_bottom_row.as_deref()
+        } else {
+            None
+        };
+        let bot_row = if is_prepend && first_blend {
+            self.first_frame_top_row.as_deref()
+        } else {
+            None
+        };
+        suppress_sidebars_in_patch(segment, &cfg, top_row, bot_row);
+        if !is_prepend && first_blend {
+            self.first_downward_sidebar_blended = true;
+        }
+        if is_prepend && first_blend {
+            self.first_upward_sidebar_blended = true;
+        }
+    }
+
+    fn extract_tail_window(&self, trim_prev_rows: usize, max_rows: usize) -> Option<ImageBuf> {
+        let avail = self.total_rows.saturating_sub(trim_prev_rows);
+        let want = avail.min(max_rows);
+        if want == 0 || self.width == 0 {
+            return None;
+        }
+        let mut out = ImageBuf::new_zeroed(self.width, want as u32, PixelFormat::Bgr8)?;
+        let mut skip_from_end = trim_prev_rows;
+        let mut remaining_to_fill = want;
+        for rec in self.records.iter().rev() {
+            if remaining_to_fill == 0 {
+                break;
+            }
+            let sh = rec.segment.height() as usize;
+            if skip_from_end >= sh {
+                skip_from_end -= sh;
+                continue;
+            }
+            let usable_end = sh - skip_from_end;
+            skip_from_end = 0;
+            let take = usable_end.min(remaining_to_fill);
+            let src_start = usable_end - take;
+            let dst_start = remaining_to_fill - take;
+            for r in 0..take {
+                out.row_mut((dst_start + r) as u32)
+                    .copy_from_slice(rec.segment.row((src_start + r) as u32));
+            }
+            remaining_to_fill -= take;
+        }
+        Some(out)
+    }
+
     fn append_matched_bgr(
         &mut self,
+        prev_frame: &ImageBuf,
         bgr: ImageBuf,
         tr: &ScrollFrameTransition,
         now_ms: u64,
+        is_force_resync: bool,
     ) -> bool {
-        let sticky_top = tr.sticky_top_rows.max(0) as usize;
-        let sticky_bot = tr.sticky_bottom_rows.max(0) as usize;
-        if sticky_top > 0 {
-            self.known_sticky_top = self.known_sticky_top.max(sticky_top);
+        let frame_h = bgr.height() as i32;
+        if frame_h <= 0 {
+            return false;
         }
-        if sticky_bot > 0 {
-            self.known_sticky_bottom = self.known_sticky_bottom.max(sticky_bot);
+
+        if !is_force_resync {
+            self.update_static_sidebars(prev_frame, &bgr, tr);
+        }
+
+        let prev_world_min = self.world_min_y;
+        let prev_world_max = self.world_max_y;
+        let prev_view_top = self.current_view_y;
+
+        // 双向世界坐标追踪：画布内向下回看仅同步视口雷达，零重复拼接
+        let (effective_delta, new_view_top) = if is_force_resync {
+            let eff = tr.scroll_delta.clamp(1, frame_h);
+            (eff, self.world_max_y + eff - frame_h)
+        } else {
+            let nvt = self.current_view_y + tr.scroll_delta;
+            let nvb = nvt + frame_h;
+            if nvb <= self.world_max_y {
+                self.current_view_y = nvt;
+                self.current_view_h = frame_h;
+                self.last_frame = Some(bgr);
+                self.update_radar(now_ms, false);
+                return false;
+            }
+            let eff = tr.scroll_delta.min(nvb - self.world_max_y);
+            if eff <= 0 {
+                self.current_view_y = nvt;
+                self.last_frame = Some(bgr);
+                self.update_radar(now_ms, false);
+                return false;
+            }
+            (eff, nvt)
+        };
+
+        // 跟踪顶部固定页眉稳定性（供上滚越顶使用）
+        if tr.sticky_top_rows >= 12 {
+            let st = tr.sticky_top_rows as usize;
+            if self.known_sticky_top > 0 && self.known_sticky_top.abs_diff(st) <= 10 {
+                self.known_sticky_top = (self.known_sticky_top + st) / 2;
+                self.known_sticky_top_hits += 1;
+            } else if self.known_sticky_top_hits < 2 {
+                self.known_sticky_top = st;
+                self.known_sticky_top_hits = 1;
+            }
+        } else if tr.sticky_top_rows > 0 && self.known_sticky_top == 0 {
+            self.known_sticky_top = tr.sticky_top_rows as usize;
+        }
+
+        // 加固 2：固定底栏双帧原地静止实证锁
+        let mut candidate_bottom = tr.sticky_bottom_rows.max(0);
+        if candidate_bottom < 24
+            && self.known_sticky_bottom_hits >= 2
+            && self.known_sticky_bottom >= 24
+            && (candidate_bottom as usize) + 8 < self.known_sticky_bottom
+        {
+            candidate_bottom = (self.known_sticky_bottom as i32).min((frame_h * 45) / 100);
+        }
+        let effective_sticky_bottom = if candidate_bottom > 0 && !is_force_resync {
+            verify_and_clamp_sticky_bottom_trim(
+                prev_frame,
+                &bgr,
+                candidate_bottom,
+                tr.scroll_delta,
+                self.known_sticky_bottom_hits,
+            )
+            .verified_trim_rows
+            .max(0) as usize
+        } else if is_force_resync {
+            candidate_bottom.max(0) as usize
+        } else {
+            0
+        };
+        if effective_sticky_bottom >= 24 {
+            if self.known_sticky_bottom > 0
+                && self.known_sticky_bottom.abs_diff(effective_sticky_bottom) <= 12
+            {
+                self.known_sticky_bottom =
+                    (self.known_sticky_bottom + effective_sticky_bottom) / 2;
+                self.known_sticky_bottom_hits += 1;
+            } else if self.known_sticky_bottom_hits < 2 {
+                self.known_sticky_bottom = effective_sticky_bottom;
+                self.known_sticky_bottom_hits = 1;
+            }
+        } else if effective_sticky_bottom > 0 && self.known_sticky_bottom == 0 {
+            self.known_sticky_bottom = effective_sticky_bottom;
+        }
+
+        let prev_rows = self
+            .records
+            .back()
+            .map_or(0, |r| r.segment.height() as usize);
+        let max_safe_trim = effective_sticky_bottom
+            .min(prev_rows.saturating_sub(1))
+            .min((frame_h - tr.sticky_top_rows.max(0) - effective_delta).max(0) as usize)
+            .min((frame_h as usize).saturating_sub(1));
+
+        let offset = if is_force_resync {
+            (tr.lower_start_row.max(0) as usize).min(frame_h as usize)
+        } else {
+            ((frame_h as usize).saturating_sub(max_safe_trim + effective_delta as usize))
+                .min(frame_h as usize)
+        };
+        let remaining = (frame_h as usize).saturating_sub(offset);
+        if remaining == 0 {
+            return false;
+        }
+
+        // 加固 3：24~55px 短段与 >=56px 长段紧邻尾部防重（100% 豁免周期重复表格）
+        let dyn_rows = remaining.saturating_sub(max_safe_trim);
+        if !is_force_resync
+            && self.records.len() >= 2
+            && (dyn_rows as i32) >= MIN_SHORT_DUP_SEGMENT_ROWS
+            && offset + dyn_rows <= frame_h as usize
+            && let Some(new_dyn) = crop_rows_bgr(&bgr, offset, dyn_rows)
+            && let Some(tail_win) = self.extract_tail_window(max_safe_trim, 960)
+            && is_duplicate_segment_in_tail(&tail_win, &new_dyn).0
+        {
+            return false;
+        }
+
+        if !self.first_downward_sidebar_blended && (prev_frame.height() as usize) > max_safe_trim {
+            let y = (prev_frame.height() as usize) - 1 - max_safe_trim;
+            self.first_frame_bottom_row = Some(prev_frame.row(y as u32).to_vec());
         }
 
         let mut trimmed_backup = None;
-        if sticky_bot > 0
-            && let Some(prev_rec) = self.records.last_mut()
-            && (prev_rec.segment.height() as usize) > sticky_bot + 4
+        if max_safe_trim > 0
+            && let Some(prev_rec) = self.records.back_mut()
+            && (prev_rec.segment.height() as usize) > max_safe_trim
         {
             let prev_h = prev_rec.segment.height() as usize;
-            let keep_h = prev_h - sticky_bot;
-            let backup = crop_rows_bgr(&prev_rec.segment, keep_h, sticky_bot);
+            let keep_h = prev_h - max_safe_trim;
+            let backup = crop_rows_bgr(&prev_rec.segment, keep_h, max_safe_trim);
             if let Some(cropped) = crop_rows_bgr(&prev_rec.segment, 0, keep_h) {
                 prev_rec.segment = cropped;
-                self.total_rows -= sticky_bot;
+                self.total_rows -= max_safe_trim;
                 trimmed_backup = backup;
             }
         }
 
-        let start_row = (tr.lower_start_row.max(0) as usize).min(bgr.height() as usize);
-        let add_h = (bgr.height() as usize).saturating_sub(start_row);
-        if add_h == 0 {
+        let Some(mut new_seg) = crop_rows_bgr(&bgr, offset, remaining) else {
             if let Some(backup) = trimmed_backup
-                && let Some(prev_rec) = self.records.last_mut()
+                && let Some(prev_rec) = self.records.back_mut()
+                && let Some(restored) = vconcat_bgr(&prev_rec.segment, &backup)
             {
-                if let Some(restored) = vconcat_bgr(&prev_rec.segment, &backup) {
-                    prev_rec.segment = restored;
-                    self.total_rows += backup.height() as usize;
-                }
+                prev_rec.segment = restored;
+                self.total_rows += backup.height() as usize;
             }
             return false;
-        }
-
-        let Some(mut new_seg) = crop_rows_bgr(&bgr, start_row, add_h) else {
-            return false;
         };
-        if let Some(prev_rec) = self.records.last() {
+
+        if !is_force_resync {
+            self.apply_sidebar_suppression(&mut new_seg, false);
+        }
+        if let Some(prev_rec) = self.records.back() {
             feather_seam_bgr(&prev_rec.segment, &mut new_seg);
         }
+
         self.total_rows += new_seg.height() as usize;
-        self.current_view_h = bgr.height() as i32;
-        self.current_view_y = (self.total_rows as i32 - self.current_view_h).max(0);
-        self.records.push(StitchSegmentRecord {
+        self.world_max_y += effective_delta;
+        self.current_view_h = frame_h;
+        self.current_view_y = new_view_top;
+        self.records.push_back(StitchSegmentRecord {
             segment: new_seg,
-            full_frame: bgr,
-            trimmed_prev_tail: trimmed_backup,
-            view_top_y: self.current_view_y,
+            full_frame: bgr.clone(),
+            trimmed_adjacent_backup: trimmed_backup,
+            prev_full_frame: Some(prev_frame.clone()),
+            prev_world_min_y: prev_world_min,
+            prev_world_max_y: prev_world_max,
+            prev_view_top_y: prev_view_top,
+            is_prepend: false,
         });
+        self.undo_stack.push(false);
+        self.last_frame = Some(bgr);
         self.revision = self.revision.wrapping_add(1);
         self.update_radar(now_ms, false);
         true
     }
 
-    /// 推入新帧并执行双向追踪 + 容错重锚状态机：
-    /// - 正常手动向上回滚 (`is_backward_scroll`)：静默更新视口雷达并清除任何告警，**绝不误弹告警放大镜**；
-    /// - 真正过快失配 (`!matched && !is_unchanged && !is_backward_scroll && !is_low_texture`)：
-    ///   启动 `ManualResyncGuard`，仅在持续平稳前滚达标后经宽松局部重叠复核或安全重锚恢复。
+    fn prepend_backward_bgr(
+        &mut self,
+        prev_frame: &ImageBuf,
+        bgr: ImageBuf,
+        tr: &ScrollFrameTransition,
+        prepend_rows: usize,
+        now_ms: u64,
+    ) -> usize {
+        let frame_h = bgr.height() as usize;
+        if prepend_rows == 0 || frame_h == 0 {
+            return 0;
+        }
+        let prev_world_min = self.world_min_y;
+        let prev_world_max = self.world_max_y;
+        let prev_view_top = self.current_view_y;
+
+        let mut effective_sticky_top = tr.sticky_top_rows.max(0) as usize;
+        if effective_sticky_top >= 12 {
+            if self.known_sticky_top > 0
+                && self.known_sticky_top.abs_diff(effective_sticky_top) <= 10
+            {
+                self.known_sticky_top = (self.known_sticky_top + effective_sticky_top) / 2;
+                self.known_sticky_top_hits += 1;
+            } else if self.known_sticky_top_hits < 2 {
+                self.known_sticky_top = effective_sticky_top;
+                self.known_sticky_top_hits = 1;
+            }
+        } else if self.known_sticky_top_hits >= 2 && self.known_sticky_top >= 12 {
+            effective_sticky_top = self.known_sticky_top;
+        }
+
+        let sticky_bot = (tr.sticky_bottom_rows.max(0) as usize).min(frame_h.saturating_sub(1));
+        let top_seg_rows = self
+            .records
+            .front()
+            .map_or(0, |r| r.segment.height() as usize);
+        let max_prepend = frame_h.saturating_sub(sticky_bot).max(1);
+        let safe_prepend = prepend_rows.clamp(1, max_prepend);
+        let trim_top_rows = effective_sticky_top
+            .min(top_seg_rows.saturating_sub(1))
+            .min(frame_h.saturating_sub(sticky_bot + safe_prepend))
+            .min(frame_h.saturating_sub(1));
+        let head_seg_rows = (trim_top_rows + safe_prepend).clamp(1, frame_h);
+
+        if !self.first_upward_sidebar_blended && (prev_frame.height() as usize) > trim_top_rows {
+            self.first_frame_top_row = Some(prev_frame.row(trim_top_rows as u32).to_vec());
+        }
+
+        let mut trimmed_backup = None;
+        if trim_top_rows > 0
+            && let Some(front_rec) = self.records.front_mut()
+            && (front_rec.segment.height() as usize) > trim_top_rows
+        {
+            let keep_h = (front_rec.segment.height() as usize) - trim_top_rows;
+            let backup = crop_rows_bgr(&front_rec.segment, 0, trim_top_rows);
+            if let Some(cropped) = crop_rows_bgr(&front_rec.segment, trim_top_rows, keep_h) {
+                front_rec.segment = cropped;
+                self.total_rows -= trim_top_rows;
+                trimmed_backup = backup;
+            }
+        }
+
+        let Some(mut head_seg) = crop_rows_bgr(&bgr, 0, head_seg_rows) else {
+            if let Some(backup) = trimmed_backup
+                && let Some(front_rec) = self.records.front_mut()
+                && let Some(restored) = vconcat_bgr(&backup, &front_rec.segment)
+            {
+                front_rec.segment = restored;
+                self.total_rows += backup.height() as usize;
+            }
+            return 0;
+        };
+
+        self.apply_sidebar_suppression(&mut head_seg, true);
+        if let Some(front_rec) = self.records.front_mut() {
+            feather_prepend_seam_bgr(&mut front_rec.segment, &bgr, head_seg_rows);
+        }
+
+        self.total_rows += head_seg.height() as usize;
+        self.world_min_y -= safe_prepend as i32;
+        self.current_view_y = self.world_min_y;
+        self.current_view_h = frame_h as i32;
+        self.records.push_front(StitchSegmentRecord {
+            segment: head_seg,
+            full_frame: bgr.clone(),
+            trimmed_adjacent_backup: trimmed_backup,
+            prev_full_frame: Some(prev_frame.clone()),
+            prev_world_min_y: prev_world_min,
+            prev_world_max_y: prev_world_max,
+            prev_view_top_y: prev_view_top,
+            is_prepend: true,
+        });
+        self.undo_stack.push(true);
+        self.last_frame = Some(bgr);
+        self.revision = self.revision.wrapping_add(1);
+        self.update_radar(now_ms, true);
+        safe_prepend
+    }
+
+    /// 推入新帧并执行双向追踪（含上滚越顶扩图）+ 加固 2/3 + 侧边栏抑制 + 容错重锚状态机。
     pub fn push_frame(&mut self, frame: &ImageBuf, now_ms: u64) -> VerticalPushOutcome {
         let bgr = frame.convert_to(PixelFormat::Bgr8).to_tight();
         if self.records.is_empty() {
             self.width = bgr.width();
             self.total_rows = bgr.height() as usize;
+            self.world_min_y = 0;
+            self.world_max_y = bgr.height() as i32;
             self.current_view_y = 0;
             self.current_view_h = bgr.height() as i32;
-            self.records.push(StitchSegmentRecord {
+            self.records.push_back(StitchSegmentRecord {
                 segment: bgr.clone(),
-                full_frame: bgr,
-                trimmed_prev_tail: None,
-                view_top_y: 0,
+                full_frame: bgr.clone(),
+                trimmed_adjacent_backup: None,
+                prev_full_frame: None,
+                prev_world_min_y: 0,
+                prev_world_max_y: 0,
+                prev_view_top_y: 0,
+                is_prepend: false,
             });
+            self.undo_stack.push(false);
+            self.last_frame = Some(bgr);
             self.revision = self.revision.wrapping_add(1);
             self.update_radar(now_ms, false);
             return VerticalPushOutcome {
@@ -908,16 +1355,18 @@ impl VerticalStitchSession {
                 overlap_lost_warning: false,
                 resync_recovered: false,
                 backward_silent: false,
+                prepended_rows: 0,
             };
         }
 
-        let Some(prev) = self.records.last().map(|r| r.full_frame.clone()) else {
+        let Some(prev) = self.last_frame().cloned() else {
             return VerticalPushOutcome {
                 stitched_changed: false,
                 transition: ScrollFrameTransition::default(),
                 overlap_lost_warning: false,
                 resync_recovered: false,
                 backward_silent: false,
+                prepended_rows: 0,
             };
         };
 
@@ -928,41 +1377,64 @@ impl VerticalStitchSession {
                 overlap_lost_warning: false,
                 resync_recovered: false,
                 backward_silent: false,
+                prepended_rows: 0,
             };
         }
 
         let tr = analyze_frame_transition(&prev, &bgr);
 
         // 1. 正常正向匹配
-        if tr.matched && !tr.is_unchanged && !tr.is_backward_scroll && tr.scroll_delta >= MANUAL_MIN_SCROLL_DELTA_PX {
+        if tr.matched
+            && !tr.is_unchanged
+            && !tr.is_backward_scroll
+            && tr.scroll_delta >= MANUAL_MIN_SCROLL_DELTA_PX
+        {
             let was_resync = self.resync_active;
             self.reset_resync();
-            let changed = self.append_matched_bgr(bgr, &tr, now_ms);
+            let changed = self.append_matched_bgr(&prev, bgr, &tr, now_ms, false);
             return VerticalPushOutcome {
                 stitched_changed: changed,
                 transition: tr,
                 overlap_lost_warning: false,
                 resync_recovered: was_resync && changed,
                 backward_silent: false,
+                prepended_rows: 0,
             };
         }
 
-        // 2. 正常手动向上回滚：静默更新视口雷达并清除告警，绝不误弹失配放大镜！
+        // 2. 手动向上回滚：画布内回看静默同步雷达（绝不误弹告警）；越过已知顶边时无损反向扩图！
         if tr.is_backward_scroll {
             self.reset_resync();
+            self.update_static_sidebars(&prev, &bgr, &tr);
             let signed = if tr.signed_scroll_delta < 0 {
                 tr.signed_scroll_delta
             } else {
                 -tr.scroll_delta.abs().max(MANUAL_MIN_SCROLL_DELTA_PX)
             };
-            self.current_view_y = (self.current_view_y + signed).max(0);
-            self.update_radar(now_ms, self.current_view_y <= 2);
+            let new_view_top = self.current_view_y + signed;
+            if new_view_top >= self.world_min_y {
+                self.current_view_y = new_view_top;
+                self.current_view_h = bgr.height() as i32;
+                self.last_frame = Some(bgr);
+                self.update_radar(now_ms, (new_view_top - self.world_min_y) <= 2);
+                return VerticalPushOutcome {
+                    stitched_changed: false,
+                    transition: tr,
+                    overlap_lost_warning: false,
+                    resync_recovered: false,
+                    backward_silent: true,
+                    prepended_rows: 0,
+                };
+            }
+            let prepend_rows = (self.world_min_y - new_view_top) as usize;
+            let added = self.prepend_backward_bgr(&prev, bgr, &tr, prepend_rows, now_ms);
             return VerticalPushOutcome {
-                stitched_changed: false,
+                stitched_changed: added > 0,
                 transition: tr,
                 overlap_lost_warning: false,
                 resync_recovered: false,
-                backward_silent: true,
+                backward_silent: added == 0,
+                prepended_rows: added,
             };
         }
 
@@ -985,6 +1457,7 @@ impl VerticalStitchSession {
                 overlap_lost_warning: self.resync_active,
                 resync_recovered: false,
                 backward_silent: false,
+                prepended_rows: 0,
             };
         }
 
@@ -1000,6 +1473,7 @@ impl VerticalStitchSession {
                 overlap_lost_warning: true,
                 resync_recovered: false,
                 backward_silent: false,
+                prepended_rows: 0,
             };
         }
 
@@ -1007,7 +1481,8 @@ impl VerticalStitchSession {
             let prev_anchor = self.resync_chain.last().expect("non-empty chain");
             analyze_frame_transition(prev_anchor, &bgr)
         };
-        let dyn_h = (bgr.height() as i32 - step_tr.sticky_top_rows - step_tr.sticky_bottom_rows).max(60);
+        let dyn_h =
+            (bgr.height() as i32 - step_tr.sticky_top_rows - step_tr.sticky_bottom_rows).max(60);
         let step_forward = step_tr.matched
             && !step_tr.is_unchanged
             && !step_tr.is_backward_scroll
@@ -1032,6 +1507,7 @@ impl VerticalStitchSession {
                     overlap_lost_warning: true,
                     resync_recovered: false,
                     backward_silent: false,
+                    prepended_rows: 0,
                 }
             }
             ManualResyncDecision::TrackContinue => {
@@ -1048,6 +1524,7 @@ impl VerticalStitchSession {
                     overlap_lost_warning: true,
                     resync_recovered: false,
                     backward_silent: false,
+                    prepended_rows: 0,
                 }
             }
             ManualResyncDecision::ReadyToResync => {
@@ -1065,7 +1542,6 @@ impl VerticalStitchSession {
                 let mut any_changed = false;
 
                 if let Some(first_anchor) = chain.first() {
-                    // 重锚前宽松局部重叠复核（捕获 20..68px 窄重叠避免断档）
                     if let Some(narrow_delta) =
                         try_relaxed_local_overlap(&prev, first_anchor, top_hint, bot_hint)
                     {
@@ -1083,9 +1559,14 @@ impl VerticalStitchSession {
                             confidence: 0.90,
                             ..Default::default()
                         };
-                        any_changed |= self.append_matched_bgr(first_anchor.clone(), &rec_tr, now_ms);
+                        any_changed |= self.append_matched_bgr(
+                            &prev,
+                            first_anchor.clone(),
+                            &rec_tr,
+                            now_ms,
+                            false,
+                        );
                     } else {
-                        // 无重叠确认持续前滚 -> 安全重锚接入（剥离固定页眉）
                         let force_tr = ScrollFrameTransition {
                             matched: true,
                             scroll_delta: (first_anchor.height() as i32 - top_hint).max(1),
@@ -1093,19 +1574,33 @@ impl VerticalStitchSession {
                             sticky_top_rows: top_hint,
                             sticky_bottom_rows: bot_hint,
                             trim_prev_bottom_rows: bot_hint,
-                            lower_start_row: top_hint.clamp(0, (first_anchor.height() as i32 - 1).max(0)),
+                            lower_start_row: top_hint
+                                .clamp(0, (first_anchor.height() as i32 - 1).max(0)),
                             confidence: 0.75,
                             ..Default::default()
                         };
-                        any_changed |= self.append_matched_bgr(first_anchor.clone(), &force_tr, now_ms);
+                        any_changed |= self.append_matched_bgr(
+                            &prev,
+                            first_anchor.clone(),
+                            &force_tr,
+                            now_ms,
+                            true,
+                        );
                     }
-                    // 顺次重放后续链节点
                     for tail_frame in chain.iter().skip(1) {
-                        if let Some(last_ref) = self.records.last().map(|r| r.full_frame.clone()) {
+                        if let Some(last_ref) = self.last_frame().cloned() {
                             let tail_tr = analyze_frame_transition(&last_ref, tail_frame);
-                            if tail_tr.matched && !tail_tr.is_unchanged && !tail_tr.is_backward_scroll {
-                                any_changed |=
-                                    self.append_matched_bgr(tail_frame.clone(), &tail_tr, now_ms);
+                            if tail_tr.matched
+                                && !tail_tr.is_unchanged
+                                && !tail_tr.is_backward_scroll
+                            {
+                                any_changed |= self.append_matched_bgr(
+                                    &last_ref,
+                                    tail_frame.clone(),
+                                    &tail_tr,
+                                    now_ms,
+                                    false,
+                                );
                             }
                         }
                     }
@@ -1117,31 +1612,53 @@ impl VerticalStitchSession {
                     overlap_lost_warning: false,
                     resync_recovered: any_changed,
                     backward_silent: false,
+                    prepended_rows: 0,
                 }
             }
         }
     }
 
-    /// 撤回最后一段并**完整恢复 `last_frame` 与上一段被剥离的固定页脚**。
+    /// 撤回最后一段（支持尾追加与顶前置）并完整恢复 `last_frame`、被剥离的固定页眉/页脚与世界坐标。
     pub fn undo_last_segment(&mut self, now_ms: u64) -> bool {
         if self.records.len() <= 1 {
             return false;
         }
-        let Some(removed) = self.records.pop() else {
+        let was_prepend = self.undo_stack.pop().unwrap_or(false);
+        let removed = if was_prepend {
+            self.records.pop_front()
+        } else {
+            self.records.pop_back()
+        };
+        let Some(removed) = removed else {
             return false;
         };
-        self.total_rows = self.total_rows.saturating_sub(removed.segment.height() as usize);
-        if let Some(backup) = removed.trimmed_prev_tail
-            && let Some(prev_rec) = self.records.last_mut()
-            && let Some(restored) = vconcat_bgr(&prev_rec.segment, &backup)
-        {
-            prev_rec.segment = restored;
-            self.total_rows += backup.height() as usize;
+        self.total_rows = self
+            .total_rows
+            .saturating_sub(removed.segment.height() as usize);
+        if let Some(backup) = removed.trimmed_adjacent_backup {
+            if removed.is_prepend {
+                if let Some(front_rec) = self.records.front_mut()
+                    && let Some(restored) = vconcat_bgr(&backup, &front_rec.segment)
+                {
+                    front_rec.segment = restored;
+                    self.total_rows += backup.height() as usize;
+                }
+            } else if let Some(prev_rec) = self.records.back_mut()
+                && let Some(restored) = vconcat_bgr(&prev_rec.segment, &backup)
+            {
+                prev_rec.segment = restored;
+                self.total_rows += backup.height() as usize;
+            }
         }
         self.reset_resync();
-        if let Some(last_rec) = self.records.last() {
-            self.current_view_h = last_rec.full_frame.height() as i32;
-            self.current_view_y = last_rec.view_top_y.min((self.total_rows as i32 - self.current_view_h).max(0));
+        self.world_min_y = removed.prev_world_min_y;
+        self.world_max_y = removed.prev_world_max_y;
+        self.current_view_y = removed.prev_view_top_y;
+        self.last_frame = removed
+            .prev_full_frame
+            .or_else(|| self.records.back().map(|r| r.full_frame.clone()));
+        if let Some(lf) = self.last_frame.as_ref() {
+            self.current_view_h = lf.height() as i32;
         }
         self.revision = self.revision.wrapping_add(1);
         self.update_radar(now_ms, false);
@@ -1278,6 +1795,42 @@ fn feather_seam_bgr(prev_seg: &ImageBuf, new_seg: &mut ImageBuf) {
             row[i] = (f32::from(prev_tail[i]) * w_prev + f32::from(row[i]) * w_new)
                 .round()
                 .clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+fn feather_prepend_seam_bgr(
+    existing_top: &mut ImageBuf,
+    full_curr: &ImageBuf,
+    seam_row_in_frame: usize,
+) {
+    const FEATHER_ROWS: usize = 3;
+    if existing_top.width() != full_curr.width()
+        || existing_top.format() != PixelFormat::Bgr8
+        || full_curr.format() != PixelFormat::Bgr8
+        || (existing_top.height() as usize) < FEATHER_ROWS
+        || seam_row_in_frame + FEATHER_ROWS > full_curr.height() as usize
+    {
+        return;
+    }
+    let w = existing_top.width() as usize;
+    for i in 0..FEATHER_ROWS {
+        let w_curr = (FEATHER_ROWS - i) as f32 / (FEATHER_ROWS + 1) as f32;
+        let w_old = 1.0 - w_curr;
+        let e_row = existing_top.row_mut(i as u32);
+        let c_row = full_curr.row((seam_row_in_frame + i) as u32);
+        for x in 0..w {
+            let off = x * 3;
+            let l1 = (i32::from(e_row[off]) - i32::from(c_row[off])).abs()
+                + (i32::from(e_row[off + 1]) - i32::from(c_row[off + 1])).abs()
+                + (i32::from(e_row[off + 2]) - i32::from(c_row[off + 2])).abs();
+            if l1 <= 36 {
+                for c in 0..3 {
+                    let blended =
+                        f32::from(e_row[off + c]) * w_old + f32::from(c_row[off + c]) * w_curr;
+                    e_row[off + c] = blended.round().clamp(0.0, 255.0) as u8;
+                }
+            }
         }
     }
 }
