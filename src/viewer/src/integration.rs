@@ -58,6 +58,17 @@ const BACKUP_ASSOC_ROOT: &str = "Software\\Tools3000\\PicasaViewer\\BackupAssoc"
 const PREFS_REG_ROOT: &str = "Software\\Tools3000\\PicasaViewer\\Preferences";
 const PREF_DEFAULT_ZOOM_KEY: &str = "DefaultZoomMode";
 const PREF_DEFAULT_WINDOW_MODE_KEY: &str = "DefaultWindowMode";
+const PREF_WHEEL_NAVIGATES_KEY: &str = "WheelNavigatesImages";
+
+/// Off by default: preserve the existing wheel-to-zoom interaction.
+pub fn load_wheel_navigates_images() -> bool {
+    reg_read_sz(PREFS_REG_ROOT, Some(PREF_WHEEL_NAVIGATES_KEY))
+        .as_deref()
+        == Some("1")
+}
+pub fn load_viewer_key_preference(name: &str) -> String {
+    reg_read_sz(PREFS_REG_ROOT, Some(name)).unwrap_or_else(|| "default".to_owned())
+}
 const PREF_SAVED_WINDOW_RECT_KEY: &str = "SavedWindowRect";
 const TOOLS3000_HOST_EXE_NAME: &str = "Tools3000.exe";
 const TOOLS3000_ARG_PIN_IMAGE: &str = "--pin-image";

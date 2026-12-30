@@ -120,6 +120,25 @@ pub(crate) fn deep_merge_json(dst: &mut Value, src: &Value) {
     }
 }
 
+/// Validate the optional local-viewer controls before changing configuration.
+/// Other settings retain their existing validation and behavior.
+pub(crate) fn validate_viewer_input_preferences(payload: &Value, wheel_name: &str) -> Result<(), RpcError> {
+    if let Some(value) = payload.get(wheel_name) && !value.is_boolean() {
+        return Err(RpcError::new("INVALID_VIEWER_INPUT", "wheel navigation must be boolean"));
+    }
+    if let Some(value) = payload.get("navigationKeys")
+        && !matches!(value.as_str(), Some("default" | "left_right" | "up_down" | "page_keys" | "a_d" | "j_k"))
+    {
+        return Err(RpcError::new("INVALID_VIEWER_INPUT", "invalid navigation key pair"));
+    }
+    if let Some(value) = payload.get("zoomKeys")
+        && !matches!(value.as_str(), Some("default" | "brackets" | "f7_f8"))
+    {
+        return Err(RpcError::new("INVALID_VIEWER_INPUT", "invalid zoom key pair"));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 pub(crate) fn patch_domain_object(
     comp: &crate::compliance_guard::ComplianceGuard,
@@ -1389,6 +1408,9 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
             "available": viewer_exists,
             "installed": viewer_exists,
             "binary": "Tools3000_Picasa_Viewer.exe",
+            "wheelNavigatesImages": settings.get("wheelNavigatesImages").and_then(Value::as_bool).unwrap_or(false),
+            "navigationKeys": settings.get("navigationKeys").and_then(Value::as_str).unwrap_or("default"),
+            "zoomKeys": settings.get("zoomKeys").and_then(Value::as_str).unwrap_or("default"),
             "settings": settings,
         }))
     })?;
@@ -1398,6 +1420,7 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     let comp_pv = root.compliance();
     let ns_pv = root.namespace().clone();
     root.register_host_fn("picasaViewer.updateSettings", move |req| {
+        validate_viewer_input_preferences(&req.payload, "wheelNavigatesImages")?;
         let mut res = patch_domain_object(&comp_pv, &cfg, &sync, "/picasa_viewer", &req.payload)?;
         let dry_run = req
             .payload
@@ -1525,6 +1548,9 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
                 }
             }
             obj.insert("enabled".to_string(), json!(enabled));
+            obj.entry("imageWheelNavigates".to_string()).or_insert(json!(false));
+            obj.entry("navigationKeys".to_string()).or_insert(json!("default"));
+            obj.entry("zoomKeys".to_string()).or_insert(json!("default"));
             let adapters_val = obj
                 .entry("adapters".to_string())
                 .or_insert_with(|| Value::Object(Map::new()));

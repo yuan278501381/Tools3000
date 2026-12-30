@@ -135,6 +135,12 @@ impl SettingsAppView {
                     }
                 }
                 "_quicklook" => {
+                    self.quicklook_image_wheel_navigates = v.get("imageWheelNavigates")
+                        .and_then(Value::as_bool).unwrap_or(false);
+                    self.quicklook_navigation_keys = v.get("navigationKeys")
+                        .and_then(Value::as_str).unwrap_or("default").to_owned();
+                    self.quicklook_zoom_keys = v.get("zoomKeys")
+                        .and_then(Value::as_str).unwrap_or("default").to_owned();
                     if let Some(ad) = v.get("adapters") {
                         self.quicklook_adapters = ad.clone();
                     }

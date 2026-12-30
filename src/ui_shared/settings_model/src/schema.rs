@@ -1130,6 +1130,7 @@ const PICASA_WIN_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "overlay", label_key: "", fallback_zh: "经典浮动悬浮层", fallback_en: "Floating Overlay" },
     ChoiceOption { value: "windowed", label_key: "", fallback_zh: "独立标准窗口", fallback_en: "Standalone Window" },
 ];
+#[path = "schema_viewer_input.rs"] mod viewer_input; use viewer_input::{VIEWER_NAV_CHOICES, VIEWER_ZOOM_CHOICES};
 const KEYCAST_FILTER_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "smart_shortcuts", label_key: "", fallback_zh: "仅组合快捷键", fallback_en: "Smart Shortcuts" },
     ChoiceOption { value: "with_single_modifiers", label_key: "", fallback_zh: "快捷键 + 单修饰键", fallback_en: "+ Single Modifiers" },
@@ -2148,6 +2149,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // 13. Picasa 看图器 (picasa_viewer) — domain 统一 "picasa", picasaViewer.updateSettings
     // ═══════════════════════════════════════════════════════════════════════════
     def_choice!("pic-zoom", "picasa_viewer", "", "看图器默认打开行为", "Viewer Behavior", SettingLevel::Essential, "picasa", "defaultZoomMode", "picasaViewer.updateSettings", "\"auto_dpi\"", PICASA_ZOOM_CHOICES, "图片打开默认缩放模式", "Default Zoom Mode", "支持智能 DPI、100%~400% 定倍像素或自适应视口", "Initial zoom level on open", "picasa zoom auto_dpi fit"),
+    def_choice!("pic-nav-keys", "picasa_viewer", "", "快捷键与鼠标操作", "Keyboard & Mouse", SettingLevel::Essential, "picasa", "navigationKeys", "picasaViewer.updateSettings", "\"default\"", VIEWER_NAV_CHOICES, "切图快捷键组合", "Navigation key pair", "优先使用所选按键；原有其他快捷键仍可使用", "Selected keys take priority; other existing shortcuts remain available", "previous next navigation 快捷键 切图"),
+    def_choice!("pic-zoom-keys", "picasa_viewer", "", "快捷键与鼠标操作", "Keyboard & Mouse", SettingLevel::Essential, "picasa", "zoomKeys", "picasaViewer.updateSettings", "\"default\"", VIEWER_ZOOM_CHOICES, "缩小 / 放大快捷键组合", "Zoom out / in key pair", "所选键直接缩小和放大，默认保留原快捷键", "Selected keys zoom out/in; default preserves original shortcuts", "zoom keys 缩小 放大"),
+    def_toggle!("pic-wheel-nav", "picasa_viewer", "", "快捷键与鼠标操作", "Keyboard & Mouse", SettingLevel::Essential, "picasa", "wheelNavigatesImages", "picasaViewer.updateSettings", "false", "滚轮切换图片（Ctrl+滚轮缩放）", "Wheel navigates images (Ctrl+wheel zooms)", "关闭后恢复原有滚轮缩放行为，重新打开看图器后生效", "Off restores the original wheel behavior; reopen the viewer to apply", "wheel mouse Ctrl zoom previous next picasa 滚轮 翻页 缩放"),
     def_choice!("pic-win", "picasa_viewer", "", "看图器默认打开行为", "Viewer Behavior", SettingLevel::Essential, "picasa", "defaultWindowMode", "picasaViewer.updateSettings", "\"overlay\"", PICASA_WIN_CHOICES, "默认启动窗口形态", "Default Window Mode", "经典无边框浮动悬浮层或独立标准窗口模式", "Floating overlay or standalone window", "picasa window mode overlay windowed"),
     SettingDef {
         id: "pic-ctx-open",

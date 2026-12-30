@@ -856,6 +856,14 @@ pub(crate) fn sync_picasa_preferences_to_hkcu(prefs: &Value) {
         for (k, v) in obj {
             let name_w = to_wide(k);
             match v {
+                // Standalone viewer reads this new local preference as a string.
+                Value::Bool(b) if k == "wheelNavigatesImages" => {
+                    let val_w = to_wide(if *b { "1" } else { "0" });
+                    unsafe {
+                        let _ = RegSetValueExW(hkey, name_w.as_ptr(), 0, REG_SZ,
+                            val_w.as_ptr().cast(), (val_w.len() * 2) as u32);
+                    }
+                }
                 Value::Bool(b) => {
                     let dw = u32::from(*b).to_le_bytes();
                     unsafe {

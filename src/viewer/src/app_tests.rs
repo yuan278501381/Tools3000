@@ -1,3 +1,25 @@
+#[test]
+    fn mouse_wheel_navigation_mode_preserves_default_and_respects_ctrl() {
+        for ctrl in [false, true] {
+            assert!(!super::wheel_should_navigate(false, ctrl, false));
+            assert!(super::wheel_should_navigate(false, ctrl, true));
+        }
+        for filmstrip in [false, true] {
+            assert!(super::wheel_should_navigate(true, false, filmstrip));
+            assert!(!super::wheel_should_navigate(true, true, filmstrip));
+        }
+    }
+
+#[test]
+fn optional_keyboard_pairs_are_independent_and_default_is_inert() {
+    assert_eq!(super::custom_viewer_navigation("up_down", super::VK_UP.0), Some(-1));
+    assert_eq!(super::custom_viewer_navigation("page_keys", super::VK_NEXT.0), Some(1));
+    assert_eq!(super::custom_viewer_navigation("default", super::VK_UP.0), None);
+    assert_eq!(super::custom_viewer_zoom("brackets", 0xDB), Some(false));
+    assert_eq!(super::custom_viewer_zoom("f7_f8", 0x77), Some(true));
+    assert_eq!(super::custom_viewer_zoom("default", 0x77), None);
+}
+
 use super::{
     compute_next_filmstrip_offset, compute_window_center_compensation_dip,
     compute_windowed_outer_rect, compute_zoom_badge_alpha, format_window_title,
