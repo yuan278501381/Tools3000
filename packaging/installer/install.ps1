@@ -402,7 +402,11 @@ if ($tasks.Count -gt 0) {
     $InstallArgs += Format-InnoSetupArgument -FlagName "/TASKS" -Value ($tasks -join ',')
 }
 
-$LogFilePath = Join-Path $ScriptDir "deploy_logs\install_cli_$TraceID.log"
+$LogDir = Join-Path $ScriptDir "deploy_logs"
+if (-not (Test-Path -LiteralPath $LogDir)) {
+    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+}
+$LogFilePath = Join-Path $LogDir "install_cli_$TraceID.log"
 $InstallArgs += Format-InnoSetupArgument -FlagName "/LOG" -Value $LogFilePath
 
 Write-CliLog "启动安装进程: $SetupExe" "INFO"

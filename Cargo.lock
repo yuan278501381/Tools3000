@@ -7630,11 +7630,11 @@ dependencies = [
 
 [[package]]
 name = "tools3000_clipboard_rs"
-version = "1.7.26"
+version = "0.1.0"
 
 [[package]]
 name = "tools3000_content_rs"
-version = "1.7.26"
+version = "0.1.0"
 
 [[package]]
 name = "tools3000_design_tokens"
@@ -7677,7 +7677,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_kbd_remap_rs"
-version = "1.7.26"
+version = "0.2.0"
 
 [[package]]
 name = "tools3000_picasa_viewer"
