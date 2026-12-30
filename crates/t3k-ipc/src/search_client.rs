@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_INVALID_HANDLE, ERROR_IO_PENDING,
-    ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_LISTENING,
-    ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0,
+    CloseHandle, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
+    ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY,
+    ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
@@ -325,6 +325,9 @@ pub const MAX_POOLED_SEARCH_PIPES: usize = 4;
 const MAX_POOLED_PIPE_IDLE: Duration = Duration::from_secs(45);
 /// 遇 `ERROR_PIPE_BUSY` 时最大指数退避重试次数。
 const MAX_PIPE_OPEN_RETRIES: usize = 6;
+/// 透明重连遇瞬时 `ERROR_FILE_NOT_FOUND(2)` 时的极短退避序列（5 次累计 60ms），
+/// 专门吸收旧版单帧服务端或服务瞬时重建管道的毫秒级 0 实例窗口，严禁用于首次冷建连。
+const RECONNECT_NOT_FOUND_BACKOFF_MS: [u64; 5] = [4, 8, 12, 16, 20];
 /// 写请求帧超时（毫秒）。
 const PIPE_WRITE_TIMEOUT_MS: u32 = 5_000;
 /// 轻量控制/取消帧读超时（毫秒）。
@@ -709,10 +712,22 @@ fn exchange_overlapped_on_conn(
     Ok(body)
 }
 
-fn open_fresh_overlapped_pipe(pipe_name: &str) -> Result<PooledPipeConnection, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipeOpenMode {
+    /// 首次冷建连：遇 `ERROR_FILE_NOT_FOUND` 立即返回，零拖慢冷启动与 `DEMAND_START` 触发。
+    FreshCold,
+    /// 连接池旧连接断开后的透明重连：允许在 `<= 60ms` 短预算内吸收服务端瞬时重建管道窗口。
+    TransparentReconnect,
+}
+
+fn open_fresh_overlapped_pipe(
+    pipe_name: &str,
+    mode: PipeOpenMode,
+) -> Result<PooledPipeConnection, String> {
     let wide = to_wide_null(pipe_name);
-    let mut last_err = 0u32;
-    for attempt in 0..MAX_PIPE_OPEN_RETRIES {
+    let mut busy_retries = 0usize;
+    let mut not_found_retries = 0usize;
+    let last_err = loop {
         let opened = unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
@@ -747,20 +762,30 @@ fn open_fresh_overlapped_pipe(pipe_name: &str) -> Result<PooledPipeConnection, S
             }
         }
         let err = unsafe { GetLastError() };
-        last_err = err.0;
-        if (err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT) && attempt + 1 < MAX_PIPE_OPEN_RETRIES
+        if (err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT)
+            && busy_retries + 1 < MAX_PIPE_OPEN_RETRIES
         {
             // 若全部服务端实例均被占用，先驱逐 1 条本端空闲池连接释放 worker 槽位，杜绝自饥饿死锁
             let _ = evict_one_pooled_pipe_for(pipe_name);
             // 指数退避等待管道空闲（15ms -> 30ms -> 60ms -> 120ms -> 240ms），杜绝瞬时高并发假离线
-            let wait_ms = (15u32 << attempt.min(4)).min(300);
+            let wait_ms = (15u32 << busy_retries.min(4)).min(300);
+            busy_retries += 1;
             unsafe {
                 let _ = WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_ms);
             }
             continue;
         }
-        break;
-    }
+        if mode == PipeOpenMode::TransparentReconnect
+            && err == ERROR_FILE_NOT_FOUND
+            && not_found_retries < RECONNECT_NOT_FOUND_BACKOFF_MS.len()
+        {
+            let backoff_ms = RECONNECT_NOT_FOUND_BACKOFF_MS[not_found_retries];
+            not_found_retries += 1;
+            std::thread::sleep(Duration::from_millis(backoff_ms));
+            continue;
+        }
+        break err.0;
+    };
     Err(format!(
         "failed to open search pipe '{pipe_name}' (win32={last_err})"
     ))
@@ -781,6 +806,7 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
 
     fn exchange_frame(&self, pipe_name: &str, request_json: &[u8]) -> Result<Vec<u8>, String> {
         let read_timeout_ms = resolve_read_timeout_ms_for_request(request_json);
+        let mut open_mode = PipeOpenMode::FreshCold;
 
         // 1. 优先复用连接池中的持久连接（零建连、服务端零重复鉴权）
         if let Some(mut pooled) = checkout_pooled_pipe(pipe_name) {
@@ -792,6 +818,7 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
                 Err(OverlappedPipeError::Reconnectable(_)) => {
                     // 服务端空闲超时/重启或兼容旧版单帧服务端断开连接：静默丢弃并透明新建连接重试
                     pooled.close();
+                    open_mode = PipeOpenMode::TransparentReconnect;
                 }
                 Err(err) => {
                     pooled.close();
@@ -801,7 +828,7 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
         }
 
         // 2. 建立新鲜连接并执行带超时控制的 OVERLAPPED 帧交换，成功后归还连接池
-        let mut fresh = match open_fresh_overlapped_pipe(pipe_name) {
+        let mut fresh = match open_fresh_overlapped_pipe(pipe_name, open_mode) {
             Ok(conn) => conn,
             Err(err) => {
                 clear_pooled_pipes_for(pipe_name);
@@ -1293,7 +1320,7 @@ mod tests {
         assert_eq!(accept_count.load(Ordering::Acquire), 1);
         assert_eq!(frame_count.load(Ordering::Acquire), 10);
 
-        clear_pooled_search_pipes();
+        clear_pooled_pipes_for(&pipe_name);
         let _ = srv_handle.join();
     }
 
@@ -1317,9 +1344,114 @@ mod tests {
         let served = Arc::new(AtomicUsize::new(0));
         let served_srv = Arc::clone(&served);
 
-        // 模拟旧版单帧服务端：每处理完 1 帧就立即 DisconnectNamedPipe + CloseHandle
+        let create_instance = |wide: &[u16]| -> HANDLE {
+            let h = unsafe {
+                CreateNamedPipeW(
+                    PCWSTR(wide.as_ptr()),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    4,
+                    65_536,
+                    65_536,
+                    5_000,
+                    None,
+                )
+            };
+            assert!(h != INVALID_HANDLE_VALUE && !h.0.is_null());
+            h
+        };
+
+        // 模拟旧版单帧服务端：每处理完 1 帧就立即 DisconnectNamedPipe + CloseHandle；
+        // 先预建下一监听实例再释放旧实例，彻底消除高负载下 OS 调度抢占造成的 0 实例窗口。
         let srv_handle = std::thread::spawn(move || {
-            for _ in 0..5 {
+            let mut cur_h = create_instance(&wide_srv);
+            for round in 0..5 {
+                let ok = unsafe {
+                    ConnectNamedPipe(cur_h, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED
+                };
+                assert!(ok);
+                if let Ok(req) = read_frame_handle(cur_h, FrameLimit::Request1MiB) {
+                    served_srv.fetch_add(1, Ordering::AcqRel);
+                    let _ = write_frame_handle(cur_h, &req, FrameLimit::SearchResponse64MiB);
+                }
+                let next_h = if round + 1 < 5 {
+                    Some(create_instance(&wide_srv))
+                } else {
+                    None
+                };
+                unsafe {
+                    let _ = FlushFileBuffers(cur_h);
+                    let _ = DisconnectNamedPipe(cur_h);
+                    let _ = CloseHandle(cur_h);
+                }
+                if let Some(nh) = next_h {
+                    cur_h = nh;
+                }
+            }
+        });
+
+        for _ in 0..30 {
+            if Win32SearchPipeTransport.is_pipe_available(&pipe_name, 20) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 客户端连接池复用到旧连接后遇服务端断开，必须自动透明重建连接并 5/5 全部成功！
+        for i in 0..5 {
+            let payload = format!(r#"{{"action":"getDbStats","legacySeq":{i}}}"#);
+            let resp = Win32SearchPipeTransport
+                .exchange_frame(&pipe_name, payload.as_bytes())
+                .expect("client must transparently reconnect against single-frame legacy server");
+            assert_eq!(resp, payload.as_bytes());
+        }
+        assert_eq!(served.load(Ordering::Acquire), 5);
+
+        clear_pooled_pipes_for(&pipe_name);
+        let _ = srv_handle.join();
+    }
+
+    #[test]
+    fn win32_transparent_reconnect_absorbs_brief_recreate_window_while_cold_open_fails_fast() {
+        use std::sync::atomic::AtomicUsize;
+        use windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
+        use windows::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
+        use windows::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+        use crate::framing::{read_frame_handle, write_frame_handle};
+
+        // 1. 预算不变量：透明重连遇 ERROR_FILE_NOT_FOUND 的累计退避必须 <= 60ms
+        let total_backoff_ms: u64 = RECONNECT_NOT_FOUND_BACKOFF_MS.iter().sum();
+        assert!(
+            total_backoff_ms <= 60,
+            "reconnect backoff budget must stay <= 60ms, got {total_backoff_ms}ms"
+        );
+
+        // 2. 首次冷建连遇不存在的管道必须立即返回 win32=2，绝不进入退避拖慢 DEMAND_START
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let absent_pipe = format!(r"\\.\pipe\t3k_absent_cold_test_{}_{ts}", std::process::id());
+        let cold_err = open_fresh_overlapped_pipe(&absent_pipe, PipeOpenMode::FreshCold)
+            .err()
+            .expect("cold open on absent pipe must fail");
+        assert!(
+            cold_err.contains("win32=2"),
+            "expected ERROR_FILE_NOT_FOUND(2), got: {cold_err}"
+        );
+
+        // 3. 模拟服务端单实例关闭后存在短暂 0 实例重建窗口（6ms）：
+        //    客户端复用池连接遇断开后进入 TransparentReconnect，必须在短退避内无缝恢复！
+        let pipe_name = format!(r"\\.\pipe\t3k_recreate_win_test_{}_{ts}", std::process::id());
+        let wide_srv = to_wide_null(&pipe_name);
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_srv = Arc::clone(&served);
+
+        let srv_handle = std::thread::spawn(move || {
+            for round in 0..2 {
                 let h = unsafe {
                     CreateNamedPipeW(
                         PCWSTR(wide_srv.as_ptr()),
@@ -1346,6 +1478,10 @@ mod tests {
                     let _ = DisconnectNamedPipe(h);
                     let _ = CloseHandle(h);
                 }
+                if round == 0 {
+                    // 刻意制造 6ms 的 0 实例窗口以验证透明重连短退避自愈能力
+                    std::thread::sleep(Duration::from_millis(6));
+                }
             }
         });
 
@@ -1356,17 +1492,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        // 客户端连接池复用到旧连接后遇服务端断开，必须自动透明重建连接并 5/5 全部成功！
-        for i in 0..5 {
-            let payload = format!(r#"{{"action":"getDbStats","legacySeq":{i}}}"#);
+        for i in 0..2 {
+            let payload = format!(r#"{{"action":"getDbStats","recreateSeq":{i}}}"#);
             let resp = Win32SearchPipeTransport
                 .exchange_frame(&pipe_name, payload.as_bytes())
-                .expect("client must transparently reconnect against single-frame legacy server");
+                .expect("transparent reconnect must recover from brief 0-instance pipe recreate window");
             assert_eq!(resp, payload.as_bytes());
         }
-        assert_eq!(served.load(Ordering::Acquire), 5);
+        assert_eq!(served.load(Ordering::Acquire), 2);
 
-        clear_pooled_search_pipes();
+        clear_pooled_pipes_for(&pipe_name);
         let _ = srv_handle.join();
     }
 }
