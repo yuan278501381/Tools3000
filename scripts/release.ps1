@@ -755,7 +755,7 @@ foreach ($ArtifactDirectory in @("Output", "deploy_dist", "release_assets")) {
     Remove-ProjectArtifactDirectorySafely -ProjectRoot $ScriptDir -RelativePath $ArtifactDirectory
 }
 
-$DeployArgs = @("-ExecutionPolicy", "Bypass", "-File", ".\deploy.ps1", "-RequireSigning", "-SkipPreStaticGates")
+$DeployArgs = @("-ExecutionPolicy", "Bypass", "-File", ".\deploy.ps1", "-RequireSigning", "-SkipPreStaticGates", "-ProdNamespace")
 if ($StageOnly) {
     # 本地预发试跑跳过耗时的 282MB Symbols PDB ZIP 重压缩（保留 build/ 原生 .pdb 随时可调试），加速 ~45s
     $DeployArgs += "-SkipSymbolsArchive"

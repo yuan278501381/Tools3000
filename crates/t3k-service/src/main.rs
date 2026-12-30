@@ -24,7 +24,10 @@ use windows::Win32::System::Services::{
 use windows::Win32::System::RemoteDesktop::WTSSESSION_NOTIFICATION;
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
-use t3k_service::cli::{is_ifilter_worker_invocation, parse_cli_args, resolve_endpoint_config};
+use t3k_service::cli::{
+    is_ifilter_worker_invocation, parse_cli_args, resolve_endpoint_config,
+    resolve_service_runtime_namespace,
+};
 use t3k_service::content::ifilter_runner::run_ifilter_worker_entry;
 use t3k_service::ipc::auth::{is_current_process_local_system, query_current_process_user_sid};
 use t3k_service::ipc::dispatch::{ServiceRuntimeState, bootstrap_local_volumes};
@@ -127,10 +130,14 @@ fn run_service_session(
     debug_console: bool,
 ) -> Result<(), String> {
     let parsed = parse_cli_args(args, |k| std::env::var(k).ok());
-    let namespace = RuntimeNamespace::from_env();
-    let custom_ns_active = std::env::var(t3k_isolation::constants::ENV_RUNTIME_NS)
+    let env_has_runtime_ns = std::env::var(t3k_isolation::constants::ENV_RUNTIME_NS)
         .ok()
         .is_some_and(|v| !v.trim().is_empty());
+    let (namespace, custom_ns_active) = resolve_service_runtime_namespace(
+        &parsed,
+        RuntimeNamespace::from_env(),
+        env_has_runtime_ns,
+    );
     let is_local_system = is_current_process_local_system();
     let proc_sid = query_current_process_user_sid();
 
@@ -244,7 +251,14 @@ fn main() {
     }
 
     let parsed = parse_cli_args(&args, |k| std::env::var(k).ok());
-    let namespace = RuntimeNamespace::from_env();
+    let env_has_runtime_ns = std::env::var(t3k_isolation::constants::ENV_RUNTIME_NS)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let (namespace, _) = resolve_service_runtime_namespace(
+        &parsed,
+        RuntimeNamespace::from_env(),
+        env_has_runtime_ns,
+    );
     ServiceLogger::init(None, parsed.debug_console);
 
     let is_prod_global = cfg!(feature = "prod-namespace")

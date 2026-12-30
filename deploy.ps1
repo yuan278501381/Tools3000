@@ -67,6 +67,14 @@ $TargetTriple = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86
 $HostArch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "arm64" } else { "x64" }
 $IsCrossCompile = ($Arch -ne $HostArch)
 $IsRelease = $Configuration -ne "Debug"
+$EffectiveProdNamespace = [bool]$ProdNamespace
+$AutoEnabledProdNs = $false
+if (-not $PSBoundParameters.ContainsKey("ProdNamespace") -and -not $SkipInstaller -and $IsRelease) {
+    # 产出 Release 安装包 / 便携包成品时默认防呆启用生产命名空间，杜绝误打 Tools3000RustDev 测试包；
+    # 如确需开发命名空间打包，可显式传入 -ProdNamespace:$false 覆盖。
+    $EffectiveProdNamespace = $true
+    $AutoEnabledProdNs = $true
+}
 $ProfileDir = if ($IsRelease) { "release" } else { "debug" }
 $TargetOutDir = if ($IsCrossCompile) {
     Join-Path $ScriptDir "target\$TargetTriple\$ProfileDir"
@@ -75,7 +83,7 @@ $TargetOutDir = if ($IsCrossCompile) {
 }
 $DistDir = Join-Path $ScriptDir "deploy_dist"
 
-Write-Log "启动 Tools3000 纯 Rust 2024 构建部署管线: Arch=$Arch ($TargetTriple, Cross=$IsCrossCompile), Config=$Configuration, ProdNamespace=$ProdNamespace"
+Write-Log "启动 Tools3000 纯 Rust 2024 构建部署管线: Arch=$Arch ($TargetTriple, Cross=$IsCrossCompile), Config=$Configuration, ProdNamespace=$EffectiveProdNamespace (AutoForInstaller=$AutoEnabledProdNs)"
 
 # 1. 基础工具链、节日开关锁死与版本 SSOT 校验
 $rustcVer = (& rustc --version)
@@ -207,7 +215,7 @@ if ($CleanedLegacyCount -gt 0) {
 $BuildTargets = @(
     @{ Package = "t3k-app";                 Bin = "Tools3000.exe";               AllowNoDefaultArm64 = $true;  SupportsProdNs = $true  },
     @{ Package = "tools3000_gpui_host";     Bin = "Tools3000_GpuiHost.exe";      AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
-    @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
+    @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
     @{ Package = "t3k-media-worker";        Bin = "Tools3000_Worker.exe";        AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
     @{ Package = "t3k-service";             Bin = "Tools3000_Service.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
     @{ Package = "tools3000_picasa_viewer"; Bin = "Tools3000_Picasa_Viewer.exe"; AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
@@ -225,12 +233,13 @@ foreach ($t in $BuildTargets) {
     if ($Arch -eq "arm64" -and $t.AllowNoDefaultArm64) {
         $cargoArgs.Add("--no-default-features")
     }
-    if ($ProdNamespace -and $t.SupportsProdNs) {
+    $UseProdNs = $EffectiveProdNamespace -and $t.SupportsProdNs
+    if ($UseProdNs) {
         $cargoArgs.Add("--features")
         $cargoArgs.Add("prod-namespace")
     }
 
-    Write-Log "编译原生可执行产物: $($t.Bin) (package=$($t.Package))..."
+    Write-Log "编译原生可执行产物: $($t.Bin) (package=$($t.Package), prodNamespace=$UseProdNs)..."
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "构建失败: $($t.Package)" }
 
@@ -262,6 +271,59 @@ foreach ($LicFile in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
 # 4.1 强制校验 deploy_dist 全部 7 大纯 Rust 可执行文件 ProductVersion 与 VERSION 1:1 对齐
 & pwsh -NoProfile -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -BinaryDir $DistDir -RequireBinary
 if ($LASTEXITCODE -ne 0) { throw "deploy_dist 7 大纯 Rust 可执行文件 ProductVersion 校验失败" }
+
+# 4.2 生产命名空间轻量化安全自检：确认默认命名空间严格为 Tools3000（绝不落入 Tools3000RustDev）
+#     且显式 --namespace 覆写依然 100% 物理隔离并禁用 SCM 服务。
+if ($EffectiveProdNamespace) {
+    $ProdNsPkgs = @($BuildTargets | Where-Object { $_.SupportsProdNs } | ForEach-Object { $_.Package }) -join ", "
+    Write-Log "生产命名空间启用清单 (prod-namespace): $ProdNsPkgs"
+    if (-not $IsCrossCompile) {
+        $DistMainExeForNsCheck = Join-Path $DistDir "Tools3000.exe"
+        $TempProdProbeData = Join-Path ([System.IO.Path]::GetTempPath()) ("t3k_prod_ns_probe_" + $PID + "_" + $TraceID)
+        $SavedNsEnv = @{
+            TOOLS3000_RUNTIME_NS        = $env:TOOLS3000_RUNTIME_NS
+            TOOLS3000_DATA_DIR          = $env:TOOLS3000_DATA_DIR
+            TOOLS3000_DATA_ROOT         = $env:TOOLS3000_DATA_ROOT
+            TOOLS3000_ALLOW_SCM_SERVICE = $env:TOOLS3000_ALLOW_SCM_SERVICE
+        }
+        try {
+            Remove-Item Env:TOOLS3000_RUNTIME_NS -ErrorAction SilentlyContinue
+            Remove-Item Env:TOOLS3000_DATA_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:TOOLS3000_DATA_ROOT -ErrorAction SilentlyContinue
+            Remove-Item Env:TOOLS3000_ALLOW_SCM_SERVICE -ErrorAction SilentlyContinue
+
+            $prodProbeRaw = (& $DistMainExeForNsCheck --probe-startup --data-dir $TempProdProbeData --no-elevate | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "生产命名空间默认自检返回非零退出码: $LASTEXITCODE" }
+            $prodProbe = $prodProbeRaw | ConvertFrom-Json
+            if (-not $prodProbe.ok -or $prodProbe.namespace -ne "Tools3000" -or -not $prodProbe.allowScmService) {
+                throw "生产命名空间安全自检拦截: 期望 namespace=Tools3000 且 allowScmService=true，实际 namespace=$($prodProbe.namespace), allowScmService=$($prodProbe.allowScmService), ok=$($prodProbe.ok)"
+            }
+
+            $overrideNs = "Tools3000ProdOverrideProbe"
+            $isoProbeRaw = (& $DistMainExeForNsCheck --probe-startup --namespace $overrideNs --data-dir $TempProdProbeData --no-elevate | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "生产二进制 --namespace 覆写自检返回非零退出码: $LASTEXITCODE" }
+            $isoProbe = $isoProbeRaw | ConvertFrom-Json
+            if (-not $isoProbe.ok -or $isoProbe.namespace -ne $overrideNs -or $isoProbe.allowScmService) {
+                throw "生产二进制 --namespace 覆写隔离自检失败: 期望 namespace=$overrideNs 且 allowScmService=false，实际 namespace=$($isoProbe.namespace), allowScmService=$($isoProbe.allowScmService)"
+            }
+
+            Write-Log "[OK] 生产命名空间双态自检通过: defaultNs=$($prodProbe.namespace) (allowScm=true), cliOverrideNs=$($isoProbe.namespace) (allowScm=false)"
+        } finally {
+            foreach ($kv in $SavedNsEnv.GetEnumerator()) {
+                if ($null -eq $kv.Value) {
+                    Remove-Item ("Env:" + $kv.Key) -ErrorAction SilentlyContinue
+                } else {
+                    Set-Item ("Env:" + $kv.Key) $kv.Value
+                }
+            }
+            if (Test-Path -LiteralPath $TempProdProbeData) {
+                Remove-Item -LiteralPath $TempProdProbeData -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } else {
+        Write-Log "[OK] 交叉编译模式已跳过本机执行探针，全部命名空间敏感包均已启用 prod-namespace ($ProdNsPkgs)"
+    }
+}
 
 # 4.5 Release PDB 符号归档（默认保留调试可溯源能力；-SkipSymbolsArchive 可跳过压缩加速试跑）
 if ($IsRelease -and -not $SkipSymbolsArchive) {
@@ -327,8 +389,8 @@ if (-not $SkipTests -and -not $IsCrossCompile) {
         $probeJsonRaw = (& $DistMainExe --probe-startup --namespace Tools3000RustDeployProbe | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { throw "Tools3000.exe 启动探针返回非零退出码: $LASTEXITCODE" }
         $probeReport = $probeJsonRaw | ConvertFrom-Json
-        if (-not $probeReport.ok -or -not $probeReport.heavyDllAudit.zeroHeavyDllPassed -or $probeReport.activeDomains -ne 0) {
-            throw "Tools3000.exe 启动探针断言失败: ok=$($probeReport.ok), zeroHeavyDll=$($probeReport.heavyDllAudit.zeroHeavyDllPassed), activeDomains=$($probeReport.activeDomains)"
+        if (-not $probeReport.ok -or -not $probeReport.heavyDllAudit.zeroHeavyDllPassed -or $probeReport.activeDomains -ne 0 -or $probeReport.namespace -ne "Tools3000RustDeployProbe" -or $probeReport.allowScmService) {
+            throw "Tools3000.exe 启动探针断言失败: ok=$($probeReport.ok), ns=$($probeReport.namespace), allowScm=$($probeReport.allowScmService), zeroHeavyDll=$($probeReport.heavyDllAudit.zeroHeavyDllPassed), activeDomains=$($probeReport.activeDomains)"
         }
         Write-Log "[OK] 隔离探针通过: ns=$($probeReport.namespace), modules=$($probeReport.moduleCount), rpc=$($probeReport.totalRpcRoutes), zeroHeavyDll=true"
     } finally {

@@ -469,6 +469,13 @@ where
                 out.namespace = Some(list[i + 1].clone());
                 i += 2;
             }
+            s if s.starts_with("--namespace=") => {
+                let val = s.trim_start_matches("--namespace=");
+                if !val.is_empty() {
+                    out.namespace = Some(val.to_string());
+                }
+                i += 1;
+            }
             "--snapshot-phase2" if i + 1 < list.len() => {
                 out.snapshot_phase2 = Some(list[i + 1].clone());
                 i += 2;
@@ -897,8 +904,13 @@ mod tests {
 
         let snap_eq_args = parse_overlay_startup_args([
             "Tools3000_Overlay.exe",
+            "--namespace=Tools3000OverlayIso",
             "--snapshot-phase2=C:\\tmp\\eq_check",
         ]);
+        assert_eq!(
+            snap_eq_args.namespace.as_deref(),
+            Some("Tools3000OverlayIso")
+        );
         assert_eq!(
             snap_eq_args.snapshot_phase2.as_deref(),
             Some(r"C:\tmp\eq_check")

@@ -129,7 +129,7 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             let item = coord
                 .clipboard_mgr()
                 .get_item_json(id)
-                .unwrap_or_else(|| json!(null));
+                .unwrap_or(serde_json::Value::Null);
             if env.id != 0 {
                 let _ = coord.registry().send_resident_envelope(
                     ResidentRole::GpuiHost,

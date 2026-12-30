@@ -23,9 +23,10 @@ impl LogLevel {
         match s.trim().to_ascii_lowercase().as_str() {
             "trace" => LogLevel::Trace,
             "debug" => LogLevel::Debug,
+            "info" => LogLevel::Info,
             "warn" | "warning" => LogLevel::Warn,
             "error" | "critical" => LogLevel::Error,
-            _ => LogLevel::Info,
+            _ => LogLevel::Trace,
         }
     }
 
@@ -246,4 +247,22 @@ macro_rules! wk_error {
             &format!($($arg)*),
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LogLevel;
+
+    #[test]
+    fn from_str_config_parses_known_levels_and_falls_back_to_trace() {
+        assert_eq!(LogLevel::from_str_config("trace"), LogLevel::Trace);
+        assert_eq!(LogLevel::from_str_config("DEBUG"), LogLevel::Debug);
+        assert_eq!(LogLevel::from_str_config(" info "), LogLevel::Info);
+        assert_eq!(LogLevel::from_str_config("warn"), LogLevel::Warn);
+        assert_eq!(LogLevel::from_str_config("warning"), LogLevel::Warn);
+        assert_eq!(LogLevel::from_str_config("error"), LogLevel::Error);
+        assert_eq!(LogLevel::from_str_config("critical"), LogLevel::Error);
+        assert_eq!(LogLevel::from_str_config(""), LogLevel::Trace);
+        assert_eq!(LogLevel::from_str_config("unknown_level"), LogLevel::Trace);
+    }
 }

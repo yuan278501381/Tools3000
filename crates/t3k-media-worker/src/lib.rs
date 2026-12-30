@@ -71,6 +71,9 @@ pub fn build_worker_context(args: WorkerCliArgs) -> WorkerContext {
     if let Some(ns_arg) = args.namespace.as_deref()
         && let Some(clean) = sanitize_namespace_prefix(ns_arg)
     {
+        if clean != t3k_isolation::constants::PROD_NAMESPACE_PREFIX {
+            namespace.allow_scm_service = false;
+        }
         namespace.prefix = clean;
     }
     let session_identity = probe_current_session_identity().ok();

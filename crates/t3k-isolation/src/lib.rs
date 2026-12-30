@@ -61,6 +61,13 @@ mod tests {
         // 非法路径穿越字符必须被拒绝并安全回退默认值
         assert!(sanitize_namespace_prefix(r"..\Evil").is_none());
         assert!(sanitize_namespace_prefix("bad space").is_none());
+
+        // 即使未显式传 TOOLS3000_ALLOW_SCM_SERVICE，自定义非生产命名空间也必须默认关闭 SCM
+        let custom_only: HashMap<&str, &str> =
+            HashMap::from([("TOOLS3000_RUNTIME_NS", "Tools3000_IsoOnly")]);
+        let ns_iso = RuntimeNamespace::from_lookup(|k| custom_only.get(k).map(|v| (*v).to_string()));
+        assert_eq!(ns_iso.prefix, "Tools3000_IsoOnly");
+        assert!(!ns_iso.allow_scm_service);
     }
 
     #[test]

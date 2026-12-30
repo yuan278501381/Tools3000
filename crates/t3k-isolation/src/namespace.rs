@@ -60,11 +60,15 @@ impl RuntimeNamespace {
         } else {
             DEV_NAMESPACE_PREFIX
         };
-        let default_allow_scm = cfg!(feature = "prod-namespace");
 
         let prefix = lookup(ENV_RUNTIME_NS)
             .and_then(|v| sanitize_namespace_prefix(&v))
             .unwrap_or_else(|| default_prefix.to_string());
+
+        // 仅在启用 prod-namespace 且最终生效前缀确为生产前缀时默认放行 SCM 服务；
+        // 任何自定义非生产命名空间即使未显式传 TOOLS3000_ALLOW_SCM_SERVICE=0 也默认禁用 SCM 防串台。
+        let default_allow_scm =
+            cfg!(feature = "prod-namespace") && prefix == PROD_NAMESPACE_PREFIX;
 
         let data_dir_override = lookup(ENV_DATA_DIR)
             .or_else(|| lookup("TOOLS3000_DATA_ROOT"))

@@ -579,6 +579,24 @@ mod tests {
             merged.data_dir_override,
             Some(PathBuf::from(r"D:\Tools3000Rust\bin\data"))
         );
+
+        // 即使以 prod-namespace 编译（base 为生产态且 allow_scm_service=true），
+        // 显式传入 --namespace <CustomNS> 仍必须 100% 物理隔离并强制关闭 SCM。
+        let prod_base = RuntimeNamespace {
+            prefix: t3k_isolation::constants::PROD_NAMESPACE_PREFIX.to_string(),
+            data_dir_override: None,
+            allow_scm_service: true,
+            repo_isolation_root: None,
+        };
+        let iso_cli = HostCliOptions::parse_args(&[
+            "--namespace",
+            "Tools3000PackagedSmoke",
+        ])
+        .unwrap();
+        let iso_merged =
+            iso_cli.build_runtime_namespace(prod_base, Path::new(r"D:\Tools3000Rust\bin"));
+        assert_eq!(iso_merged.prefix, "Tools3000PackagedSmoke");
+        assert!(!iso_merged.allow_scm_service);
     }
 
     #[test]

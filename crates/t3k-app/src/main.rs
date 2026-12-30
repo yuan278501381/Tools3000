@@ -487,6 +487,9 @@ fn run_host() -> Result<i32, String> {
             let _ = std::process::Command::new(&overlay_exe)
                 .arg("--file-locksmith")
                 .arg(target_arg)
+                .arg("--namespace")
+                .arg(&namespace.prefix)
+                .env(t3k_isolation::constants::ENV_RUNTIME_NS, &namespace.prefix)
                 .spawn();
             return Ok(0);
         }
