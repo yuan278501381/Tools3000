@@ -634,33 +634,20 @@ pub(crate) fn handle_resident_inbound(
     if target == "windowManager"
         && matches!(
             method,
-            "editorResult" | "workspaceCaptured" | "dialogJump" | "openManager"
+            "editorResult"
+                | "workspaceCaptured"
+                | "dialogJump"
+                | "quickSwitchBounds"
+                | "openManager"
+                | "runtimeState"
         )
     {
-        if method == "openManager" {
-            let _ = coord.registry().ensure_resident(
-                ResidentRole::GpuiHost,
-                Some(Arc::clone(coord.bridge())),
-                None,
-                false,
-                now,
-            );
-            let _ = coord.registry().send_resident_envelope(
-                ResidentRole::GpuiHost,
-                &HostEnvelope::cmd(
-                    "settings",
-                    "navigate",
-                    json!({ "page": "window_manager" }),
-                ),
-                OutboundPriority::ControlHigh,
-            );
-        } else if coord.registry().resident_pid(ResidentRole::GpuiHost).is_some() {
-            let _ = coord.registry().send_resident_envelope(
-                ResidentRole::GpuiHost,
-                &HostEnvelope::event("windowManager", method, env.payload.clone()),
-                OutboundPriority::ControlHigh,
-            );
-        }
+        crate::window_manager_ctrl::handle_overlay_window_manager_event(
+            coord,
+            method,
+            &env.payload,
+            now,
+        );
         return;
     }
 
@@ -1629,7 +1616,7 @@ pub(crate) use hot_corner::{
 
 pub(crate) mod selection_translate;
 pub(crate) use selection_translate::{
-    publish_visual_snapshot_and_broadcast, push_window_manager_config_to_overlay,
+    publish_visual_snapshot_and_broadcast,
     sync_overlay_tool_settings_from_config, wire_selection_translate_slot,
     wire_triple_space_translate_slot,
 };

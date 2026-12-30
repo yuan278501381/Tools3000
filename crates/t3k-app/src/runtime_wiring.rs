@@ -505,8 +505,11 @@ impl P1RuntimeCoordinator {
             {
                 h.notify_config_changed();
             }
-            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/spotlight") || key == "/plugins/spotlight/enabled" || key.starts_with("/screenAnnotator") || key.starts_with("/windowManager") {
+            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/spotlight") || key == "/plugins/spotlight/enabled" || key.starts_with("/screenAnnotator") || key.starts_with("/windowManager") || key == "/plugins/window_manager/enabled" {
                 c_watch.sync_overlay_tool_settings_from_config();
+                if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/windowManager") || key == "/plugins/window_manager/enabled" {
+                    crate::window_manager_ctrl::sync_window_manager_hotkeys(&c_watch);
+                }
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/keyboardRemapper") || key == "/plugins/keyboard_remapper/enabled" {
                 let mut patch = c_watch.config_store.get_value("/keyboardRemapper").unwrap_or_else(|| json!({}));
@@ -677,6 +680,7 @@ impl P1RuntimeCoordinator {
         self.hotkeys.sync_policies_from_config(&self.config_store);
         runtime_inbound::sync_workflow_hotkeys_from_config(self);
         runtime_inbound::sync_gesture_and_hotcorner_from_config(self);
+        crate::window_manager_ctrl::reconcile_window_manager_runtime(self);
         for snap in self.hotkeys.snapshot_all() {
             if snap.registered
                 || !snap.def.is_empty()
@@ -1478,6 +1482,8 @@ impl P1RuntimeCoordinator {
         runtime_inbound::wire_triple_space_translate_slot(self);
         // 剪贴板无焦点键盘导航 (#560) + 粘贴队列 Ctrl+V/Esc 低级接管 + 无焦点悬停滚轮转发
         crate::clipboard_ui_bridge::overlay_nav::wire_clipboard_overlay_interceptors(self);
+        // 窗口管理 (WindowKit) P1 零阻塞键鼠仲裁桥接（Alt+Tab / 同应用速切 / Alt+拖拽 / 透明度滚轮 / 分屏右键与滚轮切布局）
+        crate::window_manager_ctrl::wire_window_manager_input_slots(self);
     }
 
     /// 注册全部 **33 个具名全局热键** 与扩展具名热键（`"Toggle Screen Annotator"` / `"QuickTranslateZhConvert"`），并绑定实时域调度回调。
@@ -1881,6 +1887,7 @@ impl P1RuntimeCoordinator {
             | input_context_bits::QUICK_SWITCH_ACTIVE
             | input_context_bits::QUICK_SWITCH_SEARCH_LOCKED;
         self.arbitrator.set_context_bit(TRANSIENT_OVERLAY_BITS, false);
+        crate::window_manager_ctrl::WindowManagerLiveState::global().reset_transient_overlay_state();
         super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(self, false);
 
         let action = self.registry.on_resident_unexpected_exit(

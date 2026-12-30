@@ -1007,7 +1007,11 @@ pub fn notify_host_workspace_dialog_jump(
         JsonValue::String(file_path.to_string_lossy().into_owned()),
     );
     let ipc_ok = crate::pal::emit_host_event("dialogJump", &payload.to_string_compact());
-    let win_ok = post_message_to_host(HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME, 1, dialog_hwnd);
+    let win_ok = if ipc_ok {
+        false
+    } else {
+        post_message_to_host(HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME, 1, dialog_hwnd)
+    };
     let ok = ipc_ok || win_ok;
     wk_info!(
         trace_id,
@@ -1025,7 +1029,11 @@ pub fn notify_host_open_workspace_manager(trace_id: &str) -> bool {
     let mut payload = JsonValue::object();
     payload.insert("tab", JsonValue::String("workspaces".to_string()));
     let ipc_ok = crate::pal::emit_host_event("openManager", &payload.to_string_compact());
-    let win_ok = post_message_to_host(HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME, 1, 0);
+    let win_ok = if ipc_ok {
+        false
+    } else {
+        post_message_to_host(HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME, 1, 0)
+    };
     let ok = ipc_ok || win_ok;
     wk_info!(
         trace_id,

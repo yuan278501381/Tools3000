@@ -233,7 +233,13 @@ impl WorkspaceCaptureManager {
             let restore = sess.restore_settings_hwnd.is_some();
             overlay_ui_host().hide_workspace_capture();
             destroy_frame_strips(sess.frame_hwnds);
-            notify_host_capture_result(false, restore, trace_id);
+            let mut cancel_ev = crate::core::json::JsonValue::object();
+            cancel_ev.insert("captured", crate::core::json::JsonValue::Bool(false));
+            cancel_ev.insert("restoreSettings", crate::core::json::JsonValue::Bool(restore));
+            let ipc_ok = crate::pal::emit_host_event("workspaceCaptured", &cancel_ev.to_string_compact());
+            if !ipc_ok {
+                notify_host_capture_result(false, restore, trace_id);
+            }
         }
     }
 
@@ -263,8 +269,10 @@ impl WorkspaceCaptureManager {
                 "restoreSettings",
                 crate::core::json::JsonValue::Bool(restore_hwnd.is_some()),
             );
-            let _ = crate::pal::emit_host_event("workspaceCaptured", &cancel_ev.to_string_compact());
-            notify_host_capture_result(false, restore_hwnd.is_some(), trace_id);
+            let ipc_ok = crate::pal::emit_host_event("workspaceCaptured", &cancel_ev.to_string_compact());
+            if !ipc_ok {
+                notify_host_capture_result(false, restore_hwnd.is_some(), trace_id);
+            }
             return true;
         }
 
@@ -341,8 +349,10 @@ impl WorkspaceCaptureManager {
             if captured_ok {
                 ipc_ev.insert("snapshot", payload);
             }
-            let _ = crate::pal::emit_host_event("workspaceCaptured", &ipc_ev.to_string_compact());
-            notify_host_capture_result(captured_ok, restore_settings, &trace_owned);
+            let ipc_ok = crate::pal::emit_host_event("workspaceCaptured", &ipc_ev.to_string_compact());
+            if !ipc_ok {
+                notify_host_capture_result(captured_ok, restore_settings, &trace_owned);
+            }
         };
 
         // 阶段 2（独立后台 STA 线程）：执行 Explorer COM、Recent 按需解析、PEB 读取、图标 PNG 编码与原子落盘
@@ -363,8 +373,10 @@ impl WorkspaceCaptureManager {
                 "restoreSettings",
                 crate::core::json::JsonValue::Bool(restore_settings),
             );
-            let _ = crate::pal::emit_host_event("workspaceCaptured", &fail_ev.to_string_compact());
-            notify_host_capture_result(false, restore_settings, trace_id);
+            let ipc_ok = crate::pal::emit_host_event("workspaceCaptured", &fail_ev.to_string_compact());
+            if !ipc_ok {
+                notify_host_capture_result(false, restore_settings, trace_id);
+            }
         }
         true
     }

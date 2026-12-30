@@ -410,61 +410,14 @@ pub(crate) fn sync_overlay_tool_settings_from_config(coord: &P1RuntimeCoordinato
         &HostEnvelope::cmd("keycast", "updateSettings", keycast_val),
         OutboundPriority::ControlHigh,
     );
-    // 同步 WindowKit 单一事实源配置（兼容 /windowManager 与 /windowManager/settings）至活跃 P3 OverlayHost
-    let wm_merged = build_merged_window_manager_config(cfg);
-    let _ = coord.registry().send_resident_envelope(
-        ResidentRole::OverlayHost,
-        &HostEnvelope::cmd(
-            "windowManager",
-            "syncConfig",
-            json!({ "configJson": wm_merged.to_string(), "config": wm_merged }),
-        ),
-        OutboundPriority::ControlHigh,
-    );
+    // 同步 WindowKit 单一事实源配置（Schema v3 精确翻译 + 主题/语种/缩放透传）至活跃 P3 OverlayHost
+    crate::window_manager_ctrl::push_window_manager_config_to_overlay(coord);
     // 同步 /capture 工具栏、标注偏好、美壳、十字参考线与快捷键配置至活跃 P3 OverlayHost
     let _ = super::capture_sync::broadcast_capture_toolbar_config_to_overlay(
         cfg,
         coord.registry(),
         None,
     );
-}
-
-/// 单独推送合并后的 `/windowManager` 配置至活跃 P3 OverlayHost。
-pub(crate) fn push_window_manager_config_to_overlay(coord: &P1RuntimeCoordinator) {
-    if coord
-        .registry()
-        .resident_pid(ResidentRole::OverlayHost)
-        .is_none()
-    {
-        return;
-    }
-    let wm_merged = build_merged_window_manager_config(coord.config_store());
-    let _ = coord.registry().send_resident_envelope(
-        ResidentRole::OverlayHost,
-        &HostEnvelope::cmd(
-            "windowManager",
-            "syncConfig",
-            json!({ "configJson": wm_merged.to_string(), "config": wm_merged }),
-        ),
-        OutboundPriority::ControlHigh,
-    );
-}
-
-fn build_merged_window_manager_config(cfg: &t3k_config::ConfigStore) -> serde_json::Value {
-    let mut base = cfg
-        .get_value("/windowManager")
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({}));
-    if let Some(sub) = cfg
-        .get_value("/windowManager/settings")
-        .and_then(|v| v.as_object().cloned())
-        && let Some(obj) = base.as_object_mut()
-    {
-        for (k, v) in sub {
-            obj.entry(k).or_insert(v);
-        }
-    }
-    base
 }
 
 /// 挂载键盘槽 8 (`TripleSpace`)：三连空格静默就地翻译触发器（对齐 `main:SelectionTranslateTrigger`）。

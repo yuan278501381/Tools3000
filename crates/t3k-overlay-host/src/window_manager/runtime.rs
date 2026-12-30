@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 use t3k_isolation::RuntimeNamespace;
@@ -43,9 +44,10 @@ use t3k_window_manager::features::layout_hub::{LayoutHubManager, notify_host_hub
 use t3k_window_manager::features::multi_monitor::MultiMonitorManager;
 use t3k_window_manager::features::opacity::OpacityManager;
 use t3k_window_manager::features::quick_switch::{
-    QuickSwitchDelegatedAction, QuickSwitchManager,
+    QUICK_SWITCH_IS_OPEN, QUICK_SWITCH_SEARCH_LOCKED, QuickSwitchDelegatedAction,
+    QuickSwitchManager,
 };
-use t3k_window_manager::features::snap_zones::SnapZonesManager;
+use t3k_window_manager::features::snap_zones::{HOOK_SNAP_OVERLAY_VISIBLE, SnapZonesManager};
 use t3k_window_manager::features::workspace_capture::WorkspaceCaptureManager;
 use t3k_window_manager::features::workspace_hub::WorkspaceHubManager;
 use t3k_window_manager::features::workspaces::{
@@ -110,6 +112,7 @@ pub struct WindowKitRuntime {
     winevent_cloaked: Option<HWINEVENTHOOK>,
     winevent_show: Option<HWINEVENTHOOK>,
     winevent_destroy: Option<HWINEVENTHOOK>,
+    last_reported_live_state: (bool, bool, bool, usize, usize),
 }
 
 impl Default for WindowKitRuntime {
@@ -144,6 +147,7 @@ impl Default for WindowKitRuntime {
             winevent_cloaked: None,
             winevent_show: None,
             winevent_destroy: None,
+            last_reported_live_state: (false, false, false, 0, 0),
         }
     }
 }
@@ -178,6 +182,38 @@ pub fn shutdown_runtime_on_main_thread() {
     WM_RUNTIME.with(|cell| {
         cell.borrow_mut().shutdown();
     });
+}
+
+/// 判断窗口管理模块是否要求 P3 保持常驻（仅执行 L1/L2 内存修剪而不退出进程）。
+pub fn should_stay_resident_on_main_thread() -> bool {
+    WM_RUNTIME.with(|cell| {
+        cell.try_borrow()
+            .map(|rt| {
+                rt.active
+                    && (rt.cfg.should_stay_resident()
+                        || rt.always_on_top.pinned_count() > 0
+                        || !rt.multi_monitor.list_tray_windows().is_empty()
+                        || rt.any_modal_overlay_open()
+                        || rt.workspace_capture.is_open()
+                        || rt.workspace_progress.is_visible())
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 判断窗口管理模块当前是否有正在交互的可见原生浮窗/编辑器/红框捕获会话。
+pub fn has_active_window_manager_ui_on_main_thread() -> bool {
+    WM_RUNTIME.with(|cell| {
+        cell.try_borrow()
+            .map(|rt| {
+                rt.active
+                    && (rt.any_modal_overlay_open()
+                        || rt.workspace_capture.is_open()
+                        || rt.workspace_progress.is_visible()
+                        || rt.snap_zones.is_dragging())
+            })
+            .unwrap_or(false)
+    })
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -1286,6 +1322,26 @@ impl WindowKitRuntime {
             muted,
             overlay_open,
         );
+
+        // 4. 变更时回传轻量运行态快照至 P1（驱动 P1 QuickSwitch/SnapZones 低级钩子仲裁位与真实置顶/托盘计数）
+        let cur_state = (
+            self.quick_switch.is_open() || QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire),
+            QUICK_SWITCH_SEARCH_LOCKED.load(Ordering::Acquire),
+            HOOK_SNAP_OVERLAY_VISIBLE.load(Ordering::Acquire) || self.snap_zones.is_dragging(),
+            self.always_on_top.pinned_count(),
+            self.multi_monitor.list_tray_windows().len(),
+        );
+        if cur_state != self.last_reported_live_state {
+            self.last_reported_live_state = cur_state;
+            let ev = serde_json::json!({
+                "qsOpen": cur_state.0,
+                "qsSearchLocked": cur_state.1,
+                "snapOverlayVisible": cur_state.2,
+                "pinnedCount": cur_state.3,
+                "trayMinimizedCount": cur_state.4,
+            });
+            let _ = t3k_window_manager::pal::emit_host_event("runtimeState", &ev.to_string());
+        }
     }
 
     pub fn shutdown(&mut self) {

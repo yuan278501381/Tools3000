@@ -65,23 +65,43 @@ pub(crate) fn resolve_exec_action_code(code: usize, action: &str) -> usize {
     }
 }
 
-/// 解析焦点/置顶边框预览参数：优先读取 payload 覆盖值，缺失字段一律回退至用户配置 `cfg.focus_border`。
+/// 解析焦点/置顶边框预览参数：按 `kind` 精准回退至 `cfg.always_on_top` 或 `cfg.focus_border`。
 pub(crate) fn resolve_border_preview_params(
     payload: Option<&Value>,
     cfg: &WindowKitConfig,
 ) -> (String, i32, i32, f32) {
+    let kind = payload
+        .and_then(|v| v.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_aot = kind.eq_ignore_ascii_case("alwaysOnTop") || kind.eq_ignore_ascii_case("pin");
+    let default_color = if is_aot {
+        &cfg.always_on_top.border_color
+    } else {
+        &cfg.focus_border.border_color
+    };
+    let default_width = if is_aot {
+        cfg.always_on_top.border_width
+    } else {
+        cfg.focus_border.border_width
+    };
     let color = payload
         .and_then(|v| v.get("borderColor").or_else(|| v.get("color")))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| cfg.focus_border.border_color.clone());
+        .unwrap_or_else(|| default_color.clone());
     let width = payload
-        .and_then(|v| v.get("borderWidth").or_else(|| v.get("width")))
+        .and_then(|v| {
+            v.get("borderWidth")
+                .or_else(|| v.get("borderThickness"))
+                .or_else(|| v.get("thickness"))
+                .or_else(|| v.get("width"))
+        })
         .and_then(Value::as_i64)
         .map(|n| n as i32)
-        .unwrap_or(cfg.focus_border.border_width);
+        .unwrap_or(default_width);
     let radius = payload
         .and_then(|v| v.get("cornerRadius").or_else(|| v.get("radius")))
         .and_then(Value::as_i64)
@@ -787,16 +807,25 @@ impl WindowKitRuntime {
             let profile = profile.clone();
             if single_item {
                 let item_idx = payload
-                    .and_then(|v| v.get("itemIndex").or_else(|| v.get("appIndex")))
+                    .and_then(|v| {
+                        v.get("itemIndex")
+                            .or_else(|| v.get("appIndex"))
+                            .or_else(|| v.get("index"))
+                    })
                     .and_then(|v| v.as_u64())
                     .map(|u| u as usize)
                     .unwrap_or_else(|| lp.max(0) as usize);
+                let launch_mode = payload
+                    .and_then(|v| v.get("mode"))
+                    .and_then(Value::as_str)
+                    .map(SingleLaunchMode::from_str_value)
+                    .unwrap_or(SingleLaunchMode::Default);
                 if let Some(entry) = profile.apps.get(item_idx).cloned() {
                     launch_single_workspace_item_async(
                         entry,
                         self.cfg.clone(),
                         self.control_hwnd,
-                        SingleLaunchMode::Default,
+                        launch_mode,
                         trace_id.to_string(),
                     );
                     return;

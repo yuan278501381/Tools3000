@@ -386,8 +386,13 @@ fn run_message_loop(
         let has_live_pins = crate::capture::pin_windows::live_pin_count() > 0;
         let gesture_engine = crate::overlays::gesture_hotzone::GestureRenderEngine::global();
         let gesture_active = gesture_engine.has_active_or_pending_work();
-        let any_active =
-            visible_window_count() > 0 || has_live_pins || gesture_active || !stream_slots.is_empty();
+        let wm_active_ui = crate::window_manager::runtime::has_active_window_manager_ui_on_main_thread();
+        let wm_stay_resident = crate::window_manager::runtime::should_stay_resident_on_main_thread();
+        let any_active = visible_window_count() > 0
+            || has_live_pins
+            || gesture_active
+            || wm_active_ui
+            || !stream_slots.is_empty();
         if any_active {
             l1_surface_trimmed_for_idle = false;
             cold_trimmed_for_warm_idle = false;
@@ -413,11 +418,11 @@ fn run_message_loop(
             } else if !l1_surface_trimmed_for_idle
                 && should_purge_idle_and_exit(ts, idle_grace_ms, has_live_pins)
             {
-                if gesture_engine.is_keep_warm() || args.managed_wm_mode {
+                if gesture_engine.is_keep_warm() || args.managed_wm_mode || wm_stay_resident {
                     if gesture_engine.try_run_cold_trim_if_idle(on_window_hidden_l1_surface_trim) {
                         l1_surface_trimmed_for_idle = true;
                         t3k_info!(
-                            "[INFO] P3 全部浮层关闭且空闲达 {}ms：已执行 L1 表面显存归零并保活核心 GPU 设备壳，下次 F1 截图/手势 0ms 瞬开（0% CPU 待机）",
+                            "[INFO] P3 全部浮层关闭且空闲达 {}ms：已执行 L1 表面显存归零并保活核心 GPU 设备壳，下次 F1 截图/手势/窗口管理 0ms 瞬开（0% CPU 待机）",
                             idle_grace_ms
                         );
                     }
@@ -432,7 +437,7 @@ fn run_message_loop(
             } else if l1_surface_trimmed_for_idle
                 && !cold_trimmed_for_warm_idle
                 && should_purge_idle_and_exit(ts, IDLE_L2_DEEP_RELEASE_MS, has_live_pins)
-                && (gesture_engine.is_keep_warm() || args.managed_wm_mode)
+                && (gesture_engine.is_keep_warm() || args.managed_wm_mode || wm_stay_resident)
                 && gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path)
             {
                 cold_trimmed_for_warm_idle = true;

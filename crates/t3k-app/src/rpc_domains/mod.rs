@@ -160,6 +160,8 @@ pub const ASYNC_RPC_METHODS: &[&str] = &[
     "backup.syncNow",
     "windowManager.browseExecutable",
     "windowManager.browseFolder",
+    "windowManager.captureWorkspace",
+    "windowManager.startWorkspaceCapture",
     // 同源防阻塞：剪贴板历史查询与 OLE 拖放纳入异步池
     "clipboard.queryItems",
     "clipboard.queryTrash",

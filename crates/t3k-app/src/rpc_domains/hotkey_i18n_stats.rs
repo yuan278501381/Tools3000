@@ -704,7 +704,26 @@ fn sync_domain_hotkey_mirror(
                 json!({ "pasteQueueAutoFillHotkey": shortcut }),
             );
         }
-        _ => {}
+        other => {
+            if let Some(cfg_key) = crate::window_manager_ctrl::map_wm_hotkey_name_to_config_key(other)
+            {
+                let (en, mut settings) = crate::window_manager_ctrl::load_normalized_wm_state(cfg);
+                if let Some(hobj) = settings.get_mut("hotkeys").and_then(Value::as_object_mut) {
+                    hobj.insert(cfg_key.to_string(), json!(shortcut));
+                }
+                let _ = crate::window_manager_ctrl::persist_normalized_wm_state(
+                    cfg,
+                    Some(sync),
+                    en,
+                    &settings,
+                );
+                push(
+                    "settings",
+                    "windowManager:stateChanged",
+                    json!({ "enabled": en, "settings": settings }),
+                );
+            }
+        }
     }
 
     push("settings", "hotkeys:changed", json!({ "name": name, "shortcut": shortcut }));

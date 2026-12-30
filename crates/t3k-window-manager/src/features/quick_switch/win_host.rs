@@ -1496,8 +1496,9 @@ impl QuickSwitchManager {
         if let Some(rel) = cfg.quick_switch.custom_rel_rect {
             root.insert("customRelRect", rel.to_json());
         }
+        let ipc_ok = crate::pal::emit_host_event("quickSwitchBounds", &root.to_string_compact());
         let out_path = config_dir.join(FILE_QUICKSWITCH_BOUNDS_RESULT);
-        if write_text_file_atomic(&out_path, &root.to_string_pretty()).is_ok() {
+        if !ipc_ok && write_text_file_atomic(&out_path, &root.to_string_pretty()).is_ok() {
             let cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
             if let Ok(host_hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }
                 && !host_hwnd.0.is_null() {
