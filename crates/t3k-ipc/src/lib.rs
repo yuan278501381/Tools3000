@@ -48,11 +48,15 @@ pub use search_client::{
     make_user_search_pipe_sddl, make_user_sid_pipe_name, should_allow_auto_start,
 };
 pub use shm_ring::{
-    CacheLineAtomicU32, DEFAULT_INPUT_STREAM_CAPACITY, FRAME_PIXEL_FORMAT_BGRA8, FRAME_SHM_MAGIC,
-    FRAME_SHM_VERSION, FrameShmHeader, INPUT_STREAM_RING_MAGIC, INPUT_STREAM_RING_VERSION,
-    IPC_COHERENCE_MAGIC, IPC_COHERENCE_VERSION, InputStreamEventKind, InputStreamRingHeader,
-    InputStreamRingView, InputStreamSlot, SharedInputCoherenceBlock, SharedMemoryMapping,
-    frame_shm_name, input_stream_shm_name, input_stream_shm_total_bytes, pin_shm_name,
+    CacheLineAtomicU32, DEFAULT_GESTURE_TRAIL_CAPACITY, DEFAULT_INPUT_STREAM_CAPACITY,
+    FRAME_PIXEL_FORMAT_BGRA8, FRAME_SHM_MAGIC, FRAME_SHM_VERSION, FrameShmHeader,
+    GESTURE_TRAIL_RING_MAGIC, GESTURE_TRAIL_RING_VERSION, GestureTrailRingView,
+    GestureTrailShmSlot, INPUT_STREAM_RING_MAGIC, INPUT_STREAM_RING_VERSION, IPC_COHERENCE_MAGIC,
+    IPC_COHERENCE_VERSION, InputStreamEventKind, InputStreamRingHeader, InputStreamRingView,
+    InputStreamSlot, NamedWakeEvent, SharedInputCoherenceBlock, SharedMemoryMapping,
+    frame_shm_name, gesture_trail_shm_name, gesture_trail_shm_total_bytes,
+    gesture_trail_wake_event_name, input_stream_shm_name, input_stream_shm_total_bytes,
+    pin_shm_name,
 };
 pub use windowkit_ctrl::{
     CrashCircuitBreaker, CrashRecoveryDecision, JobObjectGuard, WindowKitController,

@@ -277,6 +277,7 @@ pub fn should_purge_idle_and_exit(now_ms: u64, idle_grace_ms: u64, has_live_pins
 /// **保活** `SharedGpuContext` 核心 D3D11/D2D1/DComp 设备壳（仅约 3~5MB），确保下次 F1 截图与手势
 /// 无需重新创建整套 GPU 设备（省去 30~90ms 重建与缺页延迟）。
 pub fn on_window_hidden_l1_surface_trim() {
+    crate::dcomp_surface::release_all_dcomp_surfaces_l1();
     crate::capture::markup_d2d::clear_roi_bitmap_cache();
     crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
     crate::render::d2d::clear_render_caches();

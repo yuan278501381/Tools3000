@@ -59,10 +59,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    color_to_d2d, draw_themed_text_d2d, ensure_layered_popup_window, hide_native_window,
-    make_backdrop_query, now_epoch_ms, present_layered_d2d_window,
-    present_layered_glass_d2d_window, rect_f_to_d2d, release_native_presenter_for_hwnd,
-    with_overlay_gfx,
+    color_to_d2d, draw_themed_text_d2d, hide_native_window, make_backdrop_query, now_epoch_ms,
+    rect_f_to_d2d, release_native_presenter_for_hwnd, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
@@ -305,7 +303,7 @@ impl ToastHostOverlay {
 
     fn render_toast(&mut self) -> Result<(), String> {
         let rect = self.rect;
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_TOAST_OVERLAY,
             "Tools3000 Toast",
@@ -325,13 +323,23 @@ impl ToastHostOverlay {
         let anim_scale = self.inner.anim_scale().clamp(0.85, 1.05);
         let scale_q = (anim_scale * 1000.0).round() as u16;
         let corner = (12.0 * scale).round() as i32;
-        let res = present_layered_glass_d2d_window(
+        // DComp B 档硬件 0 重绘淡出快车道：尺寸缩放已稳态且已渲染过首帧时仅改 EffectGroup 透明度
+        if self.last_rendered_scale_q == scale_q
+            && self.last_rendered_alpha > 0
+            && crate::dcomp_surface::set_dcomp_window_opacity_fast(self.hwnd_raw, alpha_byte.max(1))
+        {
+            self.last_rendered_alpha = alpha_byte;
+            return Ok(());
+        }
+        let res = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "toast_overlay",
             hwnd,
             rect,
             corner.max(10),
             alpha_byte.max(1),
             true,
+            Some(true),
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
                 let w = rect.width().max(1) as f32;
@@ -919,7 +927,7 @@ impl PasteQueueHostOverlay {
 
     fn render_queue(&mut self) -> Result<(), String> {
         let rect = self.rect;
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_PASTE_QUEUE_OVERLAY,
             "Tools3000 Paste Queue",
@@ -942,13 +950,15 @@ impl PasteQueueHostOverlay {
             display_config: self.display_config.clone(),
         };
         let corner = model.layout.corner_radius.round() as i32;
-        present_layered_glass_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "paste_queue_overlay",
             hwnd,
             rect,
             corner.max(10),
             248,
             true,
+            Some(true),
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
                 let w = rect.width().max(1) as f32;
@@ -1071,7 +1081,7 @@ impl QuickRegionMarqueeHostOverlay {
 
     fn render_marquee(&mut self) -> Result<(), String> {
         let rect = self.outer_bounds;
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_MARQUEE_OVERLAY,
             "Tools3000 Quick Marquee",
@@ -1080,7 +1090,7 @@ impl QuickRegionMarqueeHostOverlay {
             rect,
             true,
             true,
-            true,
+            false,
             0,
         )?;
         let sel = self.marquee_rect;
@@ -1091,7 +1101,8 @@ impl QuickRegionMarqueeHostOverlay {
         ))
         .clamp(0.75, 4.0);
         let font_px = overlay_dpi_scaled_font_px(12.0, scale);
-        present_layered_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "quick_region_marquee",
             hwnd,
             rect,

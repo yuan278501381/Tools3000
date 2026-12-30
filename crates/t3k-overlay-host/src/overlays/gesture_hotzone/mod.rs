@@ -833,7 +833,7 @@ impl HotZoneIndicatorOverlay {
         if !rect.is_valid() {
             return Ok(());
         }
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_HOT_ZONE_INDICATOR,
             "Tools3000 HotZone",
@@ -851,7 +851,8 @@ impl HotZoneIndicatorOverlay {
         let pulsed = self.pulsed || self.state.hover_fired_for_entry;
         let action_label = self.action_label.clone();
 
-        present_layered_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "hot_zone_indicator",
             hwnd,
             rect,

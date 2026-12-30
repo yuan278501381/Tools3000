@@ -263,6 +263,7 @@ pub fn render_vector_icon_d2d(
 
 /// 进程/冷路径释放共享 D2D 工厂、呈现器与矢量图标缓存，保证 0 残留显存。
 pub fn release_native_shared_gfx_cold_path() {
+    crate::dcomp_surface::release_all_dcomp_presenters_cold_path();
     NATIVE_PRESENTERS.with(|cell| {
         for pres in cell.borrow_mut().values_mut() {
             pres.release_cold_resources();
@@ -970,6 +971,7 @@ pub fn hide_native_window(tag: &str, hwnd_raw: usize) {
         return;
     }
     let h = HWND(hwnd_raw as *mut c_void);
+    crate::dcomp_surface::release_dcomp_surface_for_hwnd(hwnd_raw);
     NATIVE_PRESENTERS.with(|cell| {
         if let Some(pres) = cell.borrow_mut().get_mut(&(hwnd_raw as isize)) {
             pres.release_cold_resources();
@@ -993,6 +995,7 @@ pub fn destroy_native_window(tag: &str, hwnd_raw: &mut usize) {
     if raw == 0 {
         return;
     }
+    crate::dcomp_surface::destroy_dcomp_presenter_for_hwnd(raw);
     NATIVE_PRESENTERS.with(|cell| {
         if let Some(mut pres) = cell.borrow_mut().remove(&(raw as isize)) {
             pres.release_cold_resources();

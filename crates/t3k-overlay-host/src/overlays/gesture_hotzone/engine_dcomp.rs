@@ -15,6 +15,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -28,6 +29,10 @@ use t3k_gesture::{
     should_show_gesture_result_toast,
 };
 use t3k_graphics::{PointF, RectI, SharedGpuContext};
+use t3k_ipc::{
+    DEFAULT_GESTURE_TRAIL_CAPACITY, GestureTrailRingView, NamedWakeEvent, SharedMemoryMapping,
+    gesture_trail_shm_name, gesture_trail_shm_total_bytes, gesture_trail_wake_event_name,
+};
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_system::memory::{
     close_low_memory_notification, create_low_memory_notification, query_low_memory_notification,
@@ -83,7 +88,60 @@ use crate::theme_sync::OverlayThemeHub;
 pub const CLASS_GESTURE_DCOMP_OVERLAY: &str = "Tools3000_GestureOverlay";
 
 const IDLE_SURFACE_RELEASE_DELAY: Duration = Duration::from_secs(15);
+/// L2 超长完全空闲深度销毁阈值（5 分钟无任何绘制时才销毁 DCompCompositorState 与 GPU 设备壳至 all_zero=true）。
+const IDLE_DEEP_L2_RELEASE_DELAY: Duration = Duration::from_secs(300);
 const STALE_DRAWING_WATCHDOG_MS: u64 = 10_000;
+
+/// P3 高优手势渲染线程直连 P1 32KB 无锁手势轨迹 SHM 环 + Win32 NamedWakeEvent 消费端。
+struct GestureTrailShmConsumer {
+    _mapping: SharedMemoryMapping,
+    ring: GestureTrailRingView,
+    wake_event: NamedWakeEvent,
+}
+
+impl GestureTrailShmConsumer {
+    fn try_attach_from_ipc() -> Option<Self> {
+        let (parent_pid, ns) = crate::ipc_client::OverlayIpcClient::global().parent_pid_and_namespace();
+        if parent_pid == 0 {
+            return None;
+        }
+        let shm_name = gesture_trail_shm_name(&ns, parent_pid);
+        let ev_name = gesture_trail_wake_event_name(&ns, parent_pid);
+        let total = gesture_trail_shm_total_bytes(DEFAULT_GESTURE_TRAIL_CAPACITY);
+        let mut mapping = SharedMemoryMapping::open_named(&shm_name, total, true).ok()?;
+        let base = NonNull::new(mapping.as_mut_ptr()?)?;
+        let ring = unsafe { GestureTrailRingView::attach(base).ok()? };
+        let wake_event = NamedWakeEvent::open_named(&ev_name).ok()?;
+        t3k_info!(
+            "[INFO] GestureRenderEngine attached lock-free SHM trail ring (parent_pid={}, ns={})",
+            parent_pid,
+            ns
+        );
+        Some(Self {
+            _mapping: mapping,
+            ring,
+            wake_event,
+        })
+    }
+
+    #[inline]
+    fn wake_handle(&self) -> HANDLE {
+        self.wake_event.raw_handle()
+    }
+
+    fn drain_for_epoch(&self, active_epoch: u64, out: &mut Vec<TrackPoint>) -> usize {
+        out.clear();
+        for _ in 0..256 {
+            let Some(slot) = self.ring.pop() else {
+                break;
+            };
+            if active_epoch != 0 && slot.epoch == active_epoch {
+                out.push(TrackPoint::new(slot.x, slot.y));
+            }
+        }
+        out.len()
+    }
+}
 
 static LOW_MEMORY_SIGNAL_EPOCH: AtomicU64 = AtomicU64::new(0);
 static TRIM_MEMORY_SIGNAL_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -759,6 +817,9 @@ fn run_gesture_render_thread(
     let mut last_low_mem_epoch = current_low_memory_epoch();
     let mut last_trim_mem_epoch = current_trim_memory_epoch();
     let mut local_cmds: Vec<GestureRenderCmd> = Vec::with_capacity(64);
+    let mut shm_consumer: Option<GestureTrailShmConsumer> = GestureTrailShmConsumer::try_attach_from_ipc();
+    let mut shm_attach_last_try: Option<Instant> = None;
+    let mut shm_pts_buf: Vec<TrackPoint> = Vec::with_capacity(64);
 
     let hide_all = |st: &mut RenderStrokeState,
                     comp: &mut Option<DCompCompositorState>,
@@ -1051,6 +1112,24 @@ fn run_gesture_render_thread(
             }
         }
 
+        // 1.5 消费 P1 无锁 32KB SHM 手势轨迹点环（0 JSON / 0 管道排队，CPU 100% 满载跟手）
+        if shm_consumer.is_none()
+            && st.is_drawing
+            && shm_attach_last_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            shm_attach_last_try = Some(Instant::now());
+            shm_consumer = GestureTrailShmConsumer::try_attach_from_ipc();
+        }
+        if let Some(ref shm) = shm_consumer {
+            let drained = shm.drain_for_epoch(st.active_epoch, &mut shm_pts_buf);
+            if drained > 0 && st.is_drawing && !st.is_fading {
+                st.last_point_ms = now_ms;
+                if append_dedup_points(&mut st.points, &shm_pts_buf) {
+                    st.dirty = true;
+                }
+            }
+        }
+
         // 2. 泵空自身 HWND 窗口消息（处理 WM_DISPLAYCHANGE / WM_DPICHANGED）
         let mut msg = MSG::default();
         let mut display_changed = false;
@@ -1112,10 +1191,12 @@ fn run_gesture_render_thread(
             mmcss.leave();
             pacer.set_idle();
 
-            // 阶段 1 (15s 无绘制空闲释放表面) + 阶段 2 (硬件分档 15s/25s/45s 或低内存/手动清理彻底销毁合成器并归零 GPU 引用计数)
+            // L1 (15s 常规闲置释放大表面 + DXGI Trim，保活极轻核心 GPU 设备壳防重复重建)
+            // + L2 (5 分钟超长闲置 / 系统低内存 / 设置页主动清理彻底销毁合成器并归零 GPU 引用计数)
             // 注意：全屏录制顶部横幅常驻期间严禁释放表面或销毁合成器！
             let now_inst = Instant::now();
-            let comp_release_delay = current_compositor_idle_release_delay();
+            let comp_release_delay =
+                current_compositor_idle_release_delay().max(IDLE_DEEP_L2_RELEASE_DELAY);
             let explicit_stage2 = !banner_holding
                 && (stage2_release_requested.swap(false, Ordering::AcqRel)
                     || consume_trim_memory_epoch(&mut last_trim_mem_epoch));
@@ -1140,6 +1221,7 @@ fn run_gesture_render_thread(
                     if now_inst.duration_since(since) >= IDLE_SURFACE_RELEASE_DELAY {
                         let _trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
                         c.release_surfaces_and_trim();
+                        SharedGpuContext::global().trim_cold_path();
                         idle_surface_since = None;
                     } else {
                         let rem = IDLE_SURFACE_RELEASE_DELAY
@@ -1183,10 +1265,20 @@ fn run_gesture_render_thread(
                 continue;
             }
 
-            let handles = [wake_event];
+            let mut wait_handles = [HANDLE::default(); 2];
+            let mut wait_count = 0usize;
+            wait_handles[wait_count] = wake_event;
+            wait_count += 1;
+            if let Some(ref shm) = shm_consumer {
+                let sh = shm.wake_handle();
+                if !sh.is_invalid() && !sh.0.is_null() {
+                    wait_handles[wait_count] = sh;
+                    wait_count += 1;
+                }
+            }
             unsafe {
                 let _ = MsgWaitForMultipleObjectsEx(
-                    Some(&handles),
+                    Some(&wait_handles[..wait_count]),
                     wait_ms,
                     QS_ALLINPUT,
                     MWMO_INPUTAVAILABLE,
@@ -1205,7 +1297,8 @@ fn run_gesture_render_thread(
             pacer.begin_stroke();
         }
 
-        let ready_to_present = pacer.wait_or_pace(wake_event);
+        let shm_wake = shm_consumer.as_ref().map(GestureTrailShmConsumer::wake_handle);
+        let ready_to_present = pacer.wait_or_pace_with_extra(wake_event, shm_wake);
         if !ready_to_present {
             continue;
         }

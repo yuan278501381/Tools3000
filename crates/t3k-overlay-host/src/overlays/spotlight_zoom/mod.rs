@@ -42,10 +42,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSCOMMAND, WM_SYSKEYDOWN,
 };
 
+use crate::dcomp_surface::{
+    OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_d2d_window,
+};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     ensure_layered_popup_window, hide_native_window, make_backdrop_query, now_epoch_ms,
-    present_layered_d2d_window, present_layered_glass_d2d_window,
+    present_layered_glass_d2d_window,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::overlay_effective_scale_for_point;
@@ -758,7 +761,7 @@ impl SpotlightZoomHostOverlay {
             return Ok(());
         }
         let rect = RectI::new(bounds.x, bounds.y, bounds.right(), bounds.bottom());
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_SPOTLIGHT_OVERLAY,
             "Tools3000 Spotlight",
@@ -773,7 +776,8 @@ impl SpotlightZoomHostOverlay {
         // 严禁调用 SetForegroundWindow：保持无侵入聚焦，底层 IDE/浏览器/PPT 全程可正常交互
         let now_ms = now_epoch_ms();
         let scene = self.build_spotlight_scene_ex_for_rect(now_ms, rect);
-        present_layered_d2d_window(
+        present_dcomp_or_layered_d2d_window(
+            OverlaySurfaceTier::DynamicSwapChain,
             "spotlight_overlay",
             hwnd,
             rect,

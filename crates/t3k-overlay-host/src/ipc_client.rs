@@ -560,6 +560,7 @@ pub struct OverlayIpcClient {
     pipe_session: Mutex<Option<PipeSessionHandle>>,
     coherence: Mutex<Option<CoherenceBlockReader>>,
     input_stream: Mutex<Option<InputStreamConsumer>>,
+    parent_identity: Mutex<(u32, String)>,
     shutdown_requested: Arc<AtomicBool>,
     command_handler: Mutex<Option<OverlayCommandCallback>>,
 }
@@ -571,9 +572,18 @@ impl OverlayIpcClient {
             pipe_session: Mutex::new(None),
             coherence: Mutex::new(None),
             input_stream: Mutex::new(None),
+            parent_identity: Mutex::new((0, "Tools3000".to_string())),
             shutdown_requested: Arc::new(AtomicBool::new(false)),
             command_handler: Mutex::new(None),
         })
+    }
+
+    /// 返回当前已记录的 P1 父进程 PID 与隔离命名空间前缀（供手势 SHM 环等直通消费端按需挂载）。
+    pub fn parent_pid_and_namespace(&self) -> (u32, String) {
+        self.parent_identity
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| (0, "Tools3000".to_string()))
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
@@ -602,6 +612,9 @@ impl OverlayIpcClient {
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "Tools3000".to_string())
             });
+        if let Ok(mut id) = self.parent_identity.lock() {
+            *id = (args.parent_pid, ns.clone());
+        }
         if args.parent_pid != 0 {
             let coh = CoherenceBlockReader::open_for_parent(&ns, args.parent_pid);
             if coh.is_attached() {

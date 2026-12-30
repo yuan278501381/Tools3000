@@ -1225,7 +1225,7 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
     };
     inst.floating_bar.win_rect = win_rect;
 
-    let hwnd = ensure_layered_popup_window(
+    let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut inst.floating_bar.hwnd_raw,
         CLASS_PIN_FLOATING_BAR,
         "Tools3000 Pin Floating Bar",
@@ -1254,13 +1254,15 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
     let material = crate::theme_sync::to_graphics_material(snap.surface_material);
     let transparency_enabled = snap.capabilities.transparency_enabled;
 
-    let res = present_layered_glass_d2d_window(
+    let res = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         &format!("pin_bar_{}", inst.pin_id),
         hwnd,
         win_rect,
         10,
         250,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             let bw = bar_w as f32;

@@ -35,16 +35,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, V
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW,
     HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindow, IsWindowVisible, KillTimer,
-    MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_CLOSE, WM_HELP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SYSCOMMAND,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_CLOSE, WM_HELP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SYSCOMMAND,
+    WS_EX_TRANSPARENT,
 };
 
+use crate::dcomp_surface::{
+    OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_d2d_window,
+    present_dcomp_or_layered_glass_window, sync_popup_click_through_ex_style,
+};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    capture_virtual_screen_bgra, ensure_layered_popup_window, hide_native_window, now_epoch_ms,
-    present_layered_d2d_window, present_layered_glass_d2d_window, query_primary_work_area,
+    capture_virtual_screen_bgra, hide_native_window, now_epoch_ms, query_primary_work_area,
     resolve_capture_save_dir, with_overlay_gfx, write_image_png_to_dir,
     write_image_to_clipboard_dib,
 };
@@ -1454,7 +1457,7 @@ impl ScreenAnnotatorHostOverlay {
         let entering_drawing =
             !passthrough && (self.pending_foreground_claim || (!cfg!(test) && !was_visible));
 
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_SCREEN_ANNOTATOR,
             "Tools3000 Screen Annotator",
@@ -1467,7 +1470,8 @@ impl ScreenAnnotatorHostOverlay {
             0,
         )?;
         let scene = self.build_render_scene(now_epoch_ms(), true);
-        let res = present_layered_d2d_window(
+        let res = present_dcomp_or_layered_d2d_window(
+            OverlaySurfaceTier::DynamicSwapChain,
             "screen_annotator",
             hwnd,
             rect,
@@ -1581,7 +1585,7 @@ impl ScreenAnnotatorHostOverlay {
             (tip_w + sp * 2.0).ceil() as i32,
             (tip_h + sp * 2.0).ceil() as i32,
         );
-        let Ok(tt_hwnd) = ensure_layered_popup_window(
+        let Ok(tt_hwnd) = ensure_dcomp_popup_window(
             &mut self.toolbar_tooltip_hwnd_raw,
             CLASS_ANNOTATOR_TOOLBAR_TOOLTIP,
             "Tools3000 Screen Annotator Tooltip",
@@ -1597,13 +1601,15 @@ impl ScreenAnnotatorHostOverlay {
         };
         let snap = OverlayThemeHub::global().snapshot();
         let bq = crate::native_win::make_backdrop_query(pop_rect, &snap);
-        let _ = present_layered_glass_d2d_window(
+        let _ = present_dcomp_or_layered_glass_window(
+            OverlaySurfaceTier::StaticSurface,
             "annotator_toolbar_tooltip",
             tt_hwnd,
             pop_rect,
             0,
             252,
             true,
+            Some(true),
             Some(&bq),
             |gfx, rt, palette, _, _| {
                 let local_tip = RectF::from_xywh(sp, sp, tip_w, tip_h);
@@ -1694,7 +1700,7 @@ impl ScreenAnnotatorHostOverlay {
             pos
         };
 
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = ensure_dcomp_popup_window(
             &mut self.toolbar_hwnd_raw,
             CLASS_ANNOTATOR_TOOLBAR,
             "Tools3000 Screen Annotator Toolbar",
@@ -1736,13 +1742,15 @@ impl ScreenAnnotatorHostOverlay {
         };
 
         let bq = crate::native_win::make_backdrop_query(rect, &OverlayThemeHub::global().snapshot());
-        let res = present_layered_glass_d2d_window(
+        let res = present_dcomp_or_layered_glass_window(
+            OverlaySurfaceTier::StaticSurface,
             "annotator_toolbar",
             hwnd,
             rect,
             layout.corner_radius.round() as i32,
             255,
             true,
+            Some(true),
             Some(&bq),
             |gfx, rt, palette, floating_style, bg_ctx| {
                 render_annotator_toolbar_scene_d2d(
@@ -1920,27 +1928,7 @@ impl ScreenAnnotatorHostOverlay {
             return;
         }
         let hwnd = HWND(self.hwnd_raw as *mut c_void);
-        if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
-            return;
-        }
-        unsafe {
-            let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if passthrough {
-                cur | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0
-            } else {
-                (cur | WS_EX_LAYERED.0) & !(WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)
-            };
-            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
+        sync_popup_click_through_ex_style(hwnd, passthrough, Some(passthrough));
     }
 
     fn notify_host_state(&self) {

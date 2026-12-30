@@ -53,8 +53,7 @@ use crate::capture::pin_windows::{
 };
 use crate::native_win::{
     color_to_d2d, compute_effective_ui_scale_for_point, draw_themed_card_with_backdrop_d2d,
-    draw_themed_text_d2d, ensure_layered_popup_window, hide_native_window, make_backdrop_query,
-    present_layered_glass_d2d_window, render_vector_icon_d2d,
+    draw_themed_text_d2d, hide_native_window, make_backdrop_query, render_vector_icon_d2d,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
@@ -385,7 +384,7 @@ pub(crate) fn sync_pin_context_menu_with_meta(
     // 记录真实翻转后的根菜单矩形，彻底消除子菜单基于 screen_y 错位的问题
     inst.context_menu.root_rect = rect;
 
-    let hwnd = ensure_layered_popup_window(
+    let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut inst.context_menu.hwnd_raw,
         CLASS_PIN_CONTEXT_MENU,
         "Tools3000 Pin Context Menu",
@@ -406,13 +405,15 @@ pub(crate) fn sync_pin_context_menu_with_meta(
     let opacity = inst.opacity;
     let is_inverted = inst.inverted;
 
-    present_layered_glass_d2d_window(
+    crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         &format!("pin_menu_{}", inst.pin_id),
         hwnd,
         rect,
         12,
         252,
         false,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             draw_pin_context_menu_scene_ex_d2d(
@@ -560,7 +561,7 @@ fn present_submenu_at_rect(
     no_activate: bool,
 ) -> Result<(), String> {
     let rtl = OverlayI18n::global().is_rtl();
-    let hwnd = ensure_layered_popup_window(
+    let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut inst.context_menu.submenu_hwnd_raw,
         CLASS_PIN_CONTEXT_SUBMENU,
         "Tools3000 Pin Submenu",
@@ -578,13 +579,15 @@ fn present_submenu_at_rect(
     let bq = make_backdrop_query(rect, &snap);
     let hovered = inst.context_menu.active_submenu.hovered_index;
 
-    present_layered_glass_d2d_window(
+    crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         &format!("pin_submenu_{}", inst.pin_id),
         hwnd,
         rect,
         10,
         252,
         no_activate,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             draw_themed_card_with_backdrop_d2d(

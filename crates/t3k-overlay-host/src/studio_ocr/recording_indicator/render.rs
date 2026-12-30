@@ -39,8 +39,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, compute_effective_ui_scale_for_point,
-    draw_themed_text_with_options_d2d, ensure_layered_popup_window, make_backdrop_query,
-    present_layered_d2d_window, present_layered_glass_d2d_window, query_primary_work_area,
+    draw_themed_text_with_options_d2d, make_backdrop_query, query_primary_work_area,
     render_vector_icon_d2d, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
@@ -164,16 +163,16 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
     let corner_r = guard.border_corner_radius.max(0.0);
     let hide_from_rec = should_hide_indicator_in_capture(false);
 
-    let Ok(b_hwnd) = ensure_layered_popup_window(
+    let Ok(b_hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut guard.border_hwnd_raw,
         CLASS_RECORDING_BORDER,
         "Tools3000 Recording Border",
         Some(border_wnd_proc),
         IDC_ARROW,
         outer_rect,
-        true,          // WS_EX_TRANSPARENT 物理点击穿透
+        true,          // WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT 物理点击穿透
         true,          // WS_EX_NOACTIVATE
-        hide_from_rec, // 1:1 对齐 main:refreshCaptureAffinity 读取 /recording/hideIndicatorInCapture
+        hide_from_rec, // 读取 /recording/hideIndicatorInCapture
         0,
     ) else {
         return;
@@ -190,7 +189,8 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
         0.82
     };
 
-    let _ = present_layered_d2d_window(
+    let _ = crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "recording_indicator_border",
         b_hwnd,
         outer_rect,
@@ -417,7 +417,7 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
     );
 
     let hide_from_rec = should_hide_indicator_in_capture(guard.completed);
-    let Ok(bar_hwnd) = ensure_layered_popup_window(
+    let Ok(bar_hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut guard.bar_hwnd_raw,
         CLASS_RECORDING_INDICATOR,
         "Tools3000 Recording Indicator",
@@ -465,13 +465,15 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
         pulse_origin_ms: guard.pulse_origin_ms,
     };
 
-    let _ = present_layered_glass_d2d_window(
+    let _ = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "recording_indicator_bar",
         bar_hwnd,
         win_rect,
         INDICATOR_CORNER_RADIUS as i32,
         255,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             let adj_bg_ctx = bg_ctx.map(|ctx| GlassBackdropContext {
