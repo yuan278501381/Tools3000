@@ -13,6 +13,7 @@ pub mod edit_and_ocr;
 pub mod ledger_sync;
 pub mod pin_text_drag;
 pub mod save_and_sidecar;
+pub mod wheel_zoom;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ pub use crop_and_color::*;
 pub use drag_out::*;
 pub use ledger_sync::*;
 pub use save_and_sidecar::*;
+pub use wheel_zoom::*;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,12 @@ use windows::Win32::Graphics::Gdi::{
 
 use crate::capture::inplace_translate_flow::{
     InPlaceTranslateMode, OcrLineBox, TextReplaceSessionState, TranslateSessionState,
+};
+use crate::capture::pin_window_native::wheel_zoom_fast::{
+    PinZoomRuntimeState, invalidate_pin_fast_zoom_source,
+};
+use crate::capture::pin_window_native::wheel_zoom_stage::{
+    invalidate_pin_zoom_stage_texture, refresh_pin_zoom_stage_texture_if_active,
 };
 use crate::capture::pin_window_native::{
     destroy_and_clear_pin_host_windows, read_clipboard_dib_as_image_buf,
@@ -321,6 +329,8 @@ pub struct PinHostInstance {
     pub pending_reedit_ctx: Option<PinPendingReeditContext>,
     pub zoom_anchor_session: PinZoomAnchorSession,
     pub wheel_accumulator: PinWheelAccumulator,
+    pub display_image_generation: u64,
+    pub zoom_anim: PinZoomRuntimeState,
     pub zoom_hud_text: String,
     pub zoom_hud_until_ms: u64,
     pub last_metadata_sync_ms: u64,
@@ -445,6 +455,13 @@ impl PinHostInstance {
         }
     }
 
+    /// 递增贴图显示图像代际号，并失效快路径预乘源图缓存与硬件缩放舞台 GPU 纹理缓存。
+    pub fn bump_image_generation(&mut self) {
+        self.display_image_generation = self.display_image_generation.wrapping_add(1).max(1);
+        invalidate_pin_fast_zoom_source(self.pin_id);
+        invalidate_pin_zoom_stage_texture(self.pin_id);
+    }
+
     /// 重新计算经过旋转/翻转/灰度/反色后的有效底图并更新 `base_width` / `base_height`。
     pub fn rebuild_transformed_cache(&mut self) {
         let norm_rot = self.rotation_deg.rem_euclid(360);
@@ -464,6 +481,7 @@ impl PinHostInstance {
             self.base_height = out.height().max(1) as i32;
             self.transformed_cache = Some(out);
         }
+        self.bump_image_generation();
     }
 
     /// 获取当前应当在主贴图窗绘制的最终 `ImageBuf`（自动叠加原位翻译译图/双语对照层与图像变换滤镜）。
@@ -941,6 +959,8 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         pending_reedit_ctx: None,
         zoom_anchor_session: PinZoomAnchorSession::default(),
         wheel_accumulator: PinWheelAccumulator::default(),
+        display_image_generation: 1,
+        zoom_anim: PinZoomRuntimeState::default(),
         zoom_hud_text: String::new(),
         zoom_hud_until_ms: 0,
         last_metadata_sync_ms: 0,
@@ -1533,6 +1553,17 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
 }
 
 pub fn toggle_all_pins_visibility() {
+    let active_zoom_pins: Vec<u64> = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances
+            .iter()
+            .filter(|(_, p)| p.zoom_anim.stage_active || p.zoom_anim.animating || p.zoom_anim.refine_pending)
+            .map(|(&id, _)| id)
+            .collect()
+    };
+    for pid in active_zoom_pins {
+        stop_pin_zoom_session(pid, false, false);
+    }
     let mut hide_batch = PinHideBatch::default();
     {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
@@ -1558,6 +1589,17 @@ pub fn toggle_all_pins_visibility() {
 }
 
 pub fn hide_all_pins() {
+    let active_zoom_pins: Vec<u64> = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances
+            .iter()
+            .filter(|(_, p)| p.zoom_anim.stage_active || p.zoom_anim.animating || p.zoom_anim.refine_pending)
+            .map(|(&id, _)| id)
+            .collect()
+    };
+    for pid in active_zoom_pins {
+        stop_pin_zoom_session(pid, false, false);
+    }
     let mut hide_batch = PinHideBatch::default();
     {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
@@ -1809,6 +1851,7 @@ pub fn show_group_bar(group_id: &str, color_hex: &str, bar_rect: RectI, member_c
 }
 
 pub fn close_pin_window(pin_id: u64) -> bool {
+    stop_pin_zoom_session(pin_id, false, false);
     let removed = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances.remove(&pin_id)
@@ -1920,7 +1963,13 @@ pub fn tick_gif_animations(delta_ms: u32) -> usize {
             {
                 inst.image = frame;
                 inst.rebuild_transformed_cache();
-                if inst.hwnd_raw != 0 {
+                if inst.zoom_anim.stage_active {
+                    let pid = inst.pin_id;
+                    let gen_id = inst.display_image_generation;
+                    inst.with_active_render_image(|img| {
+                        let _ = refresh_pin_zoom_stage_texture_if_active(pid, gen_id, img);
+                    });
+                } else if inst.hwnd_raw != 0 {
                     let _ = sync_pin_main_window(inst, true);
                 }
             }

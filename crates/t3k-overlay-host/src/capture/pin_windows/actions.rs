@@ -17,7 +17,6 @@ use t3k_capture_pin::{
     is_point_in_safe_hover_corridor, toggle_pin_borderless_pure_state,
 };
 use t3k_graphics::{ImageBuf, RectI};
-use t3k_logging::t3k_info;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOP,
@@ -39,6 +38,7 @@ pub use super::edit_and_ocr::{
     update_pin_ocr_drag_selection,
 };
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
+use super::wheel_zoom::{handle_pin_zoom_wheel_at, stop_pin_zoom_session};
 use super::{
     PinGroupBarDisplayMode, PinHideBatch, PinHostInstance, close_other_pins, close_pin_window,
     pin_registry, query_work_area_for_rect, save_pin_sidecar_if_enabled, start_pin_ole_file_drag,
@@ -372,98 +372,13 @@ pub fn handle_pin_zoom_wheel(pin_id: u64, delta: i16, fine: bool) {
     handle_pin_zoom_wheel_at(pin_id, delta, fine, None);
 }
 
-pub fn handle_pin_zoom_wheel_at(
-    pin_id: u64,
-    delta: i16,
-    fine: bool,
-    cursor_screen: Option<(f64, f64)>,
-) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        if inst.locked || inst.collapsed {
-            return;
-        }
-        inst.ensure_hot_image_materialized();
-        let now_ms = now_epoch_ms();
-        let eff_delta = inst.wheel_accumulator.consume(delta as i32, now_ms, fine);
-        if eff_delta == 0 {
-            return;
-        }
-        let step_res = PinZoomPolicy::compute_wheel_zoom_target(
-            inst.zoom_scale as f64,
-            eff_delta,
-            fine,
-            inst.base_width,
-            inst.base_height,
-        );
-        let anchor = inst.zoom_anchor_session.resolve(
-            inst.rect,
-            cursor_screen,
-            now_ms,
-            PinZoomAnchorMode::Cursor,
-        );
-
-        inst.zoom_scale = step_res.target_scale as f32;
-        let new_w = ((inst.base_width as f64) * step_res.target_scale)
-            .round()
-            .max(40.0) as i32;
-        let new_h = ((inst.base_height as f64) * step_res.target_scale)
-            .round()
-            .max(40.0) as i32;
-
-        let new_left = (anchor.anchor_x - (new_w as f64) * anchor.rel_x).round() as i32;
-        let new_top = (anchor.anchor_y - (new_h as f64) * anchor.rel_y).round() as i32;
-        let new_rect = RectI::from_xywh(new_left, new_top, new_w, new_h);
-        inst.rect = new_rect;
-        inst.zoom_anchor_session.record_applied_rect(new_rect);
-
-        let fine_lbl = OverlayI18n::global().tr("微调", "Fine");
-        let hud_txt = PinZoomPolicy::format_zoom_hud_text(
-            step_res.target_scale,
-            inst.base_width,
-            inst.base_height,
-            fine,
-            new_w as f32,
-            1.0,
-            &fine_lbl,
-        );
-        show_pin_hud(inst, hud_txt, if fine { 1000 } else { 800 });
-
-        // 严守零激活、零舞台、保持外部前景焦点！
-        let _ = sync_pin_main_window(inst, true);
-        if inst.border_chrome.visible {
-            let _ = sync_pin_border_chrome(inst);
-        }
-        if inst.floating_bar.visible && !inst.note_popup.open {
-            let _ = sync_pin_floating_bar(inst);
-        }
-        if inst.translate_bar.visible {
-            let _ = sync_pin_translate_bar_window(inst);
-        }
-        sync_pin_metadata_throttled(inst, false);
-        let zoom_line = format!(
-            "[PinZoom] wheel pin={} delta={} fine={} path={} zoom={:.3} fgPreserved=true",
-            pin_id,
-            delta,
-            fine,
-            if fine { "direct" } else { "stage" },
-            inst.zoom_scale
-        );
-        t3k_info!("{zoom_line}");
-        drop(reg);
-        if OverlayIpcClient::global().has_pipe_session() {
-            let _ = OverlayIpcClient::global()
-                .notify_host("pin.zoomTelemetry", serde_json::json!({ "line": zoom_line }));
-        }
-    }
-}
-
 #[allow(dead_code)]
 pub fn handle_pin_opacity_wheel(pin_id: u64, delta: i16) {
     handle_pin_opacity_wheel_fine(pin_id, delta, false);
 }
 
 pub fn handle_pin_opacity_wheel_fine(pin_id: u64, delta: i16, fine: bool) {
+    stop_pin_zoom_session(pin_id, true, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.opacity = PinZoomPolicy::compute_wheel_opacity_target(inst.opacity, delta as i32, fine);
@@ -504,6 +419,7 @@ fn resync_pin_after_transform(inst: &mut PinHostInstance) {
 }
 
 pub fn rotate_pin_cw(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.rotation_deg = (inst.rotation_deg + 90).rem_euclid(360);
@@ -512,6 +428,7 @@ pub fn rotate_pin_cw(pin_id: u64) {
 }
 
 pub fn rotate_pin_ccw(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.rotation_deg = (inst.rotation_deg + 270).rem_euclid(360);
@@ -520,6 +437,7 @@ pub fn rotate_pin_ccw(pin_id: u64) {
 }
 
 pub fn flip_pin_horizontal(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.flip_h = !inst.flip_h;
@@ -528,6 +446,7 @@ pub fn flip_pin_horizontal(pin_id: u64) {
 }
 
 pub fn flip_pin_vertical(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.flip_v = !inst.flip_v;
@@ -536,6 +455,7 @@ pub fn flip_pin_vertical(pin_id: u64) {
 }
 
 pub fn toggle_pin_grayscale(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.grayscale = !inst.grayscale;
@@ -544,6 +464,7 @@ pub fn toggle_pin_grayscale(pin_id: u64) {
 }
 
 pub fn toggle_pin_invert(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.inverted = !inst.inverted;
@@ -576,6 +497,7 @@ pub fn toggle_pin_gif_playback(pin_id: u64) -> bool {
 }
 
 pub fn reset_pin_scale(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         if inst.collapsed {
@@ -603,6 +525,7 @@ pub fn reset_pin_scale(pin_id: u64) {
 }
 
 pub fn fit_pin_to_screen(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         if inst.collapsed {
@@ -772,6 +695,7 @@ pub struct PinReeditPayload {
 
 /// 准备贴图无损二次标注载荷：提取干净底图 + 可编辑矢量列表 + 1:1 真实画布几何映射并隐藏贴图窗口。
 pub fn prepare_pin_reedit_payload(pin_id: u64) -> Option<PinReeditPayload> {
+    stop_pin_zoom_session(pin_id, false, true);
     let need_unfold = {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances.get(&pin_id).is_some_and(|i| i.collapsed)
@@ -1231,6 +1155,7 @@ pub fn toggle_pin_lock(pin_id: u64) {
 }
 
 pub fn toggle_pin_fold(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, false, true);
     let mut hide_batch = PinHideBatch::default();
     {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
@@ -1415,6 +1340,7 @@ fn prepare_pin_click_through_locked(
 }
 
 pub fn toggle_pin_click_through(pin_id: u64) {
+    stop_pin_zoom_session(pin_id, true, false);
     let mut hide_batch = PinHideBatch::default();
     let (next_state, win_op, zorder_ops) = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
@@ -1583,6 +1509,7 @@ pub fn set_pin_opacity(pin_id: u64, opacity: f32) {
 }
 
 pub fn set_pin_zoom(pin_id: u64, zoom_scale: f32) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.zoom_scale = zoom_scale.clamp(0.15, 10.0);
@@ -1927,6 +1854,7 @@ pub fn nudge_pin_position(pin_id: u64, dx: i32, dy: i32) {
 }
 
 pub fn adjust_pin_zoom_by_factor(pin_id: u64, factor: f32) {
+    stop_pin_zoom_session(pin_id, false, false);
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         if inst.locked || inst.collapsed {

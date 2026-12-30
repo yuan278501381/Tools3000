@@ -19,6 +19,8 @@ pub mod group_bar;
 pub mod note_and_group;
 pub mod note_popup;
 pub mod translate_bar;
+pub mod wheel_zoom_fast;
+pub mod wheel_zoom_stage;
 mod wnd_input;
 
 pub use chrome_and_bar::{sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_fold_peek_window};
@@ -46,9 +48,7 @@ use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
 use t3k_capture_pin::{PinSnapPolicy, compute_pin_effective_corner_radius_px};
-use t3k_graphics::{
-    ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId, resize_area, resize_bilinear,
-};
+use t3k_graphics::{ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId};
 use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{
     GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LRESULT, WPARAM,
@@ -119,6 +119,8 @@ const CF_UNICODETEXT_FMT: u32 = 13;
 pub(crate) const TIMER_FOLD_PEEK_ID: usize = 0x5A01;
 pub(crate) const TIMER_HUD_EXPIRE_ID: usize = 0x5A02;
 pub(crate) const TIMER_HOVER_BRIDGE_ID: usize = 0x5A03;
+pub(crate) const TIMER_ZOOM_REFINE_ID: usize = 0x5A04;
+pub(crate) const TIMER_ZOOM_STAGE_IDLE_RELEASE_ID: usize = 0x5A05;
 pub const ALT_MENU_SUPPRESS_MASK_VK: u16 = 0xFC; // VK_NONAME
 pub const INTERNAL_KEYBOARD_EXTRA_TAG: usize = 0x5433_4B42; // "T3KB"
 
@@ -835,7 +837,7 @@ pub fn read_clipboard_dib_as_image_buf() -> Option<ImageBuf> {
     }
 }
 
-/// 高清缩放渲染（优先 `ID2D1DeviceContext::DrawBitmap(HIGH_QUALITY_CUBIC)`，否则面积/双线性重采样）。
+/// 高清缩放渲染（优先 `ID2D1DeviceContext::DrawBitmap(HIGH_QUALITY_CUBIC)`，否则可分离高速预乘面积/双线性精绘）。
 pub(crate) fn draw_image_buf_high_quality_d2d(
     rt: &ID2D1RenderTarget,
     img: &ImageBuf,
@@ -849,19 +851,15 @@ pub(crate) fn draw_image_buf_high_quality_d2d(
     let dh = dst.height().round().max(1.0) as u32;
     let dc_opt = rt.cast::<ID2D1DeviceContext>().ok();
 
-    let upload_img: ImageBuf = if dc_opt.is_none() && (dw != img.width() || dh != img.height()) {
-        let straight = img.convert_to(PixelFormat::Bgra8Straight);
-        let resampled = if dw < img.width() && dh < img.height() {
-            resize_area(&straight, dw, dh)
-        } else {
-            resize_bilinear(&straight, dw, dh)
-        };
-        resampled
-            .unwrap_or(straight)
-            .convert_to(PixelFormat::Bgra8Premul)
+    let owned_upload: Option<ImageBuf> = if dc_opt.is_none() && (dw != img.width() || dh != img.height()) {
+        wheel_zoom_fast::resample_premul_high_quality(img, dw, dh)
+            .or_else(|| Some(img.convert_to(PixelFormat::Bgra8Premul)))
+    } else if img.format() == PixelFormat::Bgra8Premul {
+        None
     } else {
-        img.convert_to(PixelFormat::Bgra8Premul)
+        Some(img.convert_to(PixelFormat::Bgra8Premul))
     };
+    let upload_img: &ImageBuf = owned_upload.as_ref().unwrap_or(img);
 
     let props = D2D1_BITMAP_PROPERTIES {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -1102,6 +1100,52 @@ pub(crate) fn draw_pin_main_window_scene_ex_d2d(
     full_img: &ImageBuf,
     zoom_scale: f32,
     corner_radius: f32,
+    locked: bool,
+    ocr_mode: bool,
+    ocr_rects: &[RectI],
+    tr_lines: &[crate::capture::inplace_translate_flow::OcrLineBox],
+    crop_mode: bool,
+    crop_rect_client: Option<RectI>,
+    hud_text: Option<&str>,
+    color_swatch: Option<ColorF>,
+) {
+    let hud_scale = if hud_text.is_some() {
+        crate::native_win::compute_effective_ui_scale(None).clamp(1.0, 2.5)
+    } else {
+        1.0
+    };
+    draw_pin_main_window_scene_with_scale_d2d(
+        gfx,
+        rt,
+        palette,
+        w,
+        h,
+        full_img,
+        zoom_scale,
+        corner_radius,
+        hud_scale,
+        locked,
+        ocr_mode,
+        ocr_rects,
+        tr_lines,
+        crop_mode,
+        crop_rect_client,
+        hud_text,
+        color_swatch,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pin_main_window_scene_with_scale_d2d(
+    gfx: &crate::render::d2d::SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    w: f32,
+    h: f32,
+    full_img: &ImageBuf,
+    zoom_scale: f32,
+    corner_radius: f32,
+    hud_ui_scale: f32,
     _locked: bool,
     _ocr_mode: bool,
     ocr_rects: &[RectI],
@@ -1220,7 +1264,7 @@ pub(crate) fn draw_pin_main_window_scene_ex_d2d(
         && w >= 72.0
         && h >= 44.0
     {
-        let hud_scale = crate::native_win::compute_effective_ui_scale(None).clamp(1.0, 2.5);
+        let hud_scale = hud_ui_scale.clamp(1.0, 2.5);
         let font_px = 11.8 * hud_scale;
         let measured_w = crate::studio_ocr::glass_tooltip::measure_themed_text_width_px(
             gfx,
@@ -1316,7 +1360,6 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
     }
 
     let alpha = (inst.opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
-    let full_img = inst.active_render_image();
     let collapsed = inst.collapsed;
     let fold_crop = inst.fold_crop_plan;
     let locked = inst.locked;
@@ -1361,61 +1404,68 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
         rect.height().max(1),
     );
     let corner_radius_px = corner_radius.round() as i32;
+    let pin_tag = format!("pin_{}", inst.pin_id);
 
     if collapsed {
-        let thumb_img = fold_crop
-            .and_then(|plan| crop_image_buf(&full_img, plan.src_rect))
-            .unwrap_or_else(|| full_img.clone());
+        inst.with_active_render_image(|full_img| {
+            let cropped_opt = fold_crop.and_then(|plan| crop_image_buf(full_img, plan.src_rect));
+            let thumb_img: &ImageBuf = cropped_opt.as_ref().unwrap_or(full_img);
+            present_layered_d2d_window(
+                &pin_tag,
+                hwnd,
+                rect,
+                corner_radius_px.max(10),
+                alpha,
+                no_activate,
+                None,
+                |gfx, rt, palette, _style| {
+                    let w = rect.width().max(1) as f32;
+                    let h = rect.height().max(1) as f32;
+                    draw_pin_collapsed_scene_d2d(gfx, rt, palette, w, h, thumb_img);
+                },
+            )
+        })?;
+        return Ok(());
+    }
+
+    inst.with_active_render_image(|full_img| {
         present_layered_d2d_window(
-            &format!("pin_{}", inst.pin_id),
+            &pin_tag,
             hwnd,
             rect,
-            corner_radius_px.max(10),
+            corner_radius_px,
             alpha,
             no_activate,
             None,
             |gfx, rt, palette, _style| {
                 let w = rect.width().max(1) as f32;
                 let h = rect.height().max(1) as f32;
-                draw_pin_collapsed_scene_d2d(gfx, rt, palette, w, h, &thumb_img);
+                draw_pin_main_window_scene_with_scale_d2d(
+                    gfx,
+                    rt,
+                    palette,
+                    w,
+                    h,
+                    full_img,
+                    zoom_scale,
+                    corner_radius,
+                    ui_scale,
+                    locked,
+                    ocr_mode,
+                    &ocr_rects,
+                    &tr_lines,
+                    crop_mode,
+                    crop_rect_client,
+                    hud_text.as_deref(),
+                    color_swatch,
+                );
             },
-        )?;
-        return Ok(());
+        )
+    })?;
+
+    if !inst.note_caption.caption.trim().is_empty() || inst.note_caption.hwnd_raw != 0 {
+        sync_pin_note_caption_window(inst)?;
     }
-
-    present_layered_d2d_window(
-        &format!("pin_{}", inst.pin_id),
-        hwnd,
-        rect,
-        corner_radius_px,
-        alpha,
-        no_activate,
-        None,
-        |gfx, rt, palette, _style| {
-            let w = rect.width().max(1) as f32;
-            let h = rect.height().max(1) as f32;
-            draw_pin_main_window_scene_ex_d2d(
-                gfx,
-                rt,
-                palette,
-                w,
-                h,
-                &full_img,
-                zoom_scale,
-                corner_radius,
-                locked,
-                ocr_mode,
-                &ocr_rects,
-                &tr_lines,
-                crop_mode,
-                crop_rect_client,
-                hud_text.as_deref(),
-                color_swatch,
-            );
-        },
-    )?;
-
-    sync_pin_note_caption_window(inst)?;
     if !inst.always_on_top {
         unsafe {
             let _ = SetWindowPos(
@@ -1607,6 +1657,7 @@ pub fn destroy_and_clear_pin_host_windows(inst: &mut PinHostInstance) {
         }
     };
     note_popup::clear_pin_note_caption_sync_cache(inst.pin_id);
+    crate::capture::pin_windows::cleanup_pin_zoom_resources(inst.pin_id, inst.hwnd_raw);
     mark_pin_note_popup_closed(inst.note_popup.hwnd_raw);
     destroy_slot("pin_tr_edit", &mut inst.text_replace_edit_hwnd_raw);
     destroy_slot("pin_note_popup", &mut inst.note_popup.hwnd_raw);
@@ -1645,6 +1696,7 @@ pub fn destroy_pin_host_windows(inst: &PinHostInstance) {
         inst.hwnd_raw,
     ];
     note_popup::clear_pin_note_caption_sync_cache(inst.pin_id);
+    crate::capture::pin_windows::cleanup_pin_zoom_resources(inst.pin_id, inst.hwnd_raw);
     mark_pin_note_popup_closed(inst.note_popup.hwnd_raw);
     for raw in &mut raw_list {
         if *raw != 0 {

@@ -516,6 +516,7 @@ pub fn consume_pending_pin_translate(pin_id: u64) {
                 if inst.ocr_lines.is_empty() {
                     inst.ocr_lines = inst.translate_state.line_boxes.clone();
                 }
+                inst.bump_image_generation();
             }
             Err(err) => {
                 inst.translate_state.last_error = Some(err.clone());
@@ -533,6 +534,7 @@ pub fn set_pin_translate_mode(pin_id: u64, mode: InPlaceTranslateMode) {
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.translate_state.mode = mode;
         inst.translate_bar.showing_translation = !matches!(mode, InPlaceTranslateMode::Source);
+        inst.bump_image_generation();
         let _ = sync_pin_main_window(inst, false);
         let _ = sync_pin_translate_bar_window(inst);
         sync_pin_metadata_throttled(inst, true);
@@ -557,6 +559,7 @@ pub fn toggle_pin_translation_overlay(pin_id: u64) -> bool {
     };
     inst.translate_state.mode = next_mode;
     inst.translate_bar.showing_translation = !matches!(next_mode, InPlaceTranslateMode::Source);
+    inst.bump_image_generation();
     let i18n = OverlayI18n::global();
     let hud = if inst.translate_bar.showing_translation {
         i18n.tr("译图模式 (Tab 切原图)", "Translated (Tab: Original)")
@@ -599,6 +602,7 @@ pub fn hide_pin_translate_bar(pin_id: u64) {
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.translate_bar.visible = false;
         inst.translate_state.mode = InPlaceTranslateMode::Source;
+        inst.bump_image_generation();
         let _ = sync_pin_translate_bar_window(inst);
         let _ = sync_pin_main_window(inst, false);
         sync_pin_metadata_throttled(inst, true);

@@ -43,9 +43,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
+use super::wheel_zoom_stage::coalesce_pin_wheel_messages;
 use super::{
-    TIMER_FOLD_PEEK_ID, TIMER_HOVER_BRIDGE_ID, TIMER_HUD_EXPIRE_ID, arm_pin_hover_bridge_timer,
-    cancel_active_ime_composition, clear_pin_ime_cache_for_hwnd, emit_alt_menu_neutralize_pulse,
+    TIMER_FOLD_PEEK_ID, TIMER_HOVER_BRIDGE_ID, TIMER_HUD_EXPIRE_ID, TIMER_ZOOM_REFINE_ID,
+    TIMER_ZOOM_STAGE_IDLE_RELEASE_ID, arm_pin_hover_bridge_timer, cancel_active_ime_composition,
+    clear_pin_ime_cache_for_hwnd, emit_alt_menu_neutralize_pulse,
     fast_move_pin_during_drag_with_mods, filter_pin_window_sys_help,
     finalize_pin_drag_visuals_after_move, focus_pin_window, is_pin_text_input_active,
     lookup_pin_id_by_hwnd, resolve_pin_shortcut_vk, sync_pin_border_chrome, sync_pin_floating_bar,
@@ -59,19 +61,20 @@ use crate::capture::pin_windows::{
     PinRuntimePreferences, WM_APP_PIN_OCR_DONE, WM_APP_PIN_TRANSLATE_DONE,
     adjust_pin_opacity_by_delta, adjust_pin_zoom_by_factor, annotate_pin_selected_text,
     apply_pin_resize_drag_scale, assign_pin_to_group, auto_group_ungrouped_pins,
-    begin_pin_text_replace_edit_at_client_pt, cancel_pin_crop_mode, close_pin_window,
-    commit_pin_crop, consume_pending_pin_ocr, consume_pending_pin_translate, copy_all_pin_ocr_text,
-    copy_pin_ocr_or_image, dismiss_pin_click_toolbar, ensure_pin_live_ocr_async,
-    expire_pin_hud_if_due, flip_pin_horizontal, flip_pin_vertical, handle_pin_click_action,
-    handle_pin_double_click, handle_pin_drag_end, handle_pin_edit_shortcut,
-    handle_pin_f2_shortcut, handle_pin_hover_enter,
-    handle_pin_middle_click, handle_pin_opacity_wheel_fine, handle_pin_zoom_wheel_at,
+    begin_pin_text_replace_edit_at_client_pt, cancel_pin_crop_mode, cleanup_pin_zoom_resources,
+    close_pin_window, commit_pin_crop, commit_pin_zoom_refine_if_due, consume_pending_pin_ocr,
+    consume_pending_pin_translate, copy_all_pin_ocr_text, copy_pin_ocr_or_image,
+    dismiss_pin_click_toolbar, ensure_pin_live_ocr_async, expire_pin_hud_if_due,
+    flip_pin_horizontal, flip_pin_vertical, handle_pin_click_action, handle_pin_double_click,
+    handle_pin_drag_end, handle_pin_edit_shortcut, handle_pin_f2_shortcut, handle_pin_hover_enter,
+    handle_pin_middle_click, handle_pin_opacity_wheel_fine, handle_pin_zoom_wheel_coalesced,
     hit_test_pin_ocr_block_at_client_pt, navigate_pin_history, nudge_pin_position,
-    open_pin_context_menu, paste_pin_history_or_clipboard, pick_pin_color_at_client_point,
-    pin_registry, redo_pin_markup, reset_pin_scale, rotate_pin_ccw, rotate_pin_cw,
-    save_pin_image_with_dialog, select_all_pin_ocr_text, select_pin_ocr_word_at_client_pt,
-    set_global_group_filter, set_pin_opacity, start_pin_crop_mode, start_pin_inplace_translate,
-    start_pin_ole_file_drag, tick_pin_hover_bridge, toggle_pin_always_on_top,
+    on_pin_zoom_stage_idle_release, open_pin_context_menu, paste_pin_history_or_clipboard,
+    pick_pin_color_at_client_point, pin_registry, redo_pin_markup, reset_pin_scale, rotate_pin_ccw,
+    rotate_pin_cw, save_pin_image_with_dialog, select_all_pin_ocr_text,
+    select_pin_ocr_word_at_client_pt, set_global_group_filter, set_pin_opacity,
+    start_pin_crop_mode, start_pin_inplace_translate, start_pin_ole_file_drag,
+    stop_pin_zoom_session, tick_pin_hover_bridge, toggle_pin_always_on_top,
     toggle_pin_border_chrome, toggle_pin_click_toolbar, toggle_pin_click_through, toggle_pin_fold,
     toggle_pin_gif_playback, toggle_pin_grayscale, toggle_pin_invert, toggle_pin_ocr_mode,
     toggle_pin_translation_overlay, undo_pin_markup, update_pin_crop_drag,
@@ -488,6 +491,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
         WM_LBUTTONDOWN => {
             sync_pin_ime_state(hwnd, allow_text, true);
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                stop_pin_zoom_session(pin_id, true, false);
                 let mut pt = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut pt) };
                 let client_x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -626,6 +630,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
         }
         WM_RBUTTONDOWN => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                stop_pin_zoom_session(pin_id, true, false);
                 let mut pt = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut pt) };
                 let busy_left = (wparam.0 & MK_LBUTTON_FLAG) != 0
@@ -924,6 +929,24 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == TIMER_ZOOM_REFINE_ID {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ZOOM_REFINE_ID);
+                }
+                if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                    let _ = commit_pin_zoom_refine_if_due(pin_id);
+                }
+                return LRESULT(0);
+            }
+            if wparam.0 == TIMER_ZOOM_STAGE_IDLE_RELEASE_ID {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ZOOM_STAGE_IDLE_RELEASE_ID);
+                }
+                if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                    on_pin_zoom_stage_idle_release(pin_id);
+                }
+                return LRESULT(0);
+            }
             if wparam.0 == TIMER_RESIZE_PACE_ID {
                 let pending = PIN_RESIZE_PACER.with(|cell| {
                     let mut st = cell.borrow_mut();
@@ -1192,22 +1215,19 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let delta = ((wparam.0 >> 16) as u16) as i16;
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut pt) };
-                let alt_down = is_vk_down(VK_MENU.0);
-                let ctrl_or_shift = is_vk_down(VK_CONTROL.0) || is_vk_down(VK_SHIFT.0);
-                if ctrl_or_shift {
-                    handle_pin_opacity_wheel_fine(pin_id, delta, alt_down);
-                } else {
-                    handle_pin_zoom_wheel_at(
+                // 合批队列中连续积压的同修饰键 WM_MOUSEWHEEL，并用异步物理键态精准识别非焦点悬停 Alt/Ctrl/Shift
+                let (total_delta, mods, cursor_pt) =
+                    coalesce_pin_wheel_messages(hwnd, wparam, lparam);
+                if mods.ctrl || mods.shift {
+                    handle_pin_opacity_wheel_fine(
                         pin_id,
-                        delta,
-                        alt_down,
-                        Some((pt.x as f64, pt.y as f64)),
+                        total_delta.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                        mods.alt,
                     );
+                } else {
+                    handle_pin_zoom_wheel_coalesced(pin_id, total_delta, mods.alt, Some(cursor_pt));
                 }
-                if alt_down {
+                if mods.alt {
                     emit_alt_menu_neutralize_pulse();
                 }
             }
@@ -1409,10 +1429,15 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
         }
         WM_DESTROY => {
             clear_pin_resize_pacer(hwnd);
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                cleanup_pin_zoom_resources(pin_id, hwnd.0 as usize);
+            }
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
                 let _ = KillTimer(Some(hwnd), TIMER_HUD_EXPIRE_ID);
                 let _ = KillTimer(Some(hwnd), TIMER_HOVER_BRIDGE_ID);
+                let _ = KillTimer(Some(hwnd), TIMER_ZOOM_REFINE_ID);
+                let _ = KillTimer(Some(hwnd), TIMER_ZOOM_STAGE_IDLE_RELEASE_ID);
             }
             clear_pin_ime_cache_for_hwnd(hwnd);
             unregister_hwnd_pin_id(hwnd);
