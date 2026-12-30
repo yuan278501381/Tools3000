@@ -569,3 +569,278 @@
             json!({ "page": "capture", "subTab": "toolbar_customizer" })
         );
     }
+
+    #[test]
+    fn recording_start_overlay_and_toggle_rpcs_forward_to_overlay_and_respect_feature_flag() {
+        use crate::settings_compat_rpc::tests::make_test_root;
+
+        let root = make_test_root("RecStartOverlayRpc");
+        let cfg = root.config();
+        let br = root.bridge();
+
+        // 1. GPUI 调用 recording.startOverlay (scope="window") -> 更新模块状态并转发至 OverlayHost
+        let r1 = br.dispatch_sync(RpcRequest {
+            method: "recording.startOverlay".to_string(),
+            trace_id: "t-rec-ov-1".to_string(),
+            payload: json!({ "scope": "window" }),
+        });
+        assert!(r1.ok);
+        let d1 = r1.data.unwrap();
+        assert_eq!(d1["success"], json!(true));
+        assert_eq!(d1["scope"], json!("window"));
+        assert_eq!(d1["mode"], json!("window"));
+        assert_eq!(d1["overlay"]["role"], json!("overlay"));
+        assert_eq!(d1["overlay"]["method"], json!("recording.startOverlay"));
+
+        let st = br.dispatch_sync(RpcRequest {
+            method: "captureRecord.getStatus".to_string(),
+            trace_id: "t-rec-st".to_string(),
+            payload: json!({}),
+        });
+        assert_eq!(st.data.unwrap()["scope"], json!("window"));
+
+        // 2. capture.toggleRecording 与 capture.toggleQuickFullscreenRecording 均转发至 OverlayHost
+        let t_rec = br.dispatch_sync(RpcRequest {
+            method: "capture.toggleRecording".to_string(),
+            trace_id: "t-tog-1".to_string(),
+            payload: json!({ "scope": "region" }),
+        });
+        assert!(t_rec.ok);
+        let td1 = t_rec.data.unwrap();
+        assert_eq!(td1["role"], json!("overlay"));
+        assert_eq!(td1["method"], json!("capture.toggleRecording"));
+
+        let t_qfs = br.dispatch_sync(RpcRequest {
+            method: "capture.toggleQuickFullscreenRecording".to_string(),
+            trace_id: "t-tog-2".to_string(),
+            payload: json!({}),
+        });
+        assert!(t_qfs.ok);
+        let td2 = t_qfs.data.unwrap();
+        assert_eq!(td2["role"], json!("overlay"));
+        assert_eq!(td2["method"], json!("capture.toggleQuickFullscreenRecording"));
+
+        // 3. 关闭 /features/recording/enabled 后三条入口均应被拦截
+        let _ = cfg.set_value("/features/recording/enabled", json!(false));
+        let disabled_ov = br.dispatch_sync(RpcRequest {
+            method: "recording.startOverlay".to_string(),
+            trace_id: "t-dis-1".to_string(),
+            payload: json!({ "mode": "fullscreen" }),
+        });
+        assert!(disabled_ov.ok);
+        assert_eq!(disabled_ov.data.as_ref().unwrap()["success"], json!(false));
+        assert!(
+            disabled_ov.data.unwrap()["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("E_FEATURE_DISABLED")
+        );
+
+        let disabled_tog = br.dispatch_sync(RpcRequest {
+            method: "capture.toggleRecording".to_string(),
+            trace_id: "t-dis-2".to_string(),
+            payload: json!({}),
+        });
+        assert!(!disabled_tog.ok);
+    }
+
+    #[test]
+    fn recording_inbound_countdown_mute_env_guard_send_to_back_and_cancel_cleanup() {
+        use t3k_capture_record::{APPBAR_STATE_AUTOHIDE, EnvShowWindowCmd, EnvWindowZOrder};
+        use crate::runtime_inbound::recording_inbound::test_env_spy::{self, SpyEnvEvent};
+        use crate::settings_compat_rpc::tests::make_test_root;
+
+        let root = make_test_root("RecInboundFullFlow");
+        let coord = root.coordinator();
+        test_env_spy::spy().clear_events();
+
+        // 1. startConfirm (带倒计时 3s、隐藏图标/任务栏、旧别名音频字段与目标窗口句柄)
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "recording",
+                "startConfirm",
+                json!({
+                    "sessionId": "rec_e2e_1",
+                    "countdownSec": 3,
+                    "recordSysAudio": false,
+                    "recordMic": false,
+                    "hideDesktopIcons": true,
+                    "hideTaskbar": true,
+                    "targetWindowHwnd": 7788
+                }),
+            ),
+        );
+        assert!(
+            (coord.arbitrator().context_bits() & input_context_bits::RECORDING) != 0,
+            "startConfirm 必须置位 input_context_bits::RECORDING"
+        );
+        assert!(
+            coord.audio_bridge().session_status().paused,
+            "countdownSec > 0 时音频会话必须以 start_paused=true 预热暂停"
+        );
+        let events_after_start = test_env_spy::spy().snapshot_events();
+        assert!(events_after_start.contains(&SpyEnvEvent::Show(9001, EnvShowWindowCmd::Hide, false)));
+        assert!(events_after_start.contains(&SpyEnvEvent::Show(9002, EnvShowWindowCmd::Hide, false)));
+        assert!(events_after_start.contains(&SpyEnvEvent::AppBarSet(APPBAR_STATE_AUTOHIDE)));
+
+        // 2. recording.syncStart 解除预热暂停并从 pts=0 起步
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event("recording", "syncStart", json!({ "sessionId": "rec_e2e_1" })),
+        );
+        assert!(
+            !coord.audio_bridge().session_status().paused,
+            "recording.syncStart 必须解除音频预热暂停"
+        );
+
+        // 3. WorkerMode::RecordEncode 静音/取消静音动作真实修改原子静音标志
+        for (action, exp_mic, exp_sys) in [
+            ("muteMic", true, false),
+            ("muteSys", true, true),
+            ("unmuteMic", false, true),
+            ("unmuteSys", false, false),
+        ] {
+            handle_resident_inbound(
+                &coord,
+                ResidentRole::OverlayHost,
+                &HostEnvelope {
+                    kind: "rpc".to_string(),
+                    id: 0,
+                    target: "host".to_string(),
+                    method: "overlay.delegateWorker".to_string(),
+                    payload: json!({
+                        "workerMode": "record-encode",
+                        "action": action,
+                        "params": {}
+                    }),
+                    trace_id: None,
+                },
+            );
+            let st = coord.audio_bridge().capture_status();
+            assert_eq!(st.microphone_muted, exp_mic, "action={action} mic_muted");
+            assert_eq!(st.system_muted, exp_sys, "action={action} sys_muted");
+        }
+
+        // 4. recording.sendToBack 置底目标窗 (未传 hwnd 时自动回退会话记录的 7788)
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "recording",
+                "sendToBack",
+                json!({ "background": true }),
+            ),
+        );
+        assert!(
+            test_env_spy::spy()
+                .snapshot_events()
+                .contains(&SpyEnvEvent::ZOrder(7788, EnvWindowZOrder::BottomNoActivate))
+        );
+
+        // 5. recording.openShortcuts 正常路由不崩溃
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event("recording", "openShortcuts", json!({})),
+        );
+
+        // 6. WorkerMode::RecordEncode "cancel" 必须走 abort 停机并完整复位全部状态（严禁新拉进程）
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope {
+                kind: "rpc".to_string(),
+                id: 0,
+                target: "host".to_string(),
+                method: "overlay.delegateWorker".to_string(),
+                payload: json!({
+                    "workerMode": "record-encode",
+                    "action": "cancel",
+                    "params": { "sessionId": "rec_e2e_1" }
+                }),
+                trace_id: None,
+            },
+        );
+        assert!(!coord.audio_bridge().session_status().running);
+        assert_eq!(
+            coord.arbitrator().context_bits() & input_context_bits::RECORDING,
+            0,
+            "cancel 后必须复位 input_context_bits::RECORDING"
+        );
+        let mod_st = root.bridge().dispatch_sync(RpcRequest {
+            method: "captureRecord.getStatus".to_string(),
+            trace_id: "t-after-cancel".to_string(),
+            payload: json!({}),
+        });
+        assert_eq!(
+            mod_st.data.unwrap()["state"],
+            json!("idle"),
+            "cancel 后必须复位 CaptureRecordFeatureModule 为 Idle"
+        );
+        let events_after_cancel = test_env_spy::spy().snapshot_events();
+        assert!(events_after_cancel.contains(&SpyEnvEvent::Show(
+            9001,
+            EnvShowWindowCmd::ShowNoActivate,
+            false
+        )));
+        assert!(events_after_cancel.contains(&SpyEnvEvent::Show(
+            9002,
+            EnvShowWindowCmd::ShowNoActivate,
+            false
+        )));
+        assert!(events_after_cancel.contains(&SpyEnvEvent::AppBarSet(0)));
+        assert!(events_after_cancel.contains(&SpyEnvEvent::ZOrder(
+            7788,
+            EnvWindowZOrder::TopNoActivate
+        )));
+    }
+
+    #[test]
+    fn record_encode_video_frame_delegation_reuses_single_bounded_worker_thread() {
+        use crate::runtime_inbound::recording_inbound::{
+            flush_video_frame_dispatcher_for_test, video_frame_dispatcher_stats_for_test,
+        };
+        use crate::settings_compat_rpc::tests::make_test_root;
+
+        let root = make_test_root("RecVideoFrameNoSpawn");
+        let coord = root.coordinator();
+        let (_, before_frames) = video_frame_dispatcher_stats_for_test();
+
+        for i in 0..25u64 {
+            handle_resident_inbound(
+                &coord,
+                ResidentRole::OverlayHost,
+                &HostEnvelope {
+                    kind: "rpc".to_string(),
+                    id: 0,
+                    target: "host".to_string(),
+                    method: "overlay.delegateWorker".to_string(),
+                    payload: json!({
+                        "workerMode": "record-encode",
+                        "action": "video-frame",
+                        "params": {
+                            "pts": i * 33_333,
+                            "width": 1280,
+                            "height": 720,
+                            "stride": 5120
+                        }
+                    }),
+                    trace_id: None,
+                },
+            );
+        }
+        flush_video_frame_dispatcher_for_test();
+
+        let (spawns, after_frames) = video_frame_dispatcher_stats_for_test();
+        assert_eq!(
+            spawns, 1,
+            "25 帧 video-frame 转发只能复用单一常驻工作线程，严禁每帧新建 OS 线程"
+        );
+        assert!(
+            after_frames >= before_frames + 25,
+            "全部 25 帧必须经单线程工作队列串行处理完毕: before={before_frames}, after={after_frames}"
+        );
+    }

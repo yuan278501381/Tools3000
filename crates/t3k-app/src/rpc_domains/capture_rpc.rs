@@ -444,6 +444,50 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         root.coordinator(),
     );
 
+    // 挂载 `recording.startOverlay` DIP 转发钩子：
+    // GPUI 3 模式硬件快录卡调用 `recording.startOverlay` 时，在更新 `CaptureRecordFeatureModule` 状态后
+    // 真实向 P3 `ResidentRole::OverlayHost` 发送 `recording.startOverlay` 信封并透传 `scope` / `mode`。
+    {
+        let cfg_rec_ov = root.config();
+        let cfg_rec_ov_check = root.config();
+        let reg_rec_ov = root.registry();
+        let br_rec_ov = root.bridge();
+        t3k_capture_record::register_start_overlay_hook_for_config(
+            &cfg_rec_ov,
+            Arc::new(move |scope, raw_payload| {
+                let enabled = cfg_rec_ov_check
+                    .get_value("/features/recording/enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if !enabled {
+                    return Err(
+                        "E_FEATURE_DISABLED: feature disabled by /features/recording/enabled"
+                            .to_string(),
+                    );
+                }
+                let mut forward_payload = if raw_payload.is_object() {
+                    raw_payload.clone()
+                } else {
+                    json!({})
+                };
+                if let Some(obj) = forward_payload.as_object_mut() {
+                    obj.insert("scope".to_string(), json!(scope.as_str()));
+                    obj.insert("mode".to_string(), json!(scope.as_str()));
+                }
+                Ok(notify_resident(
+                    &reg_rec_ov,
+                    &br_rec_ov,
+                    ResidentRole::OverlayHost,
+                    "recording",
+                    "startOverlay",
+                    forward_payload,
+                    false,
+                    true,
+                ))
+            }),
+        );
+    }
+
     // 1. capture.browseDirectory -> P4 ShellDialog
     let reg_bd = root.registry();
     let dir_bd = data_dir.clone();

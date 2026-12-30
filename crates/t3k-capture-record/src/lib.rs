@@ -17,6 +17,7 @@ pub mod ffmpeg_ffi;
 pub mod mf_d3d11;
 pub mod module;
 pub mod record_session;
+pub mod recording_env_guard;
 pub mod studio_audio_player;
 pub mod studio_backdrop_catalog;
 pub mod studio_recovery;
@@ -67,13 +68,20 @@ pub use mf_d3d11::{
     probe_mf_d3d11_hardware_encoders, validate_video_processor_bgra_desc,
     verify_sink_writer_transform_is_real_hardware,
 };
-pub use module::{CaptureRecordFeatureModule, RecordScopeMode, RecordState, RecordingSettings};
+pub use module::{
+    CaptureRecordFeatureModule, RecordScopeMode, RecordState, RecordingOverlayStartHook,
+    RecordingSettings, register_start_overlay_hook_for_config,
+};
 pub use record_session::{
     AudioCaptureSource, NullAudioChunkSink, REC_AUDIO_PTS_UNIT_100NS,
     REC_AUDIO_PTS_UNIT_SAMPLES, RecAudioChunkSink, RecordEncodeDuplexChannel,
     RecordEncodePipeChannel, RecordEncodePipeWriter, RecordSessionConfig, RecordSessionCoordinator,
     RecordSessionMeterCallback, RecordSessionStatus, SharedAudioChunkSink, hns_to_samples,
     samples_to_hns,
+};
+pub use recording_env_guard::{
+    APPBAR_STATE_AUTOHIDE, EnvShowWindowCmd, EnvWindowZOrder, NoopRecordingEnvOps,
+    RecordingEnvOps, RecordingEnvironmentGuard,
 };
 pub use studio_audio_player::{
     PcmStreamBuffer, StudioAudioPlayer, SyncDecision, evaluate_sync_transition,

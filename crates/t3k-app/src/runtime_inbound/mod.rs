@@ -340,8 +340,7 @@ pub(crate) fn is_resident_inbound_handled_rpc(env: &HostEnvelope) -> bool {
         || (target == "ocr" && method == "recognizeRegion")
         || method == "pin.updateMetadata"
         || (target == "pin" && method == "updateMetadata")
-        || method == "recording.keycastToggle"
-        || (target == "recording" && method == "keycastToggle")
+        || recording_inbound::is_recording_inbound_handled_rpc(env)
 }
 
 /// 处理常驻域 P2/P3 通过双工管道主动推送的 `event` / `cmd` / `rpc`。
@@ -400,6 +399,9 @@ pub(crate) fn handle_resident_inbound(
         return;
     }
     if input_bridges::try_handle_extra_overlay_inbound(coord, env) {
+        return;
+    }
+    if recording_inbound::try_handle_recording_inbound(coord, env) {
         return;
     }
 
@@ -580,235 +582,6 @@ pub(crate) fn handle_resident_inbound(
                 },
                 OutboundPriority::ControlHigh,
             );
-        }
-        return;
-    }
-
-    if method == "recording.startConfirm" || (target == "recording" && method == "startConfirm") {
-        coord.arbitrator().set_context_bit(
-            input_context_bits::CAPTURE_OVERLAY | input_context_bits::CAPTURE_FREEZE,
-            false,
-        );
-        coord
-            .arbitrator()
-            .set_context_bit(input_context_bits::RECORDING, true);
-        let _ = coord.hotkeys().set_recording_active(true);
-        super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(coord, false);
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "captureRecord.startSession".to_string(),
-            trace_id: env.trace_id.clone().unwrap_or_default(),
-            payload: env.payload.clone(),
-        });
-
-        let rec_cfg = coord
-            .config_store()
-            .get_value("/recording")
-            .unwrap_or_else(|| json!({}));
-        let sys_audio = env
-            .payload
-            .get("captureSystemAudio")
-            .or_else(|| env.payload.get("systemAudio"))
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                rec_cfg
-                    .get("captureSystemAudio")
-                    .or_else(|| rec_cfg.get("systemAudio"))
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(true);
-        let mic_audio = env
-            .payload
-            .get("captureMicrophone")
-            .or_else(|| env.payload.get("microphone"))
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                rec_cfg
-                    .get("captureMicrophone")
-                    .or_else(|| rec_cfg.get("microphone"))
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(false);
-        let voice_enhance = env
-            .payload
-            .get("voiceEnhance")
-            .and_then(Value::as_bool)
-            .or_else(|| rec_cfg.get("voiceEnhance").and_then(Value::as_bool))
-            .unwrap_or(true);
-        let sys_vol = env
-            .payload
-            .get("systemAudioVolume")
-            .and_then(Value::as_f64)
-            .map(|v| (v / 100.0) as f32)
-            .or_else(|| {
-                rec_cfg
-                    .get("systemAudioVolume")
-                    .and_then(Value::as_f64)
-                    .map(|v| (v / 100.0) as f32)
-            })
-            .or_else(|| {
-                rec_cfg
-                    .get("systemVolume")
-                    .and_then(Value::as_f64)
-                    .map(|v| v as f32)
-            })
-            .unwrap_or(1.0);
-        let mic_vol = env
-            .payload
-            .get("microphoneVolume")
-            .and_then(Value::as_f64)
-            .map(|v| (v / 100.0) as f32)
-            .or_else(|| {
-                rec_cfg
-                    .get("microphoneVolume")
-                    .and_then(Value::as_f64)
-                    .map(|v| (v / 100.0) as f32)
-            })
-            .unwrap_or(1.0);
-        let audio_opts = t3k_capture_record::AudioCaptureOptions {
-            system_audio: sys_audio,
-            microphone: mic_audio,
-            voice_enhance,
-            system_device_id: env
-                .payload
-                .get("systemAudioDeviceId")
-                .and_then(Value::as_str)
-                .or_else(|| rec_cfg.get("systemAudioDeviceId").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string(),
-            microphone_device_id: env
-                .payload
-                .get("microphoneDeviceId")
-                .or_else(|| env.payload.get("micDeviceId"))
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    rec_cfg
-                        .get("microphoneDeviceId")
-                        .or_else(|| rec_cfg.get("micDeviceId"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or("")
-                .to_string(),
-            system_volume: sys_vol,
-            microphone_volume: mic_vol,
-            ..Default::default()
-        };
-        if let (Some(read_p), Some(write_p)) = (
-            env.payload.get("readPipeName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
-            env.payload.get("writePipeName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
-        ) && let (Ok(r), Ok(w)) = (
-            std::fs::OpenOptions::new().read(true).open(read_p),
-            std::fs::OpenOptions::new().write(true).open(write_p),
-        ) {
-            let _ = coord.audio_bridge().attach_record_encode_duplex(r, w, None);
-        } else if let Some(pipe_path) = env
-            .payload
-            .get("pipeName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            && let Ok(stream) = std::fs::OpenOptions::new().read(true).write(true).open(pipe_path)
-        {
-            let _ = coord.audio_bridge().attach_record_encode_stream(stream, None);
-        }
-        let reg_meter = Arc::clone(coord.registry());
-        let forwarder: crate::audio_bridge::RecordingMeterForwarder = Arc::new(move |meter| {
-            let _ = reg_meter.send_resident_envelope(
-                ResidentRole::OverlayHost,
-                &meter.to_update_timer_envelope(),
-                OutboundPriority::Normal,
-            );
-        });
-        let session_id = env
-            .payload
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .unwrap_or("active_rec");
-        let _ = coord
-            .audio_bridge()
-            .start_with_options(session_id, audio_opts, None, Some(forwarder));
-
-        coord.compliance().record_audit(
-            "recording.startConfirm",
-            "Tools3000_Overlay.exe",
-            "confirmed",
-            "L0",
-        );
-        let countdown_sec = env
-            .payload
-            .get("countdownSec")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        t3k_info!(
-            "录制会话已确认: session={}, countdown={}s",
-            session_id,
-            countdown_sec
-        );
-        flush_global_logger();
-        return;
-    }
-
-    if method == "recording.encoderReady" || (target == "recording" && method == "encoderReady") {
-        let session_id = env
-            .payload
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .unwrap_or("active_rec");
-        t3k_info!(
-            "RecordEncodeWorker: isolated encoder started: session={}",
-            session_id
-        );
-        flush_global_logger();
-        return;
-    }
-
-    if matches!(method, "recording.stop" | "recording.stopped")
-        || (target == "recording" && matches!(method, "stop" | "stopped"))
-    {
-        coord.audio_bridge().stop();
-        coord
-            .arbitrator()
-            .set_context_bit(input_context_bits::RECORDING, false);
-        let _ = coord.hotkeys().set_recording_active(false);
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "captureRecord.stopSession".to_string(),
-            trace_id: env.trace_id.clone().unwrap_or_default(),
-            payload: env.payload.clone(),
-        });
-        return;
-    }
-
-    if method == "recording.pause" || (target == "recording" && method == "pause") {
-        coord.audio_bridge().pause();
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "captureRecord.pauseSession".to_string(),
-            trace_id: env.trace_id.clone().unwrap_or_default(),
-            payload: env.payload.clone(),
-        });
-        return;
-    }
-
-    if method == "recording.resume" || (target == "recording" && method == "resume") {
-        coord.audio_bridge().resume();
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "captureRecord.resumeSession".to_string(),
-            trace_id: env.trace_id.clone().unwrap_or_default(),
-            payload: env.payload.clone(),
-        });
-        return;
-    }
-
-    if method == "recording.setAudio" || (target == "recording" && method == "setAudio") {
-        if let (Some(sv), Some(mv)) = (
-            env.payload.get("systemVolume").and_then(Value::as_f64),
-            env.payload.get("microphoneVolume").and_then(Value::as_f64),
-        ) {
-            coord.audio_bridge().set_volumes(sv as f32, mv as f32);
-        }
-        if let Some(sm) = env.payload.get("systemMuted").and_then(Value::as_bool) {
-            coord.audio_bridge().set_system_muted(sm);
-        }
-        if let Some(mm) = env.payload.get("microphoneMuted").and_then(Value::as_bool) {
-            coord.audio_bridge().set_microphone_muted(mm);
         }
         return;
     }
@@ -1169,83 +942,16 @@ fn handle_overlay_delegate_worker(coord: &Arc<P1RuntimeCoordinator>, env: &HostE
     let trace_id = env.trace_id.clone();
 
     if mode == WorkerMode::RecordEncode {
-        let act_low = action_str.trim().to_ascii_lowercase();
-        if matches!(act_low.as_str(), "stop" | "abort" | "finalize") {
-            coord.audio_bridge().stop();
-            let active = active_record_encode_slot()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take();
-            let mut worker_pid = None;
-            let mut finalize_ok = act_low != "finalize";
-            if let Some(ref sess) = active {
-                worker_pid = Some(sess.worker_pid);
-                if let Some(ref stream_handle) = sess.stream {
-                    if act_low == "finalize" {
-                        finalize_ok = stream_handle.finalize().is_ok_and(|(fin, _)| fin);
-                    } else if act_low == "abort" {
-                        let _ = stream_handle.abort();
-                    }
-                }
-            }
-            coord.audio_bridge().detach_record_encode_duplex();
-            drop(active);
-            if let Some(pid) = worker_pid {
-                if act_low == "finalize" {
-                    let _ = coord.registry().wait_for_pid_exit(pid, 5000);
-                } else {
-                    coord.registry().reap_pid(pid);
-                }
-            }
-            if rpc_id != 0 {
-                let p = json!({
-                    "success": true,
-                    "mode": "record-encode",
-                    "stopped": true,
-                    "finalized": act_low == "finalize" && finalize_ok,
-                });
-                let _ = reg.send_resident_envelope(ResidentRole::OverlayHost, &HostEnvelope {
-                    kind: "rpc_resp".to_string(), id: rpc_id, target, method, payload: p, trace_id,
-                }, OutboundPriority::ControlHigh);
-            }
-            return;
-        }
-        if matches!(act_low.as_str(), "pause" | "resume" | "mutemic" | "unmutemic" | "mutesys" | "unmutesys") {
-            if act_low == "pause" { coord.audio_bridge().pause(); }
-            else if act_low == "resume" { coord.audio_bridge().resume(); }
-            if rpc_id != 0 {
-                let p = json!({"success": true, "mode": "record-encode", "action": act_low});
-                let _ = reg.send_resident_envelope(ResidentRole::OverlayHost, &HostEnvelope {
-                    kind: "rpc_resp".to_string(), id: rpc_id, target, method, payload: p, trace_id,
-                }, OutboundPriority::ControlHigh);
-            }
-            return;
-        }
-        if matches!(act_low.as_str(), "video-frame" | "videoframe") {
-            let _ = thread::Builder::new().name(format!("t3k-p3-vf-{rpc_id}")).spawn(move || {
-                let g = active_record_encode_slot().lock().unwrap_or_else(|p| p.into_inner());
-                let res = crate::audio_bridge::send_record_encode_video_frame_rpc(
-                    g.as_ref().and_then(|s| s.stream.as_ref()),
-                    &job_payload,
-                );
-                drop(g);
-                if rpc_id != 0 {
-                    let _ = reg.send_resident_envelope(ResidentRole::OverlayHost, &HostEnvelope {
-                        kind: "rpc_resp".to_string(), id: rpc_id, target, method, payload: res, trace_id,
-                    }, OutboundPriority::ControlHigh);
-                }
-            });
-            return;
-        }
-        let coord_rec = Arc::clone(coord);
-        let _ = thread::Builder::new().name(format!("t3k-p3-rec-{rpc_id}")).spawn(move || {
-            let result = dispatch_record_encode_pipe_worker(&coord_rec, &job_payload);
-            if rpc_id != 0 {
-                let _ = reg.send_resident_envelope(ResidentRole::OverlayHost, &HostEnvelope {
-                    kind: "rpc_resp".to_string(), id: rpc_id, target, method, payload: result, trace_id,
-                }, OutboundPriority::ControlHigh);
-            }
-        });
+        recording_inbound::handle_record_encode_worker_delegation(
+            coord,
+            reg,
+            rpc_id,
+            target,
+            method,
+            trace_id,
+            action_str,
+            job_payload,
+        );
         return;
     }
 
@@ -1259,177 +965,8 @@ fn handle_overlay_delegate_worker(coord: &Arc<P1RuntimeCoordinator>, env: &HostE
     });
 }
 
-struct ActiveRecordEncodeSession {
-    worker_pid: u32,
-    _shm: Option<SharedMemoryMapping>,
-    stream: Option<crate::audio_bridge::AttachedRecordEncodeStream<std::fs::File>>,
-}
-
-static ACTIVE_RECORD_ENCODE_SESSION: std::sync::OnceLock<
-    std::sync::Mutex<Option<ActiveRecordEncodeSession>>,
-> = std::sync::OnceLock::new();
-
-fn active_record_encode_slot() -> &'static std::sync::Mutex<Option<ActiveRecordEncodeSession>> {
-    ACTIVE_RECORD_ENCODE_SESSION.get_or_init(|| std::sync::Mutex::new(None))
-}
-
+#[cfg(test)]
 pub(crate) use crate::audio_bridge::build_record_encode_init_params;
-
-fn dispatch_record_encode_pipe_worker(
-    coord: &Arc<P1RuntimeCoordinator>,
-    job_payload: &Value,
-) -> Value {
-    let bin_dir = crate::supervisor::resolve_host_bin_dir();
-    let worker_exe = bin_dir.join(crate::constants::EXE_WORKER);
-    let explicit_pipe = job_payload
-        .get("pipeName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let ns_prefix = coord.namespace_prefix();
-    let pipe_name = explicit_pipe
-        .map(str::to_string)
-        .unwrap_or_else(|| format!(r"\\.\pipe\{}_rec_encode_{}", ns_prefix, std::process::id()));
-
-    if !worker_exe.is_file() {
-        return json!({
-            "success": false,
-            "ranOutOfProcess": false,
-            "workerAvailable": false,
-            "mode": "record-encode",
-            "pipeName": pipe_name,
-            "error": "Tools3000_Worker.exe not present in bin directory",
-        });
-    }
-
-    let rec_cfg = coord
-        .config_store()
-        .get_value("/recording")
-        .unwrap_or_else(|| json!({}));
-    let init_params =
-        build_record_encode_init_params(ns_prefix, coord.data_dir(), &rec_cfg, job_payload);
-    let shm_guard =
-        SharedMemoryMapping::create_named_rw(&init_params.shm_name, init_params.shm_total_bytes).ok();
-
-    let sid = t3k_isolation::query_current_process_user_sid().unwrap_or_default();
-    let sddl = if sid.is_empty() {
-        String::new()
-    } else {
-        t3k_isolation::build_current_user_pipe_sddl(&sid, true)
-    };
-    let extra = vec![format!("--pipe={pipe_name}")];
-
-    // 若目标命名管道尚不存在，由 P1 创建双工服务端供 Worker(--pipe=...) 连入，避免两端同时当客户端失败；
-    // 若外部已预先创建服务端，则 P1 作为客户端连入并发送 RecCommand::Init 完成编码器初始化。
-    match create_duplex_named_pipe_server(&pipe_name, &sddl) {
-        Ok(raw_pipe) => match coord.registry().spawn_ephemeral_worker(WorkerMode::RecordEncode, &extra) {
-            Ok(outcome) => match accept_duplex_named_pipe(raw_pipe) {
-                Ok(stream) => match coord
-                    .audio_bridge()
-                    .attach_record_encode_stream(stream, Some(init_params.as_duplex_init()))
-                {
-                    Ok(attached) => {
-                        *active_record_encode_slot()
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner()) = Some(ActiveRecordEncodeSession {
-                            worker_pid: outcome.pid,
-                            _shm: shm_guard,
-                            stream: Some(attached),
-                        });
-                        json!({
-                            "success": true,
-                            "ranOutOfProcess": true,
-                            "workerPid": outcome.pid,
-                            "mode": "record-encode", "pipeName": pipe_name,
-                            "shmName": init_params.shm_name, "frameSlotBytes": init_params.init_wire.frame_slot_bytes,
-                            "width": init_params.init_wire.width, "height": init_params.init_wire.height,
-                            "fps": init_params.init_wire.fps, "initSent": true,
-                        })
-                    }
-                    Err(err) => json!({
-                        "success": false,
-                        "ranOutOfProcess": true,
-                        "workerPid": outcome.pid,
-                        "mode": "record-encode",
-                        "pipeName": pipe_name,
-                        "error": err,
-                    }),
-                },
-                Err(err) => json!({
-                    "success": false,
-                    "ranOutOfProcess": true,
-                    "workerPid": outcome.pid,
-                    "mode": "record-encode",
-                    "pipeName": pipe_name,
-                    "error": err,
-                }),
-            },
-            Err(err) => {
-                unsafe { let _ = windows::Win32::Foundation::CloseHandle(raw_pipe); }
-                json!({
-                    "success": false,
-                    "ranOutOfProcess": false,
-                    "mode": "record-encode",
-                    "pipeName": pipe_name,
-                    "error": err,
-                })
-            }
-        },
-        Err(_) if explicit_pipe.is_some() => {
-            match coord.registry().spawn_ephemeral_worker(WorkerMode::RecordEncode, &extra) {
-                Ok(outcome) => {
-                    let mut attached_opt = None;
-                    let mut attach_err = None;
-                    if let Ok(stream) =
-                        std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name)
-                    {
-                        match coord
-                            .audio_bridge()
-                            .attach_record_encode_stream(stream, Some(init_params.as_duplex_init()))
-                        {
-                            Ok(attached) => attached_opt = Some(attached),
-                            Err(e) => attach_err = Some(e),
-                        }
-                    }
-                    if let Some(attached) = attached_opt {
-                        *active_record_encode_slot()
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner()) = Some(ActiveRecordEncodeSession {
-                            worker_pid: outcome.pid,
-                            _shm: shm_guard,
-                            stream: Some(attached),
-                        });
-                    }
-                    json!({
-                        "success": attach_err.is_none(),
-                        "ranOutOfProcess": true,
-                        "workerPid": outcome.pid,
-                        "mode": "record-encode", "pipeName": pipe_name,
-                        "shmName": init_params.shm_name, "frameSlotBytes": init_params.init_wire.frame_slot_bytes,
-                        "width": init_params.init_wire.width, "height": init_params.init_wire.height,
-                        "fps": init_params.init_wire.fps, "initSent": attach_err.is_none(),
-                        "error": attach_err,
-                    })
-                }
-                Err(err) => json!({
-                    "success": false,
-                    "ranOutOfProcess": false,
-                    "mode": "record-encode",
-                    "pipeName": pipe_name,
-                    "error": err,
-                }),
-            }
-        }
-        Err(err) => json!({
-            "success": false,
-            "ranOutOfProcess": false,
-            "mode": "record-encode",
-            "pipeName": pipe_name,
-            "error": err,
-        }),
-    }
-}
 
 #[cfg(windows)]
 pub(crate) fn create_duplex_named_pipe_server(
@@ -2082,6 +1619,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
 pub(crate) mod capture_sync;
 pub(crate) mod clipboard_toggle;
 pub(crate) mod input_bridges;
+pub(crate) mod recording_inbound;
 
 mod hot_corner;
 pub(crate) use hot_corner::{
