@@ -1690,24 +1690,18 @@ pub fn compute_effective_ui_scale_for_point(pt: (i32, i32)) -> f32 {
     compute_effective_ui_scale_for_monitor(mon)
 }
 
-/// 解析录屏倒计时秒数（读取 `recording.countdownSeconds` / `recording.countdown`）。
-pub fn resolve_recording_countdown_sec() -> u32 {
-    let cfg = load_sandbox_config();
-    cfg.get("recording")
-        .and_then(|r| r.get("countdownSeconds").or_else(|| r.get("countdown")))
-        .or_else(|| cfg.get("countdownSeconds"))
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as u32).min(10))
-        .unwrap_or(3)
-}
-
-/// 解析是否开启 Studio 演播室后处理模式。
-pub fn resolve_studio_mode_enabled() -> bool {
-    let cfg = load_sandbox_config();
+/// 从配置 JSON 解析是否开启 Studio 演播室后处理模式（与正式版 v1.7.25 一致，缺省为 `true`）。
+pub fn resolve_studio_mode_enabled_from_cfg(cfg: &serde_json::Value) -> bool {
     cfg.get("recording")
         .and_then(|r| r.get("studioMode"))
         .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(true)
+}
+
+/// 解析是否开启 Studio 演播室后处理模式（缺省为 `true`）。
+pub fn resolve_studio_mode_enabled() -> bool {
+    let cfg = load_sandbox_config();
+    resolve_studio_mode_enabled_from_cfg(&cfg)
 }
 
 /// 将 `ImageBuf` 无损编码为 PNG 并原子写入目标目录。

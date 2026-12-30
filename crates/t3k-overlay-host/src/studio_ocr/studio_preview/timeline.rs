@@ -1,8 +1,8 @@
 //! 演播室 3 轨 NLE 时间轴：布局计算、D2D 绘制与非线性剪辑操作。
 
 use t3k_capture_record::{
-    StudioAnnotationItem, StudioAnnotationKind, StudioCutSegment, StudioVideoClip,
-    StudioZoomSegment, safe_clamp_f32, safe_clamp_f64,
+    StudioAnnotationItem, StudioAnnotationKind, StudioCutSegment, StudioTimelineAnalyzer,
+    StudioVideoClip, StudioZoomSegment, safe_clamp_f32, safe_clamp_f64,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -174,7 +174,11 @@ pub(crate) fn compute_timeline_layout(
     lo.btn_av_mute = rect_xywh(x0 + 10.0, track_top + 40.0, 24.0, 22.0);
     lo.av_volume_slider = rect_xywh(x0 + 38.0, track_top + 43.0, 42.0, 16.0);
 
-    let total_sec = duration_sec.max(0.2);
+    let total_sec = if video_clips.is_empty() {
+        duration_sec.max(0.2)
+    } else {
+        (StudioTimelineAnalyzer::total_kept_duration_ms(video_clips) as f64 / 1000.0).max(0.2)
+    };
     let z = safe_clamp_f32(timeline_zoom, 1.0, 8.0);
     let content_w = lanes_w * z;
     let max_scroll = (content_w - lanes_w).max(0.0);
@@ -200,9 +204,13 @@ pub(crate) fn compute_timeline_layout(
             });
         }
     } else {
+        // 全栈 kept-time 有效时长布局：删除片段后其余片段首尾无缝贴合，0 黑洞缺口
+        let mut acc_kept_ms = 0i64;
         for (idx, clip) in video_clips.iter().enumerate() {
-            let s0 = clip.src_start_ms as f64 / 1000.0;
-            let s1 = clip.src_end_ms as f64 / 1000.0;
+            let kept_dur = clip.kept_duration_ms();
+            let s0 = acc_kept_ms as f64 / 1000.0;
+            let s1 = (acc_kept_ms + kept_dur) as f64 / 1000.0;
+            acc_kept_ms += kept_dur;
             let x1 = sec_to_x(s0);
             let x2 = sec_to_x(s1);
             if x2 < lanes_x || x1 > lanes_x + lanes_w {
@@ -222,9 +230,35 @@ pub(crate) fn compute_timeline_layout(
         }
     }
 
+    let map_src_range_to_kept_sec = |start_ms: i64, end_ms: i64| -> Option<(f64, f64)> {
+        if video_clips.is_empty() {
+            return Some((start_ms as f64 / 1000.0, end_ms as f64 / 1000.0));
+        }
+        let mut k0: Option<i64> = None;
+        let mut k1: Option<i64> = None;
+        let mut acc = 0i64;
+        for clip in video_clips {
+            let ov_s = start_ms.max(clip.src_start_ms);
+            let ov_e = end_ms.min(clip.src_end_ms);
+            if ov_e > ov_s {
+                let spd = safe_clamp_f32(clip.speed, 0.25, 8.0) as f64;
+                let lk0 = acc + (((ov_s - clip.src_start_ms) as f64) / spd).round() as i64;
+                let lk1 = acc + (((ov_e - clip.src_start_ms) as f64) / spd).round() as i64;
+                k0 = Some(k0.map_or(lk0, |cur| cur.min(lk0)));
+                k1 = Some(k1.map_or(lk1, |cur| cur.max(lk1)));
+            }
+            acc += clip.kept_duration_ms();
+        }
+        match (k0, k1) {
+            (Some(a), Some(b)) if b > a => Some((a as f64 / 1000.0, b as f64 / 1000.0)),
+            _ => None,
+        }
+    };
+
     for (idx, seg) in timeline.zoom_segments.iter().enumerate() {
-        let s0 = seg.start_ms as f64 / 1000.0;
-        let s1 = seg.end_ms as f64 / 1000.0;
+        let Some((s0, s1)) = map_src_range_to_kept_sec(seg.start_ms, seg.end_ms) else {
+            continue;
+        };
         let x1 = sec_to_x(s0);
         let x2 = sec_to_x(s1);
         if x2 < lanes_x || x1 > lanes_x + lanes_w {
@@ -242,8 +276,9 @@ pub(crate) fn compute_timeline_layout(
     }
 
     for (idx, ann) in timeline.annotations.iter().enumerate() {
-        let s0 = ann.start_ms as f64 / 1000.0;
-        let s1 = ann.end_ms as f64 / 1000.0;
+        let Some((s0, s1)) = map_src_range_to_kept_sec(ann.start_ms, ann.end_ms) else {
+            continue;
+        };
         let x1 = sec_to_x(s0);
         let x2 = sec_to_x(s1);
         if x2 < lanes_x || x1 > lanes_x + lanes_w {
@@ -397,6 +432,60 @@ pub(crate) fn hit_test_timeline(lo: &TimelineHitLayout, x: f32, y: f32) -> Optio
 // ── 时间轴非破坏性编辑操作（带撤销栈） ─────────────────────────────────────────
 
 impl StudioPreviewWindow {
+    pub(crate) fn kept_duration_sec(&self) -> f64 {
+        if self.video_clips.is_empty() {
+            self.decoder.duration_sec.max(0.5)
+        } else {
+            (StudioTimelineAnalyzer::total_kept_duration_ms(&self.video_clips) as f64 / 1000.0)
+                .max(0.2)
+        }
+    }
+
+    pub(crate) fn kept_to_source_sec(&self, kept_sec: f64) -> f64 {
+        let kept_ms = (kept_sec.max(0.0) * 1000.0).round() as i64;
+        let src_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(&self.video_clips, kept_ms);
+        (src_ms as f64 / 1000.0).clamp(0.0, self.decoder.duration_sec.max(0.5))
+    }
+
+    pub(crate) fn active_clip_speed_at_playhead(&self) -> f32 {
+        let kept_ms = (self.playhead_sec.max(0.0) * 1000.0).round() as i64;
+        StudioTimelineAnalyzer::active_clip_speed_at_kept_ms(&self.video_clips, kept_ms)
+    }
+
+    /// 收集当前有效时间轴上的全部磁性吸附锚点（毫秒：首尾、片段边界、缩放起止、标注起止、播放头）。
+    pub(crate) fn collect_kept_snap_anchors_ms(&self, include_playhead: bool) -> Vec<i64> {
+        let total_kept_ms = StudioTimelineAnalyzer::total_kept_duration_ms(&self.video_clips);
+        let mut anchors = vec![0i64, total_kept_ms];
+        if include_playhead {
+            anchors.push((self.playhead_sec.max(0.0) * 1000.0).round() as i64);
+        }
+        let mut acc = 0i64;
+        for c in &self.video_clips {
+            anchors.push(acc);
+            acc += c.kept_duration_ms();
+            anchors.push(acc);
+        }
+        for z in &self.timeline.zoom_segments {
+            if let Some(k0) = StudioTimelineAnalyzer::map_source_to_kept_ms(&self.video_clips, z.start_ms) {
+                anchors.push(k0);
+            }
+            if let Some(k1) = StudioTimelineAnalyzer::map_source_to_kept_ms(&self.video_clips, z.end_ms) {
+                anchors.push(k1);
+            }
+        }
+        for a in &self.timeline.annotations {
+            if let Some(k0) = StudioTimelineAnalyzer::map_source_to_kept_ms(&self.video_clips, a.start_ms) {
+                anchors.push(k0);
+            }
+            if let Some(k1) = StudioTimelineAnalyzer::map_source_to_kept_ms(&self.video_clips, a.end_ms) {
+                anchors.push(k1);
+            }
+        }
+        anchors.sort_unstable();
+        anchors.dedup();
+        anchors
+    }
+
     pub(crate) fn sync_cut_segments_from_video_clips(&mut self) {
         let total_ms = self
             .timeline
@@ -405,6 +494,10 @@ impl StudioPreviewWindow {
         self.timeline.duration_ms = total_ms;
         self.timeline.cut_segments =
             compute_cut_segments_from_clips(&self.video_clips, total_ms);
+        let max_kept = self.kept_duration_sec();
+        if self.playhead_sec > max_kept {
+            self.playhead_sec = max_kept;
+        }
     }
 
     pub(crate) fn push_undo_snapshot(&mut self) {
@@ -419,7 +512,7 @@ impl StudioPreviewWindow {
             selected_annot_idx: self.selected_annot_idx,
         });
         self.redo_stack.clear();
-        self.has_unsaved_edits = true;
+        self.mark_dirty_for_autosave();
     }
 
     pub(crate) fn undo_timeline(&mut self) -> bool {
@@ -438,7 +531,9 @@ impl StudioPreviewWindow {
         self.selected_clip_idx = prev.selected_clip_idx;
         self.selected_zoom_idx = prev.selected_zoom_idx;
         self.selected_annot_idx = prev.selected_annot_idx;
+        StudioTimelineAnalyzer::resequence_auto_step_badges(&mut self.timeline.annotations);
         self.sync_cut_segments_from_video_clips();
+        self.mark_dirty_for_autosave();
         true
     }
 
@@ -458,7 +553,9 @@ impl StudioPreviewWindow {
         self.selected_clip_idx = next.selected_clip_idx;
         self.selected_zoom_idx = next.selected_zoom_idx;
         self.selected_annot_idx = next.selected_annot_idx;
+        StudioTimelineAnalyzer::resequence_auto_step_badges(&mut self.timeline.annotations);
         self.sync_cut_segments_from_video_clips();
+        self.mark_dirty_for_autosave();
         true
     }
 
@@ -481,7 +578,8 @@ impl StudioPreviewWindow {
 
     pub(crate) fn split_at_playhead(&mut self) -> bool {
         self.ensure_default_clip();
-        let split_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
+        let kept_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
+        let split_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(&self.video_clips, kept_ms);
         let min_clip_ms = 180i64;
 
         let mut target_clip = None;
@@ -566,6 +664,7 @@ impl StudioPreviewWindow {
             self.timeline.annotations.remove(ai);
             self.selected_annot_idx = None;
             self.inline_edit.cancel();
+            StudioTimelineAnalyzer::resequence_auto_step_badges(&mut self.timeline.annotations);
             return true;
         }
         if let Some(ci) = self.selected_clip_idx
@@ -576,6 +675,7 @@ impl StudioPreviewWindow {
             self.video_clips.remove(ci);
             self.selected_clip_idx = Some(ci.min(self.video_clips.len() - 1));
             self.sync_cut_segments_from_video_clips();
+            self.sync_preview_media_at_playhead(true);
             return true;
         }
         false
@@ -584,7 +684,10 @@ impl StudioPreviewWindow {
     pub(crate) fn add_zoom_at_playhead(&mut self, focus_norm_x: f32, focus_norm_y: f32) {
         self.push_undo_snapshot();
         let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
-        let cur_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
+        let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+            &self.video_clips,
+            (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+        );
         let seg_len = 1500i64.min(dur_ms.max(400));
         let start_ms = cur_ms.min((dur_ms - seg_len).max(0));
         let end_ms = (start_ms + seg_len).min(dur_ms);
@@ -614,24 +717,20 @@ impl StudioPreviewWindow {
     ) {
         self.push_undo_snapshot();
         let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
-        let cur_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
+        let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+            &self.video_clips,
+            (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+        );
         let seg_len = 2500i64.min(dur_ms.max(400));
         let start_ms = cur_ms.min((dur_ms - seg_len).max(0));
         let end_ms = (start_ms + seg_len).min(dur_ms);
-        let step_num = self
-            .timeline
-            .annotations
-            .iter()
-            .filter(|a| a.kind == StudioAnnotationKind::StepBadge)
-            .count()
-            + 1;
         let default_text = match kind {
             StudioAnnotationKind::Text
             | StudioAnnotationKind::TextPlain
             | StudioAnnotationKind::TextBubble => {
                 OverlayI18n::global().tr("双击或右侧编辑文本", "Edit text here")
             }
-            StudioAnnotationKind::StepBadge => step_num.to_string(),
+            StudioAnnotationKind::StepBadge => "1".to_string(),
             _ => String::new(),
         };
         let x0 = safe_clamp_f32(x_norm, 0.02, 0.92);
@@ -650,9 +749,11 @@ impl StudioPreviewWindow {
             text: default_text,
             stroke_width: 3.0,
             enabled: true,
-            custom_step_text: kind == StudioAnnotationKind::StepBadge,
+            // 自动步骤徽章默认随出场时间自动重排 `1, 2, 3...`；用户手工编辑文案后再锁为自定义
+            custom_step_text: false,
         };
         self.timeline.annotations.push(item);
+        StudioTimelineAnalyzer::resequence_auto_step_badges(&mut self.timeline.annotations);
         self.selected_annot_idx = Some(self.timeline.annotations.len() - 1);
         self.selected_zoom_idx = None;
     }
@@ -695,8 +796,7 @@ impl StudioPreviewWindow {
             0.5
         };
         self.playback_speed = next;
-        self.audio_player
-            .sync_playback(self.playing, self.playhead_sec, self.playback_speed as f32, false);
+        self.sync_preview_media_at_playhead(false);
     }
 
     pub(crate) fn adjust_zoom_factor_delta(&mut self, delta: f32) {
@@ -709,37 +809,26 @@ impl StudioPreviewWindow {
         } else {
             self.render_config.default_zoom_factor =
                 safe_clamp_f32(self.render_config.default_zoom_factor + delta, 1.25, 3.0);
-            self.has_unsaved_edits = true;
+            self.mark_dirty_for_autosave();
         }
     }
 
     pub(crate) fn step_frame(&mut self, delta_frames: i32) {
         self.playing = false;
-        let dur = self.decoder.duration_sec.max(0.2);
+        let dur = self.kept_duration_sec();
         let fps = self.timeline.fps.max(1) as f64;
         let next = safe_clamp_f64(self.playhead_sec + (delta_frames as f64) / fps, 0.0, dur);
         self.playhead_sec = next;
-        self.audio_player
-            .sync_playback(false, self.playhead_sec, self.playback_speed as f32, true);
+        self.sync_preview_media_at_playhead(true);
     }
 
     pub(crate) fn jump_to_keyframe(&mut self, forward: bool) {
-        let dur = self.decoder.duration_sec.max(0.2);
-        let mut marks: Vec<f64> = vec![0.0, dur];
-        for c in &self.video_clips {
-            marks.push(c.src_start_ms as f64 / 1000.0);
-            marks.push(c.src_end_ms as f64 / 1000.0);
-        }
-        for z in &self.timeline.zoom_segments {
-            marks.push(z.start_ms as f64 / 1000.0);
-            marks.push(z.end_ms as f64 / 1000.0);
-        }
-        for a in &self.timeline.annotations {
-            marks.push(a.start_ms as f64 / 1000.0);
-            marks.push(a.end_ms as f64 / 1000.0);
-        }
-        marks.sort_by(|a, b| a.total_cmp(b));
-        marks.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+        let dur = self.kept_duration_sec();
+        let marks: Vec<f64> = self
+            .collect_kept_snap_anchors_ms(false)
+            .into_iter()
+            .map(|ms| (ms as f64) / 1000.0)
+            .collect();
 
         let target = if forward {
             marks
@@ -754,8 +843,7 @@ impl StudioPreviewWindow {
                 .unwrap_or(0.0)
         };
         self.playhead_sec = safe_clamp_f64(target, 0.0, dur);
-        self.audio_player
-            .sync_playback(self.playing, self.playhead_sec, self.playback_speed as f32, true);
+        self.sync_preview_media_at_playhead(true);
     }
 }
 
@@ -1144,25 +1232,6 @@ pub(crate) fn draw_timeline(
             rt.FillRoundedRectangle(&rounded_rect(br, bar_w * 0.5), brush);
         }
     }
-
-    let total_ms = (snap.duration_sec.max(0.2) * 1000.0) as f32;
-    for cut in &snap.timeline.cut_segments {
-        let x1 = lo.track_v1_rect.left
-            + (cut.start_ms as f32 / total_ms) * content_w
-            - snap.timeline_scroll_px;
-        let x2 = lo.track_v1_rect.left
-            + (cut.end_ms as f32 / total_ms) * content_w
-            - snap.timeline_scroll_px;
-        if x2 > lo.track_v1_rect.left && x1 < lo.track_v1_rect.right {
-            let cr = rect_xywh(
-                x1.max(lo.track_v1_rect.left),
-                lo.track_v1_rect.top + 2.0,
-                (x2.min(lo.track_v1_rect.right) - x1.max(lo.track_v1_rect.left)).max(4.0),
-                lo.track_v1_rect.bottom - lo.track_v1_rect.top - 4.0,
-            );
-            fill_stroke_pill(rt, brush, cr, 5.0, pal.coral_soft, pal.coral, 1.0);
-        }
-    }
     unsafe { rt.PopAxisAlignedClip() };
 
     unsafe { rt.PushAxisAlignedClip(&lo.track_z1_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
@@ -1238,6 +1307,27 @@ pub(crate) fn draw_timeline(
                     1.0,
                     None,
                 );
+            }
+        }
+    }
+
+    // 磁性吸附竖直引导线（拖拽吸附命中时高亮展示，Alt 禁用吸附时不显示）
+    if let Some(snap_sec) = snap.snap_guide_kept_sec {
+        let sx = lo.lanes_rect.left
+            + (safe_clamp_f64(snap_sec / snap.duration_sec.max(0.2), 0.0, 1.0) as f32) * content_w
+            - snap.timeline_scroll_px;
+        if sx >= lo.lanes_rect.left && sx <= lo.lanes_rect.right {
+            unsafe {
+                brush.SetColor(&pal.emerald);
+                rt.DrawLine(
+                    pt(sx, lo.ruler_rect.top),
+                    pt(sx, lo.track_a1_rect.bottom + 2.0),
+                    brush,
+                    1.6,
+                    None,
+                );
+                let badge = rect_xywh(sx - 4.0, lo.ruler_rect.top + 2.0, 8.0, 8.0);
+                rt.FillRoundedRectangle(&rounded_rect(badge, 4.0), brush);
             }
         }
     }

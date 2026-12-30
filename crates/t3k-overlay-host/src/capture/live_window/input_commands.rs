@@ -486,54 +486,93 @@ pub fn apply_toolbar_command_with_anchor(
         }
         ToolbarCommand::Cancel => ToolbarExecResult::InvokeId(23),
         ToolbarCommand::Confirm => ToolbarExecResult::InvokeId(11),
-        // 录屏工具栏快捷轮转（兼容单测直接调用）
+        // 录屏工具栏快捷轮转与开关（非单次配置实时落盘，单次演播室开关严禁写盘修改全局）
         ToolbarCommand::RecordCycleScope => {
             ov.record_scope_idx = (ov.record_scope_idx + 1) % 3;
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordCycleFormat => {
-            ov.record_format_idx = (ov.record_format_idx + 1) % 4;
+            let next_idx = (ov.record_format_idx + 1) % 4;
+            let _ = crate::capture::live_window::record_dropdown_helpers::apply_record_dropdown_action(
+                ov,
+                &crate::capture::live_window::popover_types::PopoverHitAction::DropdownRecordFormat(next_idx),
+            );
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordCycleFps => {
-            ov.record_fps = match ov.record_fps {
+            let next_fps = match ov.record_fps {
                 24 => 30,
                 30 => 60,
                 60 => 120,
                 _ => 24,
             };
+            let _ = crate::capture::live_window::record_dropdown_helpers::apply_record_dropdown_action(
+                ov,
+                &crate::capture::live_window::popover_types::PopoverHitAction::DropdownRecordFps(next_fps),
+            );
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordCycleQuality => {
-            ov.record_bitrate_mbps = match ov.record_bitrate_mbps {
+            let next_mbps = match ov.record_bitrate_mbps {
                 4 => 8,
                 8 => 16,
                 16 => 24,
                 _ => 4,
             };
+            let _ = crate::capture::live_window::record_dropdown_helpers::apply_record_dropdown_action(
+                ov,
+                &crate::capture::live_window::popover_types::PopoverHitAction::DropdownRecordQuality(next_mbps),
+            );
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordToggleStudio => {
-            ov.record_studio_mode = !ov.record_studio_mode;
+            if ov.record_format_idx == 3 {
+                ov.record_studio_mode = false;
+                ov.record_zoom_effect_mode = 0;
+                ov.loupe_toast_text = i18n.tr(
+                    "GIF 模式暂不支持演播室，切换 MP4/WebM 后自动恢复",
+                    "Studio unavailable in GIF mode",
+                );
+                ov.loupe_toast_until_ms = now_epoch_ms() + 1500;
+            } else {
+                let on = ov.toggle_session_studio_mode();
+                ov.loupe_toast_text = if on {
+                    i18n.tr("本次录后进入演播室（不改默认设置）", "Open Studio for this session")
+                } else {
+                    i18n.tr("本次录完直接保存（不改默认设置）", "Direct save for this session")
+                };
+                ov.loupe_toast_until_ms = now_epoch_ms() + 1400;
+            }
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordCycleClickEffect => {
-            if !ov.record_show_click_effects && ov.record_zoom_effect_mode == 0 {
-                ov.record_show_click_effects = true;
+            let next_mode = if !ov.record_show_click_effects && ov.record_zoom_effect_mode == 0 {
+                1
             } else if ov.record_show_click_effects && ov.record_zoom_effect_mode == 0 {
-                ov.record_zoom_effect_mode = 1;
+                3
             } else {
-                ov.record_show_click_effects = false;
-                ov.record_zoom_effect_mode = 0;
-            }
+                0
+            };
+            let _ = crate::capture::live_window::record_dropdown_helpers::apply_record_dropdown_action(
+                ov,
+                &crate::capture::live_window::popover_types::PopoverHitAction::DropdownRecordClickEffect(next_mode),
+            );
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordToggleKeycast => {
             ov.record_include_keycast = !ov.record_include_keycast;
+            crate::capture::live_window::prefs_io::persist_recording_config_patch(&[(
+                "/recording/includeKeycast",
+                serde_json::json!(ov.record_include_keycast),
+            )]);
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordToggleMic => {
             ov.record_mic = !ov.record_mic;
+            crate::capture::live_window::prefs_io::persist_recording_config_patch(&[(
+                "/recording/captureMicrophone",
+                serde_json::json!(ov.record_mic),
+            )]);
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordSelectMicSource => {
@@ -547,6 +586,10 @@ pub fn apply_toolbar_command_with_anchor(
         }
         ToolbarCommand::RecordToggleSys => {
             ov.record_sys = !ov.record_sys;
+            crate::capture::live_window::prefs_io::persist_recording_config_patch(&[(
+                "/recording/captureSystemAudio",
+                serde_json::json!(ov.record_sys),
+            )]);
             ToolbarExecResult::Done
         }
         ToolbarCommand::RecordToggleSettingsMenu => {

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use t3k_capture_record::{
-    StudioAnnotationKind, StudioCaptionSegment, StudioExportFormat, StudioSessionStore,
+    STUDIO_BACKDROP_PRESETS, StudioAnnotationKind, StudioSessionStore, StudioTimelineAnalyzer,
     StudioZoomMode, safe_clamp_f32, safe_clamp_f64,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_SHIFT,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -40,8 +40,9 @@ use crate::theme_sync::{
     OverlayThemeHub, apply_overlay_rounded_corners, handle_overlay_nc_message,
 };
 
-use super::drawers::{BACKDROP_CATALOG, DrawerAction, DrawerTab, SliderId, hit_test_drawer};
-use super::export_ui::{ModalAction, hit_test_modal};
+use super::drawers::{DrawerAction, DrawerTab, SliderId, hit_test_drawer};
+use super::export_ui::{ModalAction, copy_file_hdrop_to_clipboard, hit_test_modal};
+use super::frame_prefetch::StudioFramePrefetcher;
 use super::render::{
     HEADER_HEIGHT_DIP, StudioHitLayout, compute_studio_hit_layout_with_scroll, hex_from_argb,
     hit_test_header,
@@ -204,6 +205,10 @@ pub(super) fn is_shift_down() -> bool {
     unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+pub(super) fn is_alt_down() -> bool {
+    unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 }
+}
+
 fn slider_ratio_in_rect(r: D2D_RECT_F, lx: f32) -> f32 {
     let w = (r.right - r.left).max(1.0);
     safe_clamp_f32((lx - r.left) / w, 0.0, 1.0)
@@ -276,18 +281,25 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
         WM_GETMINMAXINFO => unsafe {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             let s = get_hwnd_dpi_scale(hwnd);
-            mmi.ptMinTrackSize.x = (1020.0 * s).round() as i32;
-            mmi.ptMinTrackSize.y = (650.0 * s).round() as i32;
+            let base_min_x = (1020.0 * s).round() as i32;
+            let base_min_y = (650.0 * s).round() as i32;
             let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             if !mon.is_invalid() && GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let work_w = (mi.rcWork.right - mi.rcWork.left).max(400);
+                let work_h = (mi.rcWork.bottom - mi.rcWork.top).max(320);
+                mmi.ptMinTrackSize.x = base_min_x.min((work_w as f32 * 0.92).round() as i32);
+                mmi.ptMinTrackSize.y = base_min_y.min((work_h as f32 * 0.92).round() as i32);
                 mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
                 mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
-                mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
-                mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                mmi.ptMaxSize.x = work_w;
+                mmi.ptMaxSize.y = work_h;
+            } else {
+                mmi.ptMinTrackSize.x = base_min_x;
+                mmi.ptMinTrackSize.y = base_min_y;
             }
             LRESULT(0)
         },
@@ -699,29 +711,35 @@ impl StudioPreviewWindow {
                 std::sync::Arc::clone(&self.pending_worker_events),
                 self.hwnd_raw,
             );
+            if self.frame_prefetcher.is_none() {
+                self.frame_prefetcher = StudioFramePrefetcher::spawn(
+                    self.raw_video_path.clone(),
+                    self.source_width,
+                    self.source_height,
+                    gen_tok,
+                    std::sync::Arc::clone(&self.generation_token),
+                    std::sync::Arc::clone(&self.pending_worker_events),
+                    self.hwnd_raw,
+                );
+            }
             let _ = self.render_preview_window();
         }
 
         if self.playing {
-            let dur = self.decoder.duration_sec.max(0.5);
+            let kept_dur = self.kept_duration_sec();
             let mut next = self.playhead_sec + dt * self.playback_speed;
-            if next >= dur {
+            let mut force_seek = false;
+            if next >= kept_dur {
                 if self.loop_playback {
                     next = 0.0;
-                    self.audio_player
-                        .sync_playback(true, next, self.playback_speed as f32, true);
+                    force_seek = true;
                 } else {
-                    next = dur;
+                    next = kept_dur;
                     self.playing = false;
-                    self.audio_player
-                        .sync_playback(false, next, self.playback_speed as f32, false);
                 }
-            } else {
-                self.audio_player
-                    .sync_playback(true, next, self.playback_speed as f32, false);
             }
             self.playhead_sec = next;
-            let _ = self.decoder.decode_frame_at_sec(self.playhead_sec);
+            self.sync_preview_media_at_playhead(force_seek);
             let _ = self.render_preview_window();
         }
     }
@@ -734,6 +752,19 @@ impl StudioPreviewWindow {
             let epoch_sec = (now / 1000) as i64;
             let _ = StudioSessionStore::mark_recovery_stable_in_dir(dir, epoch_sec);
             self.recovery_poison_warning.clear();
+        }
+        // `#556` 500ms 防抖异步自动保存当前演播室草稿
+        if let Some(dirty_since) = self.recovery_dirty_since_ms
+            && now.saturating_sub(dirty_since) >= 500
+            && !self.raw_video_path.is_empty()
+        {
+            self.recovery_dirty_since_ms = None;
+            if let Some(ref dir) = self.last_recovery_dir {
+                super::persistence::spawn_async_recovery_save(
+                    dir.clone(),
+                    self.build_recovery_session(),
+                );
+            }
         }
     }
 
@@ -785,11 +816,19 @@ impl StudioPreviewWindow {
                             pcm.samples_f32,
                         );
                         self.decoder.has_audio_stream = ok;
-                        self.audio_player.set_volume(self.preview_volume);
+                        self.audio_player
+                            .set_volume((self.preview_volume * self.audio_gain).clamp(0.0, 2.0));
                         self.audio_player.set_muted(self.preview_muted);
                     }
                     self.ensure_default_clip();
                     self.sync_window_title();
+                }
+                WorkerWakeEvent::PreviewFrameReady { generation, frame } => {
+                    if generation != cur_gen {
+                        continue;
+                    }
+                    self.decoder.last_decoded_sec = frame.timestamp_sec;
+                    self.decoder.cached_frame = Some(frame);
                 }
                 WorkerWakeEvent::ShellDialogPicked {
                     generation,
@@ -802,12 +841,12 @@ impl StudioPreviewWindow {
                     match target {
                         ShellPickTarget::CustomBackdrop => {
                             self.render_config.custom_background_path = path;
-                            self.has_unsaved_edits = true;
+                            self.mark_dirty_for_autosave();
                         }
                         ShellPickTarget::WatermarkLogo => {
                             self.render_config.watermark.image_path_utf8 = path;
                             self.render_config.watermark.enabled = true;
-                            self.has_unsaved_edits = true;
+                            self.mark_dirty_for_autosave();
                         }
                         ShellPickTarget::ExportFolder => {
                             self.export_dir = path;
@@ -845,8 +884,17 @@ impl StudioPreviewWindow {
                         };
                         if success {
                             self.export_result_path = output_path;
+                            self.session_exported_paths.insert(
+                                super::persistence::normalize_path_key(&self.export_result_path),
+                            );
                             self.export_result_bytes = file_bytes;
                             self.has_unsaved_edits = false;
+                            self.recovery_dirty_since_ms = None;
+                            if !cfg!(test)
+                                && super::persistence::resolve_auto_copy_on_export_enabled()
+                            {
+                                let _ = copy_file_hdrop_to_clipboard(&self.export_result_path);
+                            }
                             if self.export_auto_close {
                                 self.finish_exported_session_and_close();
                             } else {
@@ -880,13 +928,14 @@ impl StudioPreviewWindow {
                 self.timeline.annotations.remove(idx);
                 self.selected_annot_idx = None;
                 self.inline_edit.cancel();
-                self.has_unsaved_edits = true;
+                StudioTimelineAnalyzer::resequence_auto_step_badges(&mut self.timeline.annotations);
+                self.mark_dirty_for_autosave();
             }
             HoverPart::TimelineZoomSeg(idx) if idx < self.timeline.zoom_segments.len() => {
                 self.push_undo_snapshot();
                 self.timeline.zoom_segments.remove(idx);
                 self.selected_zoom_idx = None;
-                self.has_unsaved_edits = true;
+                self.mark_dirty_for_autosave();
             }
             HoverPart::TimelineClip(idx)
                 if self.video_clips.len() > 1 && idx < self.video_clips.len() =>
@@ -895,7 +944,8 @@ impl StudioPreviewWindow {
                 self.video_clips.remove(idx);
                 self.selected_clip_idx = Some(idx.min(self.video_clips.len() - 1));
                 self.sync_cut_segments_from_video_clips();
-                self.has_unsaved_edits = true;
+                self.sync_preview_media_at_playhead(true);
+                self.mark_dirty_for_autosave();
             }
             _ => {}
         }
@@ -971,7 +1021,7 @@ impl StudioPreviewWindow {
             self.playhead_sec = x_to_timeline_sec(
                 lx,
                 lo.timeline.lanes_rect,
-                self.decoder.duration_sec,
+                self.kept_duration_sec(),
                 self.timeline_zoom,
                 self.timeline_scroll_px,
             );
@@ -990,11 +1040,11 @@ impl StudioPreviewWindow {
             return;
         }
         if hit_rect(lo.canvas_rect, lx, ly) {
-            let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
-            let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
-            let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.0, 1.0);
-            let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.0, 1.0);
-            let cur_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
+            let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                &self.video_clips,
+                (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+            );
+            let (nx, ny) = self.stage_dip_to_video_norm(&lo, cur_ms, lx, ly);
             if let Some((idx, txt)) = self
                 .timeline
                 .annotations
@@ -1043,7 +1093,7 @@ impl StudioPreviewWindow {
                     Some(x_to_timeline_sec(
                         lx,
                         lo.timeline.lanes_rect,
-                        self.decoder.duration_sec,
+                        self.kept_duration_sec(),
                         self.timeline_zoom,
                         self.timeline_scroll_px,
                     ))
@@ -1057,17 +1107,26 @@ impl StudioPreviewWindow {
                 return changed;
             }
             DragState::ScrubTimeline => {
-                let sec = x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_sec = x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 );
-                self.playhead_sec = sec;
-                self.audio_player
-                    .sync_playback(self.playing, self.playhead_sec, self.playback_speed as f32, true);
-                let _ = self.decoder.decode_frame_at_sec(self.playhead_sec);
+                let raw_ms = (raw_sec * 1000.0).round() as i64;
+                let snapped_ms = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(false);
+                    let th_ms = ((kept_dur * 1000.0) / (self.timeline_zoom as f64 * 90.0))
+                        .clamp(45.0, 180.0) as i64;
+                    StudioTimelineAnalyzer::snap_kept_time_ms(raw_ms, &anchors, th_ms)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped_ms.map(|m| m as f64 / 1000.0);
+                self.playhead_sec = (snapped_ms.unwrap_or(raw_ms) as f64 / 1000.0).clamp(0.0, kept_dur);
+                self.sync_preview_media_at_playhead(true);
                 return true;
             }
             DragState::TimelineZoomSlider => {
@@ -1080,9 +1139,11 @@ impl StudioPreviewWindow {
                 self.preview_volume = t;
                 if t > 0.02 && self.preview_muted {
                     self.preview_muted = false;
+                    self.render_config.audio_muted = false;
                     self.audio_player.set_muted(false);
                 }
-                self.audio_player.set_volume(t);
+                self.audio_player
+                    .set_volume((t * self.audio_gain).clamp(0.0, 2.0));
                 return true;
             }
             DragState::DrawerSlider(sid) => {
@@ -1098,130 +1159,221 @@ impl StudioPreviewWindow {
                 }
             }
             DragState::ZoomSegMove { idx, grab_offset_ms } => {
-                let sec = x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
+                ) * 1000.0)
+                    .round() as i64;
+                let cand_kept = (raw_kept_ms - grab_offset_ms).max(0);
+                let snapped_kept = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(true);
+                    let th_ms = ((kept_dur * 1000.0) / (self.timeline_zoom as f64 * 90.0))
+                        .clamp(45.0, 180.0) as i64;
+                    StudioTimelineAnalyzer::snap_kept_time_ms(cand_kept, &anchors, th_ms)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped_kept.map(|m| m as f64 / 1000.0);
+                let src_start = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    snapped_kept.unwrap_or(cand_kept),
                 );
                 let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
                 if let Some(seg) = self.timeline.zoom_segments.get_mut(idx) {
                     let len = (seg.end_ms - seg.start_ms).max(200);
-                    let ns = ((sec * 1000.0).round() as i64 - grab_offset_ms)
-                        .clamp(0, (dur_ms - len).max(0));
+                    let ns = src_start.clamp(0, (dur_ms - len).max(0));
                     seg.start_ms = ns;
                     seg.end_ms = (ns + len).min(dur_ms);
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::ZoomSegLeft { idx } => {
-                let ms = (x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 ) * 1000.0)
                     .round() as i64;
+                let snapped = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(true);
+                    StudioTimelineAnalyzer::snap_kept_time_ms(raw_kept_ms, &anchors, 80)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped.map(|m| m as f64 / 1000.0);
+                let ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    snapped.unwrap_or(raw_kept_ms),
+                );
                 if let Some(seg) = self.timeline.zoom_segments.get_mut(idx) {
                     seg.start_ms = ms.min(seg.end_ms - 250).max(0);
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::ZoomSegRight { idx } => {
-                let ms = (x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 ) * 1000.0)
                     .round() as i64;
+                let snapped = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(true);
+                    StudioTimelineAnalyzer::snap_kept_time_ms(raw_kept_ms, &anchors, 80)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped.map(|m| m as f64 / 1000.0);
+                let ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    snapped.unwrap_or(raw_kept_ms),
+                );
                 let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
                 if let Some(seg) = self.timeline.zoom_segments.get_mut(idx) {
                     seg.end_ms = ms.clamp(seg.start_ms + 250, dur_ms);
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::AnnotSegMove { idx, grab_offset_ms } => {
-                let sec = x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
+                ) * 1000.0)
+                    .round() as i64;
+                let cand_kept = (raw_kept_ms - grab_offset_ms).max(0);
+                let snapped = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(true);
+                    StudioTimelineAnalyzer::snap_kept_time_ms(cand_kept, &anchors, 80)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped.map(|m| m as f64 / 1000.0);
+                let src_start = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    snapped.unwrap_or(cand_kept),
                 );
                 let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
                 if let Some(ann) = self.timeline.annotations.get_mut(idx) {
                     let len = (ann.end_ms - ann.start_ms).max(200);
-                    let ns = ((sec * 1000.0).round() as i64 - grab_offset_ms)
-                        .clamp(0, (dur_ms - len).max(0));
+                    let ns = src_start.clamp(0, (dur_ms - len).max(0));
                     ann.start_ms = ns;
                     ann.end_ms = (ns + len).min(dur_ms);
-                    self.has_unsaved_edits = true;
+                    StudioTimelineAnalyzer::resequence_auto_step_badges(
+                        &mut self.timeline.annotations,
+                    );
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::AnnotSegLeft { idx } => {
-                let ms = (x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 ) * 1000.0)
                     .round() as i64;
+                let snapped = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(true);
+                    StudioTimelineAnalyzer::snap_kept_time_ms(raw_kept_ms, &anchors, 80)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped.map(|m| m as f64 / 1000.0);
+                let ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    snapped.unwrap_or(raw_kept_ms),
+                );
                 if let Some(ann) = self.timeline.annotations.get_mut(idx) {
                     ann.start_ms = ms.min(ann.end_ms - 200).max(0);
-                    self.has_unsaved_edits = true;
+                    StudioTimelineAnalyzer::resequence_auto_step_badges(
+                        &mut self.timeline.annotations,
+                    );
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::AnnotSegRight { idx } => {
-                let ms = (x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let raw_kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 ) * 1000.0)
                     .round() as i64;
+                let snapped = if !is_alt_down() {
+                    let anchors = self.collect_kept_snap_anchors_ms(true);
+                    StudioTimelineAnalyzer::snap_kept_time_ms(raw_kept_ms, &anchors, 80)
+                } else {
+                    None
+                };
+                self.active_snap_kept_sec = snapped.map(|m| m as f64 / 1000.0);
+                let ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    snapped.unwrap_or(raw_kept_ms),
+                );
                 let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
                 if let Some(ann) = self.timeline.annotations.get_mut(idx) {
                     ann.end_ms = ms.clamp(ann.start_ms + 200, dur_ms);
-                    self.has_unsaved_edits = true;
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::ClipTrimLeft { idx } => {
-                let ms = (x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 ) * 1000.0)
                     .round() as i64;
+                let ms = StudioTimelineAnalyzer::map_kept_to_source_ms(&self.video_clips, kept_ms);
                 if let Some(c) = self.video_clips.get_mut(idx) {
                     c.src_start_ms = ms.min(c.src_end_ms - 200).max(0);
                     self.sync_cut_segments_from_video_clips();
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::ClipTrimRight { idx } => {
-                let ms = (x_to_timeline_sec(
+                let kept_dur = self.kept_duration_sec();
+                let kept_ms = (x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    kept_dur,
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 ) * 1000.0)
                     .round() as i64;
+                let ms = StudioTimelineAnalyzer::map_kept_to_source_ms(&self.video_clips, kept_ms);
                 let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
                 if let Some(c) = self.video_clips.get_mut(idx) {
                     c.src_end_ms = ms.clamp(c.src_start_ms + 200, dur_ms);
                     self.sync_cut_segments_from_video_clips();
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
@@ -1230,10 +1382,13 @@ impl StudioPreviewWindow {
                 offset_x,
                 offset_y,
             } => {
-                let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
-                let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
-                let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw - offset_x, 0.02, 0.90);
-                let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch - offset_y, 0.02, 0.90);
+                let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+                );
+                let (vx, vy) = self.stage_dip_to_video_norm(&lo, cur_ms, lx, ly);
+                let nx = safe_clamp_f32(vx - offset_x, 0.02, 0.90);
+                let ny = safe_clamp_f32(vy - offset_y, 0.02, 0.90);
                 if let Some(ann) = self.timeline.annotations.get_mut(idx) {
                     let w = ann.x1 - ann.x0;
                     let h = ann.y1 - ann.y0;
@@ -1241,31 +1396,37 @@ impl StudioPreviewWindow {
                     ann.y0 = ny;
                     ann.x1 = safe_clamp_f32(nx + w, 0.04, 0.98);
                     ann.y1 = safe_clamp_f32(ny + h, 0.04, 0.98);
-                    self.has_unsaved_edits = true;
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::StageAnnotResizeStart { idx } => {
-                let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
-                let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
-                let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.02, 0.96);
-                let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.02, 0.96);
+                let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+                );
+                let (vx, vy) = self.stage_dip_to_video_norm(&lo, cur_ms, lx, ly);
+                let nx = safe_clamp_f32(vx, 0.02, 0.96);
+                let ny = safe_clamp_f32(vy, 0.02, 0.96);
                 if let Some(ann) = self.timeline.annotations.get_mut(idx) {
                     ann.x0 = nx;
                     ann.y0 = ny;
-                    self.has_unsaved_edits = true;
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
             DragState::StageAnnotResizeEnd { idx } => {
-                let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
-                let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
-                let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.04, 0.98);
-                let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.04, 0.98);
+                let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(
+                    &self.video_clips,
+                    (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+                );
+                let (vx, vy) = self.stage_dip_to_video_norm(&lo, cur_ms, lx, ly);
+                let nx = safe_clamp_f32(vx, 0.04, 0.98);
+                let ny = safe_clamp_f32(vy, 0.04, 0.98);
                 if let Some(ann) = self.timeline.annotations.get_mut(idx) {
                     ann.x1 = nx;
                     ann.y1 = ny;
-                    self.has_unsaved_edits = true;
+                    self.mark_dirty_for_autosave();
                     return true;
                 }
             }
@@ -1297,6 +1458,7 @@ impl StudioPreviewWindow {
     }
 
     fn handle_mouse_up(&mut self, _hwnd: HWND) {
+        self.active_snap_kept_sec = None;
         if self.drag_state != DragState::None {
             self.drag_state = DragState::None;
             unsafe {
@@ -1340,7 +1502,6 @@ impl StudioPreviewWindow {
     }
 
     pub(super) fn execute_modal_action(&mut self, action: ModalAction) {
-        let i18n = OverlayI18n::global();
         match action {
             ModalAction::CloseExportModal => {
                 if self.export_active {
@@ -1358,15 +1519,8 @@ impl StudioPreviewWindow {
                 self.request_shell_dialog_async(ShellPickTarget::ExportFolder);
             }
             ModalAction::SelectFormat(fmt) => {
-                if fmt == StudioExportFormat::WebmVp9 {
-                    self.export_toast_text = i18n.tr(
-                        "当前版本暂不支持 WebM VP9 导出",
-                        "WebM VP9 export is unavailable in this build",
-                    );
-                } else {
-                    self.export_opts.format = fmt;
-                    self.export_toast_text.clear();
-                }
+                self.export_opts.format = fmt;
+                self.export_toast_text.clear();
             }
             ModalAction::SelectResolution(res) => self.export_opts.resolution = res,
             ModalAction::SelectFps(fps) => self.export_opts.fps = fps,
@@ -1405,6 +1559,7 @@ impl StudioPreviewWindow {
             }
             ModalAction::CloseConfirmToggleSkip => {
                 self.skip_studio_next_time = !self.skip_studio_next_time;
+                super::persistence::persist_skip_studio_next_time(self.skip_studio_next_time);
             }
         }
     }
@@ -1456,13 +1611,13 @@ impl StudioPreviewWindow {
             }
             DrawerAction::BackdropCat(cat) => self.backdrop_category = cat,
             DrawerAction::SelectBackdropPreset(id) => {
-                let key = BACKDROP_CATALOG
+                let key = STUDIO_BACKDROP_PRESETS
                     .get(id)
                     .map(|p| p.key)
                     .unwrap_or("mesh_champagne_gold");
                 self.render_config.background_preset_key = key.to_string();
                 self.render_config.custom_background_path.clear();
-                self.has_unsaved_edits = true;
+                self.mark_dirty_for_autosave();
             }
             DrawerAction::PickCustomBackdrop => {
                 self.request_shell_dialog_async(ShellPickTarget::CustomBackdrop);
@@ -1544,16 +1699,10 @@ impl StudioPreviewWindow {
             }
             DrawerAction::ToggleAudioMute => self.toggle_preview_mute(),
             DrawerAction::ToggleAutoCaptions => {
+                // 仅真实切换字幕开关状态，严禁硬塞假占位文案
                 self.render_config.auto_captions_enabled =
                     !self.render_config.auto_captions_enabled;
-                if self.render_config.auto_captions_enabled && self.timeline.captions.is_empty() {
-                    self.push_undo_snapshot();
-                    self.timeline.captions.push(StudioCaptionSegment {
-                        start_ms: 0,
-                        end_ms: (self.decoder.duration_sec * 1000.0).round() as i64,
-                        text: OverlayI18n::global().tr("自动字幕已启用", "Auto captions enabled"),
-                    });
-                }
+                self.mark_dirty_for_autosave();
             }
             DrawerAction::ToggleWatermark => {
                 self.render_config.watermark.enabled = !self.render_config.watermark.enabled;
@@ -1637,12 +1786,22 @@ impl StudioPreviewWindow {
             SliderId::ZoomPacing => self.render_config.zoom_pacing = t01,
             SliderId::AutoZoomSensitivity => self.render_config.auto_zoom_sensitivity = t01,
             SliderId::FocusDim => self.render_config.focus_spotlight_dim = t01 * 0.75,
-            SliderId::AudioGain => self.audio_gain = t01 * 2.0,
-            SliderId::MicGain => self.mic_gain = t01 * 2.0,
+            SliderId::AudioGain => {
+                let g = t01 * 2.0;
+                self.audio_gain = g;
+                self.render_config.audio_volume = g;
+                self.audio_player
+                    .set_volume((self.preview_volume * self.audio_gain).clamp(0.0, 2.0));
+            }
+            SliderId::MicGain => {
+                let g = t01 * 2.0;
+                self.mic_gain = g;
+                self.render_config.mic_volume = g;
+            }
             SliderId::WatermarkScale => self.render_config.watermark.scale = 0.5 + t01 * 1.5,
             SliderId::WatermarkOpacity => self.render_config.watermark.opacity = t01,
         }
-        self.has_unsaved_edits = true;
+        self.mark_dirty_for_autosave();
     }
 
     fn execute_timeline_hit(
@@ -1681,9 +1840,7 @@ impl StudioPreviewWindow {
             }
             HoverPart::TimelineJumpStart => {
                 self.playhead_sec = 0.0;
-                self.audio_player
-                    .sync_playback(self.playing, 0.0, self.playback_speed as f32, true);
-                let _ = self.decoder.decode_frame_at_sec(0.0);
+                self.sync_preview_media_at_playhead(true);
             }
             HoverPart::TimelineStepBack => self.step_frame(-1),
             HoverPart::TimelinePlayPause => self.toggle_play(),
@@ -1712,7 +1869,8 @@ impl StudioPreviewWindow {
             HoverPart::TimelineAvVolume => {
                 let t = slider_ratio_in_rect(lo.timeline.av_volume_slider, lx);
                 self.preview_volume = t;
-                self.audio_player.set_volume(t);
+                self.audio_player
+                    .set_volume((t * self.audio_gain).clamp(0.0, 2.0));
                 self.drag_state = DragState::AvVolumeSlider;
                 unsafe {
                     let _ = SetCapture(hwnd);
@@ -1725,19 +1883,21 @@ impl StudioPreviewWindow {
                 let sec = x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    self.kept_duration_sec(),
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 );
-                let start_ms = self
+                let start_kept_ms = self
                     .timeline
                     .zoom_segments
                     .get(idx)
-                    .map(|z| z.start_ms)
+                    .and_then(|z| {
+                        StudioTimelineAnalyzer::map_source_to_kept_ms(&self.video_clips, z.start_ms)
+                    })
                     .unwrap_or(0);
                 self.drag_state = DragState::ZoomSegMove {
                     idx,
-                    grab_offset_ms: (sec * 1000.0).round() as i64 - start_ms,
+                    grab_offset_ms: (sec * 1000.0).round() as i64 - start_kept_ms,
                 };
                 unsafe {
                     let _ = SetCapture(hwnd);
@@ -1784,19 +1944,21 @@ impl StudioPreviewWindow {
                 let sec = x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    self.kept_duration_sec(),
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 );
-                let start_ms = self
+                let start_kept_ms = self
                     .timeline
                     .annotations
                     .get(idx)
-                    .map(|a| a.start_ms)
+                    .and_then(|a| {
+                        StudioTimelineAnalyzer::map_source_to_kept_ms(&self.video_clips, a.start_ms)
+                    })
                     .unwrap_or(0);
                 self.drag_state = DragState::AnnotSegMove {
                     idx,
-                    grab_offset_ms: (sec * 1000.0).round() as i64 - start_ms,
+                    grab_offset_ms: (sec * 1000.0).round() as i64 - start_kept_ms,
                 };
                 unsafe {
                     let _ = SetCapture(hwnd);
@@ -1827,14 +1989,12 @@ impl StudioPreviewWindow {
                 let sec = x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    self.kept_duration_sec(),
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 );
                 self.playhead_sec = sec;
-                self.audio_player
-                    .sync_playback(self.playing, sec, self.playback_speed as f32, true);
-                let _ = self.decoder.decode_frame_at_sec(sec);
+                self.sync_preview_media_at_playhead(true);
                 self.drag_state = DragState::ScrubTimeline;
                 unsafe {
                     let _ = SetCapture(hwnd);
@@ -1844,14 +2004,12 @@ impl StudioPreviewWindow {
                 let sec = x_to_timeline_sec(
                     lx,
                     lo.timeline.lanes_rect,
-                    self.decoder.duration_sec,
+                    self.kept_duration_sec(),
                     self.timeline_zoom,
                     self.timeline_scroll_px,
                 );
                 self.playhead_sec = sec;
-                self.audio_player
-                    .sync_playback(self.playing, sec, self.playback_speed as f32, true);
-                let _ = self.decoder.decode_frame_at_sec(sec);
+                self.sync_preview_media_at_playhead(true);
                 self.drag_state = DragState::ScrubTimeline;
                 unsafe {
                     let _ = SetCapture(hwnd);

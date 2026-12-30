@@ -9,15 +9,17 @@
 
 pub mod drawers;
 pub mod export_ui;
+pub mod frame_prefetch;
 pub mod input;
 mod input_actions;
+pub mod persistence;
 pub mod render;
 mod stage_render;
 pub mod timeline;
 pub mod video_decoder;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,10 +28,11 @@ use std::thread::JoinHandle;
 
 use t3k_capture_record::{
     ExportProgressState, PcmStreamBuffer, RecoveryStabilityTracker, StudioAnnotationKind,
-    StudioAudioPlayer, StudioExportFormat, StudioExportOptions, StudioPreviewCanvasDimensions,
+    StudioAudioPlayer, StudioExportOptions, StudioPreviewCanvasDimensions,
     StudioRecoveryGateDecision, StudioRecoverySession, StudioRenderConfig,
-    StudioRenderRecoveryPolicy, StudioSessionStore, StudioTimelineData, StudioVideoClip,
-    compute_safe_preview_canvas_size, safe_clamp_f64, should_bypass_in_canvas_close_confirm,
+    StudioRenderRecoveryPolicy, StudioSessionStore, StudioTimelineAnalyzer, StudioTimelineData,
+    StudioVideoClip, compute_safe_preview_canvas_size, render_studio_mesh_backdrop_bgra,
+    safe_clamp_f64, should_bypass_in_canvas_close_confirm,
 };
 use t3k_graphics::RectI;
 use t3k_system::VisualThemeSnapshot;
@@ -43,14 +46,16 @@ use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, IDC_ARROW, IsWindow, KillTimer,
+    BringWindowToTop, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, GetForegroundWindow,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindow, KillTimer,
     LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
-    WM_APP, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, WM_APP, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HRESULT, PCSTR, PCWSTR};
 
-use crate::native_win::{compute_effective_ui_scale, load_sandbox_config};
+use crate::native_win::compute_effective_ui_scale;
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics};
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
@@ -59,7 +64,8 @@ use crate::theme_sync::{
 };
 
 use drawers::{BackdropCategory, DrawerTab};
-use export_ui::default_export_stem;
+use export_ui::{copy_file_hdrop_to_clipboard, default_export_stem};
+use frame_prefetch::StudioFramePrefetcher;
 use input::{DragState, InlineTextEditState, get_hwnd_dpi_scale, now_ms, studio_preview_wnd_proc};
 use render::{
     compute_studio_hit_layout_with_scroll, create_bitmap_from_bgra8_direct,
@@ -67,8 +73,11 @@ use render::{
 };
 #[cfg(test)]
 use render::compute_studio_hit_layout;
+use stage_render::backdrop_preset_by_key;
 use timeline::TimelineUndoState;
-use video_decoder::{StudioVideoDecoder, load_image_bgra_wic, spawn_background_media_loader};
+use video_decoder::{
+    DecodedBgraFrame, StudioVideoDecoder, load_image_bgra_wic, spawn_background_media_loader,
+};
 
 pub use render::{StudioPreviewSnapshot, render_studio_preview_snapshot_to_d2d};
 pub use video_decoder::compute_safe_preview_canvas_dims;
@@ -83,9 +92,10 @@ struct StudioGpuCache {
     gfx: Option<SharedGraphics>,
     surfaces: HashMap<usize, HwndRenderSurface>,
     last_epoch: u64,
-    preview_bmp: Option<(u64, ID2D1Bitmap)>,
+    preview_bmp: Option<(u64, u32, u32, ID2D1Bitmap)>,
     thumb_bmps: Vec<(f64, ID2D1Bitmap)>,
     custom_bg_bmp: Option<(String, ID2D1Bitmap)>,
+    preset_bg_bmp: Option<(String, ID2D1Bitmap)>,
     watermark_bmp: Option<(String, ID2D1Bitmap)>,
 }
 
@@ -111,6 +121,7 @@ pub(crate) fn release_studio_gpu_resources_for_hwnd(hwnd_raw: usize) {
         cache.preview_bmp = None;
         cache.thumb_bmps.clear();
         cache.custom_bg_bmp = None;
+        cache.preset_bg_bmp = None;
         cache.watermark_bmp = None;
     });
 }
@@ -151,6 +162,10 @@ pub(crate) enum WorkerWakeEvent {
         thumbnails: Vec<(f64, u32, u32, Vec<u8>)>,
         waveform_peaks: Vec<f32>,
         audio_pcm: Option<PcmStreamBuffer>,
+    },
+    PreviewFrameReady {
+        generation: u64,
+        frame: DecodedBgraFrame,
     },
     ShellDialogPicked {
         generation: u64,
@@ -284,6 +299,12 @@ pub struct StudioPreviewWindow {
     pub(crate) recovery_poison_warning: String,
     pub(crate) pending_worker_events: Arc<Mutex<Vec<WorkerWakeEvent>>>,
     pub(crate) bg_loader_handle: Option<JoinHandle<()>>,
+    pub(crate) frame_prefetcher: Option<StudioFramePrefetcher>,
+    pub(crate) has_active_timers: bool,
+    pub(crate) session_exported_paths: HashSet<String>,
+    pub(crate) recovery_dirty_since_ms: Option<u64>,
+    pub(crate) active_snap_kept_sec: Option<f64>,
+    pub(crate) last_synced_source_sec: f64,
 }
 
 impl Default for StudioPreviewWindow {
@@ -360,6 +381,12 @@ impl Default for StudioPreviewWindow {
             recovery_poison_warning: String::new(),
             pending_worker_events: Arc::new(Mutex::new(Vec::new())),
             bg_loader_handle: None,
+            frame_prefetcher: None,
+            has_active_timers: false,
+            session_exported_paths: HashSet::new(),
+            recovery_dirty_since_ms: None,
+            active_snap_kept_sec: None,
+            last_synced_source_sec: -1.0,
         }
     }
 }
@@ -372,7 +399,23 @@ impl StudioPreviewWindow {
         source_height: u32,
         fast_preview: bool,
     ) {
+        self.open_session_with_timeline(raw_video_path, source_width, source_height, fast_preview, None);
+    }
+
+    /// 打开演播室会话并可选导入录屏期采集的 `StudioTimelineData`（鼠标轨迹/点击事件自动生成运镜段）。
+    ///
+    /// **锁安全契约**：本方法不直接调用 `ShowWindow`/`SetForegroundWindow`（避免持锁期间同步重入
+    /// `WM_SIZE` `try_lock` 丢失尺寸）；外部请优先通过 `open_studio_session_unlocked` 在释放锁后激活窗口。
+    pub fn open_session_with_timeline(
+        &mut self,
+        raw_video_path: impl Into<String>,
+        source_width: u32,
+        source_height: u32,
+        fast_preview: bool,
+        recorded_timeline: Option<StudioTimelineData>,
+    ) {
         let gen_tok = self.generation_token.fetch_add(1, Ordering::AcqRel) + 1;
+        self.stop_frame_prefetcher();
         self.playing = false;
         self.audio_player.close();
         self.raw_video_path = raw_video_path.into();
@@ -386,8 +429,12 @@ impl StudioPreviewWindow {
             fast_preview,
         );
         self.playhead_sec = 0.0;
-        self.timeline = StudioTimelineData::default();
+        self.last_synced_source_sec = -1.0;
+        self.timeline = recorded_timeline.unwrap_or_default();
         self.video_clips.clear();
+        self.session_exported_paths.clear();
+        self.recovery_dirty_since_ms = None;
+        self.active_snap_kept_sec = None;
         self.export_progress = ExportProgressState::DoneOk;
         self.export_active = false;
         self.export_percent = 0.0;
@@ -402,21 +449,13 @@ impl StudioPreviewWindow {
         self.export_toast_text.clear();
 
         self.export_name = default_export_stem(&self.raw_video_path);
-        if self.export_opts.format == StudioExportFormat::WebmVp9 {
-            self.export_opts.format = StudioExportFormat::Mp4H264;
-        }
-        let cfg = load_sandbox_config();
-        if let Some(dir) = cfg
-            .get("recording")
-            .and_then(|r| r.get("studioExport"))
-            .and_then(|se| se.get("directory"))
-            .and_then(|v| v.as_str())
-            && !dir.trim().is_empty()
-        {
-            self.export_dir = dir.trim().to_string();
-        } else if self.export_dir.trim().is_empty() {
+        persistence::hydrate_studio_export_prefs_from_config(self);
+        if self.export_dir.trim().is_empty() {
             self.export_dir = self.resolve_effective_export_dir().display().to_string();
         }
+        self.audio_gain = self.render_config.audio_volume.clamp(0.0, 2.0);
+        self.mic_gain = self.render_config.mic_volume.clamp(0.0, 2.0);
+        self.preview_muted = self.render_config.audio_muted;
 
         self.recovery_policy = StudioRenderRecoveryPolicy::default();
         self.render_target_unavailable = false;
@@ -438,13 +477,32 @@ impl StudioPreviewWindow {
             self.source_height = self.decoder.source_height.max(16);
             self.preparing_session = false;
         }
+        self.timeline.source_width = self.source_width;
+        self.timeline.source_height = self.source_height;
         self.ensure_default_clip();
 
+        // 若采集到了真实点击轨迹且尚未有手动运镜段，自动聚类生成平滑运镜关键帧
+        if self.render_config.auto_zoom_enabled
+            && self.timeline.zoom_segments.is_empty()
+            && !self.timeline.click_events.is_empty()
+        {
+            self.timeline.zoom_segments = StudioTimelineAnalyzer::build_auto_zoom_segments(
+                &self.timeline,
+                self.render_config.default_zoom_factor,
+                self.render_config.auto_zoom_sensitivity,
+            );
+        }
+
+        // 确保 HWND 存在并强制重建 TIMER_PLAYBACK_ID / TIMER_STABILITY_ID（彻底根治二次打开死锁！）
         self.ensure_studio_hwnd();
+        self.arm_studio_timers();
         self.sync_window_title();
         self.visible = true;
         self.last_tick_ms = now_ms();
         self.recovery_tracker.arm(self.last_tick_ms);
+        if self.last_recovery_dir.is_none() {
+            self.last_recovery_dir = Some(persistence::resolve_default_studio_recovery_dir());
+        }
 
         if file_ready && !cfg!(test) {
             self.bg_loader_handle = spawn_background_media_loader(
@@ -456,27 +514,101 @@ impl StudioPreviewWindow {
                 Arc::clone(&self.pending_worker_events),
                 self.hwnd_raw,
             );
+            self.frame_prefetcher = StudioFramePrefetcher::spawn(
+                self.raw_video_path.clone(),
+                self.source_width,
+                self.source_height,
+                gen_tok,
+                Arc::clone(&self.generation_token),
+                Arc::clone(&self.pending_worker_events),
+                self.hwnd_raw,
+            );
+            // 会话就绪立即写初始恢复检查点（#556）
+            if let Some(ref dir) = self.last_recovery_dir {
+                persistence::spawn_async_recovery_save(dir.clone(), self.build_recovery_session());
+            }
         }
 
         if self.hwnd_raw != 0 {
-            let hwnd = HWND(self.hwnd_raw as *mut c_void);
             let snap = OverlayThemeHub::global().snapshot();
             self.sync_dwm_surface(&snap);
-            if !cfg!(test) {
+        }
+    }
+
+    pub(crate) fn stop_frame_prefetcher(&mut self) {
+        if let Some(mut pf) = self.frame_prefetcher.take() {
+            pf.shutdown();
+        }
+    }
+
+    /// 每次打开（新建或复用隐藏 HWND）一律重新装配 16ms 播放定时器与 500ms 稳态/自动保存定时器。
+    pub(crate) fn arm_studio_timers(&mut self) {
+        if self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-                    let _ = SetForegroundWindow(hwnd);
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    let _ = SetTimer(Some(hwnd), TIMER_PLAYBACK_ID, 16, None);
+                    let _ = SetTimer(Some(hwnd), TIMER_STABILITY_ID, 500, None);
                 }
-                mark_window_visible(
-                    "studio_preview_window",
-                    hwnd,
-                    self.window_rect.width(),
-                    self.window_rect.height(),
-                    10,
-                    now_ms(),
-                );
+                self.has_active_timers = true;
+                return;
             }
+        }
+        self.has_active_timers = false;
+    }
+
+    /// 按当前 kept-time 播放头统一同步后台异步视频帧预取与 WASAPI 音频倍速/删段跳转。
+    pub(crate) fn sync_preview_media_at_playhead(&mut self, force_seek: bool) {
+        let src_sec = self.kept_to_source_sec(self.playhead_sec);
+        let clip_spd = self.active_clip_speed_at_playhead();
+        let eff_speed = ((self.playback_speed as f32) * clip_spd).clamp(0.25, 4.0);
+        let jumped = self.last_synced_source_sec >= 0.0
+            && (src_sec - self.last_synced_source_sec).abs() > 0.14;
+        self.last_synced_source_sec = src_sec;
+
+        let eff_vol = (self.preview_volume * self.audio_gain).clamp(0.0, 2.0);
+        self.audio_player.set_volume(eff_vol);
+        self.audio_player.set_muted(self.preview_muted);
+        self.audio_player
+            .sync_playback(self.playing, src_sec, eff_speed, force_seek || jumped);
+
+        if let Some(ref pf) = self.frame_prefetcher {
+            pf.request_src_sec(src_sec);
+        } else {
+            let _ = self.decoder.decode_frame_at_sec(src_sec);
+        }
+    }
+
+    /// 标记编辑已变脏并重设 500ms 自动保存防抖时间戳（`#556`）。
+    pub(crate) fn mark_dirty_for_autosave(&mut self) {
+        self.has_unsaved_edits = true;
+        self.recovery_dirty_since_ms = Some(now_ms());
+    }
+
+    pub(crate) fn build_recovery_session(&self) -> StudioRecoverySession {
+        let mut timeline = self.timeline.clone();
+        let dur_ms = timeline
+            .duration_ms
+            .max((self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64);
+        timeline.duration_ms = dur_ms;
+        timeline.source_width = self.source_width.max(16);
+        timeline.source_height = self.source_height.max(16);
+        timeline.cut_segments =
+            timeline::compute_cut_segments_from_clips(&self.video_clips, dur_ms);
+        let mut cfg = self.render_config.clone();
+        cfg.audio_volume = self.audio_gain.clamp(0.0, 2.0);
+        cfg.mic_volume = self.mic_gain.clamp(0.0, 2.0);
+        cfg.audio_muted = self.preview_muted;
+        StudioRecoverySession {
+            raw_video_path_utf8: self.raw_video_path.clone(),
+            recorded_duration_sec: self.decoder.duration_sec,
+            playhead_kept_sec: self.playhead_sec,
+            saved_at_epoch_sec: (now_ms() / 1000) as i64,
+            config: cfg,
+            timeline,
+            video_clips: self.video_clips.clone(),
+            export_opts: self.export_opts,
+            ..Default::default()
         }
     }
 
@@ -511,6 +643,7 @@ impl StudioPreviewWindow {
 
         let frame_opt = self.decoder.cached_frame.clone();
         let custom_bg_path = self.render_config.custom_background_path.clone();
+        let preset_bg_key = self.render_config.background_preset_key.clone();
         let wm_path = self.render_config.watermark.image_path_utf8.clone();
         let thumb_entries = self.decoder.thumbnails.clone();
         let hwnd_key = self.hwnd_raw;
@@ -533,6 +666,7 @@ impl StudioPreviewWindow {
                 preview_bmp,
                 thumb_bmps,
                 custom_bg_bmp,
+                preset_bg_bmp,
                 watermark_bmp,
             } = &mut *cache;
             let gfx = gfx.as_ref().ok_or("missing SharedGraphics")?;
@@ -548,21 +682,47 @@ impl StudioPreviewWindow {
                     *preview_bmp = None;
                     thumb_bmps.clear();
                     *custom_bg_bmp = None;
+                    *preset_bg_bmp = None;
                     *watermark_bmp = None;
                 }
                 if let Some(ref f) = frame_opt {
                     let stamp = ((f.timestamp_sec * 1000.0).round() as u64)
                         ^ ((f.width as u64) << 32)
                         ^ (f.height as u64);
-                    let need_rebuild = preview_bmp.as_ref().is_none_or(|(st, _)| *st != stamp);
-                    if need_rebuild
-                        && let Some(bmp) = create_bitmap_from_bgra8_direct(rt, f.width, f.height, &f.bgra)
+                    let reused = if let Some((st, bw, bh, bmp)) = preview_bmp.as_mut() {
+                        if *st == stamp {
+                            true
+                        } else if *bw == f.width && *bh == f.height {
+                            // 复用现有 ID2D1Bitmap，经 CopyFromMemory 零重建更新显存像素
+                            let pitch = f.width * 4;
+                            if f.bgra.len() >= (pitch as usize) * (f.height as usize)
+                                && unsafe {
+                                    bmp.CopyFromMemory(None, f.bgra.as_ptr().cast(), pitch)
+                                }
+                                .is_ok()
+                            {
+                                *st = stamp;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !reused
+                        && let Some(bmp) =
+                            create_bitmap_from_bgra8_direct(rt, f.width, f.height, &f.bgra)
                     {
-                        *preview_bmp = Some((stamp, bmp));
+                        *preview_bmp = Some((stamp, f.width, f.height, bmp));
                     }
                 }
                 if !custom_bg_path.is_empty() {
-                    let need = custom_bg_bmp.as_ref().is_none_or(|(p, _)| *p != custom_bg_path);
+                    let need = custom_bg_bmp
+                        .as_ref()
+                        .is_none_or(|(p, _)| *p != custom_bg_path);
                     if need
                         && let Some((w, h, buf)) = load_image_bgra_wic(&custom_bg_path)
                         && let Some(bmp) = create_bitmap_from_bgra8_direct(rt, w, h, &buf)
@@ -571,6 +731,28 @@ impl StudioPreviewWindow {
                     }
                 } else {
                     *custom_bg_bmp = None;
+                    // 49 款官方 SSOT 缓存位图（21 张壁纸经 WIC 加载 + 28 款程序化流体渐变同源渲染）
+                    let resolved = backdrop_preset_by_key(&preset_bg_key);
+                    let need_preset = preset_bg_bmp
+                        .as_ref()
+                        .is_none_or(|(k, _)| k != resolved.key);
+                    if need_preset {
+                        let loaded_wp = if !resolved.wallpaper_filename.is_empty() {
+                            persistence::resolve_wallpaper_file_path(resolved.wallpaper_filename)
+                                .and_then(|p| load_image_bgra_wic(&p.display().to_string()))
+                        } else {
+                            None
+                        };
+                        let bg_opt = loaded_wp.or_else(|| {
+                            render_studio_mesh_backdrop_bgra(&resolved.mesh_spec, 320, 180)
+                                .map(|img| (img.width(), img.height(), img.as_bytes().to_vec()))
+                        });
+                        if let Some((bw, bh, buf)) = bg_opt
+                            && let Some(bmp) = create_bitmap_from_bgra8_direct(rt, bw, bh, &buf)
+                        {
+                            *preset_bg_bmp = Some((resolved.key.to_string(), bmp));
+                        }
+                    }
                 }
                 if !wm_path.is_empty() {
                     let need = watermark_bmp.as_ref().is_none_or(|(p, _)| *p != wm_path);
@@ -585,7 +767,9 @@ impl StudioPreviewWindow {
                 }
                 if thumb_bmps.is_empty() && !thumb_entries.is_empty() {
                     for t in &thumb_entries {
-                        if let Some(bmp) = create_bitmap_from_bgra8_direct(rt, t.width, t.height, &t.bgra) {
+                        if let Some(bmp) =
+                            create_bitmap_from_bgra8_direct(rt, t.width, t.height, &t.bgra)
+                        {
                             thumb_bmps.push((t.timestamp_sec, bmp));
                         }
                     }
@@ -598,8 +782,9 @@ impl StudioPreviewWindow {
                     &pal,
                     &snap,
                     &lo,
-                    preview_bmp.as_ref().map(|(_, b)| b),
+                    preview_bmp.as_ref().map(|(_, _, _, b)| b),
                     custom_bg_bmp.as_ref().map(|(_, b)| b),
+                    preset_bg_bmp.as_ref().map(|(_, b)| b),
                     watermark_bmp.as_ref().map(|(_, b)| b),
                     thumb_bmps,
                     &hovered,
@@ -630,18 +815,15 @@ impl StudioPreviewWindow {
     #[allow(dead_code)]
     pub fn scrub_timeline(&mut self, ratio: f64) {
         let r = safe_clamp_f64(ratio, 0.0, 1.0);
-        let dur = self.decoder.duration_sec.max(0.5);
+        let dur = self.kept_duration_sec();
         self.playhead_sec = safe_clamp_f64(r * dur, 0.0, dur);
-        self.audio_player
-            .sync_playback(self.playing, self.playhead_sec, self.playback_speed as f32, true);
-        let _ = self.decoder.decode_frame_at_sec(self.playhead_sec);
+        self.sync_preview_media_at_playhead(true);
     }
 
     pub fn toggle_play(&mut self) {
         self.playing = !self.playing;
         self.last_tick_ms = now_ms();
-        self.audio_player
-            .sync_playback(self.playing, self.playhead_sec, self.playback_speed as f32, true);
+        self.sync_preview_media_at_playhead(true);
     }
 
     pub fn should_bypass_close_dialog(&self) -> bool {
@@ -667,26 +849,7 @@ impl StudioPreviewWindow {
     }
 
     pub fn save_recovery_snapshot(&self, recovery_dir: &Path) -> bool {
-        let mut timeline = self.timeline.clone();
-        let dur_ms = timeline
-            .duration_ms
-            .max((self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64);
-        timeline.duration_ms = dur_ms;
-        timeline.source_width = self.source_width.max(16);
-        timeline.source_height = self.source_height.max(16);
-        timeline.cut_segments =
-            timeline::compute_cut_segments_from_clips(&self.video_clips, dur_ms);
-        let sess = StudioRecoverySession {
-            raw_video_path_utf8: self.raw_video_path.clone(),
-            recorded_duration_sec: self.decoder.duration_sec,
-            playhead_kept_sec: self.playhead_sec,
-            saved_at_epoch_sec: (now_ms() / 1000) as i64,
-            config: self.render_config.clone(),
-            timeline,
-            video_clips: self.video_clips.clone(),
-            export_opts: self.export_opts,
-            ..Default::default()
-        };
+        let sess = self.build_recovery_session();
         StudioSessionStore::save_session_to_dir(recovery_dir, &sess)
     }
 
@@ -732,10 +895,16 @@ impl StudioPreviewWindow {
                         if !path.trim().is_empty() {
                             self.export_result_path = path;
                         }
+                        self.session_exported_paths
+                            .insert(persistence::normalize_path_key(&self.export_result_path));
                         self.export_result_bytes = std::fs::metadata(&self.export_result_path)
                             .map(|m| m.len())
                             .unwrap_or(0);
                         self.has_unsaved_edits = false;
+                        self.recovery_dirty_since_ms = None;
+                        if !cfg!(test) && persistence::resolve_auto_copy_on_export_enabled() {
+                            let _ = copy_file_hdrop_to_clipboard(&self.export_result_path);
+                        }
                         if self.export_auto_close {
                             self.finish_exported_session_and_close();
                         } else {
@@ -807,11 +976,20 @@ impl StudioPreviewWindow {
         if self.export_active {
             self.cancel_active_export_async();
         }
+        self.stop_frame_prefetcher();
         self.playing = false;
         self.visible = false;
+        self.recovery_dirty_since_ms = None;
+        self.active_snap_kept_sec = None;
+
+        // 1. 立即释放 IMFSourceReader 原片文件锁与 WASAPI 音频线程句柄
+        self.decoder = StudioVideoDecoder::default();
         self.audio_player.close();
+
+        // 2. 释放 D2D 显存资源并关闭窗口定时器
         if self.hwnd_raw != 0 {
             let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            release_studio_gpu_resources_for_hwnd(self.hwnd_raw);
             if unsafe { IsWindow(Some(hwnd)).as_bool() } {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_PLAYBACK_ID);
@@ -820,6 +998,25 @@ impl StudioPreviewWindow {
                 }
             }
             mark_window_hidden("studio_preview_window", hwnd, now_ms());
+        }
+        self.has_active_timers = false;
+
+        // 3. 持久化「下次跳过演播室」偏好（若勾选）
+        if self.skip_studio_next_time {
+            persistence::persist_skip_studio_next_time(true);
+        }
+
+        // 4. 安全清理原始临时母带：仅当 !keep_raw_on_close 且原片不在已导出成品保护集合内才删除
+        if !self.keep_raw_on_close && !self.raw_video_path.is_empty() {
+            let raw_key = persistence::normalize_path_key(&self.raw_video_path);
+            if !self.session_exported_paths.contains(&raw_key) {
+                let _ = std::fs::remove_file(&self.raw_video_path);
+            }
+        }
+
+        // 5. 冷路径修剪物理工作集（重型演播室窗口退场）
+        if !cfg!(test) {
+            let _ = t3k_system::trim_working_set_guarded(false, false);
         }
     }
 
@@ -951,11 +1148,89 @@ impl StudioPreviewWindow {
                     0,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
-                let _ = SetTimer(Some(hwnd), TIMER_PLAYBACK_ID, 16, None);
-                let _ = SetTimer(Some(hwnd), TIMER_STABILITY_ID, 500, None);
             }
         }
     }
+}
+
+/// 在**互斥锁外**显示并强制前台激活演播室窗口（杜绝同步 `WM_SIZE` `try_lock` 失败丢尺寸）。
+pub(crate) fn activate_studio_hwnd_unlocked(hwnd_raw: usize) {
+    if cfg!(test) || hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return;
+    }
+    let (ww, wh) = global_studio_preview()
+        .lock()
+        .ok()
+        .map(|g| (g.window_rect.width(), g.window_rect.height()))
+        .unwrap_or((1280, 780));
+    unsafe {
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_invalid() && !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let attached = fg_tid != 0
+            && fg_tid != cur_tid
+            && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        );
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        );
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+    mark_window_visible("studio_preview_window", hwnd, ww, wh, 10, now_ms());
+}
+
+/// 锁安全演播室会话打开总入口：在互斥锁内完成状态初始化与重建 Timer，在**锁外**激活显示窗口。
+pub fn open_studio_session_unlocked(
+    raw_video_path: impl Into<String>,
+    source_width: u32,
+    source_height: u32,
+    fast_preview: bool,
+    recorded_timeline: Option<StudioTimelineData>,
+) -> usize {
+    let hwnd_raw = if let Ok(mut studio) = global_studio_preview().lock() {
+        studio.open_session_with_timeline(
+            raw_video_path,
+            source_width,
+            source_height,
+            fast_preview,
+            recorded_timeline,
+        );
+        studio.hwnd_raw
+    } else {
+        0
+    };
+    activate_studio_hwnd_unlocked(hwnd_raw);
+    hwnd_raw
 }
 
 /// 动态加载 `dwmapi.dll` 调用 `DwmExtendFrameIntoClientArea`（零静态链接）。
@@ -1070,12 +1345,156 @@ mod tests {
     }
 
     #[test]
-    fn webm_vp9_is_rejected_with_localized_hint() {
+    fn all_six_export_formats_including_webm_vp9_and_gif_wechat_are_enabled() {
         let mut win = StudioPreviewWindow::default();
-        win.export_opts.format = StudioExportFormat::WebmVp9;
-        let id = win.start_async_export();
-        assert_eq!(id, 0);
-        assert!(!win.export_toast_text.is_empty());
+        win.export_modal_open = true;
+        win.export_opts.format = t3k_capture_record::StudioExportFormat::WebmVp9;
+        let payload_webm = win.build_export_payload("out.webm");
+        assert_eq!(
+            payload_webm.export_opts.format,
+            t3k_capture_record::StudioExportFormat::WebmVp9
+        );
+
+        let snap = win.to_snapshot();
+        let modal_lo = export_ui::compute_modal_layout(1280.0, 780.0, &snap);
+        let formats: Vec<t3k_capture_record::StudioExportFormat> = modal_lo
+            .controls
+            .iter()
+            .filter_map(|c| match c.action {
+                export_ui::ModalAction::SelectFormat(f) if c.enabled => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(formats.len(), 6, "6 种导出格式（含 WebM VP9 与微信 GIF）必须全部可用");
+        assert!(formats.contains(&t3k_capture_record::StudioExportFormat::WebmVp9));
+        assert!(formats.contains(&t3k_capture_record::StudioExportFormat::GifWeChat));
+        let confirm = modal_lo
+            .controls
+            .iter()
+            .find(|c| matches!(c.action, export_ui::ModalAction::StartExport))
+            .expect("StartExport control must exist");
+        assert!(confirm.enabled, "WebM VP9 导出确认按钮必须启用");
+    }
+
+    #[test]
+    fn reopen_restores_timers_releases_decoder_and_kept_time_skips_deleted_clips() {
+        let _guard = lock_test_ui();
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_studio_reopen_test_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let raw_mp4 = tmp.join("raw_session.mp4");
+        std::fs::write(&raw_mp4, vec![0x22u8; 4096]).unwrap();
+
+        let mut win = StudioPreviewWindow::default();
+        // 第 1 次打开 -> 必须装配定时器
+        win.open_session(raw_mp4.display().to_string(), 1280, 720, true);
+        assert!(win.visible);
+        assert_ne!(win.hwnd_raw, 0);
+        assert!(win.has_active_timers, "首次打开必须装配播放与稳态定时器");
+        let first_hwnd = win.hwnd_raw;
+
+        // 模拟 10 秒素材拆分三段并删除中间段 [3000..7000)，验证 kept-time 有效时长缩短与跳删段
+        win.decoder.duration_sec = 10.0;
+        win.video_clips = vec![
+            StudioVideoClip {
+                src_start_ms: 0,
+                src_end_ms: 3000,
+                speed: 1.0,
+            },
+            StudioVideoClip {
+                src_start_ms: 7000,
+                src_end_ms: 10000,
+                speed: 2.0,
+            },
+        ];
+        win.sync_cut_segments_from_video_clips();
+        // kept 时长 = 3.0s + (3.0s / 2.0) = 4.5s
+        assert!((win.kept_duration_sec() - 4.5).abs() < 0.02);
+        // kept_sec = 3.5s -> 跳过 [3000..7000) 落入第二段 7000 + 500*2 = 8000ms (8.0s)
+        assert!((win.kept_to_source_sec(3.5) - 8.0).abs() < 0.05);
+        win.playhead_sec = 3.5;
+        assert!((win.active_clip_speed_at_playhead() - 2.0).abs() < 1e-4);
+
+        // 关闭窗口：必须停止定时器、释放解码器、在 !keep_raw_on_close 时删除未导出原片
+        win.keep_raw_on_close = false;
+        win.close_window();
+        assert!(!win.visible);
+        assert!(!win.has_active_timers, "关窗必须停止定时器");
+        assert!(!win.decoder.has_real_video, "关窗必须立即释放解码器句柄");
+        assert!(!raw_mp4.exists(), "未勾选保留原片且未导出时关窗应安全清理临时原片");
+
+        // 第 2 次复用同一隐藏 HWND 打开：必须重新装配定时器（根治二次打开永久死锁！）
+        let raw_mp4_2 = tmp.join("raw_session_2.mp4");
+        std::fs::write(&raw_mp4_2, vec![0x33u8; 4096]).unwrap();
+        win.open_session(raw_mp4_2.display().to_string(), 1920, 1080, true);
+        assert!(win.visible);
+        assert_eq!(win.hwnd_raw, first_hwnd, "第二次打开应复用隐藏 HWND");
+        assert!(win.has_active_timers, "复用 HWND 二次打开必须重建定时器");
+
+        // 若原片路径登记在 session_exported_paths 保护集合内，即使 !keep_raw_on_close 也绝不可误删
+        win.keep_raw_on_close = false;
+        win.session_exported_paths
+            .insert(persistence::normalize_path_key(&raw_mp4_2.display().to_string()));
+        win.close_window();
+        assert!(raw_mp4_2.exists(), "已导出成品保护集合内的文件绝不可被误删");
+
+        destroy_native_window("studio_preview_window", &mut win.hwnd_raw);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn recovery_poison_pill_quarantines_after_two_unstable_attempts_and_preserves_raw_mp4() {
+        let _guard = lock_test_ui();
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_studio_poison_556_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rec_dir = tmp.join("studio_recovery");
+        std::fs::create_dir_all(&rec_dir).unwrap();
+
+        let raw_mp4 = tmp.join("precious_raw.mp4");
+        let original_bytes = vec![0x5Au8; 4096];
+        std::fs::write(&raw_mp4, &original_bytes).unwrap();
+
+        let mut win = StudioPreviewWindow::default();
+        win.raw_video_path = raw_mp4.display().to_string();
+        win.source_width = 1280;
+        win.source_height = 720;
+        win.decoder.duration_sec = 6.0;
+        win.ensure_default_clip();
+        assert!(win.save_recovery_snapshot(&rec_dir));
+
+        // 连续 2 次恢复但未满 4000ms 稳态即崩溃/重启：放行 2 次且计数升至 2
+        assert_eq!(
+            win.evaluate_startup_recovery(&rec_dir),
+            StudioRecoveryGateDecision::ProceedRecovery
+        );
+        assert_eq!(
+            win.evaluate_startup_recovery(&rec_dir),
+            StudioRecoveryGateDecision::ProceedRecovery
+        );
+
+        // 第 3 次启动恢复：触发 `#556` 毒丸熔断隔离，且 100% 保留原始 MP4 字节完好无损！
+        assert_eq!(
+            win.evaluate_startup_recovery(&rec_dir),
+            StudioRecoveryGateDecision::Quarantined
+        );
+        assert!(!StudioSessionStore::session_file_path_for(&rec_dir).exists());
+        let q_dir = StudioSessionStore::quarantine_dir_for(&rec_dir);
+        let quarantined_count = std::fs::read_dir(&q_dir)
+            .map(|it| it.filter_map(Result::ok).count())
+            .unwrap_or(0);
+        assert!(quarantined_count >= 1, "quarantine/ 下必须存在隔离的毒丸会话 JSON");
+        assert!(raw_mp4.exists(), "毒丸熔断 100% 严禁删除原片 MP4");
+        assert_eq!(std::fs::read(&raw_mp4).unwrap(), original_bytes);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1222,26 +1641,28 @@ mod tests {
         assert!(win.export_completed_card);
         assert_eq!(win.export_result_path, "C:\\out.mp4");
 
-        // 命名壁纸预设与禁用模态控件检查
+        // 49 款官方壁纸 SSOT 预设选择检查（索引 0 = "blossom_silk"）
         win.execute_drawer_action(
             HWND::default(),
             drawers::DrawerAction::SelectBackdropPreset(0),
             render::rect_xywh(0.0, 0.0, 100.0, 40.0),
             10.0,
         );
-        assert_eq!(win.render_config.background_preset_key, "abyssal_indigo");
-        win.export_opts.format = StudioExportFormat::WebmVp9;
-        win.export_active = false;
-        win.export_progress = ExportProgressState::Canceled;
-        win.export_completed_card = false;
-        let snap = win.to_snapshot();
-        let modal_lo = export_ui::compute_modal_layout(1280.0, 780.0, &snap);
-        let confirm = modal_lo
-            .controls
-            .iter()
-            .find(|c| matches!(c.action, export_ui::ModalAction::StartExport))
-            .expect("StartExport control must exist");
-        assert!(!confirm.enabled);
+        assert_eq!(
+            win.render_config.background_preset_key,
+            t3k_capture_record::STUDIO_BACKDROP_PRESETS[0].key
+        );
+        assert_eq!(t3k_capture_record::STUDIO_BACKDROP_PRESETS.len(), 49);
+
+        // 切换自动字幕绝不插入假占位文案
+        win.timeline.captions.clear();
+        win.execute_drawer_action(
+            HWND::default(),
+            drawers::DrawerAction::ToggleAutoCaptions,
+            render::rect_xywh(0.0, 0.0, 100.0, 28.0),
+            10.0,
+        );
+        assert!(win.timeline.captions.is_empty(), "禁止插入假占位字幕文案");
     }
 
     #[test]

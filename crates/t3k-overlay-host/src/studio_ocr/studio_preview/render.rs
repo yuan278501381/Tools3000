@@ -420,6 +420,7 @@ pub struct StudioPreviewSnapshot {
     pub export_toast_text: String,
     pub close_confirm_open: bool,
     pub skip_studio_next_time: bool,
+    pub snap_guide_kept_sec: Option<f64>,
     /// 可选离屏舞台测试帧 `(width, height, bgra)`。
     pub stage_preview_bgra: Option<(u32, u32, Vec<u8>)>,
 }
@@ -475,6 +476,7 @@ impl Default for StudioPreviewSnapshot {
             export_toast_text: String::new(),
             close_confirm_open: false,
             skip_studio_next_time: false,
+            snap_guide_kept_sec: None,
             stage_preview_bgra: None,
         }
     }
@@ -826,6 +828,7 @@ pub fn render_studio_preview_snapshot_to_d2d(
         stage_bmp.as_ref(),
         None,
         None,
+        None,
         &thumb_bmps,
         &HoverPart::None,
         None,
@@ -855,7 +858,7 @@ impl StudioPreviewWindow {
             preparing_session: self.preparing_session,
             playing: self.playing,
             playhead_sec: self.playhead_sec,
-            duration_sec: self.decoder.duration_sec.max(0.5),
+            duration_sec: self.kept_duration_sec(),
             playback_speed: self.playback_speed,
             loop_playback: self.loop_playback,
             preview_volume: self.preview_volume,
@@ -893,6 +896,7 @@ impl StudioPreviewWindow {
             export_toast_text: self.export_toast_text.clone(),
             close_confirm_open: self.close_confirm_open,
             skip_studio_next_time: self.skip_studio_next_time,
+            snap_guide_kept_sec: self.active_snap_kept_sec,
             stage_preview_bgra: None,
         };
         if !self.decoder.has_real_video
@@ -916,6 +920,7 @@ pub(crate) fn render_studio_scene_to_d2d(
     lo: &StudioHitLayout,
     stage_bmp: Option<&ID2D1Bitmap>,
     custom_bg_bmp: Option<&ID2D1Bitmap>,
+    preset_bg_bmp: Option<&ID2D1Bitmap>,
     watermark_bmp: Option<&ID2D1Bitmap>,
     thumb_bmps: &[(f64, ID2D1Bitmap)],
     hovered: &HoverPart,
@@ -959,6 +964,7 @@ pub(crate) fn render_studio_scene_to_d2d(
         lo.canvas_rect,
         stage_bmp,
         custom_bg_bmp,
+        preset_bg_bmp,
         watermark_bmp,
         selected_zoom_idx,
         selected_annot_idx,

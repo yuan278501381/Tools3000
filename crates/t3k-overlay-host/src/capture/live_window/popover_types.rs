@@ -127,6 +127,8 @@ pub enum PopoverHitAction {
     DropdownBeautyTornEdgeToggle(u8),
     DropdownBeautyMinimalStyle(bool, bool),
     DropdownRecordScope(usize),
+    DropdownRecordWindow(usize, i32, i32, i32, i32),
+    DropdownRecordMonitor(i32, i32, i32, i32),
     DropdownRecordFormat(usize),
     DropdownRecordFps(u32),
     DropdownRecordQuality(u32),

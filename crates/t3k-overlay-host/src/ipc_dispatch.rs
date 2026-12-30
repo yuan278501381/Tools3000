@@ -71,6 +71,8 @@ use crate::window_manager::runtime::{
 
 pub enum OverlayUiCommand {
     ShowCaptureOverlay { is_recording: bool, is_ocr: bool },
+    CaptureToggleRecording { scope: Option<String> },
+    CaptureToggleQuickFullscreenRecording,
     CancelCaptureOverlay,
     CaptureSwitchToRecord,
     CaptureToolbarConfigChanged { payload: Value },
@@ -407,6 +409,18 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 is_recording: mode.eq_ignore_ascii_case("record"),
                 is_ocr: mode.eq_ignore_ascii_case("ocr"),
             });
+        }
+        ("capture", "toggleRecording") | (_, "capture.toggleRecording") => {
+            let scope = payload.get("scope").and_then(|v| v.as_str()).map(str::to_string);
+            push_ui_command(OverlayUiCommand::CaptureToggleRecording { scope });
+        }
+        ("capture", "toggleQuickFullscreenRecording")
+        | (_, "capture.toggleQuickFullscreenRecording") => {
+            push_ui_command(OverlayUiCommand::CaptureToggleQuickFullscreenRecording);
+        }
+        ("recording", "startOverlay") | (_, "recording.startOverlay") => {
+            let scope = payload.get("scope").and_then(|v| v.as_str()).map(str::to_string);
+            push_ui_command(OverlayUiCommand::CaptureToggleRecording { scope });
         }
         ("capture", "cancel") | (_, "capture.cancel") => {
             push_ui_command(OverlayUiCommand::CancelCaptureOverlay);
@@ -1191,15 +1205,11 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
                 label: name.to_string(),
             });
         }
-        "Record" | "Quick Fullscreen Record" => {
-            if crate::studio_ocr::recording_indicator::is_recording_active() {
-                push_ui_command(OverlayUiCommand::RecordingStop);
-            } else {
-                push_ui_command(OverlayUiCommand::ShowCaptureOverlay {
-                    is_recording: true,
-                    is_ocr: false,
-                });
-            }
+        "Record" => {
+            push_ui_command(OverlayUiCommand::CaptureToggleRecording { scope: None });
+        }
+        "Quick Fullscreen Record" => {
+            push_ui_command(OverlayUiCommand::CaptureToggleQuickFullscreenRecording);
         }
         "Record Pause" => push_ui_command(OverlayUiCommand::RecordingPauseToggle),
         "Record Stop" => push_ui_command(OverlayUiCommand::RecordingStop),
@@ -1374,6 +1384,17 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 t3k_warn!("P3 Overlay display failed: {err}");
             }
         }
+        OverlayUiCommand::CaptureToggleRecording { scope } => {
+            if crate::studio_ocr::recording_indicator::is_recording_active() {
+                crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
+                let _ = stop_recording_and_hide();
+            } else if let Err(err) = crate::capture::live_window::show_recording_overlay_with_scope(scope.as_deref()) {
+                t3k_warn!("P3 Recording overlay display failed: {err}");
+            }
+        }
+        OverlayUiCommand::CaptureToggleQuickFullscreenRecording => {
+            crate::capture::live_window::toolbar_dispatch::toggle_quick_fullscreen_recording_live();
+        }
         OverlayUiCommand::CancelCaptureOverlay => {
             hide_capture_overlay_live();
             if let Ok(mut t) = global_toast_overlay().lock() {
@@ -1486,9 +1507,13 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             h,
             fast_preview,
         } => {
-            if let Ok(mut g) = global_studio_preview().lock() {
-                g.open_session(path, w, h, fast_preview);
-            }
+            crate::studio_ocr::studio_preview::open_studio_session_unlocked(
+                path,
+                w,
+                h,
+                fast_preview,
+                None,
+            );
         }
         OverlayUiCommand::StudioClosePreview => {
             if let Ok(mut g) = global_studio_preview().lock() {

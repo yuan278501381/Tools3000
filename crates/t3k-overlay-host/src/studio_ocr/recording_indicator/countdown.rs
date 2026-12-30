@@ -26,7 +26,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, IDC_ARROW, SM_CXSCREEN,
     SM_CYSCREEN, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_NCHITTEST,
@@ -94,31 +94,21 @@ fn mul_matrix(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
     }
 }
 
-/// 从沙箱配置解析演播室 / 点击动效微提示文案（接入 16 语种词典，支持空值回退紧凑态）。
-pub fn resolve_countdown_effect_tip(i18n: &OverlayI18n) -> String {
-    let cfg = load_sandbox_config();
-    let rec = cfg.get("recording");
-    let studio_mode = rec
-        .and_then(|r| r.get("studioMode"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
+/// 基于当前录屏会话快照解析倒计时胶囊底部微提示文案（同源读取会话态，绝不读磁盘旧配置）。
+pub fn resolve_countdown_effect_tip_for_session(
+    studio_mode: bool,
+    zoom_mode: i32,
+    show_click_effects: bool,
+    i18n: &OverlayI18n,
+) -> String {
     if studio_mode {
-        let auto_zoom = rec
-            .and_then(|r| r.get("studioAutoZoom"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let zoom_mode = rec
-            .and_then(|r| r.get("studioZoomMode"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(1);
-        if auto_zoom && zoom_mode != 0 {
-            if zoom_mode == 2 {
-                return i18n.tr(
-                    "点击鼠标 3D 立体缩放 · 录后可调",
-                    "Click for 3D zoom · Editable",
-                );
-            }
+        if zoom_mode == 2 {
+            return i18n.tr(
+                "点击鼠标 3D 立体缩放 · 录后可调",
+                "Click for 3D zoom · Editable",
+            );
+        }
+        if zoom_mode == 1 {
             return i18n.tr(
                 "点击鼠标自动平滑缩放 · 录后可调",
                 "Click to auto-zoom · Editable",
@@ -130,19 +120,38 @@ pub fn resolve_countdown_effect_tip(i18n: &OverlayI18n) -> String {
         );
     }
 
-    let click_zoom = rec
-        .and_then(|r| r.get("showClickZoom"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let click_ripple = rec
-        .and_then(|r| r.get("showClickEffects"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if click_zoom || click_ripple {
+    if show_click_effects {
         i18n.tr("鼠标点击动效已开启", "Click effects active")
     } else {
         String::new()
     }
+}
+
+/// 从沙箱配置解析演播室 / 点击动效微提示文案（兼容默认探针，缺省 `studioMode = true`）。
+#[allow(dead_code)]
+pub fn resolve_countdown_effect_tip(i18n: &OverlayI18n) -> String {
+    let cfg = load_sandbox_config();
+    let rec = cfg.get("recording");
+    let studio_mode = rec
+        .and_then(|r| r.get("studioMode"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let auto_zoom = rec
+        .and_then(|r| r.get("studioAutoZoom"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let zoom_mode = if auto_zoom {
+        rec.and_then(|r| r.get("studioZoomMode"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1) as i32
+    } else {
+        0
+    };
+    let click_ripple = rec
+        .and_then(|r| r.get("showClickEffects"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    resolve_countdown_effect_tip_for_session(studio_mode, zoom_mode, click_ripple, i18n)
 }
 
 fn query_monitor_rect_for_target(target: Option<RectI>) -> (RectI, (i32, i32)) {
@@ -264,7 +273,13 @@ pub(super) fn render_countdown_window_locked(guard: &mut RecordingIndicator, now
     }
 
     let i18n = OverlayI18n::global();
-    let effect_tip = resolve_countdown_effect_tip(i18n);
+    let is_gif = guard.session_format.eq_ignore_ascii_case("gif");
+    let effect_tip = resolve_countdown_effect_tip_for_session(
+        guard.session_studio_mode && !is_gif,
+        guard.session_zoom_mode,
+        guard.session_show_click_effects,
+        i18n,
+    );
     let has_effect_tip = !effect_tip.is_empty();
 
     let target_opt = if guard.border.target_rect.width() > 0 && guard.border.target_rect.height() > 0
@@ -958,6 +973,10 @@ unsafe extern "system" fn countdown_wnd_proc(
     match msg {
         WM_NCHITTEST => LRESULT(windows::Win32::UI::WindowsAndMessaging::HTTRANSPARENT as isize),
         WM_ERASEBKGND => LRESULT(1),
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+            let _ = super::cancel_recording_and_hide();
+            LRESULT(0)
+        }
         WM_KEYDOWN if wparam.0 as u16 == VK_SPACE.0 => {
             super::skip_countdown();
             LRESULT(0)

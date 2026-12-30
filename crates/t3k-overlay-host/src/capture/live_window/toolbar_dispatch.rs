@@ -32,11 +32,13 @@ use crate::capture::pin_windows::{
 use crate::capture::scroll_overlay::{ScrollOverlayMode, start_scroll_capture_live};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    crop_image_buf, now_epoch_ms, resolve_capture_save_dir, resolve_recording_countdown_sec,
-    resolve_recording_save_dir, write_image_to_clipboard_dib,
+    crop_image_buf, now_epoch_ms, resolve_capture_save_dir, resolve_recording_save_dir,
+    write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
-use crate::studio_ocr::recording_indicator::start_or_update_recording_indicator;
+use crate::studio_ocr::recording_indicator::{
+    RecordingSessionOptions, start_recording_indicator_with_session,
+};
 
 use super::hud_renderer::copy_text_to_clipboard;
 use super::input_handler::current_selection_rect;
@@ -236,7 +238,7 @@ pub fn handle_toolbar_invoke(id: usize) {
         }
         12 => {
             if is_rec {
-                let rec_cfg = CaptureOverlayMultiMonitor::global()
+                let rec_params = CaptureOverlayMultiMonitor::global()
                     .lock()
                     .ok()
                     .map(|g| {
@@ -253,37 +255,47 @@ pub fn handle_toolbar_invoke(id: usize) {
                             g.record_include_keycast,
                             g.record_mic,
                             g.record_sys,
+                            g.record_sys_device_id.clone(),
+                            g.record_mic_device_id.clone(),
                             g.record_countdown_sec,
                             g.record_hide_desktop_icons,
                             g.record_hide_taskbar,
                             g.record_typing_auto_zoom,
                             g.record_voice_enhance,
                             g.record_target_app_audio_only,
-                            g.record_mic_device_id.clone(),
+                            g.record_copy_to_clipboard,
+                            g.record_target_window_hwnd,
                         )
                     })
-                    .unwrap_or((
-                        RectI::new(200, 160, 1000, 720),
-                        0,
-                        0,
-                        30,
-                        8,
-                        false,
-                        false,
-                        0,
-                        true,
-                        true,
-                        true,
-                        0,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        String::new(),
-                    ));
+                    .unwrap_or_else(|| {
+                        let mut tmp = CaptureOverlayMultiMonitor::default();
+                        super::prefs_io::load_recording_setup_from_config(&mut tmp);
+                        (
+                            RectI::new(200, 160, 1000, 720),
+                            tmp.record_scope_idx,
+                            tmp.record_format_idx,
+                            tmp.record_fps,
+                            tmp.record_bitrate_mbps,
+                            tmp.record_studio_mode,
+                            tmp.record_show_click_effects,
+                            tmp.record_zoom_effect_mode,
+                            tmp.record_include_keycast,
+                            tmp.record_mic,
+                            tmp.record_sys,
+                            tmp.record_sys_device_id,
+                            tmp.record_mic_device_id,
+                            tmp.record_countdown_sec,
+                            tmp.record_hide_desktop_icons,
+                            tmp.record_hide_taskbar,
+                            tmp.record_typing_auto_zoom,
+                            tmp.record_voice_enhance,
+                            tmp.record_target_app_audio_only,
+                            tmp.record_copy_to_clipboard,
+                            tmp.record_target_window_hwnd,
+                        )
+                    });
                 let (
-                    sel_rect,
+                    raw_rect,
                     scope_idx,
                     fmt_idx,
                     fps,
@@ -292,146 +304,43 @@ pub fn handle_toolbar_invoke(id: usize) {
                     show_click_effects,
                     zoom_effect_mode,
                     include_keycast,
-                    record_mic,
-                    record_sys,
-                    ov_countdown,
+                    capture_mic,
+                    capture_sys,
+                    sys_device_id,
+                    mic_device_id,
+                    countdown_sec,
                     hide_desktop_icons,
                     hide_taskbar,
                     typing_auto_zoom,
                     voice_enhance,
                     target_app_audio_only,
-                    mic_device_id,
-                ) = rec_cfg;
-                let countdown = if ov_countdown > 0 {
-                    ov_countdown
-                } else {
-                    resolve_recording_countdown_sec()
-                };
-                let scope_mode = match scope_idx {
-                    1 => RecordScopeMode::Window,
-                    2 => RecordScopeMode::Fullscreen,
-                    _ => RecordScopeMode::Region,
-                };
-                let (fmt_name, fmt_ext) = match fmt_idx {
-                    1 => ("hevc", "mp4"),
-                    2 => ("webm", "webm"),
-                    3 => ("gif", "gif"),
-                    _ => ("mp4", "mp4"),
-                };
+                    copy_to_clipboard,
+                    target_window_hwnd,
+                ) = rec_params;
                 close_capture_overlay_with_reason("commit");
-                let session_id = format!("rec_{}", now_epoch_ms());
-                let rec_state = if countdown > 0 {
-                    RecordState::Countdown
-                } else {
-                    RecordState::Recording
-                };
-                let _ = start_or_update_recording_indicator(
-                    session_id.clone(),
-                    sel_rect,
-                    scope_mode,
-                    rec_state,
-                    countdown,
-                );
-                sync_recording_shortcut_hint(rec_state, sel_rect);
-                t3k_logging::t3k_info!(
-                    "屏幕录制已准备: session={}, countdown={}s, fmt={}, fps={}, area={}x{}",
-                    session_id,
-                    countdown,
-                    fmt_name,
+                launch_recording_session_with_params(RecordingLaunchParams {
+                    raw_rect,
+                    scope_idx,
+                    fmt_idx,
                     fps,
-                    sel_rect.width(),
-                    sel_rect.height()
-                );
-                t3k_logging::flush_global_logger();
-                if OverlayIpcClient::global().has_pipe_session() {
-                    let _ = OverlayIpcClient::global().notify_host(
-                        "recording.startConfirm",
-                        json!({
-                            "sessionId": session_id,
-                            "countdownSec": countdown,
-                            "scope": scope_idx,
-                            "format": fmt_name,
-                            "fps": fps,
-                            "bitrateMbps": bitrate_mbps,
-                            "studioMode": studio_mode,
-                            "showClickEffects": show_click_effects,
-                            "zoomEffectMode": zoom_effect_mode,
-                            "includeKeycast": include_keycast,
-                            "recordMic": record_mic,
-                            "recordSysAudio": record_sys,
-                            "micDeviceId": mic_device_id,
-                            "hideDesktopIcons": hide_desktop_icons,
-                            "hideTaskbar": hide_taskbar,
-                            "typingAutoZoom": typing_auto_zoom,
-                            "voiceEnhance": voice_enhance,
-                            "targetAppAudioOnly": target_app_audio_only,
-                            "rect": {
-                                "x": sel_rect.left,
-                                "y": sel_rect.top,
-                                "width": sel_rect.width(),
-                                "height": sel_rect.height()
-                            }
-                        }),
-                    );
-                    let output_path = resolve_recording_save_dir()
-                        .join(format!("record_{session_id}.{fmt_ext}"))
-                        .display()
-                        .to_string();
-                    let sid_for_shm = session_id.clone();
-                    let _ = OverlayIpcClient::global().delegate_to_worker(
-                        "record-encode",
-                        "start",
-                        json!({
-                            "sessionId": session_id,
-                            "outputPath": output_path,
-                            "format": fmt_name,
-                            "fps": fps,
-                            "bitrateMbps": bitrate_mbps,
-                            "recordMic": record_mic,
-                            "recordSysAudio": record_sys,
-                            "micDeviceId": mic_device_id,
-                            "rect": {
-                                "x": sel_rect.left,
-                                "y": sel_rect.top,
-                                "width": sel_rect.width(),
-                                "height": sel_rect.height()
-                            }
-                        }),
-                        move |resp| {
-                            if resp.get("success") == Some(&serde_json::Value::Bool(true))
-                                && let Some(shm) = resp.get("shmName").and_then(serde_json::Value::as_str)
-                                && let Some(slot_bytes) = resp.get("frameSlotBytes").and_then(serde_json::Value::as_u64)
-                            {
-                                let w = resp.get("width").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.width().max(16) as u64) as u32;
-                                let h = resp.get("height").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.height().max(16) as u64) as u32;
-                                let eff_fps = resp.get("fps").and_then(serde_json::Value::as_u64).unwrap_or(fps as u64) as u32;
-                                crate::studio_ocr::recording_indicator::attach_record_encode_shm(
-                                    &sid_for_shm,
-                                    shm,
-                                    slot_bytes as usize,
-                                    w,
-                                    h,
-                                    eff_fps,
-                                );
-                                t3k_logging::t3k_info!(
-                                    "RecordEncodeWorker: isolated encoder started: session={}",
-                                    sid_for_shm
-                                );
-                                t3k_logging::flush_global_logger();
-                                let _ = OverlayIpcClient::global().notify_host(
-                                    "recording.encoderReady",
-                                    json!({ "sessionId": sid_for_shm }),
-                                );
-                            } else {
-                                t3k_logging::t3k_warn!(
-                                    "RecordEncodeWorker start 失败: session={}, resp={}",
-                                    sid_for_shm,
-                                    resp
-                                );
-                            }
-                        },
-                    );
-                }
+                    bitrate_mbps,
+                    studio_mode,
+                    show_click_effects,
+                    zoom_effect_mode,
+                    include_keycast,
+                    capture_mic,
+                    capture_sys,
+                    sys_device_id,
+                    mic_device_id,
+                    countdown_sec,
+                    hide_desktop_icons,
+                    hide_taskbar,
+                    typing_auto_zoom,
+                    voice_enhance,
+                    target_app_audio_only,
+                    copy_to_clipboard,
+                    target_window_hwnd,
+                });
                 return;
             }
 
@@ -1308,6 +1217,259 @@ pub(crate) fn compose_modeless_pin_commit_image(
         .map(|comp| apply_capture_export_post_effects(ov, comp.composited))
 }
 
+/// 录屏开录完整会话参数（统一服务于准备栏确认开录与快速全屏直录）。
+#[derive(Debug, Clone)]
+pub(crate) struct RecordingLaunchParams {
+    pub raw_rect: RectI,
+    pub scope_idx: usize,
+    pub fmt_idx: usize,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    pub studio_mode: bool,
+    pub show_click_effects: bool,
+    pub zoom_effect_mode: i32,
+    pub include_keycast: bool,
+    pub capture_mic: bool,
+    pub capture_sys: bool,
+    pub sys_device_id: String,
+    pub mic_device_id: String,
+    pub countdown_sec: u32,
+    pub hide_desktop_icons: bool,
+    pub hide_taskbar: bool,
+    pub typing_auto_zoom: bool,
+    pub voice_enhance: bool,
+    pub target_app_audio_only: bool,
+    pub copy_to_clipboard: bool,
+    pub target_window_hwnd: usize,
+}
+
+/// 选区宽高强制偶像素向下对齐（`w &= !1; h &= !1`，防 NV12/H.264/HEVC 编码器与边框偏移）。
+#[inline]
+pub fn align_recording_rect_even(raw: RectI) -> RectI {
+    let w = (raw.width().max(16)) & !1;
+    let h = (raw.height().max(16)) & !1;
+    RectI::from_xywh(raw.left, raw.top, w.max(16), h.max(16))
+}
+
+/// 统一开录调度：严格对齐 P1 路 A 标准 IPC 字段，透传本次会话快照至 `RecordingIndicator` 与 `record-encode`。
+pub(crate) fn launch_recording_session_with_params(p: RecordingLaunchParams) {
+    let sel_rect = align_recording_rect_even(p.raw_rect);
+    let countdown = p.countdown_sec.min(10);
+    let scope_mode = match p.scope_idx {
+        1 => RecordScopeMode::Window,
+        2 => RecordScopeMode::Fullscreen,
+        _ => RecordScopeMode::Region,
+    };
+    let (fmt_name, fmt_ext) = match p.fmt_idx {
+        1 => ("hevc", "mp4"),
+        2 => ("webm", "webm"),
+        3 => ("gif", "gif"),
+        _ => ("mp4", "mp4"),
+    };
+    let is_gif = fmt_ext == "gif";
+    let eff_studio = p.studio_mode && !is_gif;
+    let safe_fps = p.fps.clamp(15, 120);
+    let safe_bitrate = p.bitrate_mbps.clamp(2, 60);
+
+    let session_id = format!("rec_{}", now_epoch_ms());
+    let output_path = resolve_recording_save_dir()
+        .join(format!("record_{session_id}.{fmt_ext}"))
+        .display()
+        .to_string();
+
+    let rec_state = if countdown > 0 {
+        RecordState::Countdown
+    } else {
+        RecordState::Recording
+    };
+
+    let sess_opts = RecordingSessionOptions {
+        studio_mode: eff_studio,
+        format: fmt_name.to_string(),
+        output_path: output_path.clone(),
+        zoom_mode: if eff_studio { p.zoom_effect_mode } else { 0 },
+        show_click_effects: p.show_click_effects,
+        copy_to_clipboard: p.copy_to_clipboard,
+        fps: safe_fps,
+        bitrate_mbps: safe_bitrate,
+        include_keycast: p.include_keycast,
+        hide_desktop_icons: p.hide_desktop_icons,
+        hide_taskbar: p.hide_taskbar,
+        target_window_hwnd: p.target_window_hwnd,
+        capture_mic: p.capture_mic && !is_gif,
+        capture_sys: p.capture_sys && !is_gif,
+    };
+
+    let _ = start_recording_indicator_with_session(
+        session_id.clone(),
+        sel_rect,
+        scope_mode,
+        rec_state,
+        countdown,
+        Some(&sess_opts),
+    );
+    sync_recording_shortcut_hint(rec_state, sel_rect);
+
+    t3k_logging::t3k_info!(
+        "屏幕录制已准备: session={}, countdown={}s, fmt={}, fps={}, bitrate={}Mbps, studio={}, area={}x{}",
+        session_id,
+        countdown,
+        fmt_name,
+        safe_fps,
+        safe_bitrate,
+        eff_studio,
+        sel_rect.width(),
+        sel_rect.height()
+    );
+    t3k_logging::flush_global_logger();
+
+    if OverlayIpcClient::global().has_pipe_session() {
+        let rect_json = json!({
+            "x": sel_rect.left,
+            "y": sel_rect.top,
+            "width": sel_rect.width(),
+            "height": sel_rect.height()
+        });
+        let _ = OverlayIpcClient::global().notify_host(
+            "recording.startConfirm",
+            json!({
+                "sessionId": session_id,
+                "rect": rect_json,
+                "format": fmt_name,
+                "fps": safe_fps,
+                "bitrate": safe_bitrate,
+                "captureSystemAudio": sess_opts.capture_sys,
+                "captureMicrophone": sess_opts.capture_mic,
+                "systemAudioDeviceId": p.sys_device_id,
+                "microphoneDeviceId": p.mic_device_id,
+                "voiceEnhance": p.voice_enhance,
+                "countdownSec": countdown,
+                "studioMode": eff_studio,
+                "hideDesktopIcons": p.hide_desktop_icons,
+                "hideTaskbar": p.hide_taskbar,
+                "targetWindowHwnd": p.target_window_hwnd as u64,
+                "outputPath": output_path,
+                "scope": p.scope_idx,
+                "showClickEffects": p.show_click_effects,
+                "zoomEffectMode": sess_opts.zoom_mode,
+                "includeKeycast": p.include_keycast,
+                "typingAutoZoom": p.typing_auto_zoom,
+                "targetAppAudioOnly": p.target_app_audio_only,
+                "copyToClipboard": p.copy_to_clipboard,
+            }),
+        );
+
+        let sid_for_shm = session_id.clone();
+        let _ = OverlayIpcClient::global().delegate_to_worker(
+            "record-encode",
+            "start",
+            json!({
+                "sessionId": session_id,
+                "outputPath": output_path,
+                "format": fmt_name,
+                "fps": safe_fps,
+                "bitrate": safe_bitrate,
+                "captureSystemAudio": sess_opts.capture_sys,
+                "captureMicrophone": sess_opts.capture_mic,
+                "systemAudioDeviceId": p.sys_device_id,
+                "microphoneDeviceId": p.mic_device_id,
+                "voiceEnhance": p.voice_enhance,
+                "targetWindowHwnd": p.target_window_hwnd as u64,
+                "rect": {
+                    "x": sel_rect.left,
+                    "y": sel_rect.top,
+                    "width": sel_rect.width(),
+                    "height": sel_rect.height()
+                }
+            }),
+            move |resp| {
+                if resp.get("success") == Some(&serde_json::Value::Bool(true))
+                    && let Some(shm) = resp.get("shmName").and_then(serde_json::Value::as_str)
+                    && let Some(slot_bytes) = resp
+                        .get("frameSlotBytes")
+                        .and_then(serde_json::Value::as_u64)
+                {
+                    let w = resp
+                        .get("width")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(sel_rect.width().max(16) as u64)
+                        as u32;
+                    let h = resp
+                        .get("height")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(sel_rect.height().max(16) as u64)
+                        as u32;
+                    let eff_fps = resp
+                        .get("fps")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(safe_fps as u64) as u32;
+                    crate::studio_ocr::recording_indicator::attach_record_encode_shm(
+                        &sid_for_shm,
+                        shm,
+                        slot_bytes as usize,
+                        w,
+                        h,
+                        eff_fps,
+                    );
+                    t3k_logging::t3k_info!(
+                        "RecordEncodeWorker: isolated encoder started: session={}",
+                        sid_for_shm
+                    );
+                    t3k_logging::flush_global_logger();
+                    let _ = OverlayIpcClient::global().notify_host(
+                        "recording.encoderReady",
+                        json!({ "sessionId": sid_for_shm }),
+                    );
+                } else {
+                    t3k_logging::t3k_warn!(
+                        "RecordEncodeWorker start 失败: session={}, resp={}",
+                        sid_for_shm,
+                        resp
+                    );
+                }
+            },
+        );
+    }
+}
+
+/// 快速全屏直录切换（光标所在物理屏整屏直接开录，若已在录制中则直接停录；绝不退化为区域选框）。
+pub fn toggle_quick_fullscreen_recording_live() {
+    if crate::studio_ocr::recording_indicator::is_recording_active() {
+        super::shortcut_hint::hide_shortcut_hint_window();
+        let _ = crate::studio_ocr::recording_indicator::stop_recording_and_hide();
+        return;
+    }
+    if super::CAPTURE_OVERLAY_ACTIVE.load(Ordering::Acquire) {
+        close_capture_overlay_with_reason("quick_fullscreen_record");
+    }
+    let mon_rect = super::record_dropdown_helpers::resolve_cursor_monitor_rect();
+    let mut cfg_ov = CaptureOverlayMultiMonitor::default();
+    super::prefs_io::load_recording_setup_from_config(&mut cfg_ov);
+    launch_recording_session_with_params(RecordingLaunchParams {
+        raw_rect: mon_rect,
+        scope_idx: 2,
+        fmt_idx: cfg_ov.record_format_idx,
+        fps: cfg_ov.record_fps,
+        bitrate_mbps: cfg_ov.record_bitrate_mbps,
+        studio_mode: cfg_ov.record_studio_mode,
+        show_click_effects: cfg_ov.record_show_click_effects,
+        zoom_effect_mode: cfg_ov.record_zoom_effect_mode,
+        include_keycast: cfg_ov.record_include_keycast,
+        capture_mic: cfg_ov.record_mic,
+        capture_sys: cfg_ov.record_sys,
+        sys_device_id: cfg_ov.record_sys_device_id,
+        mic_device_id: cfg_ov.record_mic_device_id,
+        countdown_sec: cfg_ov.record_countdown_sec,
+        hide_desktop_icons: cfg_ov.record_hide_desktop_icons,
+        hide_taskbar: cfg_ov.record_hide_taskbar,
+        typing_auto_zoom: cfg_ov.record_typing_auto_zoom,
+        voice_enhance: cfg_ov.record_voice_enhance,
+        target_app_audio_only: false,
+        copy_to_clipboard: cfg_ov.record_copy_to_clipboard,
+        target_window_hwnd: 0,
+    });
+}
+
 /// 构造发往 P1 的 `capture.clipboardImageCopied` 旁路直通载荷（SSOT）。
 /// 仅当剪贴板已写入且存在有效落盘路径时才返回含 `path`/`sourceApp`/`sequenceNumber` 的完整载荷；
 /// 纯复制（无落盘路径）恒返回 `None`，放行系统 `WM_CLIPBOARDUPDATE` 自然入库杜绝吞图。
@@ -1329,6 +1491,21 @@ pub(crate) fn build_clipboard_image_copied_bypass_payload(
         "sourceApp": "Tools3000.exe",
         "sequenceNumber": clip_seq,
     }))
+}
+
+/// 按可选初始范围预设（`"region"` / `"window"` / `"fullscreen"`）打开录屏准备栏。
+pub fn show_recording_overlay_with_scope(scope: Option<&str>) -> Result<(), String> {
+    super::show_capture_overlay_live_for_role(true, false)?;
+    if let Some(sc) = scope
+        && !sc.trim().is_empty()
+        && let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock()
+    {
+        super::record_dropdown_helpers::apply_recording_scope_preset(&mut guard, sc);
+    }
+    super::clear_toolbar_layout_cache();
+    render_capture_overlay_frame();
+    sync_shortcut_hint_for_current_state();
+    Ok(())
 }
 
 #[cfg(test)]
