@@ -1529,12 +1529,11 @@ impl SettingsAppView {
                     if let Some(cur) = resolve_feedback_lightbox_active_index(
                         load_feedback_lightbox_index(&this.ui_strings),
                         cur_total,
-                    ) {
-                        if let Some(next_idx) = step_feedback_lightbox_index(cur, cur_total, delta) {
+                    )
+                        && let Some(next_idx) = step_feedback_lightbox_index(cur, cur_total, delta) {
                             set_feedback_lightbox_index(&mut this.ui_strings, Some(next_idx));
                             cx.notify();
                         }
-                    }
                 }))
                 .child(lucide_svg(icon, 18.0).text_color(Hsla::from(rgb(0xFFFFFF))))
         };

@@ -1,9 +1,45 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/t3k-isolation",
+    "crates/t3k-protocol",
+    "crates/t3k-screen-selector",
+    "crates/t3k-extension-sdk",
+    "crates/t3k-clipboard-ui-core",
+    "crates/t3k-logging",
+    "crates/t3k-system",
+    "crates/t3k-config",
+    "crates/t3k-i18n",
+    "crates/t3k-hooks",
+    "crates/t3k-ipc",
+    "crates/t3k-lua",
+    "crates/t3k-update",
+    "crates/t3k-backup",
+    "crates/t3k-translate",
+    "crates/t3k-diagnostics",
+    "crates/t3k-actions",
+    "crates/t3k-service",
+    "crates/t3k-graphics",
+    "crates/t3k-dialog",
+    "crates/t3k-search",
+    "crates/t3k-gesture",
+    "crates/t3k-keycast",
+    "crates/t3k-tray",
+    "crates/t3k-text-expander",
+    "crates/t3k-remapper",
+    "crates/t3k-clipboard",
+    "crates/t3k-ocr",
+    "crates/t3k-capture-scroll",
+    "crates/t3k-overlays",
+    "crates/t3k-capture-grab",
+    "crates/t3k-capture-markup",
+    "crates/t3k-capture-pin",
+    "crates/t3k-capture-record",
+    "crates/t3k-media-worker",
+    "crates/t3k-window-manager",
+    "crates/t3k-overlay-host",
+    "crates/t3k-app",
     "src/cli",
-    "src/clipboard_ui",
-    "src/window_kit",
     "src/viewer",
     "src/ui_gpui/gpui_host",
     "src/ui_shared/design_tokens",
@@ -18,31 +54,17 @@ members = [
 
 [workspace.package]
 version = "1.7.25"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Gdi",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Com",
-    "Win32_System_IO",
-    "Win32_System_Pipes",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-    "Win32_UI_Controls",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_Ime",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
+# 微软官方 2026 最新 windows-rs 0.101.0 模块化生态（全仓 24 个 crate 统一收口）
+windows = "0.101.0"
+windows-core = "0.101.0"
+windows-version = "0.101.0"
 
 # Dev / Test 瘦身与加速铁律：
 # 自有业务代码保留精准行号堆栈（line-tables-only），第三方依赖关闭完整 debuginfo，
@@ -54,7 +76,7 @@ debug = "line-tables-only"
 debug = false
 
 # 全仓统一 Release 策略：
-# - 统一 panic = "unwind" 以 100% 守护 Tools3000_ClipboardUi.dll 进程内 FFI catch_unwind 与 GPUI 契约；
+# - 统一 panic = "unwind" 以 100% 守护 GPUI 与原生子进程 FFI catch_unwind 契约；
 # - 全部 13 个 crate 100% 共享仓库根唯一 target/release/ 缓存（绝不新增额外 profile 目录占磁盘）；
 # - 默认本地开发/试跑关闭 ThinLTO 并开启增量编译（GPUI 增量重编从 ~5min 直降至 ~20s）；
 # - 云端正式发版 (.github/workflows/release.yml) 与本地正式直发显式注入

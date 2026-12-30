@@ -1221,11 +1221,10 @@ impl SettingsAppView {
                                         }
                                         let (ox, oy) = origin_move.get();
                                         let pt = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
-                                        if let Some(&last) = this.gesture_shapes_state.draw_points.last() {
-                                            if (pt.0 - last.0).hypot(pt.1 - last.1) < 3.0 {
+                                        if let Some(&last) = this.gesture_shapes_state.draw_points.last()
+                                            && (pt.0 - last.0).hypot(pt.1 - last.1) < 3.0 {
                                                 return;
                                             }
-                                        }
                                         if this.gesture_shapes_state.draw_points.len() < 400 {
                                             this.gesture_shapes_state.draw_points.push(pt);
                                         }

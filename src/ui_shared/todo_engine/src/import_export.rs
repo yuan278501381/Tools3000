@@ -534,7 +534,7 @@ fn commit_parsed_batch_with_groups(
             continue;
         }
         let gkey = normalize_list_key(gname);
-        if !group_name_to_id.contains_key(&gkey) {
+        if let std::collections::hash_map::Entry::Vacant(e) = group_name_to_id.entry(gkey) {
             let new_group = TodoListGroup {
                 id: next_unique_id("grp"),
                 name: gname.to_string(),
@@ -548,7 +548,7 @@ fn commit_parsed_batch_with_groups(
             };
             let gid = new_group.id.clone();
             db.groups.push(new_group);
-            group_name_to_id.insert(gkey, gid);
+            e.insert(gid);
         }
     }
 
@@ -644,11 +644,10 @@ fn commit_parsed_batch_with_groups(
             }
         }
         for orig in &db.lists {
-            if !ordered_list_id_set.contains(&orig.id) {
-                if let Some(list) = by_id.remove(&orig.id) {
+            if !ordered_list_id_set.contains(&orig.id)
+                && let Some(list) = by_id.remove(&orig.id) {
                     reordered.push(list);
                 }
-            }
         }
         db.lists = reordered;
         list_name_to_idx.clear();
@@ -822,24 +821,21 @@ fn commit_parsed_batch_with_groups(
                 existing.recurrence = parsed.recurrence;
                 changed = true;
             }
-            if let Some(ts) = parsed.created_at.filter(|&v| v > 0) {
-                if existing.created_at != ts {
+            if let Some(ts) = parsed.created_at.filter(|&v| v > 0)
+                && existing.created_at != ts {
                     existing.created_at = ts;
                     changed = true;
                 }
-            }
-            if existing.completed_at.is_none() {
-                if let Some(cts) = parsed.completed_at.filter(|&v| v > 0) {
+            if existing.completed_at.is_none()
+                && let Some(cts) = parsed.completed_at.filter(|&v| v > 0) {
                     existing.completed_at = Some(cts);
                     changed = true;
                 }
-            }
-            if existing.updated_at <= 0 {
-                if let Some(uts) = parsed.updated_at.filter(|&v| v > 0) {
+            if existing.updated_at <= 0
+                && let Some(uts) = parsed.updated_at.filter(|&v| v > 0) {
                     existing.updated_at = uts;
                     changed = true;
                 }
-            }
             if existing.attached_path.is_empty() && !parsed.attached_path.is_empty() {
                 existing.attached_path = parsed.attached_path;
                 changed = true;
@@ -945,11 +941,10 @@ fn looks_like_html_markup(s: &str) -> bool {
     for i in 0..bytes.len() {
         if bytes[i] == b'<' && i + 1 < bytes.len() {
             let next = bytes[i + 1];
-            if next == b'/' || next.is_ascii_alphabetic() {
-                if bytes[i + 2..].contains(&b'>') {
+            if (next == b'/' || next.is_ascii_alphabetic())
+                && bytes[i + 2..].contains(&b'>') {
                     return true;
                 }
-            }
         }
     }
     false
@@ -1032,8 +1027,8 @@ fn parse_iso_timestamp_ms(raw: &str) -> Option<i64> {
         }
     }
 
-    if let Ok(num) = s.parse::<i64>() {
-        if num > 0 {
+    if let Ok(num) = s.parse::<i64>()
+        && num > 0 {
             if (1_000_000_000..=4_102_444_800).contains(&num) {
                 return Some(num * 1000);
             } else if (1_000_000_000_000..=4_102_444_800_000).contains(&num) {
@@ -1044,7 +1039,6 @@ fn parse_iso_timestamp_ms(raw: &str) -> Option<i64> {
                 return Some((num / 10_000) - 62_135_596_800_000);
             }
         }
-    }
 
     None
 }
@@ -1056,11 +1050,10 @@ fn normalize_reminder_at(raw: &str) -> String {
         return String::new();
     }
     if s.chars().all(|c| c.is_ascii_digit()) {
-        if let Some(ms) = parse_iso_timestamp_ms(s) {
-            if let Some(dt) = DateTime::from_timestamp_millis(ms) {
+        if let Some(ms) = parse_iso_timestamp_ms(s)
+            && let Some(dt) = DateTime::from_timestamp_millis(ms) {
                 return dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
             }
-        }
         return String::new();
     }
     s.to_string()
@@ -1124,8 +1117,8 @@ pub fn normalize_loose_date(raw: &str) -> String {
     }
 
     // 3. 纯数字时间戳：支持 Unix 秒 / Unix 毫秒 / Windows FILETIME / .NET Ticks
-    if let Ok(num) = s.parse::<i64>() {
-        if num > 0 {
+    if let Ok(num) = s.parse::<i64>()
+        && num > 0 {
             let unix_secs_opt = if (1_000_000_000..=4_102_444_800).contains(&num) {
                 // Unix seconds (2001 ~ 2100)
                 Some(num)
@@ -1141,13 +1134,11 @@ pub fn normalize_loose_date(raw: &str) -> String {
             } else {
                 None
             };
-            if let Some(secs) = unix_secs_opt {
-                if let Some(dt) = DateTime::from_timestamp(secs, 0) {
+            if let Some(secs) = unix_secs_opt
+                && let Some(dt) = DateTime::from_timestamp(secs, 0) {
                     return dt.format("%Y-%m-%d").to_string();
                 }
-            }
         }
-    }
 
     // 4. 尝试完整 RFC3339 解析
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
@@ -1171,8 +1162,8 @@ fn parse_ms_recurrence(val: Option<&Value>) -> RecurrenceRule {
             .unwrap_or("")
             .to_ascii_lowercase();
         if ptype == "weekly" {
-            if let Some(days) = pattern.get("daysOfWeek").and_then(Value::as_array) {
-                if days.len() == 5 {
+            if let Some(days) = pattern.get("daysOfWeek").and_then(Value::as_array)
+                && days.len() == 5 {
                     let has_weekend = days.iter().any(|d| {
                         let ds = d.as_str().unwrap_or("").to_ascii_lowercase();
                         ds == "saturday" || ds == "sunday"
@@ -1181,7 +1172,6 @@ fn parse_ms_recurrence(val: Option<&Value>) -> RecurrenceRule {
                         return RecurrenceRule::Weekdays;
                     }
                 }
-            }
             return RecurrenceRule::Weekly;
         }
         return parse_recurrence_str(&ptype);
@@ -1434,8 +1424,8 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
     let val: Value = serde_json::from_str(clean).map_err(|e| format!("invalid json: {e}"))?;
 
     // 1. 识别 Tools3000 原生 TodoDatabase 备份格式（按真实清单名重映射，避免 list_id 悬空）
-    if val.get("schema_version").is_some() && val.get("tasks").and_then(Value::as_array).is_some() {
-        if let Ok(parsed) = serde_json::from_value::<TodoDatabase>(val.clone()) {
+    if val.get("schema_version").is_some() && val.get("tasks").and_then(Value::as_array).is_some()
+        && let Ok(parsed) = serde_json::from_value::<TodoDatabase>(val.clone()) {
             let id_to_name: HashMap<String, String> = parsed
                 .lists
                 .iter()
@@ -1518,7 +1508,6 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 Vec::new(),
             );
         }
-    }
 
     // 2. 识别多清单嵌套结构（Microsoft 隐私门户 / Graph 批量导出）:
     //    { "lists": [ { "displayName": "Work", "tasks": [...] } ] }
@@ -1740,7 +1729,7 @@ pub fn import_from_csv_str(store: &mut TodoStore, raw_csv: &str) -> Result<Impor
     let col_steps = find_csv_column(headers, &["steps", "subtasks", "checklist", "步骤", "子任务"]);
     let col_recur = find_csv_column(headers, &["recurrence", "repeat", "重复"]);
 
-    fn cell<'a>(row: &'a [String], col: Option<usize>) -> &'a str {
+    fn cell(row: &[String], col: Option<usize>) -> &str {
         col.and_then(|i| row.get(i)).map(String::as_str).unwrap_or("")
     }
 
@@ -1858,15 +1847,14 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
                     });
                     continue;
                 }
-            } else if let Some(note_line) = trimmed.strip_prefix("> ") {
-                if let Some(last) = tasks.last_mut() {
+            } else if let Some(note_line) = trimmed.strip_prefix("> ")
+                && let Some(last) = tasks.last_mut() {
                     if !last.note.is_empty() {
                         last.note.push('\n');
                     }
                     last.note.push_str(note_line);
                     continue;
                 }
-            }
         }
 
         // 顶层任务
@@ -1876,25 +1864,19 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
             .or_else(|| trimmed.strip_prefix("* [x] "))
         {
             Some((true, rest))
-        } else if let Some(rest) = trimmed
+        } else { trimmed
             .strip_prefix("- [ ] ")
-            .or_else(|| trimmed.strip_prefix("* [ ] "))
-        {
-            Some((false, rest))
-        } else {
-            None
-        };
+            .or_else(|| trimmed.strip_prefix("* [ ] ")).map(|rest| (false, rest)) };
 
         if let Some((completed, raw_body)) = task_spec {
             let mut body = raw_body.trim().to_string();
             let mut due_date = String::new();
-            if let Some(due_idx) = body.rfind("(due:") {
-                if body.ends_with(')') {
+            if let Some(due_idx) = body.rfind("(due:")
+                && body.ends_with(')') {
                     let inner = &body[due_idx + 5..body.len() - 1];
                     due_date = normalize_loose_date(inner);
                     body = body[..due_idx].trim().to_string();
                 }
-            }
             let important = body.contains("[IMPORTANT]");
             if important {
                 body = body.replace("[IMPORTANT]", "").trim().to_string();
@@ -1958,11 +1940,10 @@ fn collect_sqlite_candidates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             if fname.ends_with("-wal") || fname.ends_with("-shm") || fname.ends_with("-journal") {
                 continue;
             }
-            if matches!(ext.as_str(), "db" | "sqlite" | "sqlite3") || fname.contains("todo") {
-                if is_sqlite_file(&path) {
+            if (matches!(ext.as_str(), "db" | "sqlite" | "sqlite3") || fname.contains("todo"))
+                && is_sqlite_file(&path) {
                     out.push(path);
                 }
-            }
         }
     }
 }
@@ -2075,7 +2056,7 @@ mod win_sqlite_bridge {
     const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
         fn GetProcAddress(hModule: *mut c_void, lpProcName: *const c_char) -> *const c_void;
         fn FreeLibrary(hLibModule: *mut c_void) -> c_int;
@@ -2146,12 +2127,12 @@ mod win_sqlite_bridge {
             }
 
             unsafe fn load_sym<T>(module: *mut c_void, name: &[u8]) -> Result<T, String> {
-                let ptr = GetProcAddress(module, name.as_ptr() as *const c_char);
+                let ptr = unsafe { GetProcAddress(module, name.as_ptr() as *const c_char) };
                 if ptr.is_null() {
                     let sym = String::from_utf8_lossy(name);
                     return Err(format!("missing_sqlite_symbol:{sym}"));
                 }
-                Ok(std::mem::transmute_copy(&ptr))
+                Ok(unsafe { std::mem::transmute_copy(&ptr) })
             }
 
             unsafe {
@@ -2489,11 +2470,10 @@ pub fn import_from_microsoft_todo_sqlite(
                 let col_collapsed = find_col_idx(&cols, &["is_collapsed", "collapsed"]);
 
                 for (orig_idx, row) in rows.into_iter().enumerate() {
-                    if let Some(di) = col_del {
-                        if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+                    if let Some(di) = col_del
+                        && parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                             continue;
                         }
-                    }
                     let gname = col_name
                         .and_then(|i| row.get(i))
                         .map(String::as_str)
@@ -2569,11 +2549,10 @@ pub fn import_from_microsoft_todo_sqlite(
                 );
 
                 for (orig_idx, row) in rows.into_iter().enumerate() {
-                    if let Some(di) = col_del {
-                        if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+                    if let Some(di) = col_del
+                        && parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                             continue;
                         }
-                    }
                     let raw_name = col_name
                         .and_then(|i| row.get(i))
                         .map(String::as_str)
@@ -2662,11 +2641,10 @@ pub fn import_from_microsoft_todo_sqlite(
 
                 if let (Some(pi), Some(ti)) = (col_parent, col_title) {
                     for (orig_idx, row) in rows.into_iter().enumerate() {
-                        if let Some(di) = col_del {
-                            if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+                        if let Some(di) = col_del
+                            && parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                                 continue;
                             }
-                        }
                         let parent_id = row.get(pi).map(String::as_str).unwrap_or("").trim();
                         let st_title = row.get(ti).map(String::as_str).unwrap_or("").trim();
                         if parent_id.is_empty() || st_title.is_empty() {
@@ -2723,11 +2701,10 @@ pub fn import_from_microsoft_todo_sqlite(
                 let col_del = find_col_idx(&cols, &["deleted", "is_deleted"]);
                 if let (Some(pi), Some(ni)) = (col_parent, col_name) {
                     for row in rows {
-                        if let Some(di) = col_del {
-                            if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+                        if let Some(di) = col_del
+                            && parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                                 continue;
                             }
-                        }
                         let parent_id = row.get(pi).map(String::as_str).unwrap_or("").trim();
                         let display_name = row.get(ni).map(String::as_str).unwrap_or("").trim();
                         if parent_id.is_empty() || display_name.is_empty() {
@@ -2795,11 +2772,10 @@ pub fn import_from_microsoft_todo_sqlite(
         let today = today_iso_date();
         let mut indexed_tasks: Vec<(usize, String, bool, ParsedTask)> = Vec::new();
         for (orig_idx, row) in rows.into_iter().enumerate() {
-            if let Some(di) = col_del {
-                if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+            if let Some(di) = col_del
+                && parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                     continue;
                 }
-            }
             let title = row.get(ti).map(String::as_str).unwrap_or("").trim();
             if title.is_empty() {
                 continue;
@@ -2883,32 +2859,26 @@ pub fn import_from_microsoft_todo_sqlite(
                 .and_then(|v| parse_iso_timestamp_ms(v));
 
             let mut steps = Vec::new();
-            if let Some(tid) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
-                if let Some(s) = steps_by_task.remove(tid) {
+            if let Some(tid) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty())
+                && let Some(s) = steps_by_task.remove(tid) {
                     steps.extend(s);
                 }
-            }
-            if steps.is_empty() {
-                if let Some(tid) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
-                    if let Some(s) = steps_by_task.remove(tid) {
+            if steps.is_empty()
+                && let Some(tid) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty())
+                    && let Some(s) = steps_by_task.remove(tid) {
                         steps.extend(s);
                     }
-                }
-            }
 
             let mut attachments = Vec::new();
-            if let Some(tid) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
-                if let Some(atts) = attachments_by_task.remove(tid) {
+            if let Some(tid) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty())
+                && let Some(atts) = attachments_by_task.remove(tid) {
                     attachments.extend(atts);
                 }
-            }
-            if attachments.is_empty() {
-                if let Some(tid) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
-                    if let Some(atts) = attachments_by_task.remove(tid) {
+            if attachments.is_empty()
+                && let Some(tid) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty())
+                    && let Some(atts) = attachments_by_task.remove(tid) {
                         attachments.extend(atts);
                     }
-                }
-            }
 
             indexed_tasks.push((
                 orig_idx,

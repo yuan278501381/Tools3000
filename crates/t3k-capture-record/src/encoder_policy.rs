@@ -1,0 +1,1059 @@
+//! 录屏双轨硬件/软件编码器策略、诚实能力判定与持久化崩溃熔断黑名单 (`#536` SSOT)。
+//!
+//! 固化全部历史红线：
+//! 1. **双轨硬件编码候选排序**：
+//!    - 轨道 1：按 DXGI `VendorId` 与 CPU 架构精准剪枝独显硬编（`nvenc` / `amf` 全架构含 ARM64，
+//!      `qsv` 仅 x64 允许、ARM64 自动跳过）；
+//!    - 轨道 2：纯 Windows 原生 `MfD3d11Encoder` (`h264_d3d11_mf` / `hevc_d3d11_mf`，x64 & ARM64 通用)；
+//!    - 兼容层：FFmpeg `h264_mf` / `hevc_mf`（严格核验硬件，绝不伪报）；
+//!    - 兜底层：高稳软件编码 (`libx264` / `libopenh264` / `libx265` / `mpeg4` / `libvpx-vp9`)；
+//! 2. **诚实硬件能力判定** (`resolve_actual_hardware_encoder_flag`)：
+//!    严禁将 `h264_mf` / `hevc_mf` 软件回退（`mf_pass >= 1`）或未验证硬件标志伪报为 `hardware_encoder = true`；
+//! 3. **持久化崩溃编码器熔断黑名单**：
+//!    支持从 SHM 尾部 `RecProbeStatusSlot(48B)` 读取卡死/崩溃编码器名并按 `vendor/device/drv/os_build`
+//!    环境指纹持久化熔断（7 天自动过期或驱动升级后自动重探）。
+
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use t3k_logging::{t3k_info, t3k_warn};
+use t3k_system::atomic_write_str;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
+};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
+};
+use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR};
+
+use crate::constants::{
+    ENCODER_BLOCK_TTL_SECONDS, ENCODER_CACHE_FILE_NAME, ENCODER_CACHE_SCHEMA_VERSION,
+    HIGH_RES_HEVC_UPGRADE_AREA_PX, MF_D3D11_H264_ENCODER_ID, MF_D3D11_HEVC_ENCODER_ID,
+};
+use crate::mf_d3d11::probe_mf_d3d11_hardware_encoders;
+use crate::wasapi_capture::{AudioDeviceInfo, enumerate_audio_devices};
+use crate::worker_protocol::RecProbeStatusSlot;
+
+/// 录屏目标容器与编码格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordFormat {
+    #[serde(rename = "mp4_h264")]
+    Mp4H264 = 0,
+    #[serde(rename = "mp4_h265")]
+    Mp4H265 = 1,
+    #[serde(rename = "webm_vp9")]
+    WebmVp9 = 2,
+    #[serde(rename = "gif")]
+    Gif = 3,
+}
+
+impl RecordFormat {
+    pub fn from_wire_i32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Mp4H264),
+            1 => Some(Self::Mp4H265),
+            2 => Some(Self::WebmVp9),
+            3 => Some(Self::Gif),
+            _ => None,
+        }
+    }
+
+    pub const fn to_wire_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub fn parse_str(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "mp4" | "mp4_h264" | "h264" => Some(Self::Mp4H264),
+            "mp4_h265" | "hevc" | "h265" => Some(Self::Mp4H265),
+            "webm" | "webm_vp9" | "vp9" => Some(Self::WebmVp9),
+            "gif" => Some(Self::Gif),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mp4H264 => "mp4_h264",
+            Self::Mp4H265 => "mp4_h265",
+            Self::WebmVp9 => "webm_vp9",
+            Self::Gif => "gif",
+        }
+    }
+
+    pub const fn file_extension(self) -> &'static str {
+        match self {
+            Self::Mp4H264 | Self::Mp4H265 => ".mp4",
+            Self::WebmVp9 => ".webm",
+            Self::Gif => ".gif",
+        }
+    }
+}
+
+/// 编码器加速偏好模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordEncoderMode {
+    #[default]
+    Auto = 0,
+    HardwareOnly = 1,
+    SoftwareOnly = 2,
+}
+
+impl RecordEncoderMode {
+    pub fn parse_str(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "hardware" | "hw" => Self::HardwareOnly,
+            "software" | "sw" => Self::SoftwareOnly,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn from_wire_i32(value: i32) -> Self {
+        match value {
+            1 => Self::HardwareOnly,
+            2 => Self::SoftwareOnly,
+            _ => Self::Auto,
+        }
+    }
+
+    pub const fn to_wire_i32(self) -> i32 {
+        self as i32
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::HardwareOnly => "hardware",
+            Self::SoftwareOnly => "software",
+        }
+    }
+}
+
+/// DXGI 显卡 PCI 厂商枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuVendor {
+    #[default]
+    Unknown = 0,
+    Nvidia = 0x10DE,
+    Intel = 0x8086,
+    Amd = 0x1002,
+}
+
+impl GpuVendor {
+    pub const fn from_vendor_id(vendor_id: u32) -> Self {
+        match vendor_id {
+            0x10DE => Self::Nvidia,
+            0x8086 => Self::Intel,
+            0x1002 => Self::Amd,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Nvidia => "nvidia",
+            Self::Intel => "intel",
+            Self::Amd => "amd",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// 目标 CPU 架构（用于离线确定性验证 x64 / ARM64 编码器剪枝差异）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetArch {
+    X64,
+    Arm64,
+}
+
+impl TargetArch {
+    #[inline]
+    pub const fn current() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self::Arm64
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            Self::X64
+        }
+    }
+}
+
+/// 判断编码器名称是否归属硬件加速编码器家族。
+#[inline]
+pub fn is_hardware_encoder_codec_name(name: &str) -> bool {
+    name.contains("_nvenc")
+        || name.contains("_qsv")
+        || name.contains("_amf")
+        || name.contains("_mf")
+}
+
+/// 判断编码器名称是否为纯 Windows 原生 D3D11 + Media Foundation 编码器。
+#[inline]
+pub fn is_native_d3d11_mf_codec(name: &str) -> bool {
+    name == MF_D3D11_H264_ENCODER_ID || name == MF_D3D11_HEVC_ENCODER_ID
+}
+
+/// 按 CPU 架构剪枝不兼容的硬件编码器：
+/// - `nvenc` / `amf` 全架构（x64 + ARM64）均允许尝试；
+/// - `qsv` (Intel Quick Sync Video) 仅在 x64 架构允许，ARM64 下直接剪枝跳过。
+#[inline]
+pub fn is_arch_incompatible_codec(codec_name: &str, arch: TargetArch) -> bool {
+    arch == TargetArch::Arm64 && codec_name.contains("_qsv")
+}
+
+/// 按 DXGI 主显卡厂商剪枝跨厂商专有硬编（如 AMD 卡跳过 nvenc/qsv，杜绝无效探测挂起）。
+#[inline]
+pub fn is_vendor_specific_mismatch(codec_name: &str, primary_vendor: GpuVendor) -> bool {
+    if primary_vendor == GpuVendor::Unknown {
+        return false;
+    }
+    if codec_name.contains("_nvenc") && primary_vendor != GpuVendor::Nvidia {
+        return true;
+    }
+    if codec_name.contains("_qsv") && primary_vendor != GpuVendor::Intel {
+        return true;
+    }
+    if codec_name.contains("_amf") && primary_vendor != GpuVendor::Amd {
+        return true;
+    }
+    false
+}
+
+/// 诚实硬件能力判定 (`#536` 核心红线)：
+///
+/// - `h264_d3d11_mf` / `hevc_d3d11_mf`：仅当经过前置 `MFT_ENUM_FLAG_HARDWARE` + 后置
+///   `IMFSinkWriterEx::GetTransformForStream` 双重核验 (`mf_hardware_verified == true`) 才返回 `true`；
+/// - `_nvenc` / `_amf` / `_qsv`：独立厂商 GPU 硬件编码器返回 `true`；
+/// - FFmpeg `h264_mf` / `hevc_mf`：**严禁将 `mf_pass >= 1`（微软软件 MFT 回退通道）伪报为 `true`**，
+///   仅当 `mf_pass == 0 && mf_hardware_verified` 才允许返回 `true`；
+/// - 所有软编（`libx264` / `libopenh264` / `libx265` / `mpeg4` / `libvpx-vp9` / `gif`）恒返回 `false`。
+pub fn resolve_actual_hardware_encoder_flag(
+    codec_name: &str,
+    mf_pass: i32,
+    mf_hardware_verified: bool,
+) -> bool {
+    if codec_name.is_empty() {
+        return false;
+    }
+    if is_native_d3d11_mf_codec(codec_name) {
+        return mf_hardware_verified;
+    }
+    if codec_name.contains("_nvenc")
+        || codec_name.contains("_amf")
+        || codec_name.contains("_qsv")
+    {
+        return true;
+    }
+    if codec_name.contains("_mf") {
+        return mf_pass == 0 && mf_hardware_verified;
+    }
+    false
+}
+
+/// 判定实际选中编码器是否相对于用户请求格式发生降级（如请求 H.265 实际落回 H.264/mpeg4）。
+pub fn is_codec_format_downgraded(requested: RecordFormat, chosen_codec_name: &str) -> bool {
+    if chosen_codec_name.is_empty() {
+        return false;
+    }
+    match requested {
+        RecordFormat::Mp4H265 => {
+            !chosen_codec_name.contains("hevc") && !chosen_codec_name.contains("x265")
+        }
+        RecordFormat::Mp4H264 => chosen_codec_name == "mpeg4",
+        RecordFormat::WebmVp9 => !chosen_codec_name.contains("vp9"),
+        RecordFormat::Gif => chosen_codec_name != "gif",
+    }
+}
+
+/// 生成双轨录屏视频编码候选有序列表（使用当前编译目标架构）。
+pub fn build_dual_track_encoder_candidate_plan(
+    format: RecordFormat,
+    width: u32,
+    height: u32,
+    mode: RecordEncoderMode,
+    vendor: GpuVendor,
+    blocked_codecs: &[String],
+) -> Vec<String> {
+    build_dual_track_encoder_candidate_plan_for_arch(
+        format,
+        width,
+        height,
+        mode,
+        vendor,
+        blocked_codecs,
+        TargetArch::current(),
+    )
+}
+
+/// 生成双轨录屏视频编码候选有序列表（显式指定 `TargetArch`，便于在任意主机全量覆盖 x64 + ARM64 单测）。
+///
+/// 排序规则：
+/// 1. 轨道 1：按 DXGI VendorId + 架构剪枝的独显硬编（`nvenc` / `amf` 全架构含 ARM64，`qsv` 仅 x64）；
+/// 2. 轨道 2：纯 Windows 原生 `MfD3d11Encoder`（`h264_d3d11_mf` / `hevc_d3d11_mf`）；
+/// 3. 兼容层：FFmpeg `h264_mf` / `hevc_mf`（大分辨率 H.264 会追加 HEVC 提质）；
+/// 4. 兜底层：高稳软件回退 (`libx264` / `libopenh264` / `libx265` / `mpeg4` / `libvpx-vp9` / `gif`)。
+pub fn build_dual_track_encoder_candidate_plan_for_arch(
+    format: RecordFormat,
+    width: u32,
+    height: u32,
+    mode: RecordEncoderMode,
+    vendor: GpuVendor,
+    blocked_codecs: &[String],
+    arch: TargetArch,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(12);
+    let is_blocked = |name: &str| blocked_codecs.iter().any(|b| b == name);
+
+    let mut push_if_allowed = |name: &str| {
+        if name.is_empty() {
+            return;
+        }
+        let is_hw = is_hardware_encoder_codec_name(name);
+        if mode == RecordEncoderMode::SoftwareOnly && is_hw {
+            return;
+        }
+        if mode == RecordEncoderMode::HardwareOnly && !is_hw {
+            return;
+        }
+        if is_hw && is_arch_incompatible_codec(name, arch) {
+            return;
+        }
+        if is_hw && is_vendor_specific_mismatch(name, vendor) {
+            return;
+        }
+        if is_hw && is_blocked(name) {
+            return;
+        }
+        if !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+    };
+
+    let area = (width as u64).saturating_mul(height as u64);
+    match format {
+        RecordFormat::Mp4H264 => {
+            for name in ["h264_nvenc", "h264_amf", "h264_qsv"] {
+                push_if_allowed(name);
+            }
+            push_if_allowed(MF_D3D11_H264_ENCODER_ID);
+            push_if_allowed("h264_mf");
+            if area > HIGH_RES_HEVC_UPGRADE_AREA_PX {
+                push_if_allowed(MF_D3D11_HEVC_ENCODER_ID);
+                push_if_allowed("hevc_mf");
+            }
+            for name in ["libx264", "libopenh264", "mpeg4"] {
+                push_if_allowed(name);
+            }
+        }
+        RecordFormat::Mp4H265 => {
+            for name in ["hevc_nvenc", "hevc_amf", "hevc_qsv"] {
+                push_if_allowed(name);
+            }
+            push_if_allowed(MF_D3D11_HEVC_ENCODER_ID);
+            push_if_allowed("hevc_mf");
+            for name in ["libx265", "libx264", "mpeg4"] {
+                push_if_allowed(name);
+            }
+        }
+        RecordFormat::WebmVp9 => {
+            push_if_allowed("libvpx-vp9");
+        }
+        RecordFormat::Gif => {
+            push_if_allowed("gif");
+        }
+    }
+    out
+}
+
+pub fn split_csv_tokens(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub fn join_csv_tokens(items: &[String]) -> String {
+    items.join(",")
+}
+
+#[inline]
+pub fn current_unix_epoch_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 主显卡身份与驱动指纹（用于持久化熔断黑名单作用域键，驱动升级/OS 升级自动失效重探）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuProbeIdentity {
+    pub vendor: GpuVendor,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub adapter_name: String,
+    pub driver_version: u64,
+    pub env_key: String,
+    pub present_vendors: Vec<GpuVendor>,
+}
+
+impl Default for GpuProbeIdentity {
+    fn default() -> Self {
+        Self {
+            vendor: GpuVendor::Unknown,
+            vendor_id: 0,
+            device_id: 0,
+            adapter_name: String::new(),
+            driver_version: 0,
+            env_key: "generic_os0".to_string(),
+            present_vendors: Vec::new(),
+        }
+    }
+}
+
+type FnCreateDxgiFactory1 = unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
+
+fn load_system_dll_no_preload(dll_name: &str) -> Option<HMODULE> {
+    let wide: Vec<u16> = dll_name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: wide 为合法以 NUL 结尾的 UTF-16 字符串。
+    if let Ok(existing) = unsafe { GetModuleHandleW(PCWSTR(wide.as_ptr())) } {
+        return Some(existing);
+    }
+    // SAFETY: 仅在真正需要探测 GPU 时按需动态加载系统目录 DLL，冷启动零预载。
+    unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .or_else(|_| unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) })
+        .ok()
+}
+
+fn wide_buf_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// 通过动态加载 `dxgi.dll` 轻量探测主硬件显卡身份与驱动指纹（< 2ms，零 D3D11 设备开销，0 冷启预载）。
+pub fn detect_primary_gpu_identity() -> GpuProbeIdentity {
+    static CACHED: OnceLock<GpuProbeIdentity> = OnceLock::new();
+    CACHED.get_or_init(probe_primary_gpu_identity_uncached).clone()
+}
+
+/// 执行一次无缓存的真实 DXGI 适配器枚举（兼容双显卡笔记本：优先选独立显存更大的独显并记录全部在场厂商）。
+pub fn probe_primary_gpu_identity_uncached() -> GpuProbeIdentity {
+    let os_build = t3k_isolation::HostOsSnapshot::probe_current().build;
+    let mut id = GpuProbeIdentity {
+        env_key: format!("generic_os{os_build}"),
+        ..GpuProbeIdentity::default()
+    };
+
+    let Some(dxgi_mod) = load_system_dll_no_preload("dxgi.dll") else {
+        return id;
+    };
+    let Some(proc_addr) =
+        // SAFETY: dxgi_mod 为有效系统模块句柄，名称以 NUL 结尾。
+        (unsafe { GetProcAddress(dxgi_mod, PCSTR(c"CreateDXGIFactory1".as_ptr().cast())) })
+    else {
+        return id;
+    };
+    // SAFETY: CreateDXGIFactory1 签名与 Windows SDK 完全一致。
+    let create_factory: FnCreateDxgiFactory1 = unsafe { std::mem::transmute(proc_addr) };
+
+    let mut raw_factory: *mut c_void = std::ptr::null_mut();
+    // SAFETY: 传入 IDXGIFactory1 IID 与合法输出指针。
+    let hr = unsafe { create_factory(&IDXGIFactory1::IID, &mut raw_factory) };
+    if hr.is_err() || raw_factory.is_null() {
+        return id;
+    }
+    // SAFETY: CreateDXGIFactory1 成功返回已 AddRef 的 IDXGIFactory1 指针。
+    let factory: IDXGIFactory1 = unsafe { IDXGIFactory1::from_raw(raw_factory) };
+
+    let mut best_vram: usize = 0;
+    let mut best_is_discrete = false;
+    let mut found_any = false;
+
+    for idx in 0..32u32 {
+        // SAFETY: 有效 factory 接口枚举适配器。
+        let Ok(adapter): Result<IDXGIAdapter1, _> = (unsafe { factory.EnumAdapters1(idx) }) else {
+            break;
+        };
+        // SAFETY: 有效 adapter 接口读取描述符。
+        let Ok(desc): Result<DXGI_ADAPTER_DESC1, _> = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        let is_software = (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0
+            || desc.VendorId == 0x1414;
+        if is_software || desc.VendorId == 0 {
+            continue;
+        }
+        let vendor = GpuVendor::from_vendor_id(desc.VendorId);
+        if vendor != GpuVendor::Unknown && !id.present_vendors.contains(&vendor) {
+            id.present_vendors.push(vendor);
+        }
+
+        let is_discrete = matches!(vendor, GpuVendor::Nvidia | GpuVendor::Amd)
+            && desc.DedicatedVideoMemory >= 256 * 1024 * 1024;
+        let is_better = !found_any
+            || (is_discrete && !best_is_discrete)
+            || (is_discrete == best_is_discrete && desc.DedicatedVideoMemory > best_vram);
+        if is_better {
+            // SAFETY: 检查 IDXGIDevice 接口版本以提取 UMD 驱动版本号。
+            let drv_ver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+                .map(|v| v as u64)
+                .unwrap_or(0);
+            id.vendor = vendor;
+            id.vendor_id = desc.VendorId;
+            id.device_id = desc.DeviceId;
+            id.adapter_name = wide_buf_to_string(&desc.Description);
+            id.driver_version = drv_ver;
+            id.env_key = format!(
+                "v{:x}_d{:x}_drv{:x}_os{}",
+                desc.VendorId, desc.DeviceId, drv_ver, os_build
+            );
+            best_vram = desc.DedicatedVideoMemory;
+            best_is_discrete = is_discrete;
+            found_any = true;
+        }
+    }
+
+    id
+}
+
+// ── 持久化崩溃编码器熔断黑名单 ────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedCodecEntry {
+    pub until: i64,
+    pub recorded_at: i64,
+    pub reason: String,
+    #[serde(default)]
+    pub permanent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferredCodecEntry {
+    pub codec: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncoderCacheDocument {
+    version: u32,
+    #[serde(default)]
+    blocked: BTreeMap<String, BTreeMap<String, BlockedCodecEntry>>,
+    #[serde(default)]
+    preferred: BTreeMap<String, BTreeMap<String, PreferredCodecEntry>>,
+}
+
+impl Default for EncoderCacheDocument {
+    fn default() -> Self {
+        Self {
+            version: ENCODER_CACHE_SCHEMA_VERSION,
+            blocked: BTreeMap::new(),
+            preferred: BTreeMap::new(),
+        }
+    }
+}
+
+/// 跨进程/跨会话持久化编码器探测结果与崩溃熔断黑名单。
+pub struct RecordEncoderProbeCache {
+    path: PathBuf,
+    inner: Mutex<CacheState>,
+}
+
+struct CacheState {
+    loaded: bool,
+    doc: EncoderCacheDocument,
+}
+
+impl RecordEncoderProbeCache {
+    /// 使用指定磁盘文件路径构造缓存实例（便于单元测试物理隔离）。
+    pub fn with_path(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            inner: Mutex::new(CacheState {
+                loaded: false,
+                doc: EncoderCacheDocument::default(),
+            }),
+        }
+    }
+
+    /// 按目录构造默认文件名 `record_encoder_cache.json` 的缓存实例。
+    pub fn in_directory(dir: &Path) -> Self {
+        Self::with_path(dir.join(ENCODER_CACHE_FILE_NAME))
+    }
+
+    pub fn cache_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读取当前环境指纹下处于熔断期或永久熔断的硬件编码器名单（升序去重）。
+    pub fn get_blocked_codecs(&self, env_key: &str, now_epoch_sec: i64) -> Vec<String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_loaded_locked(&mut guard);
+        let Some(map) = guard.doc.blocked.get(env_key) else {
+            return Vec::new();
+        };
+        let mut result: Vec<String> = map
+            .iter()
+            .filter(|(_, entry)| entry.permanent || entry.until > now_epoch_sec)
+            .map(|(codec, _)| codec.clone())
+            .collect();
+        result.sort();
+        result
+    }
+
+    /// 记录硬件编码器超时或挂起熔断（默认 7 天 TTL，仅针对硬件编码器生效）。
+    pub fn record_codec_timeout_or_hang(
+        &self,
+        env_key: &str,
+        codec_name: &str,
+        reason: &str,
+        now_epoch_sec: i64,
+    ) -> bool {
+        self.record_codec_block_internal(env_key, codec_name, reason, now_epoch_sec, false)
+    }
+
+    /// 直接从 SHM 尾部 `RecProbeStatusSlot(48B)` 读取崩溃/卡死时正在探测的编码器名并永久熔断避让。
+    ///
+    /// 返回被写入黑名单的编码器名（若槽位为空或非硬件编码器则返回 `None`）。
+    pub fn record_crash_from_probe_slot(
+        &self,
+        env_key: &str,
+        slot: &RecProbeStatusSlot,
+        reason: &str,
+        now_epoch_sec: i64,
+    ) -> Option<String> {
+        let hung_codec = slot.read_active_codec();
+        if hung_codec.is_empty() {
+            return None;
+        }
+        if self.record_codec_block_internal(env_key, &hung_codec, reason, now_epoch_sec, true) {
+            Some(hung_codec)
+        } else {
+            None
+        }
+    }
+
+    fn record_codec_block_internal(
+        &self,
+        env_key: &str,
+        codec_name: &str,
+        reason: &str,
+        now_epoch_sec: i64,
+        permanent: bool,
+    ) -> bool {
+        if env_key.is_empty() || codec_name.is_empty() || !is_hardware_encoder_codec_name(codec_name)
+        {
+            return false;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_loaded_locked(&mut guard);
+        guard.doc.version = ENCODER_CACHE_SCHEMA_VERSION;
+        let until = if permanent {
+            i64::MAX
+        } else {
+            now_epoch_sec.saturating_add(ENCODER_BLOCK_TTL_SECONDS)
+        };
+        guard
+            .doc
+            .blocked
+            .entry(env_key.to_string())
+            .or_default()
+            .insert(
+                codec_name.to_string(),
+                BlockedCodecEntry {
+                    until,
+                    recorded_at: now_epoch_sec,
+                    reason: reason.to_string(),
+                    permanent,
+                },
+            );
+        let saved = self.save_atomic_locked(&guard.doc);
+        t3k_warn!(
+            "RecordEncoderProbeCache: 熔断硬件编码器 codec={} env={} permanent={} reason={}",
+            codec_name,
+            env_key,
+            permanent,
+            reason
+        );
+        saved
+    }
+
+    /// 记录某编码器在本环境中初始化成功（自动解除旧黑名单并更新首选记录）。
+    pub fn record_codec_success(
+        &self,
+        env_key: &str,
+        format: RecordFormat,
+        codec_name: &str,
+        now_epoch_sec: i64,
+    ) -> bool {
+        if env_key.is_empty() || codec_name.is_empty() {
+            return false;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_loaded_locked(&mut guard);
+        let mut dirty = false;
+        if let Some(env_blocked) = guard.doc.blocked.get_mut(env_key)
+            && env_blocked.remove(codec_name).is_some()
+        {
+            dirty = true;
+        }
+        let fmt_key = format.to_wire_i32().to_string();
+        let needs_update = guard
+            .doc
+            .preferred
+            .get(env_key)
+            .and_then(|m| m.get(&fmt_key))
+            .is_none_or(|prev| prev.codec != codec_name);
+        if needs_update {
+            guard.doc.version = ENCODER_CACHE_SCHEMA_VERSION;
+            guard
+                .doc
+                .preferred
+                .entry(env_key.to_string())
+                .or_default()
+                .insert(
+                    fmt_key,
+                    PreferredCodecEntry {
+                        codec: codec_name.to_string(),
+                        updated_at: now_epoch_sec,
+                    },
+                );
+            dirty = true;
+        }
+        if dirty {
+            self.save_atomic_locked(&guard.doc)
+        } else {
+            true
+        }
+    }
+
+    /// 清空全部缓存的熔断黑名单与首选记录（对应 `recording.resetEncoderCache` RPC）。
+    pub fn clear_all(&self) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.doc = EncoderCacheDocument::default();
+        guard.loaded = true;
+        let saved = self.save_atomic_locked(&guard.doc);
+        t3k_info!("RecordEncoderProbeCache: 已清空全部编码器熔断黑名单与首选缓存");
+        saved
+    }
+
+    fn ensure_loaded_locked(&self, state: &mut CacheState) {
+        if state.loaded {
+            return;
+        }
+        state.loaded = true;
+        if self.path.as_os_str().is_empty() || !self.path.is_file() {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(&self.path)
+            && let Ok(parsed) = serde_json::from_str::<EncoderCacheDocument>(&text)
+        {
+            state.doc = parsed;
+        }
+    }
+
+    fn save_atomic_locked(&self, doc: &EncoderCacheDocument) -> bool {
+        if self.path.as_os_str().is_empty() {
+            return false;
+        }
+        let Ok(mut payload) = serde_json::to_string_pretty(doc) else {
+            return false;
+        };
+        payload.push('\n');
+        atomic_write_str(&self.path, &payload).is_ok()
+    }
+}
+
+// ── recording.getCapabilities 诚实能力探测报告结构 ────────────────────────────
+
+/// 单个编码器能力项（严禁将软编或软件回退 MFT 伪报为 `hardware = true`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncoderCapabilityItem {
+    pub format: String,
+    pub name: String,
+    pub hardware: bool,
+}
+
+/// GPU 硬件通道轻量探测快照。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingGpuProbeReport {
+    pub d3d11_available: bool,
+    pub d3d11_feature_level: u32,
+    pub media_foundation_hardware_mft_available: bool,
+    pub ffmpeg_d3d11va_compiled: bool,
+    pub adapter_luid_low: u32,
+    pub adapter_luid_high: i32,
+    pub d3d11_error: String,
+    pub media_foundation_error: String,
+    pub ffmpeg_error: String,
+}
+
+/// 面向设置页与 `recording.getEncoderCapabilities` 的全量诚实编码器能力报告。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingEncoderCapabilityReport {
+    pub hardware_available: bool,
+    pub preferred_backend: String,
+    pub preferred_label: String,
+    pub adapter_name: String,
+    pub adapter_vendor: String,
+    pub native_d3d11_h264: bool,
+    pub native_d3d11_hevc: bool,
+    pub native_mft_names: Vec<String>,
+    pub ffmpeg_hardware_codecs: Vec<String>,
+    pub software_codecs: Vec<String>,
+    pub blocked_codecs: Vec<String>,
+    pub diagnostic_detail: String,
+}
+
+/// 面向 `recording.getCapabilities` 的全量录屏能力探测报告。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingCapabilitiesReport {
+    pub capture_backends: Vec<String>,
+    pub encoders: Vec<EncoderCapabilityItem>,
+    #[serde(default, rename = "audioDevices")]
+    pub audio_devices: Vec<AudioDeviceInfo>,
+    pub gpu_encoding: RecordingGpuProbeReport,
+    pub encoder_capabilities: RecordingEncoderCapabilityReport,
+}
+
+/// 纯函数：根据原生 D3D11 硬件探测、FFmpeg 动态检测与黑名单拼装诚实编码器能力报告（100% 可离线单测）。
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_honest_encoder_capability_report(
+    gpu: &GpuProbeIdentity,
+    native_h264: bool,
+    native_hevc: bool,
+    native_mft_names: Vec<String>,
+    available_ffmpeg_hw_codecs: &[String],
+    available_software_codecs: &[String],
+    blocked_codecs: Vec<String>,
+    diagnostic_detail: String,
+    arch: TargetArch,
+) -> RecordingEncoderCapabilityReport {
+    let mut filtered_ffmpeg_hw = Vec::new();
+    for codec in available_ffmpeg_hw_codecs {
+        if !is_hardware_encoder_codec_name(codec) || is_native_d3d11_mf_codec(codec) {
+            continue;
+        }
+        // FFmpeg h264_mf/hevc_mf 包装器不直接算作独立 GPU 硬编（防止软件 MFT 伪报）
+        if codec.ends_with("_mf") {
+            continue;
+        }
+        if is_arch_incompatible_codec(codec, arch) {
+            continue;
+        }
+        let vendor_matches = gpu.present_vendors.iter().any(|&v| !is_vendor_specific_mismatch(codec, v))
+            || !is_vendor_specific_mismatch(codec, gpu.vendor);
+        if !vendor_matches || blocked_codecs.iter().any(|b| b == codec) {
+            continue;
+        }
+        if !filtered_ffmpeg_hw.contains(codec) {
+            filtered_ffmpeg_hw.push(codec.clone());
+        }
+    }
+
+    let native_h264_usable =
+        native_h264 && !blocked_codecs.iter().any(|b| b == MF_D3D11_H264_ENCODER_ID);
+    let native_hevc_usable =
+        native_hevc && !blocked_codecs.iter().any(|b| b == MF_D3D11_HEVC_ENCODER_ID);
+
+    let hardware_available =
+        !filtered_ffmpeg_hw.is_empty() || native_h264_usable || native_hevc_usable;
+
+    let (preferred_backend, preferred_label) = if let Some(first_hw) = filtered_ffmpeg_hw.first() {
+        let label = if first_hw.contains("_nvenc") {
+            "NVENC"
+        } else if first_hw.contains("_amf") {
+            "AMF"
+        } else if first_hw.contains("_qsv") {
+            "QSV"
+        } else {
+            "GPU"
+        };
+        (first_hw.clone(), label.to_string())
+    } else if native_h264_usable {
+        (
+            MF_D3D11_H264_ENCODER_ID.to_string(),
+            "D3D11 MF".to_string(),
+        )
+    } else if native_hevc_usable {
+        (
+            MF_D3D11_HEVC_ENCODER_ID.to_string(),
+            "D3D11 MF (HEVC)".to_string(),
+        )
+    } else if let Some(sw) = available_software_codecs.first() {
+        (sw.clone(), sw.clone())
+    } else {
+        ("gif".to_string(), "GIF (Built-in)".to_string())
+    };
+
+    RecordingEncoderCapabilityReport {
+        hardware_available,
+        preferred_backend,
+        preferred_label,
+        adapter_name: gpu.adapter_name.clone(),
+        adapter_vendor: gpu.vendor.slug().to_string(),
+        native_d3d11_h264: native_h264_usable,
+        native_d3d11_hevc: native_hevc_usable,
+        native_mft_names,
+        ffmpeg_hardware_codecs: filtered_ffmpeg_hw,
+        software_codecs: available_software_codecs.to_vec(),
+        blocked_codecs,
+        diagnostic_detail,
+    }
+}
+
+/// 执行实机诚实录屏编码器能力探测（动态加载 MF/DXGI，绝不静态预载，绝不伪报软编为硬编）。
+pub fn probe_recording_encoder_capabilities(
+    cache: Option<&RecordEncoderProbeCache>,
+) -> RecordingEncoderCapabilityReport {
+    let gpu = detect_primary_gpu_identity();
+    let mf_probe = probe_mf_d3d11_hardware_encoders();
+    let blocked = cache
+        .map(|c| c.get_blocked_codecs(&gpu.env_key, current_unix_epoch_seconds()))
+        .unwrap_or_default();
+
+    let mut mft_names = mf_probe.h264_mft_names.clone();
+    for name in &mf_probe.hevc_mft_names {
+        if !mft_names.contains(name) {
+            mft_names.push(name.clone());
+        }
+    }
+
+    let ff_probe = crate::ffmpeg_ffi::probe_dynamic_ffmpeg_codecs();
+    assemble_honest_encoder_capability_report(
+        &gpu,
+        mf_probe.h264_hardware_mft_available,
+        mf_probe.hevc_hardware_mft_available,
+        mft_names,
+        &ff_probe.hardware_codecs,
+        &ff_probe.software_codecs,
+        blocked,
+        mf_probe.detail_error,
+        TargetArch::current(),
+    )
+}
+
+/// 构造 `recording.getCapabilities` 完整响应报告。
+pub fn probe_full_recording_capabilities(
+    cache: Option<&RecordEncoderProbeCache>,
+) -> RecordingCapabilitiesReport {
+    let mf_probe = probe_mf_d3d11_hardware_encoders();
+    let enc_caps = probe_recording_encoder_capabilities(cache);
+    let mut encoders = Vec::new();
+    for codec in &enc_caps.ffmpeg_hardware_codecs {
+        let fmt = if codec.starts_with("hevc") {
+            "mp4_h265"
+        } else {
+            "mp4_h264"
+        };
+        encoders.push(EncoderCapabilityItem {
+            format: fmt.to_string(),
+            name: codec.clone(),
+            hardware: resolve_actual_hardware_encoder_flag(codec, 0, true),
+        });
+    }
+    if enc_caps.native_d3d11_h264 {
+        encoders.push(EncoderCapabilityItem {
+            format: "mp4_h264".to_string(),
+            name: MF_D3D11_H264_ENCODER_ID.to_string(),
+            hardware: resolve_actual_hardware_encoder_flag(MF_D3D11_H264_ENCODER_ID, 0, true),
+        });
+    }
+    if enc_caps.native_d3d11_hevc {
+        encoders.push(EncoderCapabilityItem {
+            format: "mp4_h265".to_string(),
+            name: MF_D3D11_HEVC_ENCODER_ID.to_string(),
+            hardware: resolve_actual_hardware_encoder_flag(MF_D3D11_HEVC_ENCODER_ID, 0, true),
+        });
+    }
+    for sw in &enc_caps.software_codecs {
+        let fmt = if sw.contains("265") {
+            "mp4_h265"
+        } else if sw.contains("vp9") {
+            "webm_vp9"
+        } else {
+            "mp4_h264"
+        };
+        encoders.push(EncoderCapabilityItem {
+            format: fmt.to_string(),
+            name: sw.clone(),
+            hardware: false,
+        });
+    }
+    encoders.push(EncoderCapabilityItem {
+        format: "gif".to_string(),
+        name: "gif_inproc".to_string(),
+        hardware: false,
+    });
+
+    RecordingCapabilitiesReport {
+        capture_backends: vec![
+            "wgc_d3d11".to_string(),
+            "dxgi_desktop_duplication".to_string(),
+            "gdi_bitblt_fallback".to_string(),
+        ],
+        encoders,
+        audio_devices: enumerate_audio_devices(),
+        gpu_encoding: RecordingGpuProbeReport {
+            d3d11_available: mf_probe.d3d11_available,
+            d3d11_feature_level: mf_probe.d3d11_feature_level,
+            media_foundation_hardware_mft_available: mf_probe.h264_hardware_mft_available
+                || mf_probe.hevc_hardware_mft_available,
+            ffmpeg_d3d11va_compiled: crate::ffmpeg_ffi::probe_dynamic_ffmpeg_codecs()
+                .d3d11va_available,
+            adapter_luid_low: 0,
+            adapter_luid_high: 0,
+            d3d11_error: if mf_probe.d3d11_available {
+                String::new()
+            } else {
+                mf_probe.detail_error.clone()
+            },
+            media_foundation_error: if mf_probe.mf_runtime_available {
+                String::new()
+            } else {
+                mf_probe.detail_error.clone()
+            },
+            ffmpeg_error: String::new(),
+        },
+        encoder_capabilities: enc_caps,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_report_serializes_audio_devices_camel_case() {
+        let report = RecordingCapabilitiesReport {
+            audio_devices: vec![crate::wasapi_capture::AudioDeviceInfo {
+                id: "dev_1".to_string(),
+                name: "Speakers".to_string(),
+                system_audio: true,
+                default_device: true,
+            }],
+            ..RecordingCapabilitiesReport::default()
+        };
+        let v = serde_json::to_value(&report).unwrap();
+        assert_eq!(v["audioDevices"][0]["id"], "dev_1");
+        assert_eq!(v["audioDevices"][0]["systemAudio"], true);
+        assert_eq!(v["audioDevices"][0]["defaultDevice"], true);
+    }
+}

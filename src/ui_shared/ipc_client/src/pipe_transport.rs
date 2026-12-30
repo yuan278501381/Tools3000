@@ -22,7 +22,10 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
 };
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority,
+    THREAD_PRIORITY_ABOVE_NORMAL, WaitForSingleObject,
+};
 
 use crate::envelope::{dispatch_inbound_json, set_outbound_sender};
 
@@ -121,13 +124,14 @@ fn connect_pipe_with_retry(pipe_name: &str, access: u32, timeout_ms: u64) -> Res
                 None,
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL,
-                HANDLE::default(),
+                None,
             )
         };
-        if let Ok(handle) = h {
-            if handle != INVALID_HANDLE_VALUE && !handle.0.is_null() {
-                return Ok(PipeHandle(handle));
-            }
+        if let Ok(handle) = h
+            && handle != INVALID_HANDLE_VALUE
+            && !handle.0.is_null()
+        {
+            return Ok(PipeHandle(handle));
         }
         if start.elapsed() >= Duration::from_millis(timeout_ms) {
             return Err(format!("timed out connecting pipe: {pipe_name}"));
@@ -249,6 +253,10 @@ pub fn start_duplex_pipe_session(
     thread::Builder::new()
         .name("t3k-ipc-reader".to_string())
         .spawn(move || {
+            // 提升管道下行接收线程优先级，确保高 CPU 满载下手势控制帧与实时点流第一时间送达
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
             let pipe = c2h;
             let mut len_buf = [0u8; 4];
             while running_r.load(Ordering::Acquire) {
@@ -287,13 +295,14 @@ pub fn start_duplex_pipe_session(
         thread::Builder::new()
             .name("t3k-parent-watchdog".to_string())
             .spawn(move || unsafe {
-                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
-                    if !proc_h.is_invalid() && !proc_h.0.is_null() {
-                        let w = WaitForSingleObject(proc_h, windows::Win32::System::Threading::INFINITE);
-                        let _ = CloseHandle(proc_h);
-                        if w == WAIT_OBJECT_0 && running_p.swap(false, Ordering::AcqRel) {
-                            on_shutdown_p();
-                        }
+                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid)
+                    && !proc_h.is_invalid()
+                    && !proc_h.0.is_null()
+                {
+                    let w = WaitForSingleObject(proc_h, windows::Win32::System::Threading::INFINITE);
+                    let _ = CloseHandle(proc_h);
+                    if w == WAIT_OBJECT_0 && running_p.swap(false, Ordering::AcqRel) {
+                        on_shutdown_p();
                     }
                 }
             })

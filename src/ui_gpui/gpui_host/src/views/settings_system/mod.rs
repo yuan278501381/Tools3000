@@ -12,40 +12,40 @@
 //   - about.rs       : 关于与开源信息（版本更新/技术栈/版权致谢）
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(in self) use std::collections::{HashMap, HashSet};
-pub(in self) use std::sync::atomic::Ordering;
-pub(in self) use std::time::{SystemTime, UNIX_EPOCH};
+ use std::collections::{HashMap, HashSet};
+ use std::sync::atomic::Ordering;
+ use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::switch::Switch;
-pub(in self) use gpui_kit::component::tooltip::Tooltip;
-pub(in self) use gpui_kit::component::{h_flex, v_flex, Disableable, Sizable};
-pub(in self) use gpui_kit::prelude::FluentBuilder;
-pub(in self) use gpui_kit::{
+ use gpui_kit::component::button::ButtonVariants;
+ use gpui_kit::component::switch::Switch;
+ use gpui_kit::component::tooltip::Tooltip;
+ use gpui_kit::component::{h_flex, v_flex, Disableable, Sizable};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::{
     div, px, rgb, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
-pub(in self) use serde_json::{json, Value};
-pub(in self) use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
-pub(in self) use tools3000_settings_model::{
+ use serde_json::{json, Value};
+ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
+ use tools3000_settings_model::{
     default_value, find_setting_by_id, group_hotkey_names, hotkey_supports_app_exclusion,
     normalize_plugin_id, resolve_domain_value, resolve_hotkey_display_name, HotkeyDomainId,
     SettingDef, SettingsViewMode, HOTKEY_DOMAIN_SPECS,
 };
-pub(in self) use tools3000_win32_shell::probe_backdrop_capabilities;
+ use tools3000_win32_shell::probe_backdrop_capabilities;
 
-pub(in self) use super::{
+ use super::{
     fmt_bilingual, format_bytes_human, icon_button, selectable_chip, std_button, ActiveModal,
     LazyInputSlot, SettingsAppView,
 };
-pub(in self) use crate::assets_icons::lucide_svg;
-pub(in self) use crate::host_router::is_ipc_connected;
-pub(in self) use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
-pub(in self) use crate::theme_bridge::{
+ use crate::assets_icons::lucide_svg;
+ use crate::host_router::is_ipc_connected;
+ use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
+ use crate::theme_bridge::{
     cached_mono_font_family, detect_system_dark_mode, find_accent_spec, hex_alpha,
     normalize_accent_id, GpuiPalette, ACCENT_PRESETS, MATERIAL_PRESETS,
 };
-pub(in self) use crate::ui_primitives::{
+ use crate::ui_primitives::{
     app_icon_badge, closing_motto_banner, code_badge, collapsible_section_card,
     collapsible_section_header, elevated_card, flat_divider, format_hotkey_exclusion_tooltip,
     get_cached_process_icon, gradient_hero_card, hotkey_empty_prompt, hotkey_exclusion_trigger,
@@ -55,7 +55,7 @@ pub(in self) use crate::ui_primitives::{
     truncated_text_with_tooltip, TypographyExt, BTN_H_COMPACT, BTN_H_STANDARD,
     HOTKEY_EXCLUSION_RAIL_WIDTH_PX, R_CARD, R_CHIP, R_CONTROL,
 };
-pub(in self) use crate::window_shell::current_working_set_mb;
+ use crate::window_shell::current_working_set_mb;
 
 mod about;
 pub(in crate::views) mod auto_theme;

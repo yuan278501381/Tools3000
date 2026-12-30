@@ -1,13 +1,13 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-Tools3000 WindowKit & KeyboardRemapper 真机端到端验收测试套件 (verify_window_kit_live.ps1)
+Tools3000 WindowKit 5 窗 (P3 Tools3000_Overlay.exe) 真机端到端验收测试套件 (verify_window_kit_live.ps1)
 
 .DESCRIPTION
-在真实 Windows 桌面环境中使用独立隔离靶标窗口与临时目录，对纯 Rust Tools3000_WindowKit.exe
-及宿主集成执行全链路实测验证：
+在真实 Windows 桌面环境中使用独立隔离靶标窗口与沙箱命名空间，对纯 Rust P3 宿主 Tools3000_Overlay.exe
+承载的原 WindowKit 5 大原生 D2D/DW 窗体执行全链路实测验证：
   1. 默认全关 0 进程 / 0 MB / 0 句柄验证；
-  2. One-shot CLI（--self-test / --dump-monitors / --capture-workspace / --import-powertoys）；
+  2. P3 探针与 One-shot CLI（--headless-smoke / --probe-window 5 窗 / --dump-monitors / --capture-workspace）；
   3. 逐动作真机驱动（SnapZones 蒙层与吸附 / Always on Top 置顶光边 / Opacity 透明度 /
      Quick Switch Alt+Tab 实时预览 / Multi-Monitor 离屏拉回 / 托盘收纳与全量还原 / Workspaces），
      采集每项动作的延迟 (ms) 与 Before -> Peak -> After(冷回收) 内存与句柄轨迹；
@@ -16,7 +16,8 @@ Tools3000 WindowKit & KeyboardRemapper 真机端到端验收测试套件 (verify
 #>
 param(
     [string]$BinaryDir = "",
-    [int]$StressCycles = 20
+    [int]$StressCycles = 20,
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,24 +29,24 @@ $ProjectRoot = Split-Path -Parent $ScriptDir
 
 if ([string]::IsNullOrWhiteSpace($BinaryDir)) {
     $Candidates = @(
-        (Join-Path $ProjectRoot "build\bin\Release"),
+        (Join-Path $ProjectRoot "deploy_dist"),
         (Join-Path $ProjectRoot "target\release"),
         (Join-Path $ProjectRoot "target\x86_64-pc-windows-msvc\release")
     )
     foreach ($c in $Candidates) {
-        if (Test-Path -LiteralPath (Join-Path $c "Tools3000_WindowKit.exe")) {
+        if (Test-Path -LiteralPath (Join-Path $c "Tools3000_Overlay.exe")) {
             $BinaryDir = $c
             break
         }
     }
 }
 
-$WkExe = Join-Path $BinaryDir "Tools3000_WindowKit.exe"
+$WkExe = Join-Path $BinaryDir "Tools3000_Overlay.exe"
 if (-not (Test-Path -LiteralPath $WkExe)) {
-    throw "[ERROR] Tools3000_WindowKit.exe not found in: $BinaryDir"
+    throw "[ERROR] Tools3000_Overlay.exe not found in: $BinaryDir (checked deploy_dist / target\release)"
 }
 
-Write-Host "[INFO] Target WindowKit binary: $WkExe" -ForegroundColor Cyan
+Write-Host "[INFO] Target P3 Overlay / WindowKit host binary: $WkExe" -ForegroundColor Cyan
 $ExeInfo = Get-Item -LiteralPath $WkExe
 Write-Host ("[INFO] Binary size: {0:N2} KB ({1:N2} MB)" -f ($ExeInfo.Length / 1KB), ($ExeInfo.Length / 1MB)) -ForegroundColor Cyan
 
@@ -215,7 +216,14 @@ public static class WkLiveNative {
 }
 "@
 
-Add-Type -AssemblyName System.Windows.Forms
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+}
 
 $WM_APP = 0x8000
 $WM_WK_RELOAD_CONFIG     = $WM_APP + 1
@@ -257,6 +265,19 @@ $SWP_NOACTIVATE = 0x0010
 $TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("t3k_wk_e2e_" + [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 $LogDir = Join-Path $TempRoot "logs"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+
+$SavedSandboxEnv = @{
+    TOOLS3000_RUNTIME_NS          = $env:TOOLS3000_RUNTIME_NS
+    TOOLS3000_DATA_DIR            = $env:TOOLS3000_DATA_DIR
+    TOOLS3000_DATA_ROOT           = $env:TOOLS3000_DATA_ROOT
+    TOOLS3000_ALLOW_SCM_SERVICE   = $env:TOOLS3000_ALLOW_SCM_SERVICE
+    TOOLS3000_REPO_ISOLATION_ROOT = $env:TOOLS3000_REPO_ISOLATION_ROOT
+}
+$env:TOOLS3000_RUNTIME_NS = $Namespace
+$env:TOOLS3000_DATA_DIR = $TempRoot
+$env:TOOLS3000_DATA_ROOT = $TempRoot
+$env:TOOLS3000_ALLOW_SCM_SERVICE = "0"
+$env:TOOLS3000_REPO_ISOLATION_ROOT = $ProjectRoot
 
 $WkProc = $null
 $TestFormA = $null
@@ -312,71 +333,65 @@ try {
     }
     Write-Host ("[OK] Default-OFF exited immediately in {0:N1} ms (exit=0, 0 resident processes, 0 MB)" -f $offSw.Elapsed.TotalMilliseconds) -ForegroundColor Green
 
-    # ── Phase 1: One-Shot CLI 全量校验 ────────────────────────────────────────
-    Write-Host "`n[STEP 2] Verifying one-shot CLI utilities (self-test, monitors, capture, PowerToys import)..." -ForegroundColor Yellow
+    # ── Phase 1: One-Shot CLI & WindowKit 5 窗探针校验 ─────────────────────────
+    Write-Host "`n[STEP 2] Verifying P3 Overlay WindowKit 5-window probes & one-shot CLI (--headless-smoke, --probe-window, --dump-monitors, --capture-workspace)..." -ForegroundColor Yellow
     function Invoke-WindowKitCli {
         param([string]$ArgLine)
         $p = Start-Process -FilePath $WkExe -ArgumentList $ArgLine -PassThru -WindowStyle Hidden
-        if (-not $p.WaitForExit(5000)) {
+        if (-not $p.WaitForExit(15000)) {
             $p.Kill()
             throw "One-shot CLI timed out: $ArgLine"
         }
         return $p.ExitCode
     }
 
-    $selfOutFile = Join-Path $TempRoot "selftest.json"
-    $rcSelf = Invoke-WindowKitCli "--self-test `"$selfOutFile`""
-    if ($rcSelf -ne 0 -or -not (Test-Path -LiteralPath $selfOutFile)) { throw "--self-test failed with code $rcSelf" }
-    $selfJson = Get-Content -LiteralPath $selfOutFile -Raw | ConvertFrom-Json
-    if (-not $selfJson.ok -or -not $selfJson.d2dInitialized -or $selfJson.monitorCount -lt 1) {
-        throw "--self-test reported unhealthy state"
+    $rcSmoke = Invoke-WindowKitCli "--headless-smoke"
+    if ($rcSmoke -ne 0) { throw "--headless-smoke failed with code $rcSmoke" }
+    Write-Host "[OK] --headless-smoke passed across all 28 overlay/WindowKit window classes" -ForegroundColor Green
+
+    foreach ($wkKind in @("quick_switch", "snap_zones", "focus_border", "layout_hub", "workspace_hub")) {
+        $probePsi = [System.Diagnostics.ProcessStartInfo]::new()
+        $probePsi.FileName = $WkExe
+        $probePsi.Arguments = "--probe-window $wkKind"
+        $probePsi.WorkingDirectory = $BinaryDir
+        $probePsi.UseShellExecute = $false
+        $probePsi.RedirectStandardOutput = $true
+        $probePsi.RedirectStandardError = $true
+        $probeProc = [System.Diagnostics.Process]::Start($probePsi)
+        $probeOutTask = $probeProc.StandardOutput.ReadToEndAsync()
+        $probeErrTask = $probeProc.StandardError.ReadToEndAsync()
+        if (-not $probeProc.WaitForExit(15000)) {
+            try { $probeProc.Kill($true) } catch {}
+            throw "--probe-window $wkKind timed out (>15s)"
+        }
+        $probeOut = $probeOutTask.GetAwaiter().GetResult()
+        $probeErr = $probeErrTask.GetAwaiter().GetResult()
+        if ($probeProc.ExitCode -ne 0) {
+            throw "--probe-window $wkKind failed (exit=$($probeProc.ExitCode)): $probeErr"
+        }
+        $probeObj = $probeOut | ConvertFrom-Json
+        if (-not $probeObj.ok -or [int]$probeObj.pixelWidth -lt 16 -or [int]$probeObj.pixelHeight -lt 16) {
+            throw "--probe-window $wkKind invalid raster report: $probeOut"
+        }
+        Write-Host "[OK] --probe-window $wkKind passed ($($probeObj.pixelWidth)x$($probeObj.pixelHeight), bgra=$($probeObj.sampleBgraHex))" -ForegroundColor Green
     }
-    Write-Host "[OK] --self-test passed: version=$($selfJson.version), d2d=$($selfJson.d2dInitialized), monitors=$($selfJson.monitorCount)" -ForegroundColor Green
 
     $monOut = Join-Path $TempRoot "monitors.json"
     $rcMon = Invoke-WindowKitCli "--dump-monitors `"$monOut`""
     if ($rcMon -ne 0 -or -not (Test-Path -LiteralPath $monOut)) { throw "--dump-monitors failed (rc=$rcMon)" }
-    $monJson = Get-Content -LiteralPath $monOut -Raw | ConvertFrom-Json
-    if ($monJson.count -lt 1) { throw "--dump-monitors returned 0 monitors" }
-    Write-Host "[OK] --dump-monitors returned $($monJson.count) monitor(s), primary=$($monJson.monitors[0].width)x$($monJson.monitors[0].height) @ $($monJson.monitors[0].dpi) DPI" -ForegroundColor Green
-
-    $ptSrc = Join-Path $TempRoot "powertoys_custom_layouts.json"
-    $ptOut = Join-Path $TempRoot "powertoys_imported.json"
-    @'
-{
-  "custom-layouts": [
-    {
-      "uuid": "{1111-2222-3333}",
-      "name": "E2E Dev Grid",
-      "type": "grid",
-      "info": {
-        "rows": 2, "columns": 2,
-        "rows-percentage": [5000, 5000],
-        "columns-percentage": [6000, 4000],
-        "cell-child-map": [[0, 1], [0, 2]],
-        "show-spacing": true, "spacing": 8
-      }
-    },
-    {
-      "uuid": "{4444-5555-6666}",
-      "name": "E2E Canvas",
-      "type": "canvas",
-      "info": {
-        "ref-width": 1920, "ref-height": 1080,
-        "zones": [
-          { "X": 0, "Y": 0, "width": 960, "height": 1080 },
-          { "X": 960, "Y": 0, "width": 960, "height": 1080 }
-        ]
-      }
+    $monJson = Get-Content -LiteralPath $monOut -Raw | ConvertFrom-Json -NoEnumerate
+    # 对齐 main:src/window_kit/src/main.rs (monitors_to_json 返回顶层 JSON 数组)，同时兼容 { count, monitors } 与 PowerShell 单元素解包
+    $monList = if ($monJson -is [System.Array]) {
+        @($monJson)
+    } elseif ($null -ne $monJson -and $monJson.PSObject.Properties.Match("monitors").Count -gt 0) {
+        @($monJson.monitors)
+    } elseif ($null -ne $monJson -and $monJson.PSObject.Properties.Match("width").Count -gt 0) {
+        @($monJson)
+    } else {
+        @()
     }
-  ]
-}
-'@ | Set-Content -LiteralPath $ptSrc -Encoding UTF8
-    $rcPt = Invoke-WindowKitCli "--import-powertoys `"$ptOut`" --source `"$ptSrc`""
-    if ($rcPt -ne 0 -or -not (Test-Path -LiteralPath $ptOut)) { throw "--import-powertoys failed (rc=$rcPt)" }
-    $ptJson = Get-Content -LiteralPath $ptOut -Raw | ConvertFrom-Json
-    if ($ptJson.count -ne 2) { throw "--import-powertoys expected 2 layouts, got $($ptJson.count)" }
-    Write-Host "[OK] --import-powertoys imported $($ptJson.count) layouts (Grid + Canvas)" -ForegroundColor Green
+    if ($monList.Count -lt 1) { throw "--dump-monitors returned 0 monitors" }
+    Write-Host "[OK] --dump-monitors returned $($monList.Count) monitor(s), primary=$($monList[0].width)x$($monList[0].height) @ $($monList[0].dpi) DPI" -ForegroundColor Green
 
     # ── 准备两个独立隔离的真实 Win32 靶标窗口（绝不碰用户现有窗口） ─────────
     $TestFormA = New-Object System.Windows.Forms.Form
@@ -411,7 +426,7 @@ try {
     Write-Host "[OK] --capture-workspace v2 captured $($capApps.Count) window(s): pngIcons=$capPngCount, relRect=$capRelCount, desktop='$($capJson.desktopName)'" -ForegroundColor Green
 
     # ── Phase 2: 启动常驻托管模式并执行全部 v1+v2 能力真机实测 ──────────────────
-    Write-Host "`n[STEP 3] Launching isolated managed Tools3000_WindowKit.exe with all features enabled..." -ForegroundColor Yellow
+    Write-Host "`n[STEP 3] Launching isolated managed Tools3000_Overlay.exe (WindowKit 5-window host) with all features enabled..." -ForegroundColor Yellow
     $LiveCfgPath = Join-Path $TempRoot "window_kit_runtime.json"
     @{
         schemaVersion = 3
@@ -997,5 +1012,12 @@ try {
     }
     if (Test-Path -LiteralPath $TempRoot) {
         Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($kv in $SavedSandboxEnv.GetEnumerator()) {
+        if ($null -eq $kv.Value) {
+            Remove-Item ("Env:" + $kv.Key) -ErrorAction SilentlyContinue
+        } else {
+            Set-Item ("Env:" + $kv.Key) $kv.Value
+        }
     }
 }

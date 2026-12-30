@@ -3743,7 +3743,15 @@
     "animOptSlide": "Slide",
     "animOptPop": "Pop",
     "animOptFade": "Fade",
-    "animOptNone": "None"
+    "animOptNone": "None",
+    "showMouse": "Show Mouse Input (Vector Mouse)",
+    "showMouseDesc": "Display left, right, and middle clicks plus scroll up/down using a vector mouse indicator.",
+    "bothMutedShort": "Both Muted",
+    "bothChannelsMutedTip": "Both Keyboard Echo and Mouse Echo are currently off. Keycast remains silent on screen while the module stays enabled; turn either one on to resume.",
+    "testBothMutedToast": "Both Keyboard Echo and Mouse Echo are off. Enable at least one to run a live test.",
+    "channelSummaryBoth": "Channels: Keyboard + Mouse",
+    "channelSummaryKeyboardOnly": "Channel: Keyboard Only",
+    "channelSummaryMouseOnly": "Channel: Mouse Only"
   },
   "quicklook": {
     "emptyTitle": "Select a file in File Explorer and press Space",

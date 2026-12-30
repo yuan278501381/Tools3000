@@ -172,7 +172,7 @@ pub fn compute_floating_dropdown_layout(input: &FloatingDropdownInput) -> Floati
             input.list_pad_y,
             input.border_y,
         );
-        let floor_rows = input.item_count.min(DEFAULT_MIN_VISIBLE_ROWS).max(1);
+        let floor_rows = input.item_count.clamp(1, DEFAULT_MIN_VISIBLE_ROWS);
         if fallback_fit > 0 {
             fallback_fit.min(desired_rows)
         } else {

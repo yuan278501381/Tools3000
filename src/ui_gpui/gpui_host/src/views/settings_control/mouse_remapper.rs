@@ -314,8 +314,7 @@ pub(super) fn format_mouse_target_summary(
             if let Some(found) = workflows_catalog
                 .iter()
                 .find(|w| w.get("id").and_then(Value::as_str) == Some(wf_id))
-            {
-                if let Some(name) = found
+                && let Some(name) = found
                     .get("name")
                     .and_then(Value::as_str)
                     .map(str::trim)
@@ -323,7 +322,6 @@ pub(super) fn format_mouse_target_summary(
                 {
                     return name.to_string();
                 }
-            }
             if let Some((_, zh, en)) = super::builtin_commands::FALLBACK_WORKFLOW_PRESETS
                 .iter()
                 .find(|(id, _, _)| *id == wf_id)
@@ -509,11 +507,10 @@ impl MouseRemapRule {
             "targetType": norm_type,
             "targetValue": self.target_value,
         });
-        if !self.command_param.trim().is_empty() {
-            if let Some(map) = obj.as_object_mut() {
+        if !self.command_param.trim().is_empty()
+            && let Some(map) = obj.as_object_mut() {
                 map.insert("commandParam".into(), json!(self.command_param.trim()));
             }
-        }
         obj
     }
 }

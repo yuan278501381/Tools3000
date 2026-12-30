@@ -25,7 +25,8 @@ param(
     [string]$Label = "local_run",
     [string]$OutDir = "",
     [int]$IdleCooldownSec = 30,
-    [string]$CompareBaseline = ""
+    [string]$CompareBaseline = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,7 +34,11 @@ $ErrorActionPreference = "Stop"
 
 $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
+    if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
+    elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先执行 cargo build --release 或 deploy.ps1。" }
 }
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $env:TEMP "Tools3000_MECE_Bench"
@@ -42,13 +47,21 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BinDir = Split-Path -Parent $ExePath
 $PicasaExe = Join-Path $BinDir "Tools3000_Picasa_Viewer.exe"
+$OverlayExe = Join-Path $BinDir "Tools3000_Overlay.exe"
+$WorkerExe = Join-Path $BinDir "Tools3000_Worker.exe"
 $BaselineScript = Join-Path $ProjectRoot "scripts\collect-performance-baseline.ps1"
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $ReportPath = Join-Path $OutDir ("report_{0}_{1}.json" -f $Label, (Get-Date).ToString("yyyyMMdd_HHmmss"))
 
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+}
 
 Add-Type -TypeDefinition @"
 using System;
@@ -523,7 +536,7 @@ function Take-TreeSnapshot([string]$Stage, [int]$RootPid, [string]$Note = "") {
             $hostPws = $m.PrivWsMB; $hostPriv = $m.PrivCommitMB; $hostThr = $node.Threads
             $hostHnd = $m.Handles; $hostGdi = $m.Gdi; $hostUsr = $m.User
         }
-        if ($node.Name -ieq "Tools3000_WindowKit.exe") { $wkPws = $m.PrivWsMB; $wkPriv = $m.PrivCommitMB; $wkWs = $m.WsMB }
+        if ($node.Name -ieq "Tools3000_Overlay.exe") { $wkPws = $m.PrivWsMB; $wkPriv = $m.PrivCommitMB; $wkWs = $m.WsMB }
         if ($node.Name -ieq "Tools3000_Service.exe") { $svcAlive = $true }
 
         $rows += [ordered]@{
@@ -563,8 +576,20 @@ $wkProc = $null
 $coldModGate = $null
 $timings = [ordered]@{}
 $targetForm = $null
+$SavedSandboxEnv = @{
+    TOOLS3000_RUNTIME_NS          = $env:TOOLS3000_RUNTIME_NS
+    TOOLS3000_DATA_DIR            = $env:TOOLS3000_DATA_DIR
+    TOOLS3000_DATA_ROOT           = $env:TOOLS3000_DATA_ROOT
+    TOOLS3000_ALLOW_SCM_SERVICE   = $env:TOOLS3000_ALLOW_SCM_SERVICE
+    TOOLS3000_REPO_ISOLATION_ROOT = $env:TOOLS3000_REPO_ISOLATION_ROOT
+}
 
 try {
+    $env:TOOLS3000_RUNTIME_NS = $Namespace
+    $env:TOOLS3000_DATA_DIR = $DataRoot
+    $env:TOOLS3000_DATA_ROOT = $DataRoot
+    $env:TOOLS3000_ALLOW_SCM_SERVICE = "0"
+    $env:TOOLS3000_REPO_ISOLATION_ROOT = $ProjectRoot
     Write-Host "===========================================================================================================" -ForegroundColor Cyan
     Write-Host " Tools3000 MECE Full-Lifecycle Autonomous Benchmark ($Label)" -ForegroundColor Cyan
     Write-Host " Exe: $ExePath" -ForegroundColor Gray
@@ -575,12 +600,16 @@ try {
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = $BinDir
     $psi.UseShellExecute = $false
-    foreach ($a in @("--silent", "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance")) {
+    foreach ($a in @("--silent", "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance", "--namespace", $Namespace)) {
         [void]$psi.ArgumentList.Add($a)
     }
     $psi.Environment["LOCALAPPDATA"] = $LocalApp
     $psi.Environment["APPDATA"] = $RoamApp
+    $psi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.Environment["TOOLS3000_DATA_DIR"] = $DataRoot
     $psi.Environment["TOOLS3000_DATA_ROOT"] = $DataRoot
+    $psi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.Environment["TOOLS3000_E2E"] = "1"
     $psi.Environment["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
     $psi.Environment["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
@@ -698,8 +727,14 @@ try {
 
     # S04: Clipboard 3x 2K Images + Text -> Open -> Close -> 5s settle
     $staJob = Start-Job -ScriptBlock {
-        Add-Type -AssemblyName System.Drawing
-        Add-Type -AssemblyName System.Windows.Forms
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+                try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+            }
+        } else {
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName System.Windows.Forms
+        }
         for ($idx = 1; $idx -le 3; ++$idx) {
             $b = New-Object System.Drawing.Bitmap(2560, 1440, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
             $gr = [System.Drawing.Graphics]::FromImage($b)
@@ -714,7 +749,13 @@ try {
         }
         try { [System.Windows.Forms.Clipboard]::SetText("MECE Clipboard Text Item " + (Get-Date)) } catch {}
     }
-    Wait-Job $staJob | Out-Null; Receive-Job $staJob | Out-Null; Remove-Job $staJob -Force
+    $doneSta = Wait-Job $staJob -Timeout 20
+    if (-not $doneSta) {
+        Stop-Job $staJob -ErrorAction SilentlyContinue
+        Remove-Job $staJob -Force -ErrorAction SilentlyContinue
+        throw "[ERROR] STA 剪贴板 2K 图像推流作业在 20 秒内超时"
+    }
+    Receive-Job $staJob | Out-Null; Remove-Job $staJob -Force
     Start-Sleep -Milliseconds 1500
     # Verify generated thumbnail files in sandbox blobs dir
     $blobThumbs = @(Get-ChildItem -Path (Join-Path $DataRoot "clipboard\blobs") -Filter "*_thumb.jpg" -ErrorAction SilentlyContinue)
@@ -781,8 +822,8 @@ try {
     Start-Sleep -Milliseconds 400
     $stages += Take-TreeSnapshot "S06_Gesture_After3Drags" $hostProc.Id
 
-    # S07: WindowKit isolated live actions
-    $wkExe = Join-Path $BinDir "Tools3000_WindowKit.exe"
+    # S07: P3 Overlay (WindowKit 5 windows) isolated live actions
+    $wkExe = $OverlayExe
     if (Test-Path -LiteralPath $wkExe) {
         $wkCfgPath = Join-Path $SandboxRoot "windowkit_isolated_config.json"
         $wkCfgObj = @{
@@ -804,7 +845,11 @@ try {
             [void]$wkPsi.ArgumentList.Add($wa)
         }
         $wkPsi.Environment["LOCALAPPDATA"] = $LocalApp
+        $wkPsi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $wkPsi.Environment["TOOLS3000_DATA_DIR"] = $DataRoot
         $wkPsi.Environment["TOOLS3000_DATA_ROOT"] = $DataRoot
+        $wkPsi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $wkPsi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
         $wkProc = [System.Diagnostics.Process]::Start($wkPsi)
         [void]$script:ExtraTrackedPids.Add($wkProc.Id)
         $wkCtrl = [IntPtr]::Zero
@@ -892,7 +937,8 @@ try {
         request = @{ mode = 1; ownerHwnd = 0; title = "MECE Worker"; defaultExtension = "png"; defaultFileName = "out.png"; initialDirectory = $SandboxRoot; filters = @(@{ label = "PNG"; pattern = "*.png" }); initialFilterIndex = 1; dontAddToRecent = $true; autoSelectPathForTest = (Join-Path $SandboxRoot "picked.png") }
         outputPath = $dlgOut
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dlgIn -Encoding UTF8
-    $w1 = Start-Process -FilePath $ExePath -ArgumentList @("--worker=file-dialog", "--job=$dlgIn") -WorkingDirectory $BinDir -NoNewWindow -Wait -PassThru
+    $workerTargetExe = if (Test-Path -LiteralPath $WorkerExe -PathType Leaf) { $WorkerExe } else { $ExePath }
+    $w1 = Start-Process -FilePath $workerTargetExe -ArgumentList @("--worker=file-dialog", "--job=$dlgIn") -WorkingDirectory $BinDir -NoNewWindow -Wait -PassThru
     $timings["workerFileDialogExit"] = $w1.ExitCode
 
     $sampleWav = Get-ChildItem -Path (Join-Path $env:WINDIR "Media") -Filter "*.wav" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
@@ -900,7 +946,7 @@ try {
         $probeIn = Join-Path $SandboxRoot "probe_in.json"
         $probeOut = Join-Path $SandboxRoot "probe_out.json"
         @{ inputPath = $sampleWav; outputPath = $probeOut; maxFrames = 1; maxThumbWidth = 240 } | ConvertTo-Json -Compress | Set-Content -LiteralPath $probeIn -Encoding UTF8
-        $w2 = Start-Process -FilePath $ExePath -ArgumentList @("--worker=media-probe", "--job=$probeIn") -WorkingDirectory $BinDir -NoNewWindow -Wait -PassThru
+        $w2 = Start-Process -FilePath $workerTargetExe -ArgumentList @("--worker=media-probe", "--job=$probeIn") -WorkingDirectory $BinDir -NoNewWindow -Wait -PassThru
         $timings["workerMediaProbeExit"] = $w2.ExitCode
     }
     $stages += Take-TreeSnapshot "S10_After_Workers" $hostProc.Id
@@ -941,6 +987,13 @@ finally {
     }
     Start-Sleep -Milliseconds 600
     Remove-Item -LiteralPath $SandboxRoot -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($kv in $SavedSandboxEnv.GetEnumerator()) {
+        if ($null -eq $kv.Value) {
+            Remove-Item ("Env:" + $kv.Key) -ErrorAction SilentlyContinue
+        } else {
+            Set-Item ("Env:" + $kv.Key) $kv.Value
+        }
+    }
 }
 
 $report = [ordered]@{

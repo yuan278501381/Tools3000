@@ -14,8 +14,8 @@
 //   - L3 一键显式修剪：响应性能页「立即释放闲置内存」即时清缓存 + 销毁隐藏浮窗 + 修剪。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 static HOST_SYSTEM_DRIVE_IS_HDD: AtomicBool = AtomicBool::new(false);
@@ -50,6 +50,250 @@ pub const REMINDER_IDLE_DESTROY_SECS: u64 = 15;
 const GIB_BYTES: u64 = 1024 * 1024 * 1024;
 const CONSTRAINED_MAX_BYTES: u64 = 10 * GIB_BYTES;
 const HIGH_CAPACITY_MIN_BYTES: u64 = 28 * GIB_BYTES;
+const ENV_RUNTIME_NS: &str = "TOOLS3000_RUNTIME_NS";
+const ENV_TEST_SIMULATE_RAM_GB: &str = "TOOLS3000_TEST_SIMULATE_RAM_GB";
+const SANDBOX_RUNTIME_NS_E2E: &str = "Tools3000RustE2E";
+
+/// P1 通过 `system:resourceProfile` 下发的进程级硬件自适应阈值快照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuiResourceProfileOverrides {
+    pub received: bool,
+    pub memory_tier: MemoryTier,
+    pub default_policy: GpuiMemoryPolicy,
+    pub is_hdd: bool,
+    pub popup_idle_destroy_ssd_secs: u64,
+    pub popup_idle_destroy_hdd_secs: u64,
+    pub search_idle_destroy_ssd_secs: u64,
+    pub search_idle_destroy_hdd_secs: u64,
+    pub quicklook_idle_destroy_ssd_secs: u64,
+    pub quicklook_idle_destroy_hdd_secs: u64,
+    pub idle_exit_ssd_secs: u64,
+    pub idle_exit_hdd_secs: u64,
+    pub overlay_compositor_idle_release_ms: u32,
+}
+
+impl Default for GpuiResourceProfileOverrides {
+    fn default() -> Self {
+        let tier = detect_host_memory_tier();
+        Self {
+            received: false,
+            memory_tier: tier,
+            default_policy: GpuiMemoryPolicy::default_for_tier(tier),
+            is_hdd: false,
+            popup_idle_destroy_ssd_secs: POPUP_IDLE_DESTROY_SSD_SECS,
+            popup_idle_destroy_hdd_secs: POPUP_IDLE_DESTROY_HDD_SECS,
+            search_idle_destroy_ssd_secs: SEARCH_IDLE_DESTROY_SSD_SECS,
+            search_idle_destroy_hdd_secs: SEARCH_IDLE_DESTROY_HDD_SECS,
+            quicklook_idle_destroy_ssd_secs: QUICKLOOK_IDLE_DESTROY_SSD_SECS,
+            quicklook_idle_destroy_hdd_secs: QUICKLOOK_IDLE_DESTROY_HDD_SECS,
+            idle_exit_ssd_secs: match tier {
+                MemoryTier::Constrained => ZERO_WINDOW_EXIT_SSD_CONSTRAINED_SECS,
+                MemoryTier::Balanced => ZERO_WINDOW_EXIT_SSD_BALANCED_SECS,
+                MemoryTier::HighCapacity => ZERO_WINDOW_EXIT_SSD_HIGH_CAPACITY_SECS,
+            },
+            idle_exit_hdd_secs: ZERO_WINDOW_EXIT_HDD_SECS,
+            overlay_compositor_idle_release_ms: match tier {
+                MemoryTier::Constrained => 15_000,
+                MemoryTier::Balanced => 25_000,
+                MemoryTier::HighCapacity => 45_000,
+            },
+        }
+    }
+}
+
+static RESOURCE_PROFILE_OVERRIDES: OnceLock<RwLock<GpuiResourceProfileOverrides>> = OnceLock::new();
+
+fn resource_profile_slot() -> &'static RwLock<GpuiResourceProfileOverrides> {
+    RESOURCE_PROFILE_OVERRIDES.get_or_init(|| RwLock::new(GpuiResourceProfileOverrides::default()))
+}
+
+pub fn apply_host_resource_profile_json(payload: &serde_json::Value) -> GpuiResourceProfileOverrides {
+    let hw = payload.get("hardware");
+    let budgets = payload.get("budgets");
+
+    let tier = hw
+        .and_then(|h| h.get("memoryTier"))
+        .and_then(serde_json::Value::as_str)
+        .map(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+            "constrained" | "low" | "compact" => MemoryTier::Constrained,
+            "high_capacity" | "highcapacity" | "high" | "workstation" => MemoryTier::HighCapacity,
+            _ => MemoryTier::Balanced,
+        })
+        .unwrap_or_else(detect_host_memory_tier);
+
+    let is_hdd = budgets
+        .and_then(|b| b.get("hddPagefileGuardActive"))
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| hw.and_then(|h| h.get("appDataOnHdd")).and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| {
+            hw.and_then(|h| h.get("storageType"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("hdd"))
+        });
+
+    let policy_raw = budgets
+        .and_then(|b| b.get("gpuiMemoryPolicy"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let default_policy = GpuiMemoryPolicy::from_id_or_default(policy_raw, tier);
+
+    let read_u64 = |key: &str, fallback: u64| -> u64 {
+        budgets
+            .and_then(|b| b.get(key))
+            .and_then(serde_json::Value::as_u64)
+            .filter(|&v| v > 0)
+            .unwrap_or(fallback)
+    };
+
+    let overlay_ms = budgets
+        .and_then(|b| b.get("overlayCompositorIdleReleaseMs"))
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&v| v > 0)
+        .map(|v| v as u32)
+        .or_else(|| {
+            budgets
+                .and_then(|b| b.get("overlayCompositorIdleReleaseSec"))
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&v| v > 0)
+                .map(|v| (v as u32) * 1000)
+        })
+        .unwrap_or(match tier {
+            MemoryTier::Constrained => 15_000,
+            MemoryTier::Balanced => 25_000,
+            MemoryTier::HighCapacity => 45_000,
+        });
+
+    let next = GpuiResourceProfileOverrides {
+        received: true,
+        memory_tier: tier,
+        default_policy,
+        is_hdd,
+        popup_idle_destroy_ssd_secs: read_u64(
+            "gpuiPopupIdleDestroySsdSec",
+            POPUP_IDLE_DESTROY_SSD_SECS,
+        ),
+        popup_idle_destroy_hdd_secs: read_u64(
+            "gpuiPopupIdleDestroyHddSec",
+            POPUP_IDLE_DESTROY_HDD_SECS,
+        ),
+        search_idle_destroy_ssd_secs: read_u64(
+            "gpuiSearchIdleDestroySsdSec",
+            SEARCH_IDLE_DESTROY_SSD_SECS,
+        ),
+        search_idle_destroy_hdd_secs: read_u64(
+            "gpuiSearchIdleDestroyHddSec",
+            SEARCH_IDLE_DESTROY_HDD_SECS,
+        ),
+        quicklook_idle_destroy_ssd_secs: read_u64(
+            "gpuiQuickLookIdleDestroySsdSec",
+            QUICKLOOK_IDLE_DESTROY_SSD_SECS,
+        ),
+        quicklook_idle_destroy_hdd_secs: read_u64(
+            "gpuiQuickLookIdleDestroyHddSec",
+            QUICKLOOK_IDLE_DESTROY_HDD_SECS,
+        ),
+        idle_exit_ssd_secs: read_u64(
+            "gpuiIdleExitSsdSec",
+            match tier {
+                MemoryTier::Constrained => ZERO_WINDOW_EXIT_SSD_CONSTRAINED_SECS,
+                MemoryTier::Balanced => ZERO_WINDOW_EXIT_SSD_BALANCED_SECS,
+                MemoryTier::HighCapacity => ZERO_WINDOW_EXIT_SSD_HIGH_CAPACITY_SECS,
+            },
+        ),
+        idle_exit_hdd_secs: read_u64("gpuiIdleExitHddSec", ZERO_WINDOW_EXIT_HDD_SECS),
+        overlay_compositor_idle_release_ms: overlay_ms,
+    };
+
+    set_host_is_hdd(is_hdd);
+    if let Ok(mut g) = resource_profile_slot().write() {
+        *g = next;
+    }
+    next
+}
+
+pub fn current_host_resource_profile() -> GpuiResourceProfileOverrides {
+    resource_profile_slot()
+        .read()
+        .map(|g| *g)
+        .unwrap_or_default()
+}
+
+pub struct ResolvedGpuiMemoryDelays {
+    pub popup_idle_destroy_delay: Duration,
+    pub quicklook_idle_destroy_delay: Duration,
+    pub search_idle_destroy_delay: Option<Duration>,
+    pub zero_window_exit_delay: Option<Duration>,
+}
+
+pub fn resolve_gpui_memory_delays_with_overrides(
+    cfg: GpuiMemoryConfig,
+    ov: &GpuiResourceProfileOverrides,
+) -> ResolvedGpuiMemoryDelays {
+    if !ov.received {
+        return ResolvedGpuiMemoryDelays {
+            popup_idle_destroy_delay: cfg.popup_idle_destroy_delay(),
+            quicklook_idle_destroy_delay: cfg.quicklook_idle_destroy_delay(),
+            search_idle_destroy_delay: cfg.search_idle_destroy_delay(),
+            zero_window_exit_delay: cfg.zero_window_exit_delay(),
+        };
+    }
+    let eff = GpuiMemoryConfig {
+        memory_tier: ov.memory_tier,
+        is_hdd: ov.is_hdd,
+        ..cfg
+    };
+    let popup_secs = if eff.is_hdd {
+        ov.popup_idle_destroy_hdd_secs
+    } else {
+        ov.popup_idle_destroy_ssd_secs
+    };
+    let ql_secs = if eff.is_hdd {
+        ov.quicklook_idle_destroy_hdd_secs
+    } else {
+        ov.quicklook_idle_destroy_ssd_secs
+    };
+    let search_delay = if eff.keep_search_resident {
+        None
+    } else {
+        let secs = if eff.is_hdd {
+            ov.search_idle_destroy_hdd_secs
+        } else {
+            ov.search_idle_destroy_ssd_secs
+        };
+        Some(Duration::from_secs(secs))
+    };
+    let exit_delay = match eff.policy {
+        GpuiMemoryPolicy::AutoExit => {
+            let secs = if eff.is_hdd {
+                ov.idle_exit_hdd_secs
+            } else {
+                ov.idle_exit_ssd_secs
+            };
+            Some(Duration::from_secs(secs))
+        }
+        GpuiMemoryPolicy::WarmStandby => None,
+    };
+    ResolvedGpuiMemoryDelays {
+        popup_idle_destroy_delay: Duration::from_secs(popup_secs),
+        quicklook_idle_destroy_delay: Duration::from_secs(ql_secs),
+        search_idle_destroy_delay: search_delay,
+        zero_window_exit_delay: exit_delay,
+    }
+}
+
+pub fn resolve_gpui_memory_delays(cfg: GpuiMemoryConfig) -> ResolvedGpuiMemoryDelays {
+    let ov = current_host_resource_profile();
+    resolve_gpui_memory_delays_with_overrides(cfg, &ov)
+}
+
+pub fn effective_gpui_memory_config(mut cfg: GpuiMemoryConfig) -> GpuiMemoryConfig {
+    let ov = current_host_resource_profile();
+    if ov.received {
+        cfg.memory_tier = ov.memory_tier;
+        cfg.is_hdd = ov.is_hdd;
+    }
+    cfg
+}
 
 /// 主机物理内存档位（与 C++ `tools3000::core::MemoryTier` 1:1 同构）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +318,25 @@ impl MemoryTier {
     }
 }
 
+/// 依赖注入纯函数：在 `TOOLS3000_RUNTIME_NS=Tools3000RustE2E` 下支持 `TOOLS3000_TEST_SIMULATE_RAM_GB=8|16|32`。
+pub fn resolve_host_memory_tier_with_lookup<F>(real_phys_bytes: u64, mut lookup: F) -> MemoryTier
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if lookup(ENV_RUNTIME_NS).as_deref().map(str::trim) == Some(SANDBOX_RUNTIME_NS_E2E)
+        && let Some(raw_gb) = lookup(ENV_TEST_SIMULATE_RAM_GB)
+        && let Ok(gb) = raw_gb.trim().parse::<u64>()
+        && matches!(gb, 8 | 16 | 32)
+    {
+        return MemoryTier::from_total_phys_bytes(gb * GIB_BYTES);
+    }
+    if real_phys_bytes > 0 {
+        MemoryTier::from_total_phys_bytes(real_phys_bytes)
+    } else {
+        MemoryTier::Balanced
+    }
+}
+
 /// 进程级单次探测并缓存主机物理内存档位（0 热路径开销）
 pub fn detect_host_memory_tier() -> MemoryTier {
     static CACHED_TIER: OnceLock<MemoryTier> = OnceLock::new();
@@ -83,11 +346,8 @@ pub fn detect_host_memory_tier() -> MemoryTier {
             ..Default::default()
         };
         let ok = unsafe { GlobalMemoryStatusEx(&mut status).is_ok() };
-        if ok && status.ullTotalPhys > 0 {
-            MemoryTier::from_total_phys_bytes(status.ullTotalPhys)
-        } else {
-            MemoryTier::Balanced
-        }
+        let phys = if ok { status.ullTotalPhys } else { 0 };
+        resolve_host_memory_tier_with_lookup(phys, |k| std::env::var(k).ok())
     })
 }
 
@@ -153,37 +413,40 @@ impl Default for GpuiMemoryConfig {
 
 impl GpuiMemoryConfig {
     /// 隐藏浮窗（托盘菜单 / 超级面板）的销毁宽限时长
-    pub fn popup_idle_destroy_delay(self) -> Duration {
-        Duration::from_secs(if self.is_hdd {
+    pub const fn popup_idle_destroy_delay(self) -> Duration {
+        let secs = if self.is_hdd {
             POPUP_IDLE_DESTROY_HDD_SECS
         } else {
             POPUP_IDLE_DESTROY_SSD_SECS
-        })
+        };
+        Duration::from_secs(secs)
     }
 
     /// 隐藏 QuickLook 预览窗的销毁宽限时长（保留连按空格 0ms 瞬开热态，超期彻底销毁 D3D11 SwapChain）
-    pub fn quicklook_idle_destroy_delay(self) -> Duration {
-        Duration::from_secs(if self.is_hdd {
+    pub const fn quicklook_idle_destroy_delay(self) -> Duration {
+        let secs = if self.is_hdd {
             QUICKLOOK_IDLE_DESTROY_HDD_SECS
         } else {
             QUICKLOOK_IDLE_DESTROY_SSD_SECS
-        })
+        };
+        Duration::from_secs(secs)
     }
 
     /// 隐藏搜索窗口的销毁宽限时长（若用户启用「搜索窗口常驻秒开」，返回 None 永不销毁）
-    pub fn search_idle_destroy_delay(self) -> Option<Duration> {
+    pub const fn search_idle_destroy_delay(self) -> Option<Duration> {
         if self.keep_search_resident {
             return None;
         }
-        Some(Duration::from_secs(if self.is_hdd {
+        let secs = if self.is_hdd {
             SEARCH_IDLE_DESTROY_HDD_SECS
         } else {
             SEARCH_IDLE_DESTROY_SSD_SECS
-        }))
+        };
+        Some(Duration::from_secs(secs))
     }
 
     /// 全窗归零后的进程优雅退场宽限时长（按总物理内存档位与磁盘介质自适应；WarmStandby 返回 None）
-    pub fn zero_window_exit_delay(self) -> Option<Duration> {
+    pub const fn zero_window_exit_delay(self) -> Option<Duration> {
         match self.policy {
             GpuiMemoryPolicy::AutoExit => {
                 let secs = if self.is_hdd {
@@ -322,5 +585,52 @@ mod tests {
         assert_eq!(warm_resident.policy.as_str(), "warm_standby");
         assert_eq!(warm_resident.search_idle_destroy_delay(), None);
         assert_eq!(warm_resident.zero_window_exit_delay(), None);
+    }
+
+    #[test]
+    fn resource_profile_payload_updates_gpui_overrides_and_simulated_ram() {
+        assert_eq!(
+            resolve_host_memory_tier_with_lookup(16 * GIB_BYTES, |k| match k {
+                "TOOLS3000_RUNTIME_NS" => Some("Tools3000RustE2E".into()),
+                "TOOLS3000_TEST_SIMULATE_RAM_GB" => Some("8".into()),
+                _ => None,
+            }),
+            MemoryTier::Constrained
+        );
+        assert_eq!(
+            resolve_host_memory_tier_with_lookup(16 * GIB_BYTES, |k| match k {
+                "TOOLS3000_RUNTIME_NS" => Some("Tools3000".into()),
+                "TOOLS3000_TEST_SIMULATE_RAM_GB" => Some("8".into()),
+                _ => None,
+            }),
+            MemoryTier::Balanced
+        );
+
+        let ov = apply_host_resource_profile_json(&json!({
+            "hardware": {
+                "memoryTier": "constrained",
+                "storageType": "hdd",
+                "appDataOnHdd": true,
+            },
+            "budgets": {
+                "gpuiMemoryPolicy": "auto_exit",
+                "hddPagefileGuardActive": true,
+                "overlayCompositorIdleReleaseMs": 15000,
+                "gpuiIdleExitSsdSec": 45,
+                "gpuiIdleExitHddSec": 600,
+            }
+        }));
+        assert!(ov.received);
+        assert_eq!(ov.memory_tier, MemoryTier::Constrained);
+        assert!(ov.is_hdd);
+        assert_eq!(ov.overlay_compositor_idle_release_ms, 15_000);
+        assert_eq!(ov.default_policy, GpuiMemoryPolicy::AutoExit);
+        assert!(current_host_is_hdd());
+
+        let delays = resolve_gpui_memory_delays_with_overrides(
+            GpuiMemoryConfig::default_for_tier(MemoryTier::Balanced),
+            &ov,
+        );
+        assert_eq!(delays.popup_idle_destroy_delay, Duration::from_secs(120));
     }
 }

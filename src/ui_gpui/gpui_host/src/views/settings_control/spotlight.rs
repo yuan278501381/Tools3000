@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// 窗口管理热键常量已迁移至高内聚子模块 `settings_pages_wm_tabs.rs`（14 项均衡 2 列网格 SSOT）。
+// 窗口管理热键常量已迁移至高内聚子模块 `settings_pages_wm_tabs.rs`（14 项均衡 2 列网格 SSOT）。
 
 /// 聚光灯 10 款点击水波纹样式视觉画廊元数据
 pub(super) const SPOTLIGHT_RIPPLE_GALLERY: &[(&str, &str, &str, &str)] = &[

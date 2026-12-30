@@ -23,20 +23,22 @@ mod i18n;
 mod ipc_errors;
 mod memory_governor;
 mod power_monitor;
+mod responsive_primitives;
 mod theme_bridge;
 mod typography;
 mod ui_primitives;
 mod views;
 mod window_placement;
+mod window_lifecycle;
 mod window_shell;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, QuitMode, WindowId};
+use gpui_kit::{App, AppContext as _, QuitMode};
 use serde_json::{json, Value};
 
 use crate::assets_icons::Tools3000Assets;
@@ -45,10 +47,7 @@ use crate::host_router::{
     try_connect_parent_pipe_detailed, try_forward_launch_sibling_main_exe,
     write_boot_failure_diagnostic, GpuiHostBootAction, HostUiCommand, TrayAnchorSpec,
 };
-use crate::memory_governor::{
-    announce_graceful_idle_exit, trim_own_working_set, GpuiMemoryConfig, GpuiMemoryPolicy,
-    REMINDER_IDLE_DESTROY_SECS,
-};
+use crate::memory_governor::{GpuiMemoryConfig, GpuiMemoryPolicy};
 use crate::theme_bridge::{
     apply_gpui_theme, current_effective_accent_id, current_effective_dark_mode,
     current_surface_material, detect_system_dark_mode, has_preferred_cjk_font_installed,
@@ -75,16 +74,20 @@ use crate::views::translator_view::{
 use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
+use crate::window_lifecycle::{
+    coalesce_search_toggle_batch, is_search_show_epoch_current, managed_suspendable_titles,
+    run_explicit_memory_trim, run_memory_governance_tick, OpenWindows, SearchToggleDecision,
+};
 use crate::window_shell::{
     build_app_window_options, build_floating_popup_options,
     build_material_popup_options_for_anchor, build_search_window_options,
     build_settings_window_options, build_translator_window_options,
     cleanup_own_window_backdrop_cache_by_title, configure_gpu_fallback_before_app_start,
     configure_gpu_fallback_fast_before_app_start, current_working_set_mb,
-    cursor_or_point_monitor_work_and_scale, find_own_window_hwnd_u64, hide_own_window_by_title,
-    is_own_window_visible, is_search_window_foreground_on_current_desktop,
-    place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
-    restore_search_window_placement_and_check_maximized,
+    cursor_or_point_monitor_work_and_scale, find_own_window_hwnd_u64, focus_popup_window_by_title,
+    hide_own_window_by_title, is_own_window_visible, is_search_window_foreground_on_current_desktop,
+    place_and_focus_popup_window, place_bottom_right_toast_window, place_hidden_popup_window,
+    predict_popup_origin_dip, restore_search_window_placement_and_check_maximized,
     restore_settings_window_placement_and_check_maximized,
     restore_translator_window_placement_and_check_maximized, reveal_and_focus_own_window,
     reveal_and_focus_own_window_with_maximize, save_settings_window_placement,
@@ -94,14 +97,15 @@ use crate::window_shell::{
     DEFAULT_SETTINGS_WIDTH_DIP, GpuiHostDiagnostics,
 };
 
-const TITLE_SETTINGS: &str = "Tools3000 设置中心";
-const TITLE_SEARCH: &str = "Tools3000 搜索";
+pub(crate) const TITLE_SETTINGS: &str = "Tools3000 设置中心";
+pub(crate) const TITLE_SEARCH: &str = "Tools3000 搜索";
 const TITLE_TODO: &str = TODO_WINDOW_TITLE;
 
 const TRAY_WIDTH_DIP: f32 = TRAY_DEFAULT_WIDTH_DIP;
 const TRAY_HEIGHT_DIP: f32 = TRAY_DEFAULT_HEIGHT_DIP;
 const SUPERPANEL_WIDTH_DIP: f32 = 392.0;
 const SUPERPANEL_HEIGHT_DIP: f32 = 430.0;
+static SUPERPANEL_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn parse_flag_value(prefix: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -123,565 +127,6 @@ fn parse_standalone_mode() -> Option<String> {
 
 fn has_flag(flag: &str) -> bool {
     std::env::args().any(|a| a == flag)
-}
-
-/// 搜索窗权威可见性状态机（#232 彻底封死极速连按 Alt+Space 3 处竞态）：
-/// - `desired_visible`: 宿主权威逻辑可见态（不依赖尚未落地的异步 Win32 ShowWindow）；
-/// - `toggle_epoch`: 单调递增版本号，每次显示/隐藏/关闭意图立即递增，所有在途异步复显与首帧揭幕回调
-///   必须强校验 `epoch == current_epoch && desired_visible`，过期任务立即静默作废。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct SearchVisibilityGate {
-    desired_visible: bool,
-    toggle_epoch: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SearchToggleDecision {
-    Show { epoch: u64 },
-    Hide { epoch: u64 },
-}
-
-impl SearchVisibilityGate {
-    fn begin_show(&mut self) -> u64 {
-        self.desired_visible = true;
-        self.toggle_epoch = self.toggle_epoch.wrapping_add(1);
-        self.toggle_epoch
-    }
-
-    fn mark_hidden(&mut self) -> u64 {
-        self.desired_visible = false;
-        self.toggle_epoch = self.toggle_epoch.wrapping_add(1);
-        self.toggle_epoch
-    }
-
-    fn is_show_epoch_current(&self, epoch: u64) -> bool {
-        self.desired_visible && self.toggle_epoch == epoch
-    }
-
-    /// 冷启建窗期间收到新搜索热键时的权威翻转裁决
-    fn decide_while_opening(&mut self, is_toggle: bool, has_payload: bool) -> SearchToggleDecision {
-        if is_toggle && !has_payload && self.desired_visible {
-            SearchToggleDecision::Hide {
-                epoch: self.mark_hidden(),
-            }
-        } else {
-            SearchToggleDecision::Show {
-                epoch: self.begin_show(),
-            }
-        }
-    }
-
-    /// 已建窗状态收到搜索热键时的权威裁决：
-    /// - 以权威逻辑态为主，结合前台实况：
-    ///   1. 逻辑态已要求显示且（尚未真正 ShowWindow 完成 || 正在当前桌面前台 || 处于刚呼出过渡期）-> 隐藏；
-    ///   2. OS 明确证实窗口此刻正在当前桌面前台获焦 -> 隐藏；
-    ///   3. 逻辑态为隐藏，或窗口虽可见但已被其他应用遮挡在后台 -> 显现并聚焦。
-    fn decide_for_existing(
-        &mut self,
-        is_toggle: bool,
-        has_payload: bool,
-        fg_on_current_desktop: bool,
-        visible_now: bool,
-        view_recently_shown: bool,
-    ) -> SearchToggleDecision {
-        if is_toggle && !has_payload {
-            let should_hide = (self.desired_visible
-                && (!visible_now || fg_on_current_desktop || view_recently_shown))
-                || fg_on_current_desktop;
-            if should_hide {
-                return SearchToggleDecision::Hide {
-                    epoch: self.mark_hidden(),
-                };
-            }
-        }
-        SearchToggleDecision::Show {
-            epoch: self.begin_show(),
-        }
-    }
-}
-
-fn is_bare_toggle_search_cmd(cmd: &HostUiCommand) -> bool {
-    matches!(
-        cmd,
-        HostUiCommand::ShowSearch {
-            initial_query: None,
-            folder_scope: None,
-            is_toggle: true,
-        }
-    )
-}
-
-/// 同帧管道 batch 折叠：当搜索窗当前未在前台显现时，将连续无参 `ShowSearch { is_toggle: true }`
-/// 按奇偶精确抵消（偶数次完全抵消 0 复显/0 建窗，奇数次折叠为 1 次），彻底杜绝连发双复显。
-fn coalesce_search_toggle_batch(
-    batch: Vec<HostUiCommand>,
-    search_currently_foreground_or_visible: bool,
-) -> Vec<HostUiCommand> {
-    if search_currently_foreground_or_visible || batch.len() < 2 {
-        return batch;
-    }
-    let mut out: Vec<HostUiCommand> = Vec::with_capacity(batch.len());
-    for cmd in batch {
-        if is_bare_toggle_search_cmd(&cmd)
-            && out.last().is_some_and(is_bare_toggle_search_cmd)
-        {
-            out.pop();
-        } else {
-            out.push(cmd);
-        }
-    }
-    out
-}
-
-fn is_search_show_epoch_current(gate: &Arc<Mutex<SearchVisibilityGate>>, epoch: u64) -> bool {
-    gate.lock()
-        .map(|g| g.is_show_epoch_current(epoch))
-        .unwrap_or(false)
-}
-
-#[derive(Default)]
-struct OpenWindows {
-    settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
-    search: Option<(AnyWindowHandle, Entity<SearchAppView>)>,
-    todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
-    todo_quick_add: Option<(AnyWindowHandle, Entity<TodoQuickAddView>)>,
-    reminder: Option<(AnyWindowHandle, Entity<TodoReminderView>)>,
-    tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
-    superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
-    quicklook: Option<(AnyWindowHandle, Entity<QuickLookAppView>)>,
-    translator: Option<(AnyWindowHandle, Entity<TranslatorAppView>)>,
-    opening_settings: bool,
-    opening_search: bool,
-    search_desired_visible: bool,
-    search_toggle_epoch: u64,
-    search_gate: Arc<Mutex<SearchVisibilityGate>>,
-    opening_todo: bool,
-    opening_todo_quick_add: bool,
-    opening_reminder: bool,
-    opening_tray: bool,
-    opening_superpanel: bool,
-    opening_quicklook: bool,
-    opening_translator: bool,
-    // L1/L2 内存治理时间追踪（纯内存计时，零额外 OS 句柄）
-    settings_hidden_since: Option<Instant>,
-    search_hidden_since: Option<Instant>,
-    tray_hidden_since: Option<Instant>,
-    superpanel_hidden_since: Option<Instant>,
-    reminder_hidden_since: Option<Instant>,
-    todo_quick_add_hidden_since: Option<Instant>,
-    quicklook_hidden_since: Option<Instant>,
-    translator_hidden_since: Option<Instant>,
-    all_windows_gone_since: Option<Instant>,
-    standby_trimmed_once: bool,
-    pending_close_trim_at: Option<Instant>,
-}
-
-impl OpenWindows {
-    fn sync_search_fields_from_gate(&mut self) {
-        if let Ok(g) = self.search_gate.lock() {
-            self.search_desired_visible = g.desired_visible;
-            self.search_toggle_epoch = g.toggle_epoch;
-        }
-    }
-
-    fn begin_search_show(&mut self) -> u64 {
-        let epoch = self
-            .search_gate
-            .lock()
-            .map(|mut g| g.begin_show())
-            .unwrap_or_else(|_| {
-                self.search_desired_visible = true;
-                self.search_toggle_epoch = self.search_toggle_epoch.wrapping_add(1);
-                self.search_toggle_epoch
-            });
-        self.search_desired_visible = true;
-        self.search_toggle_epoch = epoch;
-        epoch
-    }
-
-    fn mark_search_hidden(&mut self) -> u64 {
-        let epoch = self
-            .search_gate
-            .lock()
-            .map(|mut g| g.mark_hidden())
-            .unwrap_or_else(|_| {
-                self.search_desired_visible = false;
-                self.search_toggle_epoch = self.search_toggle_epoch.wrapping_add(1);
-                self.search_toggle_epoch
-            });
-        self.search_desired_visible = false;
-        self.search_toggle_epoch = epoch;
-        epoch
-    }
-
-    fn decide_search_while_opening(
-        &mut self,
-        is_toggle: bool,
-        has_payload: bool,
-    ) -> SearchToggleDecision {
-        let decision = self
-            .search_gate
-            .lock()
-            .map(|mut g| g.decide_while_opening(is_toggle, has_payload))
-            .unwrap_or(SearchToggleDecision::Show {
-                epoch: self.search_toggle_epoch.wrapping_add(1),
-            });
-        self.sync_search_fields_from_gate();
-        decision
-    }
-
-    fn decide_search_for_existing(
-        &mut self,
-        is_toggle: bool,
-        has_payload: bool,
-        fg_on_current_desktop: bool,
-        visible_now: bool,
-        view_recently_shown: bool,
-    ) -> SearchToggleDecision {
-        let decision = self
-            .search_gate
-            .lock()
-            .map(|mut g| {
-                g.decide_for_existing(
-                    is_toggle,
-                    has_payload,
-                    fg_on_current_desktop,
-                    visible_now,
-                    view_recently_shown,
-                )
-            })
-            .unwrap_or(SearchToggleDecision::Show {
-                epoch: self.search_toggle_epoch.wrapping_add(1),
-            });
-        self.sync_search_fields_from_gate();
-        decision
-    }
-
-    fn clear_closed(&mut self, closed_id: WindowId) {
-        let mut any_closed = false;
-        if self.settings.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.settings = None;
-            self.settings_hidden_since = None;
-            any_closed = true;
-        }
-        if self.search.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.search = None;
-            self.search_hidden_since = None;
-            let _ = self.mark_search_hidden();
-            if crate::host_router::is_ipc_connected() {
-                tools3000_ipc_client::call_rpc_fire_and_forget(
-                    "quicklook",
-                    "quicklook.syncSearchState",
-                    serde_json::json!({ "visible": false, "hwnd": 0 }),
-                );
-            }
-            any_closed = true;
-        }
-        if self.todo.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.todo = None;
-            any_closed = true;
-        }
-        if self.todo_quick_add.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.todo_quick_add = None;
-            self.todo_quick_add_hidden_since = None;
-            any_closed = true;
-        }
-        if self.reminder.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.reminder = None;
-            self.reminder_hidden_since = None;
-            any_closed = true;
-        }
-        if self.tray.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.tray = None;
-            self.tray_hidden_since = None;
-            any_closed = true;
-        }
-        if self.superpanel.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.superpanel = None;
-            self.superpanel_hidden_since = None;
-            if crate::host_router::is_ipc_connected() {
-                tools3000_ipc_client::emit_event("superpanel", "hidden", serde_json::json!({}));
-            }
-            any_closed = true;
-        }
-        if self.quicklook.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.quicklook = None;
-            self.quicklook_hidden_since = None;
-            if crate::host_router::is_ipc_connected() {
-                tools3000_ipc_client::call_rpc_fire_and_forget(
-                    "quicklook",
-                    "quicklook.stateSync",
-                    serde_json::json!({
-                        "visible": false,
-                        "pinned": false,
-                        "mediaPlaying": false,
-                        "hwnd": 0,
-                        "path": ""
-                    }),
-                );
-            }
-            any_closed = true;
-        }
-        if self.translator.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
-            self.translator = None;
-            self.translator_hidden_since = None;
-            any_closed = true;
-        }
-        if any_closed {
-            // 关窗 850ms 后的冷路径触发一次温和工作集修剪（避开动画/输入热路径）
-            self.pending_close_trim_at = Some(Instant::now() + Duration::from_millis(850));
-        }
-    }
-
-    fn has_any_window_or_opening(&self) -> bool {
-        self.settings.is_some()
-            || self.search.is_some()
-            || self.todo.is_some()
-            || self.todo_quick_add.is_some()
-            || self.reminder.is_some()
-            || self.tray.is_some()
-            || self.superpanel.is_some()
-            || self.quicklook.is_some()
-            || self.translator.is_some()
-            || self.opening_settings
-            || self.opening_search
-            || self.opening_todo
-            || self.opening_todo_quick_add
-            || self.opening_reminder
-            || self.opening_tray
-            || self.opening_superpanel
-            || self.opening_quicklook
-            || self.opening_translator
-    }
-
-    fn mark_active(&mut self) {
-        self.all_windows_gone_since = None;
-        self.standby_trimmed_once = false;
-    }
-}
-
-/// 安全销毁单个 GPUI 窗口（必须先从 OpenWindows 取出释放 RefMut 后调用，杜绝 on_window_closed 重入 BorrowMutError）
-fn destroy_window_handle_safely(handle: AnyWindowHandle, cx: &mut App) {
-    let _ = handle.update(cx, |_, window, _| {
-        window.remove_window();
-    });
-}
-
-/// 通用 L1 显式清理助手：若窗口处于隐藏态则取出句柄供释放并清零计时器
-fn take_if_hidden<V>(
-    slot: &mut Option<(AnyWindowHandle, Entity<V>)>,
-    hidden_since: &mut Option<Instant>,
-    title: &str,
-    out: &mut Vec<AnyWindowHandle>,
-) {
-    if slot.is_some() && !is_own_window_visible(title) {
-        if let Some((h, _)) = slot.take() {
-            *hidden_since = None;
-            out.push(h);
-        }
-    }
-}
-
-/// 通用 L1 闲置回收助手：窗口可见或受保护时清零计时，隐藏达到阈值后取出销毁
-fn reap_if_idle_hidden<V>(
-    slot: &mut Option<(AnyWindowHandle, Entity<V>)>,
-    hidden_since: &mut Option<Instant>,
-    title: &str,
-    keep_alive: bool,
-    now: Instant,
-    delay: Duration,
-    out: &mut Vec<AnyWindowHandle>,
-) {
-    if slot.is_some() {
-        if keep_alive || is_own_window_visible(title) {
-            *hidden_since = None;
-        } else {
-            let since = *hidden_since.get_or_insert(now);
-            if now.duration_since(since) >= delay {
-                if let Some((h, _)) = slot.take() {
-                    *hidden_since = None;
-                    out.push(h);
-                }
-            }
-        }
-    }
-}
-
-/// 执行显式 L3 立即修剪：释放全部重视图缓存、销毁允许回收的隐藏窗口（严格尊重搜索常驻开关与 HDD 防抖），并收缩物理工作集
-fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConfig, cx: &mut App) {
-    let (settings_slot, search_slot, quicklook_slot, translator_slot) = {
-        let g = wins.borrow();
-        (g.settings.clone(), g.search.clone(), g.quicklook.clone(), g.translator.clone())
-    };
-    if let Some((h, v)) = settings_slot {
-        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_transient_caches(cx)));
-    }
-    if let Some((h, v)) = search_slot {
-        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_transient_caches(cx)));
-    }
-    if let Some((h, v)) = quicklook_slot {
-        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_heavy_caches(cx)));
-    }
-    if let Some((h, v)) = translator_slot {
-        let _ = h.update(cx, |_, _, cx| v.update(cx, |view, cx| view.release_transient_caches(cx)));
-    }
-
-    let settings_has_lease = wins
-        .borrow()
-        .settings
-        .as_ref()
-        .is_some_and(|(_, v)| v.read(cx).has_active_external_lease());
-
-    let mut handles_to_destroy = Vec::new();
-    {
-        let mut g_ref = wins.borrow_mut();
-        let g = &mut *g_ref;
-        if !settings_has_lease {
-            take_if_hidden(&mut g.settings, &mut g.settings_hidden_since, TITLE_SETTINGS, &mut handles_to_destroy);
-        }
-        take_if_hidden(&mut g.tray, &mut g.tray_hidden_since, TRAY_WINDOW_TITLE, &mut handles_to_destroy);
-        take_if_hidden(&mut g.superpanel, &mut g.superpanel_hidden_since, SUPERPANEL_WINDOW_TITLE, &mut handles_to_destroy);
-        take_if_hidden(&mut g.reminder, &mut g.reminder_hidden_since, REMINDER_WINDOW_TITLE, &mut handles_to_destroy);
-        take_if_hidden(&mut g.todo_quick_add, &mut g.todo_quick_add_hidden_since, QUICK_ADD_WINDOW_TITLE, &mut handles_to_destroy);
-        if !cfg.keep_search_resident && g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
-            if let Some((h, _)) = g.search.take() {
-                g.search_hidden_since = None;
-                let _ = g.mark_search_hidden();
-                handles_to_destroy.push(h);
-            }
-        }
-        take_if_hidden(&mut g.quicklook, &mut g.quicklook_hidden_since, QUICKLOOK_WINDOW_TITLE, &mut handles_to_destroy);
-        take_if_hidden(&mut g.translator, &mut g.translator_hidden_since, TRANSLATOR_WINDOW_TITLE, &mut handles_to_destroy);
-    }
-    for h in handles_to_destroy {
-        destroy_window_handle_safely(h, cx);
-    }
-    SettingsAppView::clear_all_settings_static_caches();
-    let _ = trim_own_working_set(true, cfg.is_hdd);
-}
-
-/// 息屏期间允许无损暂停 DWM 合成、亮屏后自动恢复的自有可见窗口标题集合
-pub(crate) fn managed_suspendable_titles() -> &'static [&'static str] {
-    &[
-        TITLE_SETTINGS,
-        TITLE_SEARCH,
-        TODO_WINDOW_TITLE,
-        QUICKLOOK_WINDOW_TITLE,
-        TRANSLATOR_WINDOW_TITLE,
-    ]
-}
-
-/// 后台 5 秒周期巡检：执行 L1 隐藏浮窗 SwapChain 精准销毁 + L2 全窗归零自动退场 / 空壳热待命修剪
-fn run_memory_governance_tick(
-    wins: &Rc<RefCell<OpenWindows>>,
-    cfg: GpuiMemoryConfig,
-    ipc_managed: bool,
-    cx: &mut App,
-) -> bool {
-    let now = Instant::now();
-    let display_off = power_monitor::is_display_power_off();
-    let _ = power_monitor::take_display_power_transition();
-    // 息屏期间不等 45s/120s，立即销毁所有隐藏浮窗/次级窗口的 D3D11 SwapChain，杜绝无 vblank 下的 DWM 单核满载 (#367)
-    let popup_delay = if display_off { Duration::ZERO } else { cfg.popup_idle_destroy_delay() };
-    let quicklook_delay = if display_off { Duration::ZERO } else { cfg.quicklook_idle_destroy_delay() };
-    let search_delay = if display_off { Some(Duration::ZERO) } else { cfg.search_idle_destroy_delay() };
-    let reminder_delay = if display_off { Duration::ZERO } else { Duration::from_secs(REMINDER_IDLE_DESTROY_SECS) };
-
-    // 探测设置窗是否持有外部交互租约（屏幕准星抓窗 / 全屏画手势 / 快捷键录制 / 二级模态窗 / 反馈提交中），
-    // 有活跃租约时绝不意外触发退场或抢断工作集。
-    let settings_has_lease = {
-        let slot = wins.borrow().settings.clone();
-        slot.is_some_and(|(_, v)| v.read(cx).has_active_external_lease())
-    };
-
-    let mut handles_to_destroy: Vec<AnyWindowHandle> = Vec::new();
-    let mut should_soft_trim = false;
-    let mut should_graceful_exit = false;
-
-    {
-        let mut g_ref = wins.borrow_mut();
-        let g = &mut *g_ref;
-
-        // 1~3.7 统一按闲置延迟回收已隐藏的浮窗与次级主窗（释放 D3D11 SwapChain）
-        reap_if_idle_hidden(&mut g.tray, &mut g.tray_hidden_since, TRAY_WINDOW_TITLE, false, now, popup_delay, &mut handles_to_destroy);
-        reap_if_idle_hidden(&mut g.superpanel, &mut g.superpanel_hidden_since, SUPERPANEL_WINDOW_TITLE, false, now, popup_delay, &mut handles_to_destroy);
-        reap_if_idle_hidden(&mut g.reminder, &mut g.reminder_hidden_since, REMINDER_WINDOW_TITLE, false, now, reminder_delay, &mut handles_to_destroy);
-        reap_if_idle_hidden(&mut g.todo_quick_add, &mut g.todo_quick_add_hidden_since, QUICK_ADD_WINDOW_TITLE, false, now, popup_delay, &mut handles_to_destroy);
-        reap_if_idle_hidden(&mut g.quicklook, &mut g.quicklook_hidden_since, QUICKLOOK_WINDOW_TITLE, false, now, quicklook_delay, &mut handles_to_destroy);
-        reap_if_idle_hidden(&mut g.translator, &mut g.translator_hidden_since, TRANSLATOR_WINDOW_TITLE, false, now, quicklook_delay, &mut handles_to_destroy);
-        reap_if_idle_hidden(&mut g.settings, &mut g.settings_hidden_since, TITLE_SETTINGS, settings_has_lease, now, quicklook_delay, &mut handles_to_destroy);
-
-        // 4. 检测并回收已隐藏的全局秒搜窗口（严格遵守 /search/keepWindowResident 开关）
-        if g.search.is_some() {
-            if is_own_window_visible(TITLE_SEARCH) {
-                g.search_hidden_since = None;
-            } else {
-                let since = *g.search_hidden_since.get_or_insert(now);
-                if let Some(delay) = search_delay {
-                    if now.duration_since(since) >= delay {
-                        if let Some((h, _)) = g.search.take() {
-                            g.search_hidden_since = None;
-                            let _ = g.mark_search_hidden();
-                            handles_to_destroy.push(h);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. 关窗冷路径一次性软修剪
-        if let Some(trim_at) = g.pending_close_trim_at {
-            if now >= trim_at {
-                g.pending_close_trim_at = None;
-                should_soft_trim = true;
-            }
-        }
-
-        // 6. L2 全窗归零治理（仅托管 IPC 模式且无外部交互租约时生效，绝不影响独立预览调试窗或抓窗/录手势任务）
-        if ipc_managed && !settings_has_lease && !g.has_any_window_or_opening() && handles_to_destroy.is_empty() {
-            let gone_since = *g.all_windows_gone_since.get_or_insert(now);
-            if display_off && !power_monitor::has_suspended_visible_windows() {
-                should_graceful_exit = true;
-            } else {
-                match cfg.zero_window_exit_delay() {
-                    Some(exit_delay) => {
-                        if now.duration_since(gone_since) >= exit_delay {
-                            should_graceful_exit = true;
-                        }
-                    }
-                    None => {
-                        // WarmStandby 极速热待命：空壳达 5 秒后执行一次工作集软修剪，压至 ~12-18 MB
-                        if !g.standby_trimmed_once && now.duration_since(gone_since) >= Duration::from_secs(5) {
-                            g.standby_trimmed_once = true;
-                            should_soft_trim = true;
-                        }
-                    }
-                }
-            }
-        } else {
-            g.all_windows_gone_since = None;
-            g.standby_trimmed_once = false;
-        }
-    }
-
-    if !handles_to_destroy.is_empty() {
-        for h in handles_to_destroy {
-            destroy_window_handle_safely(h, cx);
-        }
-        should_soft_trim = true;
-    }
-
-    if should_graceful_exit {
-        announce_graceful_idle_exit();
-        cx.quit();
-        return true;
-    }
-
-    if should_soft_trim {
-        let _ = trim_own_working_set(false, cfg.is_hdd);
-    }
-
-    false
 }
 
 fn open_or_focus_settings(
@@ -760,12 +205,26 @@ fn open_or_focus_settings(
     });
     cx.spawn(async move |cx| {
         let res = task.await;
-        let mut guard = wins.borrow_mut();
-        guard.opening_settings = false;
+        let pending_wf = {
+            let mut guard = wins.borrow_mut();
+            guard.opening_settings = false;
+            if let Ok(ref pair) = res {
+                guard.settings = Some(pair.clone());
+                guard.pending_workflow_approval.take()
+            } else {
+                None
+            }
+        };
         if let Ok(pair) = res {
             let handle = pair.0;
-            guard.settings = Some(pair);
-            drop(guard);
+
+            if let Some(wf_payload) = pending_wf {
+                let _ = handle.update(cx, |_, _, cx| {
+                    pair.1.update(cx, |v, cx| {
+                        v.enqueue_workflow_approval_payload(wf_payload, cx);
+                    });
+                });
+            }
 
             let _ = window_shell::register_main_window_hwnd_by_title(
                 handle.window_id(),
@@ -882,7 +341,7 @@ fn open_or_focus_search(
                         }
                         reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
                         sync_gpui_search_state_to_cpp(true);
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             if !is_search_show_epoch_current(&gate_async, req_epoch) {
                                 return;
                             }
@@ -965,7 +424,7 @@ fn open_or_focus_search(
                 .map(|g| (g.desired_visible, g.toggle_epoch))
                 .unwrap_or((false, req_epoch));
             if !want_visible_now {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
                     });
@@ -986,7 +445,7 @@ fn open_or_focus_search(
             let gate_frame = gate_for_task.clone();
             let handle_frame = handle;
             let view_frame = view.clone();
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, _cx| {
                     if power_monitor::is_display_power_off() {
                         return;
@@ -1004,7 +463,7 @@ fn open_or_focus_search(
                             }
                             reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
                             sync_gpui_search_state_to_cpp(true);
-                            let _ = cx.update(|cx| {
+                            cx.update(|cx| {
                                 if !is_search_show_epoch_current(&gate_frame, reveal_epoch) {
                                     return;
                                 }
@@ -1036,7 +495,7 @@ fn open_or_focus_search(
             }
             reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
             sync_gpui_search_state_to_cpp(true);
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if !is_search_show_epoch_current(&gate_fallback, reveal_epoch) {
                     return;
                 }
@@ -1090,7 +549,7 @@ fn open_or_focus_quicklook(
                     reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
                 }
                 if window_shell::sync_color_profile_for_window_title(QUICKLOOK_WINDOW_TITLE) {
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         let _ = h_async.update(cx, |_, window, cx| {
                             apply_gpui_theme(dark, &accent_sync, Some(window), cx);
                         });
@@ -1140,7 +599,7 @@ fn open_or_focus_quicklook(
             );
             reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
             if window_shell::sync_color_profile_for_window_title(QUICKLOOK_WINDOW_TITLE) {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         apply_gpui_theme(dark, &accent_after, Some(window), cx);
                     });
@@ -1256,12 +715,15 @@ fn open_or_focus_translator(
     });
     cx.spawn(async move |cx| {
         let res = task.await;
-        let mut guard = wins.borrow_mut();
-        guard.opening_translator = false;
+        {
+            let mut guard = wins.borrow_mut();
+            guard.opening_translator = false;
+            if let Ok(ref pair) = res {
+                guard.translator = Some(pair.clone());
+            }
+        }
         if let Ok(pair) = res {
             let handle = pair.0;
-            guard.translator = Some(pair);
-            drop(guard);
 
             let _ = window_shell::register_main_window_hwnd_by_title(
                 handle.window_id(),
@@ -1402,7 +864,7 @@ fn open_or_focus_todo(
                 current_surface_material(),
             );
             if should_auto_focus_add {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         view.update(cx, |v, cx| v.focus_quick_add(window, cx));
                     });
@@ -1490,7 +952,7 @@ fn open_or_focus_todo_quick_add(
             window_placement::sync_opened_window_color_profile_async(
                 QUICK_ADD_WINDOW_TITLE, handle, current_effective_dark_mode(live_dark), &accent_after, cx,
             );
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| v.focus_input(window, cx));
                 });
@@ -1658,7 +1120,7 @@ fn toggle_tray_window(
         if let Ok((handle, view)) = res {
             wins.borrow_mut().tray = Some((handle, view.clone()));
             let mut target_h = TRAY_HEIGHT_DIP;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let _ = handle.update(cx, |_, _, cx| {
                     view.update(cx, |v, cx| {
                         v.on_shown(invoker, cx);
@@ -1696,6 +1158,125 @@ fn hide_tray_window() {
     hide_own_window_by_title(TRAY_WINDOW_TITLE);
 }
 
+/// 在脱离 `AppCell` 借用栈的异步顶层完成超级面板隐藏态精准落位、材质刷新、首帧绘制等待与揭幕：
+/// 彻底根治 `show: false` 建窗或 `AppCell` 内重入 `SetWindowPos` 导致的 150% DPI 首帧纯白屏 (`#FCFCFC`)。
+#[allow(clippy::too_many_arguments)]
+async fn place_and_reveal_superpanel_after_first_frame(
+    handle: gpui_kit::AnyWindowHandle,
+    view: gpui_kit::Entity<SuperPanelView>,
+    anchor_x: i32,
+    anchor_y: i32,
+    dark: bool,
+    accent: String,
+    expected_gen: u64,
+    force_backdrop: bool,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let live_dark = current_effective_dark_mode(dark);
+    let (live_wl, live_wt, live_wr, live_wb, live_scale) =
+        cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
+    let _ = place_hidden_popup_window(
+        SUPERPANEL_WINDOW_TITLE,
+        anchor_x,
+        anchor_y,
+        live_wl,
+        live_wt,
+        live_wr,
+        live_wb,
+        SUPERPANEL_WIDTH_DIP,
+        SUPERPANEL_HEIGHT_DIP,
+        live_scale,
+        false,
+    );
+    if force_backdrop {
+        let _ = sync_own_popup_backdrop_by_title_force(
+            SUPERPANEL_WINDOW_TITLE,
+            live_dark,
+            current_surface_material(),
+        );
+    } else {
+        let _ = sync_own_popup_backdrop_by_title(
+            SUPERPANEL_WINDOW_TITLE,
+            live_dark,
+            current_surface_material(),
+        );
+    }
+
+    let revealed_once = Arc::new(AtomicBool::new(false));
+    let revealed_cb = Arc::clone(&revealed_once);
+    let view_cb = view.clone();
+    let accent_cb = accent.clone();
+    cx.update(|cx| {
+        if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let _ = handle.update(cx, |_, window, cx| {
+            window.refresh();
+            window.on_next_frame(move |_window, cx| {
+                if revealed_cb.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let v_spawn = view_cb.clone();
+                let ac_spawn = accent_cb.clone();
+                cx.spawn(async move |cx| {
+                    if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+                        return;
+                    }
+                    let _ = focus_popup_window_by_title(SUPERPANEL_WINDOW_TITLE);
+                    cx.update(|cx| {
+                        if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+                            return;
+                        }
+                        let _ = handle.update(cx, |_, window, cx| {
+                            v_spawn.update(cx, |v, cx| v.on_revealed(window, cx));
+                        });
+                    });
+                    window_placement::sync_opened_window_color_profile_async(
+                        SUPERPANEL_WINDOW_TITLE,
+                        handle,
+                        live_dark,
+                        &ac_spawn,
+                        cx,
+                    );
+                })
+                .detach();
+            });
+            // 同步驱动实体标脏，确保下一帧 100% 重绘并提交 DirectComposition SwapChain
+            view.update(cx, |_, cx| cx.notify());
+        });
+    });
+
+    // 90ms 兜底：若隐藏态未触发 VSync `on_next_frame`，立即显现并随后强制 `on_revealed` 刷帧
+    cx.background_executor()
+        .timer(Duration::from_millis(90))
+        .await;
+    if revealed_once.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let _ = focus_popup_window_by_title(SUPERPANEL_WINDOW_TITLE);
+    cx.update(|cx| {
+        if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let _ = handle.update(cx, |_, window, cx| {
+            view.update(cx, |v, cx| v.on_revealed(window, cx));
+        });
+    });
+    window_placement::sync_opened_window_color_profile_async(
+        SUPERPANEL_WINDOW_TITLE,
+        handle,
+        live_dark,
+        &accent,
+        cx,
+    );
+}
+
 fn show_superpanel_window(
     wins: Rc<RefCell<OpenWindows>>,
     anchor_x: i32,
@@ -1705,37 +1286,41 @@ fn show_superpanel_window(
     accent: String,
     cx: &mut App,
 ) {
+    let expected_gen = SUPERPANEL_SHOW_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     let (mon_wl, mon_wt, mon_wr, mon_wb, mon_scale) =
         cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let existing = wins.borrow().superpanel.clone();
     if let Some((handle, view)) = existing {
         let p_clone = payload.clone();
+        let ac_sync = live_accent.clone();
+        let cur_mat = current_surface_material();
         let ok = handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.update_payload(p_clone, window, cx));
+                view.update(cx, |v, cx| {
+                    v.sync_appearance_from_host(live_dark, ac_sync, cur_mat, cx);
+                    v.update_payload(p_clone, window, cx);
+                });
             })
             .is_ok();
         if ok {
-            let _ = sync_own_popup_backdrop_by_title(
-                SUPERPANEL_WINDOW_TITLE,
-                dark,
-                current_surface_material(),
-            );
-            // 先隐藏态落位再激活，杜绝跨屏复弹在旧坐标闪 1 帧；
-            // 不调用 window.activate_window()，防止 GPUI 异步消费 initial_placement 把窗口覆写回巨型默认矩形或模拟假 Alt
-            let _ = place_and_focus_popup_window(
-                SUPERPANEL_WINDOW_TITLE,
-                anchor_x,
-                anchor_y,
-                mon_wl,
-                mon_wt,
-                mon_wr,
-                mon_wb,
-                SUPERPANEL_WIDTH_DIP,
-                SUPERPANEL_HEIGHT_DIP,
-                mon_scale,
-                false,
-            );
+            // 严格脱离 &mut App (AppCell) 借用栈落位、首帧提交后再原地显现激活，0 裁切 0 白屏
+            cx.spawn(async move |cx| {
+                place_and_reveal_superpanel_after_first_frame(
+                    handle,
+                    view,
+                    anchor_x,
+                    anchor_y,
+                    live_dark,
+                    live_accent,
+                    expected_gen,
+                    false,
+                    cx,
+                )
+                .await;
+            })
+            .detach();
             return;
         }
         wins.borrow_mut().superpanel = None;
@@ -1766,49 +1351,48 @@ fn show_superpanel_window(
         initial_origin,
         cx,
     );
-    let live_dark = current_effective_dark_mode(dark);
-    let live_accent = current_effective_accent_id(&accent);
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(SUPERPANEL_WINDOW_TITLE);
             true
         });
-        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
-        cx.new(|cx| SuperPanelView::new(payload, live_dark, live_accent, window, cx))
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| SuperPanelView::new(payload, live_dark, accent_in_view, window, cx))
     });
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
         let res = task.await;
-        let mut guard = wins.borrow_mut();
-        guard.opening_superpanel = false;
-        if let Ok(pair) = res {
-            guard.superpanel = Some(pair);
-            drop(guard);
-            let _ = sync_own_popup_backdrop_by_title_force(
-                SUPERPANEL_WINDOW_TITLE,
-                current_effective_dark_mode(live_dark),
-                current_surface_material(),
-            );
-            let (live_wl, live_wt, live_wr, live_wb, live_scale) =
-                cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
-            let _ = place_and_focus_popup_window(
-                SUPERPANEL_WINDOW_TITLE,
+        let pair_opt = {
+            let mut guard = wins.borrow_mut();
+            guard.opening_superpanel = false;
+            if let Ok((handle, view)) = res {
+                guard.superpanel = Some((handle, view.clone()));
+                Some((handle, view))
+            } else {
+                None
+            }
+        };
+        if let Some((handle, view)) = pair_opt {
+            place_and_reveal_superpanel_after_first_frame(
+                handle,
+                view,
                 anchor_x,
                 anchor_y,
-                live_wl,
-                live_wt,
-                live_wr,
-                live_wb,
-                SUPERPANEL_WIDTH_DIP,
-                SUPERPANEL_HEIGHT_DIP,
-                live_scale,
-                false,
-            );
+                live_dark,
+                accent_after,
+                expected_gen,
+                true,
+                cx,
+            )
+            .await;
         }
     })
     .detach();
 }
 
 fn hide_superpanel_window() {
+    SUPERPANEL_SHOW_GEN.fetch_add(1, Ordering::AcqRel);
     if crate::host_router::is_ipc_connected() {
         tools3000_ipc_client::emit_event("superpanel", "hidden", serde_json::json!({}));
     }
@@ -1885,7 +1469,7 @@ fn register_shutdown_priority() {
     const GPUI_HOST_SHUTDOWN_LEVEL: u32 = 0x300;
     const SHUTDOWN_NORETRY_FLAG: u32 = 0x0000_0001;
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn SetProcessShutdownParameters(dwlevel: u32, dwflags: u32) -> i32;
     }
     unsafe {
@@ -1926,6 +1510,13 @@ fn main() {
         if let Ok(json) = serde_json::to_string_pretty(&diag) {
             println!("{json}");
         }
+        return;
+    }
+
+    // Multi-Call 独立角色分流：`--role clipboard` / `--standalone=clipboard` 仅启动剪贴板精简进程
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(clip_cfg) = views::clipboard::role_host::resolve_clipboard_role_config_from_args(&raw_args) {
+        views::clipboard::role_host::run_clipboard_role_app(clip_cfg, diag);
         return;
     }
 
@@ -1994,7 +1585,7 @@ fn main() {
                         .spawn(async { read_bundled_font_bytes() })
                         .await;
                     if let Some((_path, bytes)) = loaded {
-                        let _ = cx.update(|cx| register_bundled_font_bytes(cx, bytes));
+                        cx.update(|cx| register_bundled_font_bytes(cx, bytes));
                     }
                 })
                 .detach();
@@ -2250,7 +1841,7 @@ fn main() {
                                 let d = diag_loop.clone();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_settings(w, d, page, sub_tab, dk, a, cx);
                                 });
                             }
@@ -2263,7 +1854,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_search(w, initial_query, folder_scope, is_toggle, dk, a, cx);
                                 });
                             }
@@ -2272,7 +1863,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_todo(w, view, task_id, dk, a, cx);
                                 });
                             }
@@ -2281,7 +1872,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_todo_quick_add(w, view, dk, a, cx);
                                 });
                             }
@@ -2290,13 +1881,13 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     show_todo_reminder_window(w, payload, dk, a, cx);
                                 });
                             }
                             HostUiCommand::ReloadTodo => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     let todo_slot = w.borrow().todo.clone();
                                     if let Some((h, v)) = todo_slot {
                                         let _ = h.update(cx, |_, _, cx| {
@@ -2308,7 +1899,7 @@ fn main() {
                             HostUiCommand::QuickAddTodo { payload } => {
                                 if execute_quick_add_todo_json(&payload).is_ok() {
                                     let w = wins.clone();
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         let todo_slot = w.borrow().todo.clone();
                                         if let Some((h, v)) = todo_slot {
                                             let _ = h.update(cx, |_, _, cx| {
@@ -2323,7 +1914,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     toggle_tray_window(w, anchor, dk, a, cx);
                                 });
                             }
@@ -2339,7 +1930,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     show_superpanel_window(w, anchor_x, anchor_y, payload, dk, a, cx);
                                 });
                             }
@@ -2351,19 +1942,19 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_quicklook(w, path, preview_only, dk, a, cx);
                                 });
                             }
                             HostUiCommand::HideQuickLook => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     hide_quicklook_window(w, cx);
                                 });
                             }
                             HostUiCommand::StepQuickLookSibling { delta } => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     let slot = w.borrow().quicklook.clone();
                                     if let Some((h, v)) = slot {
                                         let _ = h.update(cx, |_, _, cx| {
@@ -2380,7 +1971,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_translator(
                                         w,
                                         initial_text,
@@ -2400,7 +1991,7 @@ fn main() {
                                 w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     open_or_focus_translator(
                                         w,
                                         initial_text,
@@ -2414,13 +2005,13 @@ fn main() {
                             }
                             HostUiCommand::HideTranslator => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     hide_translator_window(w, cx);
                                 });
                             }
                             HostUiCommand::HostEvent { event, payload } => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     let tray_slot = w.borrow().tray.clone();
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
@@ -2517,15 +2108,14 @@ fn main() {
                                                     .and_then(Value::as_str)
                                                     .map(|d| d.eq_ignore_ascii_case("rtl"));
                                                 let mut map = std::collections::HashMap::new();
-                                                if found {
-                                                    if let Some(ui_obj) = resp.get("ui").and_then(Value::as_object) {
+                                                if found
+                                                    && let Some(ui_obj) = resp.get("ui").and_then(Value::as_object) {
                                                         for (k, v) in ui_obj {
                                                             if let Some(s) = v.as_str() {
                                                                 map.insert(k.clone(), s.to_string());
                                                             }
                                                         }
                                                     }
-                                                }
                                                 let changed = crate::i18n::apply_custom_overrides(
                                                     if found { &pid } else { "" },
                                                     if found { rtl_ov } else { None },
@@ -2544,7 +2134,7 @@ fn main() {
                                 let lg = lang.clone();
                                 let sc = ui_scale.clone();
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     let scale_changed = sc.is_some();
                                     if let Some(ref scale_pref) = sc {
                                         crate::theme_bridge::apply_appearance_ui_scale_update(
@@ -2569,6 +2159,7 @@ fn main() {
                                     let super_slot = w.borrow().superpanel.clone();
                                     let ql_slot = w.borrow().quicklook.clone();
                                     let translator_slot = w.borrow().translator.clone();
+                                    let clipboard_state = Rc::clone(&w.borrow().clipboard_state);
                                     if let Some((h, v)) = settings_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             crate::theme_bridge::sync_window_rem_size(win);
@@ -2654,11 +2245,106 @@ fn main() {
                                             });
                                         });
                                     }
+                                    views::clipboard::role_host::sync_clipboard_appearance_from_host(
+                                        &clipboard_state,
+                                        dk,
+                                        &ac,
+                                        lg.as_deref(),
+                                        cx,
+                                    );
+                                });
+                            }
+                            HostUiCommand::CapabilitiesChanged(caps) => {
+                                let dk = cur_dark;
+                                let ac = cur_accent.clone();
+                                let w = wins.clone();
+                                cx.update(|cx| {
+                                    theme_bridge::refresh_on_capabilities_changed(&caps, dk, &ac, cx);
+                                    let cur_mat = current_surface_material();
+                                    let slots = w.borrow();
+                                    if let Some((h, v)) = slots.settings.clone() {
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                cx.notify();
+                                            });
+                                        });
+                                    }
+                                    views::clipboard::role_host::sync_clipboard_appearance_from_host(
+                                        &slots.clipboard_state,
+                                        dk,
+                                        &ac,
+                                        None,
+                                        cx,
+                                    );
+                                });
+                            }
+                            HostUiCommand::ShowWorkflowApproval { payload } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let existing_settings = w.borrow().settings.clone();
+                                let dk = cur_dark;
+                                let ac = cur_accent.clone();
+                                let dg = diag.clone();
+                                cx.update(|cx| {
+                                    if let Some((h, v)) = existing_settings {
+                                        let was_visible = is_own_window_visible(TITLE_SETTINGS);
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| {
+                                                view.enqueue_workflow_approval_payload(payload, cx);
+                                            });
+                                        });
+                                        if !was_visible {
+                                            let (_restored, want_max) =
+                                                restore_settings_window_placement_and_check_maximized(
+                                                    TITLE_SETTINGS,
+                                                );
+                                            reveal_and_focus_own_window_with_maximize(
+                                                TITLE_SETTINGS,
+                                                want_max,
+                                            );
+                                        } else {
+                                            reveal_and_focus_own_window(TITLE_SETTINGS);
+                                        }
+                                    } else {
+                                        w.borrow_mut().pending_workflow_approval = Some(payload);
+                                        open_or_focus_settings(
+                                            w,
+                                            dg,
+                                            Some("workflows".into()),
+                                            None,
+                                            dk,
+                                            ac,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            }
+                            HostUiCommand::Clipboard(clip_cmd) => {
+                                let w = wins.clone();
+                                let is_show = matches!(
+                                    clip_cmd,
+                                    views::clipboard::role_host::ClipboardHostCommand::Show(_)
+                                );
+                                if is_show {
+                                    w.borrow_mut().mark_active();
+                                    w.borrow_mut().clipboard_hidden_since = None;
+                                }
+                                let clip_state = Rc::clone(&w.borrow().clipboard_state);
+                                cx.update(|cx| {
+                                    if views::clipboard::role_host::apply_clipboard_host_command(
+                                        clip_state,
+                                        clip_cmd,
+                                        false,
+                                        cx,
+                                    ) {
+                                        cx.quit();
+                                    }
                                 });
                             }
                             HostUiCommand::RefreshLocale => {
                                 let w = wins.clone();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     sync_theme_font_for_current_locale(cx);
                                     let slots = w.borrow();
                                     if let Some((h, v)) = slots.settings.clone() {
@@ -2688,6 +2374,9 @@ fn main() {
                                     if let Some((h, v)) = slots.translator.clone() {
                                         let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
+                                    if let Some((h, v)) = slots.clipboard_state.borrow().window.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
                                 });
                             }
                             HostUiCommand::SetMemoryPolicy {
@@ -2704,12 +2393,12 @@ fn main() {
                             HostUiCommand::TrimMemory => {
                                 let w = wins.clone();
                                 let cfg_snap = *mem_loop.borrow();
-                                let _ = cx.update(|cx| {
+                                cx.update(|cx| {
                                     run_explicit_memory_trim(&w, cfg_snap, cx);
                                 });
                             }
                             HostUiCommand::Shutdown => {
-                                let _ = cx.update(|cx| cx.quit());
+                                cx.update(|cx| cx.quit());
                                 return;
                             }
                         }
@@ -2718,118 +2407,4 @@ fn main() {
             })
             .detach();
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bare_toggle_cmd() -> HostUiCommand {
-        HostUiCommand::ShowSearch {
-            initial_query: None,
-            folder_scope: None,
-            is_toggle: true,
-        }
-    }
-
-    #[test]
-    fn search_visibility_gate_prevents_stale_async_reveal_after_rapid_double_toggle() {
-        let mut gate = SearchVisibilityGate::default();
-        assert!(!gate.desired_visible);
-        assert_eq!(gate.toggle_epoch, 0);
-
-        // 1. 隐藏态首次按 Alt+Space -> 期望显现，获取 epoch = 1
-        let d1 = gate.decide_for_existing(true, false, false, false, false);
-        assert_eq!(d1, SearchToggleDecision::Show { epoch: 1 });
-        assert!(gate.is_show_epoch_current(1));
-
-        // 2. 异步复显尚未落地 (visible_now = false) 时极速连按第二次 Alt+Space -> 权威逻辑态直接翻转隐藏
-        let d2 = gate.decide_for_existing(true, false, false, false, false);
-        assert_eq!(d2, SearchToggleDecision::Hide { epoch: 2 });
-        assert!(!gate.desired_visible);
-        // 第 1 次在途异步复显闭包校验 epoch = 1 立即失效作废
-        assert!(!gate.is_show_epoch_current(1));
-
-        // 3. 再次按 Alt+Space -> 正常重新显现 (epoch = 3)
-        let d3 = gate.decide_for_existing(true, false, false, false, false);
-        assert_eq!(d3, SearchToggleDecision::Show { epoch: 3 });
-        assert!(gate.is_show_epoch_current(3));
-
-        // 4. 失焦/ESC/叉号触发隐藏同步 -> desired_visible 复位且 epoch 递增，旧任务立刻作废
-        let e4 = gate.mark_hidden();
-        assert_eq!(e4, 4);
-        assert!(!gate.desired_visible);
-        assert!(!gate.is_show_epoch_current(3));
-    }
-
-    #[test]
-    fn search_visibility_gate_handles_opening_toggles_and_background_refocus() {
-        let mut gate = SearchVisibilityGate::default();
-        // 冷启建窗中连续翻转：开 -> 关 -> 开
-        let open_epoch = gate.begin_show();
-        assert_eq!(open_epoch, 1);
-        assert_eq!(
-            gate.decide_while_opening(true, false),
-            SearchToggleDecision::Hide { epoch: 2 }
-        );
-        assert!(!gate.is_show_epoch_current(open_epoch));
-        assert_eq!(
-            gate.decide_while_opening(true, false),
-            SearchToggleDecision::Show { epoch: 3 }
-        );
-        assert!(gate.is_show_epoch_current(3));
-
-        // 窗口固定可见但被其他软件遮挡在后台 (visible=true, fg=false, recently_shown=false)：
-        // 按 Alt+Space 必须裁决为 Show 重新拉回前台而非误隐藏
-        assert_eq!(
-            gate.decide_for_existing(true, false, false, true, false),
-            SearchToggleDecision::Show { epoch: 4 }
-        );
-
-        // 窗口在前台获焦时按 Alt+Space -> 裁决为 Hide
-        assert_eq!(
-            gate.decide_for_existing(true, false, true, true, false),
-            SearchToggleDecision::Hide { epoch: 5 }
-        );
-
-        // 带显式查询参数时始终 Show，绝不误隐藏
-        let _ = gate.begin_show();
-        assert!(matches!(
-            gate.decide_for_existing(true, true, true, true, true),
-            SearchToggleDecision::Show { .. }
-        ));
-    }
-
-    #[test]
-    fn coalesce_search_toggle_batch_cancels_even_pairs_and_preserves_odd_and_payloads() {
-        // 隐藏态同帧连续 2 条无参 toggle -> 完全抵消为空
-        let pair = coalesce_search_toggle_batch(vec![bare_toggle_cmd(), bare_toggle_cmd()], false);
-        assert!(pair.is_empty());
-
-        // 隐藏态同帧连续 3 条无参 toggle -> 折叠为 1 条
-        let triple = coalesce_search_toggle_batch(
-            vec![bare_toggle_cmd(), bare_toggle_cmd(), bare_toggle_cmd()],
-            false,
-        );
-        assert_eq!(triple.len(), 1);
-
-        // 带 query 的 ShowSearch 绝不被抵消
-        let with_query = coalesce_search_toggle_batch(
-            vec![
-                HostUiCommand::ShowSearch {
-                    initial_query: Some("cargo".into()),
-                    folder_scope: None,
-                    is_toggle: true,
-                },
-                bare_toggle_cmd(),
-            ],
-            false,
-        );
-        assert_eq!(with_query.len(), 2);
-
-        // 前台可见态不提前抵消（交给状态机结合 QuickLook 预览语义裁决）
-        let fg_pair =
-            coalesce_search_toggle_batch(vec![bare_toggle_cmd(), bare_toggle_cmd()], true);
-        assert_eq!(fg_pair.len(), 2);
-    }
 }

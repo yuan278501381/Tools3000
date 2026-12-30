@@ -13,27 +13,39 @@
 # ==============================================================================
 [CmdletBinding()]
 param(
-    [string]$BinDir = (Join-Path $PSScriptRoot "..\build\bin\Release"),
-    [double]$TargetMaxIdlePrivateWsMB = 15.0
+    [string]$BinDir = $(
+        $d1 = (Join-Path $PSScriptRoot "..\deploy_dist")
+        $r1 = (Join-Path $PSScriptRoot "..\target\release")
+        if (Test-Path (Join-Path $d1 "Tools3000.exe")) { $d1 } elseif (Test-Path (Join-Path $r1 "Tools3000.exe")) { $r1 } else { $d1 }
+    ),
+    [string]$Namespace = "Tools3000RustE2E",
+    [double]$TargetMaxIdlePrivateWsMB = 15.0,
+    [switch]$SkipUnitTests = $false
 )
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+$ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $BinDir = (Resolve-Path -LiteralPath $BinDir).Path
 $MainExe = Join-Path $BinDir "Tools3000.exe"
-$TestsExe = Join-Path $BinDir "Tools3000Tests.exe"
-$DialogE2eExe = Join-Path $BinDir "Tools3000DialogNavigatorIntegration.exe"
+$WorkerExe = Join-Path $BinDir "Tools3000_Worker.exe"
 $BaselineScript = Join-Path $PSScriptRoot "collect-performance-baseline.ps1"
 
-foreach ($req in @($MainExe, $TestsExe, $DialogE2eExe, $BaselineScript)) {
+foreach ($req in @($MainExe, $WorkerExe, $BaselineScript)) {
     if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
         throw "[ERROR] 缺少实机测试必需文件: $req"
     }
 }
 
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -111,7 +123,9 @@ public static class T3kMemProbe {
             if ((int)pid != targetPid) return true;
             var sb = new StringBuilder(256);
             GetClassName(hWnd, sb, sb.Capacity);
-            if (string.Equals(sb.ToString(), className, StringComparison.Ordinal)) {
+            string actual = sb.ToString();
+            if (string.Equals(actual, className, StringComparison.Ordinal) ||
+                (className == "Tools3000_MessageWindow" && actual.IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0)) {
                 found = hWnd;
                 return false;
             }
@@ -163,34 +177,39 @@ Write-Host "[INFO] 启动 Tools3000 MECE 7 大领域全功能实机验证与内�
 Write-Host "[INFO] ======================================================================"
 
 # ------------------------------------------------------------------------------
-# Phase A: MECE 7 大正交领域原生单元测试矩阵
+# Phase A: MECE 7 大正交领域纯 Rust 单元测试矩阵 (单次 cargo test 合并调度避免 7 次重复编译超 120s)
 # ------------------------------------------------------------------------------
-$DomainFilters = [ordered]@{
-    "D1_Core_CloudBackup_Updater_OopDialog" = "OutOfProcessFileDialogTest.*:QuietIdleHygieneTest.*:ConfigBackupServiceTest.*:PortableInstaller*:*CrossCodepagePathTest.*:FeedbackAndArchiveTest.*"
-    "D2_Capture_HistoryHydration_Pin_Studio" = "CaptureHistoryDiskBackedHydrationTest.*:CaptureInteractionPolicy*:*CaptureRegionHistoryTest.*:PinZoomStageTest.*:ClipboardUtilsTest.EmptyImageRejection"
-    "D3_Ocr_TableReconstructor"              = "*Ocr*"
-    "D4_Clipboard_SourceIcon_Storage"        = "ClipboardManagerTest.*"
-    "D5_Gesture_Lua_Remote"                  = "GestureRecognizerTest.*:GestureActionUpgradeTest.*:GestureInputPolicyTest.*:LuaEngineUpgradeTest.*"
-    "D6_Search_QuickLook_DialogEnhancer"     = "FileIndexStoreMemoryTest.*:SearchRankingFusionTest.*:DialogClassificationTest.*:DialogPathMemoryTest.*:FontPreviewTest.*"
-    "D7_TextExpander_Keycast_Locksmith"      = "TextExpanderMatcherTest.*:FileLocksmithTest.*:*Keycast*"
+$DomainCrateGroups = [ordered]@{
+    "D1_Core_CloudBackup_Updater_OopDialog"  = @("t3k-config", "t3k-update", "t3k-system", "t3k-isolation")
+    "D2_Capture_HistoryHydration_Pin_Studio" = @("t3k-capture-grab", "t3k-capture-pin", "t3k-capture-markup")
+    "D3_Ocr_TableReconstructor"              = @("t3k-ocr")
+    "D4_Clipboard_SourceIcon_Storage"        = @("t3k-clipboard")
+    "D5_Gesture_Lua_Remote"                  = @("t3k-gesture", "t3k-lua", "t3k-actions")
+    "D6_Search_QuickLook_DialogEnhancer"     = @("t3k-search", "t3k-service", "t3k-dialog")
+    "D7_TextExpander_Keycast_Locksmith"      = @("t3k-text-expander", "t3k-keycast", "t3k-remapper")
 }
 
-foreach ($domainKey in $DomainFilters.Keys) {
-    $filter = $DomainFilters[$domainKey]
-    Write-Host "[INFO] [MECE-$domainKey] 运行领域测试集..."
-    & $TestsExe "--gtest_filter=$filter" "--gtest_brief=1"
-    if ($LASTEXITCODE -ne 0) {
-        throw "[ERROR] 领域测试集失败: $domainKey (exit=$LASTEXITCODE)"
+if (-not $SkipUnitTests) {
+    Push-Location $ProjectRoot
+    try {
+        $allDomainCrates = @($DomainCrateGroups.Values | ForEach-Object { $_ })
+        $cargoArgs = [System.Collections.Generic.List[string]]@("test", "--quiet")
+        foreach ($c in $allDomainCrates) {
+            $cargoArgs.Add("-p")
+            $cargoArgs.Add($c)
+        }
+        Write-Host "[INFO] [MECE-All-7-Domains] 合并运行 19 个领域 Crate 单元测试 ($($allDomainCrates -join ', '))..."
+        & cargo @cargoArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "[ERROR] MECE 7 域单元测试失败 (exit=$LASTEXITCODE)"
+        }
+        Write-Host "[OK] [MECE-All-7-Domains] PASS"
+    } finally {
+        Pop-Location
     }
-    Write-Host "[OK] [MECE-$domainKey] PASS"
+} else {
+    Write-Host "[INFO] 已启用 -SkipUnitTests，直接进入 Phase B 沙箱实机内存观测"
 }
-
-Write-Host "[INFO] [MECE-D6-Win32E2E] 运行跨进程 Win32 文件对话框四模式真机集成测试..."
-& $DialogE2eExe
-if ($LASTEXITCODE -ne 0) {
-    throw "[ERROR] Tools3000DialogNavigatorIntegration.exe 失败 (exit=$LASTEXITCODE)"
-}
-Write-Host "[OK] [MECE-D6-Win32E2E] PASS"
 
 # ------------------------------------------------------------------------------
 # Phase B: 隔离沙盒宿主全功能真实交互与四阶段内存水位实测
@@ -209,12 +228,16 @@ try {
     $psi.FileName = $MainExe
     $psi.WorkingDirectory = $BinDir
     $psi.UseShellExecute = $false
-    foreach ($arg in @("--silent", "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance")) {
+    foreach ($arg in @("--silent", "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance", "--namespace", $Namespace)) {
         [void]$psi.ArgumentList.Add($arg)
     }
     $psi.Environment["LOCALAPPDATA"] = $LocalData
     $psi.Environment["APPDATA"] = $RoamData
+    $psi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.Environment["TOOLS3000_DATA_DIR"] = $DataRoot
     $psi.Environment["TOOLS3000_DATA_ROOT"] = $DataRoot
+    $psi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.Environment["TOOLS3000_PORTABLE"] = "0"
     $psi.Environment["TOOLS3000_TEST_MODE"] = "1"
 
@@ -270,8 +293,14 @@ try {
 
     # S3: 真实向系统剪贴板连续推送 3 张 2560x1440 (2K) 全彩大图 (共 44.2MB 原始像素)
     $staJob = Start-Job -ScriptBlock {
-        Add-Type -AssemblyName System.Drawing
-        Add-Type -AssemblyName System.Windows.Forms
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+                try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+            }
+        } else {
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName System.Windows.Forms
+        }
         for ($idx = 1; $idx -le 3; ++$idx) {
             $bmp = New-Object System.Drawing.Bitmap(2560, 1440, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
             $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -299,7 +328,12 @@ try {
         }
         try { [System.Windows.Forms.Clipboard]::SetText("Tools3000 Memory E2E Done") } catch {}
     }
-    Wait-Job $staJob | Out-Null
+    $doneJob = Wait-Job $staJob -Timeout 20
+    if (-not $doneJob) {
+        Stop-Job $staJob -ErrorAction SilentlyContinue
+        Remove-Job $staJob -Force -ErrorAction SilentlyContinue
+        throw "[ERROR] STA 剪贴板 2K 图像推流作业在 20 秒内超时"
+    }
     Receive-Job $staJob | Out-Null
     Remove-Job $staJob -Force
 
@@ -310,33 +344,44 @@ try {
     Write-Host ("[OK] [S3 3张2K大图剪贴板入库后稳态] PrivWS={0} MB | TotalWS={1} MB | PrivCommit={2} MB" -f `
         $s3.privateWsMB, $s3.totalWsMB, $s3.privateCommitMB)
 
-    # S4: 真实执行进程外 --worker=file-dialog 与 --worker=media-probe 并断言宿主 0 CLR 污染与无僵尸子进程
+    # S4: 真实执行 P4 独立进程 Tools3000_Worker.exe (--worker=shell-dialog / --worker=media-probe) 并断言宿主 0 CLR 污染与无僵尸子进程
     $dlgIn = Join-Path $SandboxRoot "dlg_in.json"
     $dlgOut = Join-Path $SandboxRoot "dlg_out.json"
     $expectedPick = Join-Path $SandboxRoot "自动导出_テスト.png"
     @{
-        request = @{
-            mode = 1
-            ownerHwnd = 0
-            title = "E2E Worker File Dialog"
-            defaultExtension = "png"
-            defaultFileName = "export.png"
-            initialDirectory = $SandboxRoot
-            filters = @(@{ label = "PNG (*.png)"; pattern = "*.png" })
-            initialFilterIndex = 1
-            dontAddToRecent = $true
-            autoSelectPathForTest = $expectedPick
-        }
+        mode = "save"
+        ownerHwnd = 0
+        title = "E2E Worker File Dialog"
+        defaultExtension = "png"
+        defaultFileName = "export.png"
+        initialDirectory = $SandboxRoot
+        filters = @(@{ label = "PNG (*.png)"; pattern = "*.png" })
+        initialFilterIndex = 1
+        dontAddToRecent = $true
+        autoSelectPathForTest = $expectedPick
         outputPath = $dlgOut
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dlgIn -Encoding UTF8
 
-    $wProc = Start-Process -FilePath $MainExe -ArgumentList @("--worker=file-dialog", "--job=$dlgIn") -WorkingDirectory $BinDir -NoNewWindow -Wait -PassThru
+    $wPsi = [System.Diagnostics.ProcessStartInfo]::new()
+    $wPsi.FileName = $WorkerExe
+    $wPsi.WorkingDirectory = $BinDir
+    $wPsi.UseShellExecute = $false
+    foreach ($wa in @("--worker=shell-dialog", "--job=$dlgIn", "--namespace", $Namespace)) { [void]$wPsi.ArgumentList.Add($wa) }
+    $wPsi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $wPsi.Environment["TOOLS3000_DATA_DIR"] = $DataRoot
+    $wPsi.Environment["TOOLS3000_DATA_ROOT"] = $DataRoot
+    $wPsi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $wProc = [System.Diagnostics.Process]::Start($wPsi)
+    if (-not $wProc.WaitForExit(15000)) {
+        try { $wProc.Kill($true) } catch {}
+        throw "[ERROR] Tools3000_Worker.exe --worker=shell-dialog 执行超时 (>15s)"
+    }
     if ($wProc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $dlgOut)) {
-        throw "[ERROR] --worker=file-dialog 退出异常 (code=$($wProc.ExitCode))"
+        throw "[ERROR] Tools3000_Worker.exe --worker=shell-dialog 退出异常 (code=$($wProc.ExitCode))"
     }
     $wJson = Get-Content -LiteralPath $dlgOut -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $wJson.accepted -or $wJson.selectedPath -ne $expectedPick) {
-        throw "[ERROR] --worker=file-dialog 返回结果不匹配: $($wJson | ConvertTo-Json -Compress)"
+        throw "[ERROR] --worker=shell-dialog 返回结果不匹配: $($wJson | ConvertTo-Json -Compress)"
     }
 
     $sampleWav = Get-ChildItem -Path (Join-Path $env:WINDIR "Media") -Filter "*.wav" -ErrorAction SilentlyContinue |
@@ -346,9 +391,22 @@ try {
         $probeOut = Join-Path $SandboxRoot "probe_out.json"
         @{ inputPath = $sampleWav; outputPath = $probeOut; maxFrames = 1; maxThumbWidth = 240 } |
             ConvertTo-Json -Compress | Set-Content -LiteralPath $probeIn -Encoding UTF8
-        $mProc = Start-Process -FilePath $MainExe -ArgumentList @("--worker=media-probe", "--job=$probeIn") -WorkingDirectory $BinDir -NoNewWindow -Wait -PassThru
+        $mPsi = [System.Diagnostics.ProcessStartInfo]::new()
+        $mPsi.FileName = $WorkerExe
+        $mPsi.WorkingDirectory = $BinDir
+        $mPsi.UseShellExecute = $false
+        foreach ($ma in @("--worker=media-probe", "--job=$probeIn", "--namespace", $Namespace)) { [void]$mPsi.ArgumentList.Add($ma) }
+        $mPsi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $mPsi.Environment["TOOLS3000_DATA_DIR"] = $DataRoot
+        $mPsi.Environment["TOOLS3000_DATA_ROOT"] = $DataRoot
+        $mPsi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $mProc = [System.Diagnostics.Process]::Start($mPsi)
+        if (-not $mProc.WaitForExit(15000)) {
+            try { $mProc.Kill($true) } catch {}
+            throw "[ERROR] Tools3000_Worker.exe --worker=media-probe 执行超时 (>15s)"
+        }
         if ($mProc.ExitCode -ne 0) {
-            throw "[ERROR] --worker=media-probe 退出异常 (code=$($mProc.ExitCode))"
+            throw "[ERROR] Tools3000_Worker.exe --worker=media-probe 退出异常 (code=$($mProc.ExitCode))"
         }
     }
 

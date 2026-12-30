@@ -13,7 +13,7 @@ const DRIVE_FIXED: u32 = 3;
 const DRIVE_RAMDISK: u32 = 6;
 
 #[cfg(windows)]
-extern "system" {
+unsafe extern "system" {
     fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
 }
 
@@ -171,9 +171,8 @@ where
     if !has_trailing_ws
         && leading.len() <= MAX_AUTO_SCOPE_PATH_LEN
         && !has_invalid_scope_chars(leading)
-    {
-        if let Some(full_norm) = normalize_folder_scope_path(leading) {
-            if !full_norm.starts_with("\\\\")
+        && let Some(full_norm) = normalize_folder_scope_path(leading)
+            && !full_norm.starts_with("\\\\")
                 && full_norm.len() <= MAX_AUTO_SCOPE_PATH_LEN
                 && probes_used < MAX_LOCAL_DIR_PROBES
             {
@@ -182,8 +181,6 @@ where
                     return None;
                 }
             }
-        }
-    }
 
     const MAX_SPACE_BOUNDARIES: usize = 8;
     let mut boundaries: Vec<usize> = Vec::with_capacity(MAX_SPACE_BOUNDARIES);
@@ -229,9 +226,8 @@ where
                 let extended_raw = &leading[..end_idx + rel_sep];
                 if extended_raw.len() <= MAX_AUTO_SCOPE_PATH_LEN
                     && !has_invalid_scope_chars(extended_raw)
-                {
-                    if let Some(ext_norm) = normalize_folder_scope_path(extended_raw) {
-                        if !ext_norm.starts_with("\\\\")
+                    && let Some(ext_norm) = normalize_folder_scope_path(extended_raw)
+                        && !ext_norm.starts_with("\\\\")
                             && ext_norm.len() <= MAX_AUTO_SCOPE_PATH_LEN
                         {
                             if probes_used >= MAX_LOCAL_DIR_PROBES {
@@ -243,8 +239,6 @@ where
                                 continue;
                             }
                         }
-                    }
-                }
             }
             let rest = tail.trim_start().to_string();
             return Some((norm, rest));

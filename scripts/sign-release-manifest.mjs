@@ -3,8 +3,8 @@
 // sign-release-manifest.mjs — Tools3000 官方发布清单 Ed25519 签名与验签门禁
 //
 // 单一事实源 (SSOT)：
-//   - 公钥直接从 src/core/update/Ed25519Verifier.h 解析，零重复硬编码；
-//   - 签发格式严格对齐 C++ 解析器：`tools3000-ed25519-v1 <keyId> <base64-64-bytes>\n`；
+//   - 公钥直接从 crates/t3k-update/src/constants.rs 解析，零重复硬编码；
+//   - 签发格式严格对齐纯 Rust Ed25519 解析器：`tools3000-ed25519-v1 <keyId> <base64-64-bytes>\n`；
 //   - 签发后立即执行公钥一致性 + 验签 + 文件 SHA-256 闭环强断言，防止密钥错配发出坏包。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -16,20 +16,20 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const HEADER_PATH = path.join(REPO_ROOT, 'src', 'core', 'update', 'Ed25519Verifier.h');
+const KEYS_SOURCE_PATH = path.join(REPO_ROOT, 'crates', 't3k-update', 'src', 'constants.rs');
 const SCHEME = 'tools3000-ed25519-v1';
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 
-function loadOfficialPublicKeysFromHeader() {
-  const src = fs.readFileSync(HEADER_PATH, 'utf8');
+function loadOfficialPublicKeysFromSource() {
+  const src = fs.readFileSync(KEYS_SOURCE_PATH, 'utf8');
   const keys = new Map();
-  const re = /\{\s*"([a-zA-Z0-9._-]+)"\s*,\s*"([0-9a-fA-F]{64})"\s*\}/g;
+  const re = /key_id\s*:\s*"([a-zA-Z0-9._-]+)"\s*,\s*public_key_hex\s*:\s*"([0-9a-fA-F]{64})"/g;
   let m;
   while ((m = re.exec(src)) !== null) {
     keys.set(m[1], m[2].toLowerCase());
   }
   if (keys.size === 0) {
-    throw new Error(`No official Ed25519 public keys parsed from ${HEADER_PATH}`);
+    throw new Error(`No official Ed25519 public keys parsed from ${KEYS_SOURCE_PATH}`);
   }
   return keys;
 }
@@ -132,10 +132,10 @@ function cmdSign(opts) {
     throw new Error(`Manifest file not found: ${manifestPath}`);
   }
 
-  const officialKeys = loadOfficialPublicKeysFromHeader();
+  const officialKeys = loadOfficialPublicKeysFromSource();
   const expectedPubHex = officialKeys.get(keyId);
   if (!expectedPubHex) {
-    throw new Error(`Key ID '${keyId}' is not registered in ${HEADER_PATH}`);
+    throw new Error(`Key ID '${keyId}' is not registered in ${KEYS_SOURCE_PATH}`);
   }
 
   const privKey = crypto.createPrivateKey(privPem);
@@ -143,7 +143,7 @@ function cmdSign(opts) {
   const derivedHex = rawHexFromPublicKey(derivedPub);
   if (derivedHex !== expectedPubHex) {
     throw new Error(
-      `RELEASE_ED25519_PRIVATE_KEY does NOT match official public key for '${keyId}' in Ed25519Verifier.h (derived=${derivedHex.slice(0, 12)}..., expected=${expectedPubHex.slice(0, 12)}...)`,
+      `RELEASE_ED25519_PRIVATE_KEY does NOT match official public key for '${keyId}' in crates/t3k-update/src/constants.rs (derived=${derivedHex.slice(0, 12)}..., expected=${expectedPubHex.slice(0, 12)}...)`,
     );
   }
 
@@ -174,14 +174,14 @@ function cmdVerify(opts) {
     throw new Error(`Signature file not found: ${sigPath}`);
   }
 
-  const officialKeys = loadOfficialPublicKeysFromHeader();
+  const officialKeys = loadOfficialPublicKeysFromSource();
   const manifestBytes = fs.readFileSync(manifestPath);
   const sigText = fs.readFileSync(sigPath, 'utf8');
   const parsed = parseSigText(sigText);
 
   const pubHex = officialKeys.get(parsed.keyId);
   if (!pubHex) {
-    throw new Error(`Signature keyId '${parsed.keyId}' not found in Ed25519Verifier.h`);
+    throw new Error(`Signature keyId '${parsed.keyId}' not found in crates/t3k-update/src/constants.rs`);
   }
 
   const pubKey = publicKeyFromRawHex(pubHex);
@@ -192,7 +192,7 @@ function cmdVerify(opts) {
 
   const checkedCount = opts['skip-artifacts'] ? 0 : verifyManifestHashes(manifestBytes, artifactsDir);
   console.log(
-    `[OK] Verified ${path.basename(manifestPath)} + ${path.basename(sigPath)} against Ed25519Verifier.h (keyId=${parsed.keyId}, artifactsChecked=${checkedCount})`,
+    `[OK] Verified ${path.basename(manifestPath)} + ${path.basename(sigPath)} against crates/t3k-update/src/constants.rs (keyId=${parsed.keyId}, artifactsChecked=${checkedCount})`,
   );
 }
 

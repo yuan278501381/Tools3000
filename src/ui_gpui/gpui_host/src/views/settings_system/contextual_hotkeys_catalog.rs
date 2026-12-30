@@ -879,19 +879,17 @@ pub(super) fn matches_contextual_query(
     {
         return true;
     }
-    if let Some(sc) = live_shortcut {
-        if sc.to_ascii_lowercase().contains(q) {
+    if let Some(sc) = live_shortcut
+        && sc.to_ascii_lowercase().contains(q) {
             return true;
         }
-    }
-    if let ContextualBindingKind::BuiltinReadOnly { key_combos } = entry.kind {
-        if key_combos
+    if let ContextualBindingKind::BuiltinReadOnly { key_combos } = entry.kind
+        && key_combos
             .iter()
             .any(|combo| combo.to_ascii_lowercase().contains(q))
         {
             return true;
         }
-    }
     false
 }
 

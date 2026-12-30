@@ -297,11 +297,13 @@ mod suite {
 
     #[test]
     fn viewport_payload_forwards_max_results_disabled_types_and_independent_excludes() {
-        let mut settings = SearchUserSettings::default();
-        settings.exclude_hidden = true;
-        settings.exclude_system = false;
-        settings.max_results = 350;
-        settings.disabled_result_types = vec!["bookmark".into(), "web".into()];
+        let settings = SearchUserSettings {
+            exclude_hidden: true,
+            exclude_system: false,
+            max_results: 350,
+            disabled_result_types: vec!["bookmark".into(), "web".into()],
+            ..Default::default()
+        };
 
         let payload = compose_viewport_open_payload(&settings, 42, "report");
         assert_eq!(payload["excludeHidden"], json!(true));
@@ -647,8 +649,10 @@ mod suite {
         assert!(!should_reject_viewport_open_for_empty_start_page("", false, "shortcut", false));
 
         // 3. RemoteSearchSyncSnapshot 必须感知 empty_query_show_all、exclude_system_metadata、hidden_categories 与启动页子开关变更
-        let mut s_all = SearchUserSettings::default();
-        s_all.empty_query_show_all = true;
+        let mut s_all = SearchUserSettings {
+            empty_query_show_all: true,
+            ..Default::default()
+        };
         let snap_all = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
         s_all.empty_query_show_all = false;
         let snap_start = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
@@ -878,14 +882,103 @@ mod suite {
 
         // 6. DEMAND_START 红线：默认分类为离线类（应用/书签/系统）或快捷启动页全部时绝不唤醒文件索引服务；
         //    默认分类为文件类（如文档）或带磁盘作用域的常用搜索，仅在用户显式呼出窗口时才按需唤醒
-        let mut s = SearchUserSettings::default();
-        s.empty_query_show_all = false;
+        let s = SearchUserSettings {
+            empty_query_show_all: false,
+            ..Default::default()
+        };
         assert!(!should_warmup_service_on_window_show(&s, "", false, "all", "name"));
         assert!(!should_warmup_service_on_window_show(&s, "", false, "app", "name"));
         assert!(!should_warmup_service_on_window_show(&s, "", false, "bookmark", "name"));
         assert!(!should_warmup_service_on_window_show(&s, "", false, "system", "name"));
         assert!(should_warmup_service_on_window_show(&s, "", false, "doc", "name"));
         assert!(should_warmup_service_on_window_show(&s, "*.psd", true, "image", "name"));
+    }
+
+    #[test]
+    fn round2b_viewport_open_rpc_response_never_loops_initializing_on_local_offline_degradation() {
+        let q = Arc::new(Mutex::new(VecDeque::new()));
+
+        // 1. 服务唤醒失败降级 local_offline：绝不置 initializing=true，保留本地应用命中并透出友好错误提示
+        SearchAppView::handle_viewport_open_rpc_response(
+            json!({
+                "success": true,
+                "available": false,
+                "status": "local_offline",
+                "sessionId": 0,
+                "sessionMode": "local_offline",
+                "totalMatched": 1,
+                "serviceError": "failed to start search service on demand",
+                "results": [
+                    {
+                        "name": "记事本",
+                        "path": r"C:\Windows\System32\notepad.exe",
+                        "resultType": "app",
+                        "isDirectory": false
+                    }
+                ]
+            }),
+            7,
+            false,
+            &q,
+        );
+        let msg = q.lock().unwrap().pop_front().expect("ViewportOpened queued");
+        match msg {
+            AsyncUiUpdate::ViewportOpened {
+                seq,
+                initializing,
+                busy,
+                error,
+                first_page,
+                ..
+            } => {
+                assert_eq!(seq, 7);
+                assert!(!initializing, "local_offline must never leave initializing=true");
+                assert!(!busy);
+                assert!(error.is_some(), "degraded local_offline must surface friendly error banner");
+                assert_eq!(first_page.len(), 1);
+                assert_eq!(first_page[0].name, "记事本");
+            }
+            _ => panic!("expected ViewportOpened"),
+        }
+
+        // 2. 真实冷启初始化中：initializing=true 且不吞掉 pinnedResults（本地应用/设置/书签优先呈现）
+        SearchAppView::handle_viewport_open_rpc_response(
+            json!({
+                "success": true,
+                "available": false,
+                "status": "starting",
+                "initializing": true,
+                "pinnedResults": [
+                    {
+                        "name": "系统设置",
+                        "path": "cmd://windows_settings",
+                        "resultType": "command",
+                        "isDirectory": false
+                    }
+                ],
+                "results": []
+            }),
+            8,
+            false,
+            &q,
+        );
+        let msg2 = q.lock().unwrap().pop_front().expect("ViewportOpened queued");
+        match msg2 {
+            AsyncUiUpdate::ViewportOpened {
+                seq,
+                initializing,
+                error,
+                pinned_hits,
+                ..
+            } => {
+                assert_eq!(seq, 8);
+                assert!(initializing);
+                assert!(error.is_none());
+                assert_eq!(pinned_hits.len(), 1);
+                assert_eq!(pinned_hits[0].name, "系统设置");
+            }
+            _ => panic!("expected ViewportOpened"),
+        }
     }
 
 }

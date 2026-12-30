@@ -460,11 +460,10 @@ impl SettingsAppView {
                 let bparam = inp.builtin_param.read(cx).value().trim().to_string();
                 let nm = if raw_name.is_empty() { builtin_command_label(b_idx) } else { raw_name };
                 let mut obj = json!({ "type": 2, "name": nm, "description": desc, "builtinCmd": b_idx });
-                if !bparam.is_empty() {
-                    if let Some(m) = obj.as_object_mut() {
+                if !bparam.is_empty()
+                    && let Some(m) = obj.as_object_mut() {
                         m.insert("builtinParam".into(), json!(bparam));
                     }
-                }
                 Ok(obj)
             }
             3 => {
@@ -547,11 +546,10 @@ impl SettingsAppView {
                     "shellWorkingDirMode": swdmode, "shellWindowStyle": sstyle,
                     "shellRunAsAdmin": sadmin, "shellUseWindowsTerminal": swt,
                 });
-                if !sdir.is_empty() {
-                    if let Some(m) = obj.as_object_mut() {
+                if !sdir.is_empty()
+                    && let Some(m) = obj.as_object_mut() {
                         m.insert("shellWorkingDir".into(), json!(sdir));
                     }
-                }
                 Ok(obj)
             }
         }
@@ -572,8 +570,8 @@ impl SettingsAppView {
         self.drain_gesture_shapes_async(window, cx);
         let inp = self.acquire_gesture_editor_inputs(window, cx);
 
-        if let Some(captured) = self.ui_values.remove("gst_screen_record_captured") {
-            if let Some(code_str) = captured.get("code").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(captured) = self.ui_values.remove("gst_screen_record_captured")
+            && let Some(code_str) = captured.get("code").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 let owned = code_str.to_string();
                 let next_mode = detect_trigger_mode_from_code(&owned);
                 self.ui_strings.insert("gst_trigger_mode".into(), next_mode.as_str().into());
@@ -582,7 +580,6 @@ impl SettingsAppView {
                 }
                 inp.code.update(cx, |s, cx| s.set_value(owned, window, cx));
             }
-        }
 
         let is_screen_recording = self.ui_flags.get("gst_screen_recording").copied().unwrap_or(false);
         let was_screen_recording = self.ui_flags.get("gst_prev_screen_recording").copied().unwrap_or(false);
@@ -1337,7 +1334,7 @@ impl SettingsAppView {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 match append_gesture_direction(&cin.read(cx).value(), t) {
                                     Ok(next) => cin.update(cx, |s, cx| s.set_value(next, window, cx)),
-                                    Err(reason) => this.toast_text = Some((reason.into(), true)),
+                                    Err(reason) => this.toast_text = Some((reason, true)),
                                 }
                                 cx.notify();
                             }))
@@ -2123,10 +2120,12 @@ mod tests {
 
     #[test]
     fn defaults_keep_builtin_picker_meta_adv_and_suffix_collapsed() {
-        assert!(!DEFAULT_BUILTIN_PICKER_OPEN);
-        assert!(!DEFAULT_META_ADV_OPEN);
-        assert!(!DEFAULT_SUFFIX_BAR_OPEN);
-        assert!(!DEFAULT_MANUAL_EXTRAS_OPEN);
+        const {
+            assert!(!DEFAULT_BUILTIN_PICKER_OPEN);
+            assert!(!DEFAULT_META_ADV_OPEN);
+            assert!(!DEFAULT_SUFFIX_BAR_OPEN);
+            assert!(!DEFAULT_MANUAL_EXTRAS_OPEN);
+        }
     }
 
     #[test]

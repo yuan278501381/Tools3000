@@ -1,0 +1,57 @@
+[package]
+name = "t3k-service"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 纯 Rust 2024 Windows 搜索服务与 NTFS MFT/USN 实时索引引擎（零 C++ 依赖，windows 0.101.0）"
+
+[lib]
+name = "t3k_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Tools3000_Service"
+path = "src/main.rs"
+
+[features]
+default = []
+# 仅正式生产发布构建启用，与 t3k-isolation 保持命名空间语义一致
+prod-namespace = ["t3k-isolation/prod-namespace"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-search = { path = "../t3k-search" }
+tools3000_content_rs = { path = "../../src/service/rust_content" }
+serde.workspace = true
+serde_json.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+windows-version.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_IndexServer",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

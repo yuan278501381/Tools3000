@@ -1,0 +1,27 @@
+[package]
+name = "t3k-actions"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 60+ 内置命令总线、#435 CloseTab 策略、4 段式动作流引擎、超级面板上下文推荐与智能滚顶滚底控制器"
+
+[lib]
+name = "t3k_actions"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.23.1"
+regex = "1.13.2"
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

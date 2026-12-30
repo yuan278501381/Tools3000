@@ -1,7 +1,8 @@
 [package]
 name = "tools3000_design_tokens"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
+rust-version = "1.95"
 license.workspace = true
 publish = false
 
@@ -11,4 +12,6 @@ crate-type = ["rlib"]
 
 [dependencies]
 serde.workspace = true
-windows.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_UI_WindowsAndMessaging",
+] }

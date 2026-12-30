@@ -26,7 +26,7 @@ impl SettingsAppView {
         self.invoke_host_action(
             "system.openFileLocksmith",
             json!({ "path": norm }),
-            i18n::tr_zh_fmt_str("已开始检测占用进程：{{norm}}", &[("norm", &format!("{}", norm))]),
+            i18n::tr_zh_fmt_str("已开始检测占用进程：{{norm}}", &[("norm", &norm.to_string())]),
             cx,
         );
     }
@@ -294,7 +294,7 @@ impl SettingsAppView {
                                 this.invoke_host_action(
                                     "system.openFileLocksmith",
                                     json!({ "path": norm }),
-                                    i18n::tr_zh_fmt_str("已打开文件占用解锁检测器：{{norm}}", &[("norm", &format!("{}", norm))]),
+                                    i18n::tr_zh_fmt_str("已打开文件占用解锁检测器：{{norm}}", &[("norm", &norm.to_string())]),
                                     cx,
                                 );
                             })),

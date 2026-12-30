@@ -3743,7 +3743,15 @@
     "animOptSlide": "Deslizar",
     "animOptPop": "Brote",
     "animOptFade": "Fundido",
-    "animOptNone": "Ninguno"
+    "animOptNone": "Ninguno",
+    "showMouse": "Mostrar entrada del ratón (ratón vectorial)",
+    "showMouseDesc": "Muestra clics izquierdo, derecho y central y desplazamiento arriba/abajo con un ratón vectorial.",
+    "bothMutedShort": "Ambos silenciados",
+    "bothChannelsMutedTip": "Tanto el teclado como el ratón están desactivados. La superposición permanecerá en silencio mientras el módulo siga activo; activa cualquiera para reanudar.",
+    "testBothMutedToast": "El teclado y el ratón están desactivados. Activa al menos uno antes de probar.",
+    "channelSummaryBoth": "Canales: Teclado + Ratón",
+    "channelSummaryKeyboardOnly": "Canal: Solo teclado",
+    "channelSummaryMouseOnly": "Canal: Solo ratón"
   },
   "quicklook": {
     "emptyTitle": "Selecciona un archivo en el Explorador y pulsa Espacio",

@@ -15,7 +15,8 @@
 param(
     [string]$ExePath = "",
     [int]$GestureIterations = 200,
-    [int]$WheelIterations = 50
+    [int]$WheelIterations = 50,
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -28,11 +29,14 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $candidate = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    if (Test-Path -LiteralPath $candidate) {
-        $ExePath = $candidate
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
+    if (Test-Path -LiteralPath $c1) {
+        $ExePath = $c1
+    } elseif (Test-Path -LiteralPath $c2) {
+        $ExePath = $c2
     } else {
-        Write-Host "[ERROR] 未找到 Tools3000.exe！" -ForegroundColor Red
+        Write-Host "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)！" -ForegroundColor Red
         exit 1
     }
 }
@@ -308,12 +312,16 @@ public static class ChallengerNativeHarness {
 $HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $ExePath
-$psi.Arguments = "--lifecycle-test-instance"
+$psi.Arguments = "--lifecycle-test-instance --no-elevate --namespace $Namespace"
 $psi.WorkingDirectory = Split-Path -Parent $ExePath
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
+$psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+$psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
+$psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+$psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
 $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
@@ -439,7 +447,7 @@ try {
     # ─────────────────────────────────────────────────────────────────────────
     Write-Host "`n── [挑战目标 2] 连续 $GestureIterations 次手势生命周期资源泄漏审计 (Resource Leak Check) ──" -ForegroundColor Cyan
     
-    # 预热管线并等待运行时与 WebView2 彻底沉降
+    # 预热管线并等待纯 Rust D2D/DComp 与 GPUI 运行时彻底沉降
     Write-Host "  -> 执行 3 笔手势预热管线以完成 D2D/DComp 首帧编译..." -ForegroundColor Gray
     for ($w = 0; $w -lt 3; $w++) {
         [ChallengerNativeHarness]::SendRightDown(500, 400)

@@ -68,8 +68,7 @@ pub fn upgrade_legacy_sidebar_width(layout_version: u32, raw_sidebar_width: f32)
         return DEFAULT_SIDEBAR_WIDTH_DIP;
     }
     if layout_version < CURRENT_LAYOUT_VERSION
-        && raw_sidebar_width >= LEGACY_NARROW_UPGRADE_FLOOR_DIP
-        && raw_sidebar_width < MIN_SIDEBAR_WIDTH_DIP
+        && (LEGACY_NARROW_UPGRADE_FLOOR_DIP..MIN_SIDEBAR_WIDTH_DIP).contains(&raw_sidebar_width)
     {
         return DEFAULT_SIDEBAR_WIDTH_DIP;
     }
@@ -288,12 +287,11 @@ impl TodoLayoutWidths {
             let _ = std::fs::create_dir_all(parent);
         }
         let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, serialized).is_ok() {
-            if std::fs::rename(&tmp, path).is_err() {
+        if std::fs::write(&tmp, serialized).is_ok()
+            && std::fs::rename(&tmp, path).is_err() {
                 let _ = std::fs::copy(&tmp, path);
                 let _ = std::fs::remove_file(&tmp);
             }
-        }
     }
 
     pub fn migrate_and_sanitize(&mut self) {
@@ -836,19 +834,21 @@ mod tests {
             search_text_w >= 208.0,
             "默认侧栏搜索框文本净宽应 >= 208px 避免截断占位符，实测 {search_text_w}"
         );
-        assert!(TODO_SIDEBAR_PAD_X_DIP >= 12.0);
-        assert!(TODO_SIDEBAR_ROW_PAD_X_DIP >= 12.0);
-        assert!(TODO_SIDEBAR_ICON_TEXT_GAP_DIP >= 10.0);
-        assert!(TODO_SIDEBAR_TEXT_PILL_GAP_DIP >= 10.0);
-        assert!(TODO_SIDEBAR_SEARCH_H_DIP >= 36.0);
-        assert!(TODO_SIDEBAR_SMART_ROW_H_DIP >= 38.0);
-        assert!(TODO_SIDEBAR_LIST_ROW_H_DIP >= 36.0);
-        assert!(TODO_SIDEBAR_FOOTER_CTRL_H_DIP >= 36.0);
-        assert!(TODO_TASK_CARD_MIN_H_DIP >= 48.0);
-        assert!(TODO_TASK_CARD_RADIUS_DIP >= 8.0);
-        assert!(TODO_COMPOSER_MIN_H_DIP >= 50.0);
-        assert!(TODO_COMPOSER_RADIUS_DIP >= 10.0);
-        assert!(TODO_COMPOSER_PLUS_BADGE_DIP >= 26.0);
+        const {
+            assert!(TODO_SIDEBAR_PAD_X_DIP >= 12.0);
+            assert!(TODO_SIDEBAR_ROW_PAD_X_DIP >= 12.0);
+            assert!(TODO_SIDEBAR_ICON_TEXT_GAP_DIP >= 10.0);
+            assert!(TODO_SIDEBAR_TEXT_PILL_GAP_DIP >= 10.0);
+            assert!(TODO_SIDEBAR_SEARCH_H_DIP >= 36.0);
+            assert!(TODO_SIDEBAR_SMART_ROW_H_DIP >= 38.0);
+            assert!(TODO_SIDEBAR_LIST_ROW_H_DIP >= 36.0);
+            assert!(TODO_SIDEBAR_FOOTER_CTRL_H_DIP >= 36.0);
+            assert!(TODO_TASK_CARD_MIN_H_DIP >= 48.0);
+            assert!(TODO_TASK_CARD_RADIUS_DIP >= 8.0);
+            assert!(TODO_COMPOSER_MIN_H_DIP >= 50.0);
+            assert!(TODO_COMPOSER_RADIUS_DIP >= 10.0);
+            assert!(TODO_COMPOSER_PLUS_BADGE_DIP >= 26.0);
+        }
 
         // 单行空态 / 单行输入均居中对齐，换行或软折行立即平滑切换多行态
         assert!(!is_composer_multiline("", 0));
@@ -868,7 +868,7 @@ mod tests {
         let ai_panel_src = include_str!("ai_panel.rs").replace("\r\n", "\n");
         let reminder_src = include_str!("reminder_popup.rs").replace("\r\n", "\n");
         let todo_settings_src = include_str!("../settings_media/todo_settings.rs").replace("\r\n", "\n");
-        let settings_view_src = include_str!("../settings_view.rs").replace("\r\n", "\n");
+        let settings_view_src = include_str!("../settings_view/mod.rs").replace("\r\n", "\n");
 
         // 1. 48+ 列表绝不挤压顶部 8 个智能视图 + 详情抽屉防收缩保护
         assert!(todo_mod_src.contains(".id(\"todo-sidebar-scroll-body\")"));

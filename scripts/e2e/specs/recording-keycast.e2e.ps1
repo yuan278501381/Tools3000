@@ -6,8 +6,8 @@
 # @t3k-e2e-profile: input-control
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 30
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Keycast, Plugin_Capture
-# @t3k-e2e-paths: src/keycast, src/capture, scripts/e2e/specs/recording-keycast.e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-keycast, t3k-capture-record, t3k-media-worker
+# @t3k-e2e-paths: crates/t3k-keycast, crates/t3k-capture-record, crates/t3k-overlay-host, crates/t3k-media-worker, scripts/e2e/specs/recording-keycast.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: 按键回显与录屏联动操作系统级端到端门禁
 # -----------------------------------------------------------------------------

@@ -23,7 +23,7 @@ pub(crate) fn format_update_error_message_with_detail(
         "checksumMismatch" => i18n::tr_zh_str("安装包 SHA-256 完整性校验未通过，出于安全已自动丢弃临时文件，请点击重试下载或前往 GitHub 手动获取。"),
         "downloadFailed" => i18n::tr_zh_str("安装包下载中断或网络超时，请检查网络连接后点击「重试下载」。"),
         "rateLimited" => i18n::tr_zh_str("GitHub 发布接口短时间请求频率受限，请稍候片刻再检查更新。"),
-        other if !other.is_empty() => i18n::tr_zh_fmt_str("更新过程发生异常：{{other}}", &[("other", &format!("{}", other))]),
+        other if !other.is_empty() => i18n::tr_zh_fmt_str("更新过程发生异常：{{other}}", &[("other", other)]),
         _ => String::new(),
     }
 }

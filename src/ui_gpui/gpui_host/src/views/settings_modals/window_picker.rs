@@ -24,8 +24,8 @@ impl SettingsAppView {
             return;
         }
         // 自动缓存来自屏幕直接抓取或运行中窗口列表的真实软件图标（全站所有进程芯片立即可用）
-        if let Some(meta) = self.ui_values.get(&format!("picked_app_meta:{target_tag}")) {
-            if let Some(uri) = meta
+        if let Some(meta) = self.ui_values.get(&format!("picked_app_meta:{target_tag}"))
+            && let Some(uri) = meta
                 .get("iconDataUrl")
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -35,7 +35,6 @@ impl SettingsAppView {
                     cache_process_icon_uri(p, uri);
                 }
             }
-        }
         if target_tag == "global_excl" {
             for p in &procs {
                 if !self.global_exclusions.iter().any(|e| e.eq_ignore_ascii_case(p)) {

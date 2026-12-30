@@ -1,0 +1,29 @@
+[package]
+name = "t3k-isolation"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 同机多实例物理隔离与 12 维多用户/多并发 RDP 会话安全底座（基于微软 windows-rs 0.101.0）"
+
+[lib]
+name = "t3k_isolation"
+crate-type = ["rlib"]
+
+[features]
+default = []
+# 仅在正式发布构建显式开启，使默认命名空间回归生产态 "Tools3000" 并允许注册 SCM 服务
+prod-namespace = []
+
+[dependencies]
+serde.workspace = true
+windows-version.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Memory",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }

@@ -93,7 +93,7 @@ fn sniff_format(path: &Path, header: &[u8]) -> DetectedFormat {
     if header.len() >= 4 && &header[0..4] == b"qoif" {
         return DetectedFormat::Qoi;
     }
-    if header.len() >= 8 && &header[0..8] == [137, 80, 78, 71, 13, 10, 26, 10] {
+    if header.len() >= 8 && header[0..8] == [137, 80, 78, 71, 13, 10, 26, 10] {
         if apng_decoder::is_animated_png_file(path) {
             return DetectedFormat::Apng;
         }
@@ -229,13 +229,13 @@ pub fn downscale_bgra_box(
     let dst_w_usize = dst_w as usize;
     for dy in 0..dst_h {
         let sy0 = ((dy as u64 * src_h as u64) / dst_h as u64) as usize;
-        let sy1 = (((dy + 1) as u64 * src_h as u64 + dst_h as u64 - 1) / dst_h as u64)
+        let sy1 = ((dy + 1) as u64 * src_h as u64).div_ceil(dst_h as u64)
             .min(src_h as u64)
             .max((sy0 + 1) as u64) as usize;
         let dst_row = dy as usize * dst_w_usize;
         for dx in 0..dst_w {
             let sx0 = ((dx as u64 * src_w as u64) / dst_w as u64) as usize;
-            let sx1 = (((dx + 1) as u64 * src_w as u64 + dst_w as u64 - 1) / dst_w as u64)
+            let sx1 = ((dx + 1) as u64 * src_w as u64).div_ceil(dst_w as u64)
                 .min(src_w as u64)
                 .max((sx0 + 1) as u64) as usize;
 
@@ -256,11 +256,13 @@ pub fn downscale_bgra_box(
                 }
             }
             let out_idx = (dst_row + dx as usize) * 4;
-            if cnt > 0 {
-                dst[out_idx] = ((sum_b + cnt / 2) / cnt) as u8;
-                dst[out_idx + 1] = ((sum_g + cnt / 2) / cnt) as u8;
-                dst[out_idx + 2] = ((sum_r + cnt / 2) / cnt) as u8;
-                dst[out_idx + 3] = ((sum_a + cnt / 2) / cnt) as u8;
+            if let Some(nz) = std::num::NonZeroU64::new(cnt) {
+                let denom = nz.get();
+                let half = denom / 2;
+                dst[out_idx] = ((sum_b + half) / denom) as u8;
+                dst[out_idx + 1] = ((sum_g + half) / denom) as u8;
+                dst[out_idx + 2] = ((sum_r + half) / denom) as u8;
+                dst[out_idx + 3] = ((sum_a + half) / denom) as u8;
             }
         }
     }
@@ -320,7 +322,7 @@ mod tests {
         let src_w = 16u32;
         let src_h = 200u32;
         let mut src = vec![0u8; (src_w * src_h * 4) as usize];
-        for px in src.chunks_exact_mut(4) {
+        for px in src.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[20, 100, 220, 255]);
         }
         let (dw, dh, out) = downscale_bgra_box(&src, src_w, src_h, 64).expect("downscale");

@@ -19,11 +19,10 @@ pub(super) fn is_recordable_search_query(raw: &str) -> bool {
 pub(super) fn extract_dot_extension_lower(value: &str) -> String {
     let clean = value.replace('/', "\\");
     let base = clean.rsplit('\\').next().unwrap_or(&clean);
-    if let Some(pos) = base.rfind('.') {
-        if pos > 0 {
+    if let Some(pos) = base.rfind('.')
+        && pos > 0 {
             return base[pos..].to_ascii_lowercase();
         }
-    }
     String::new()
 }
 
@@ -557,7 +556,7 @@ pub(super) fn apply_local_window_topmost(pinned: bool) {
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
-                insert_after,
+                Some(insert_after),
                 0,
                 0,
                 0,
@@ -841,8 +840,8 @@ impl SearchAppView {
                         cx.notify();
                         continue;
                     }
-                    if is_initial || was_initial_pending || applied_launch_scope {
-                        if should_warmup_service_on_window_show(
+                    if (is_initial || was_initial_pending || applied_launch_scope)
+                        && should_warmup_service_on_window_show(
                             &self.settings,
                             &self.query,
                             self.folder_scope.is_some(),
@@ -851,7 +850,6 @@ impl SearchAppView {
                         ) {
                             request_search_service_warmup();
                         }
-                    }
                     let is_bare_empty = self.query.trim().is_empty()
                         && self.folder_scope.is_none()
                         && self.category == "all";
@@ -928,11 +926,10 @@ impl SearchAppView {
                         self.viewport.reset();
                         self.results = hits;
                         self.elapsed_ms = elapsed_ms;
-                        if let Some(sel) = self.selected_idx {
-                            if sel >= self.results.len() {
+                        if let Some(sel) = self.selected_idx
+                            && sel >= self.results.len() {
                                 self.selected_idx = None;
                             }
-                        }
                         self.vscroll_row_pos = 0.0;
                         self.var_vscroll_px = 0.0;
                         need_icon_prefetch = true;
@@ -990,11 +987,12 @@ impl SearchAppView {
                         }
                         continue;
                     }
-                    self.main_query_arrived_for_seq = seq;
                     if total_indexed > 0 {
                         self.total_indexed = total_indexed;
                     }
                     if initializing || busy {
+                        // 铁律：initializing/busy 尚未产出真实文件结果，绝不可提前置 main_query_arrived_for_seq，
+                        // 否则随后到达的 0ms LocalInstantResults（应用/系统设置/书签）会被误吞！
                         self.service_initializing = initializing;
                         self.searching = true;
                         self.error_banner = None;
@@ -1006,6 +1004,8 @@ impl SearchAppView {
                         need_cold_retry_seq = Some(seq);
                         continue;
                     }
+                    self.main_query_arrived_for_seq = seq;
+                    self.cold_start_retry.reset();
                     self.service_initializing = false;
                     self.searching = false;
                     self.scan_progress = None;
@@ -1037,20 +1037,15 @@ impl SearchAppView {
                         initial_page,
                     );
                     let total_now = self.total_row_count();
-                    if !silent {
-                        self.selected_idx = None;
-                        self.vscroll_row_pos = 0.0;
-                        self.var_vscroll_px = 0.0;
-                    } else if total_now == 0 {
+                    if !silent || total_now == 0 {
                         self.selected_idx = None;
                         self.vscroll_row_pos = 0.0;
                         self.var_vscroll_px = 0.0;
                     } else {
-                        if let Some(sel) = self.selected_idx {
-                            if sel >= total_now {
+                        if let Some(sel) = self.selected_idx
+                            && sel >= total_now {
                                 self.selected_idx = Some(total_now - 1);
                             }
-                        }
                         // 静默重开会话后若用户当前滚动位置不在第 0 页，立即预拉当前视口所在页，避免闪现空白骨架
                         let row_stride = table_row_stride(self.settings.density) as f64;
                         let vp_rows =
@@ -1157,7 +1152,6 @@ impl SearchAppView {
                         self.close_active_viewport_session();
                         continue;
                     }
-                    self.main_query_arrived_for_seq = seq;
                     if total_indexed > 0 {
                         self.total_indexed = total_indexed;
                     }
@@ -1174,6 +1168,8 @@ impl SearchAppView {
                         continue;
                     }
 
+                    self.main_query_arrived_for_seq = seq;
+                    self.cold_start_retry.reset();
                     self.service_initializing = false;
                     let had_error = error.is_some();
                     self.error_banner = error;
@@ -1294,11 +1290,10 @@ impl SearchAppView {
                                 self.results.iter().position(|h| h.path == prev_path);
                         } else if !silent {
                             self.selected_idx = None;
-                        } else if let Some(sel) = self.selected_idx {
-                            if sel >= self.results.len() {
+                        } else if let Some(sel) = self.selected_idx
+                            && sel >= self.results.len() {
                                 self.selected_idx = None;
                             }
-                        }
                         need_icon_prefetch = true;
                     }
                 }
@@ -1308,6 +1303,7 @@ impl SearchAppView {
                     if seq == self.query_seq && (self.searching || self.progressive_scan.is_some()) {
                         self.searching = false;
                         self.service_initializing = false;
+                        self.cold_start_retry.reset();
                         self.progressive_scan = None;
                         self.scan_progress = None;
                         let has_active_intent = !self.query.trim().is_empty()
@@ -1395,8 +1391,8 @@ impl SearchAppView {
                     new_name,
                     error,
                 } => {
-                    if let Some(edit) = &mut self.inline_rename {
-                        if edit.saving && edit.hit.path == old_path {
+                    if let Some(edit) = &mut self.inline_rename
+                        && edit.saving && edit.hit.path == old_path {
                             if ok {
                                 self.inline_rename = None;
                                 self.restore_query_focus = true;
@@ -1404,7 +1400,6 @@ impl SearchAppView {
                                 edit.saving = false;
                             }
                         }
-                    }
                     if ok {
                         if let Some(np) = new_path {
                             let apply_rename = |hit: &mut SearchHit| {
@@ -1447,7 +1442,7 @@ impl SearchAppView {
                     }
                 }
                 AsyncUiUpdate::PropertiesBatchLoaded {
-                    gen: _gen,
+                    generation: _gen,
                     paths,
                     props,
                     values,
@@ -1504,8 +1499,8 @@ impl SearchAppView {
                     }
                 }
                 AsyncUiUpdate::ExcludeBrowseFolderPicked(dir) => {
-                    if let Some(norm) = normalize_folder_scope_path(&dir) {
-                        if !self
+                    if let Some(norm) = normalize_folder_scope_path(&dir)
+                        && !self
                             .settings
                             .custom_excluded_paths
                             .iter()
@@ -1530,7 +1525,6 @@ impl SearchAppView {
                                 ));
                             }
                         }
-                    }
                 }
                 AsyncUiUpdate::ActionNotice(note) => {
                     self.rebuilding_index = false;
@@ -1695,11 +1689,8 @@ impl SearchAppView {
             Instant::now(),
         );
 
-        if is_initial {
+        if is_initial || self.settings.default_search_mode != prev_default_mode {
             self.search_mode = canonical_backend_search_mode(&self.settings.default_search_mode);
-        } else if self.settings.default_search_mode != prev_default_mode {
-            self.search_mode =
-                canonical_backend_search_mode(&self.settings.default_search_mode);
         } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
             // 同步一次性迁移后的极速默认模式
             self.search_mode = "name";
@@ -1996,13 +1987,11 @@ impl SearchAppView {
                         let now = Instant::now();
                         let visible =
                             view.window_visible && is_own_window_visible(SEARCH_WINDOW_TITLE);
-                        if !visible && !view.warm_trimmed_after_hide {
-                            if let Some(since) = view.hidden_at {
-                                if since.elapsed() >= Duration::from_secs(SEARCH_HIDE_WARM_TRIM_SECS) {
+                        if !visible && !view.warm_trimmed_after_hide
+                            && let Some(since) = view.hidden_at
+                                && since.elapsed() >= Duration::from_secs(SEARCH_HIDE_WARM_TRIM_SECS) {
                                     view.trim_warm_hidden_caches(cx);
                                 }
-                            }
-                        }
                         if visible && view.try_dispatch_deferred_live_refresh(now, cx) {
                             return;
                         }
@@ -2031,8 +2020,8 @@ impl SearchAppView {
                 if !ok {
                     break;
                 }
-                if should_poll {
-                    if let Some(q) = queue_opt {
+                if should_poll
+                    && let Some(q) = queue_opt {
                         call_rpc("search", "search.getIndexGeneration", json!({}), move |val| {
                             let running =
                                 val.get("running").and_then(Value::as_bool).unwrap_or(false);
@@ -2050,7 +2039,6 @@ impl SearchAppView {
                             );
                         });
                     }
-                }
             }
         })
         .detach();
@@ -2199,7 +2187,7 @@ impl SearchAppView {
             }
         }
         self.prop_cache.request_gen = self.prop_cache.request_gen.wrapping_add(1);
-        let gen = self.prop_cache.request_gen;
+        let generation = self.prop_cache.request_gen;
         let q = self.async_queue.clone();
         let props_clone = active_props.clone();
         self.ensure_async_pump(cx);
@@ -2207,7 +2195,7 @@ impl SearchAppView {
             "search",
             "search.batchGetProperties",
             json!({
-                "requestGen": gen,
+                "requestGen": generation,
                 "properties": active_props,
                 "items": items_json,
             }),
@@ -2246,7 +2234,7 @@ impl SearchAppView {
                 Self::push_async(
                     &q,
                     AsyncUiUpdate::PropertiesBatchLoaded {
-                        gen,
+                        generation,
                         paths: req_paths,
                         props: props_clone,
                         values: parsed,
@@ -2354,6 +2342,7 @@ impl SearchAppView {
         self.query_seq = self.query_seq.wrapping_add(1);
         self.searching = false;
         self.service_initializing = false;
+        self.cold_start_retry.reset();
         self.progressive_scan = None;
         self.content_scan_paused = None;
         self.scan_progress = None;
@@ -2477,8 +2466,11 @@ impl SearchAppView {
         };
         self.query_seq = self.query_seq.wrapping_add(1);
         let my_seq = self.query_seq;
-        if retry_started.is_none() && !silent {
-            self.action_notice = None;
+        if retry_started.is_none() {
+            self.cold_start_retry.reset();
+            if !silent {
+                self.action_notice = None;
+            }
         }
 
         let mut backend_q = compose_backend_query(
@@ -2493,13 +2485,10 @@ impl SearchAppView {
             && self.folder_scope.is_none()
             && self.category != "all"
             && self.category != "content"
-        {
-            if let Some(spec) = SEARCH_CATEGORIES.iter().find(|c| c.id == self.category) {
-                if !spec.prefix.is_empty() {
+            && let Some(spec) = SEARCH_CATEGORIES.iter().find(|c| c.id == self.category)
+                && !spec.prefix.is_empty() {
                     backend_q = spec.prefix.to_string();
                 }
-            }
-        }
 
         let is_content = is_effective_content_search(&backend_q, self.category, mode);
         let is_explicit_calc =
@@ -2688,12 +2677,7 @@ impl SearchAppView {
             Self::push_async(queue, AsyncUiUpdate::QueryCancelled { seq });
             return;
         }
-        let raw_err = val
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
+        let raw_err = extract_viewport_open_raw_error(&val);
         let status_str = val.get("status").and_then(Value::as_str).unwrap_or("");
         let busy = status_str.eq_ignore_ascii_case("busy")
             || val.get("busy").and_then(Value::as_bool).unwrap_or(false);
@@ -2757,6 +2741,7 @@ impl SearchAppView {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_progressive_slice(
         &mut self,
         seq: u64,
@@ -2793,12 +2778,7 @@ impl SearchAppView {
             Self::push_async(queue, AsyncUiUpdate::QueryCancelled { seq });
             return;
         }
-        let raw_err = val
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
+        let raw_err = extract_viewport_open_raw_error(&val);
         let status_str = val.get("status").and_then(Value::as_str).unwrap_or("");
         let busy = status_str.eq_ignore_ascii_case("busy")
             || val.get("busy").and_then(Value::as_bool).unwrap_or(false);
@@ -2859,7 +2839,18 @@ impl SearchAppView {
     }
 
     pub(super) fn schedule_cold_start_retry(&mut self, retry_seq: u64, cx: &mut Context<Self>) {
-        let started = Instant::now();
+        let max_dur = Duration::from_secs(COLD_START_RETRY_MAX_SECS);
+        let started = match self.cold_start_retry.begin_or_continue(Instant::now(), max_dur) {
+            ColdStartRetryDecision::Retry { started_at, .. } => started_at,
+            ColdStartRetryDecision::TimedOut { .. } => {
+                self.service_initializing = false;
+                self.searching = false;
+                self.error_banner =
+                    Some(i18n::tr_zh_str("全盘索引服务首次建库耗时较长，请稍后重试"));
+                cx.notify();
+                return;
+            }
+        };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(COLD_START_RETRY_INTERVAL_MS))
@@ -2868,9 +2859,10 @@ impl SearchAppView {
                 if view.query_seq != retry_seq {
                     return;
                 }
-                if started.elapsed() < Duration::from_secs(COLD_START_RETRY_MAX_SECS) {
+                if started.elapsed() < max_dur {
                     view.trigger_search_internal(Some(started), false, cx);
                 } else {
+                    view.cold_start_retry.reset();
                     view.service_initializing = false;
                     view.searching = false;
                     view.error_banner =

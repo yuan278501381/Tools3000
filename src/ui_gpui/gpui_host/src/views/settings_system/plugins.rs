@@ -748,7 +748,7 @@ impl SettingsAppView {
                                                                                 } else {
                                                                                     pal.text_muted
                                                                                 })
-                                                                                .child(i18n::tr_zh(*sub_lbl))
+                                                                                .child(i18n::tr_zh(sub_lbl))
                                                                                 .child(
                                                                                     lucide_svg("arrow-up-right", 10.5)
                                                                                         .text_color(pal.text_muted),
@@ -757,7 +757,7 @@ impl SettingsAppView {
                                                                                     move |this, _, _, cx| {
                                                                                         if !row_enabled {
                                                                                             this.toast_text = Some((
-                                                                                                i18n::tr_zh_fmt_str("请先启用「{{mod_name_rel}}」模块后再访问关联页面", &[("mod_name_rel", &format!("{}", mod_name_rel))]),
+                                                                                                i18n::tr_zh_fmt_str("请先启用「{{mod_name_rel}}」模块后再访问关联页面", &[("mod_name_rel", &mod_name_rel.to_string())]),
                                                                                                 true,
                                                                                             ));
                                                                                             cx.notify();
@@ -818,7 +818,7 @@ impl SettingsAppView {
                                                                 })
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.toast_text = Some((
-                                                                        i18n::tr_zh_fmt_str("请先启用「{{name_for_cfg_tip}}」模块", &[("name_for_cfg_tip", &format!("{}", name_for_cfg_tip))]),
+                                                                        i18n::tr_zh_fmt_str("请先启用「{{name_for_cfg_tip}}」模块", &[("name_for_cfg_tip", &name_for_cfg_tip.to_string())]),
                                                                         true,
                                                                     ));
                                                                     cx.notify();
@@ -870,9 +870,9 @@ impl SettingsAppView {
                                                                 "plugins.setEnabled",
                                                                 json!({ "id": rpc_id, "enabled": *next_en }),
                                                                 if *next_en {
-                                                                    i18n::tr_zh_fmt_str("已启用「{{name_for_toast}}」模块", &[("name_for_toast", &format!("{}", name_for_toast))])
+                                                                    i18n::tr_zh_fmt_str("已启用「{{name_for_toast}}」模块", &[("name_for_toast", &name_for_toast.to_string())])
                                                                 } else {
-                                                                    i18n::tr_zh_fmt_str("已停用「{{name_for_toast}}」模块", &[("name_for_toast", &format!("{}", name_for_toast))])
+                                                                    i18n::tr_zh_fmt_str("已停用「{{name_for_toast}}」模块", &[("name_for_toast", &name_for_toast.to_string())])
                                                                 },
                                                                 "plugins",
                                                                 cx,
@@ -900,7 +900,7 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.danger)
-                                                    .child(i18n::tr_zh_fmt_str("模块异常诊断：{{time}}", &[("time", &format!("{}", row.error_msg))])),
+                                                    .child(i18n::tr_zh_fmt_str("模块异常诊断：{{time}}", &[("time", &row.error_msg.to_string())])),
                                             ),
                                     )
                                 })
@@ -1044,7 +1044,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "quicklook.updateSettings",
                                                                     json!({ "adapters": { k_str.clone(): next_val } }),
-                                                                    i18n::tr_zh_fmt_str("{{v1}} QuickLook 适配：{{lbl_str}}", &[("v1", &format!("{}", if next_val { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已关闭") })), ("lbl_str", &format!("{}", lbl_str))]),
+                                                                    i18n::tr_zh_fmt_str("{{v1}} QuickLook 适配：{{lbl_str}}", &[("v1", &(if next_val { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已关闭") }).to_string()), ("lbl_str", &lbl_str.to_string())]),
                                                                     "plugins",
                                                                     cx,
                                                                 );
@@ -1059,10 +1059,10 @@ impl SettingsAppView {
                                     let mut kv_chips: Vec<String> = Vec::new();
                                     kv_chips.push(format!("ID: {}", row.rpc_id));
                                     if !row.file_name.is_empty() {
-                                        kv_chips.push(i18n::tr_zh_fmt_str("文件: {{name}}", &[("name", &format!("{}", row.file_name))]));
+                                        kv_chips.push(i18n::tr_zh_fmt_str("文件: {{name}}", &[("name", &row.file_name.to_string())]));
                                     }
                                     if !row.version.is_empty() {
-                                        kv_chips.push(i18n::tr_zh_fmt_str("版本: {{v1}}", &[("v1", &format!("{}", row.version))]));
+                                        kv_chips.push(i18n::tr_zh_fmt_str("版本: {{v1}}", &[("v1", &row.version.to_string())]));
                                     }
                                     if !row.abi_version.is_empty() {
                                         kv_chips.push(format!("ABI: {}", row.abi_version));

@@ -60,15 +60,14 @@ pub(in crate::views::settings_view) fn is_prerelease_version_tag(version: &str) 
         .unwrap_or("")
         .to_ascii_lowercase();
     for marker in ["alpha", "beta", "rc"] {
-        if let Some(rest) = pre.strip_prefix(marker) {
-            if rest.is_empty()
+        if let Some(rest) = pre.strip_prefix(marker)
+            && (rest.is_empty()
                 || rest.starts_with('.')
                 || rest.starts_with('-')
-                || rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+                || rest.chars().next().is_some_and(|c| c.is_ascii_digit()))
             {
                 return true;
             }
-        }
     }
     false
 }

@@ -383,7 +383,7 @@ impl ResolvedListTheme {
                         accent_hex_css: accent_css,
                         immersive_canvas: false,
                         card_rows: true,
-                        canvas_bg: rgb(bg_hex).into(),
+                        canvas_bg: rgb(bg_hex),
                         header_text: pal.text_primary,
                         header_subtext: pal.text_secondary,
                         header_btn_bg: hex_alpha(preset.accent_hex, if pal.dark { 0x22 } else { 0x12 }),
@@ -397,7 +397,7 @@ impl ResolvedListTheme {
                         task_card_hover: if pal.dark {
                             rgba(0x252B3AFB).into()
                         } else {
-                            rgb(0xFFFFFF).into()
+                            rgb(0xFFFFFF)
                         },
                         task_card_selected: if pal.dark {
                             rgba(0x2B3347FF).into()
@@ -409,8 +409,8 @@ impl ResolvedListTheme {
                         } else {
                             rgba(0x0F172A12).into()
                         },
-                        check_accent: rgb(preset.accent_hex).into(),
-                        dot_color: rgb(preset.secondary_hex).into(),
+                        check_accent: rgb(preset.accent_hex),
+                        dot_color: rgb(preset.secondary_hex),
                     }
                 }
                 ListThemeKind::Default | ListThemeKind::Image => Self::default_neutral(pal),
@@ -432,9 +432,9 @@ impl ResolvedListTheme {
             immersive_canvas: false,
             card_rows: true,
             canvas_bg: if pal.dark {
-                rgb(0x151821).into()
+                rgb(0x151821)
             } else {
-                rgb(0xF5F7FA).into()
+                rgb(0xF5F7FA)
             },
             header_text: pal.text_primary,
             header_subtext: pal.text_muted,
@@ -446,19 +446,19 @@ impl ResolvedListTheme {
             header_btn_hover: pal.wash_strong,
             header_btn_border: pal.border_subtle,
             task_card_bg: if pal.dark {
-                rgb(0x1D212D).into()
+                rgb(0x1D212D)
             } else {
-                rgb(0xFFFFFF).into()
+                rgb(0xFFFFFF)
             },
             task_card_hover: if pal.dark {
-                rgb(0x242938).into()
+                rgb(0x242938)
             } else {
-                rgb(0xFCFDFF).into()
+                rgb(0xFCFDFF)
             },
             task_card_selected: if pal.dark {
-                rgb(0x27314A).into()
+                rgb(0x27314A)
             } else {
-                rgb(0xEFF5FF).into()
+                rgb(0xEFF5FF)
             },
             task_card_border: if pal.dark {
                 rgba(0xFFFFFF14).into()
@@ -504,8 +504,8 @@ impl ResolvedListTheme {
             accent_hex_css: accent_css,
             immersive_canvas: true,
             card_rows: true,
-            canvas_bg: rgb(eff_primary).into(),
-            header_text: rgb(0xFFFFFF).into(),
+            canvas_bg: rgb(eff_primary),
+            header_text: rgb(0xFFFFFF),
             header_subtext: rgba(0xFFFFFFD6).into(),
             header_btn_bg: rgba(0x00000026).into(),
             header_btn_hover: rgba(0x00000044).into(),
@@ -514,20 +514,20 @@ impl ResolvedListTheme {
             task_card_hover: if pal.dark {
                 rgba(0x232938FA).into()
             } else {
-                rgb(0xFFFFFF).into()
+                rgb(0xFFFFFF)
             },
             task_card_selected: if pal.dark {
                 rgba(0x293246FF).into()
             } else {
-                rgb(0xFFFFFF).into()
+                rgb(0xFFFFFF)
             },
             task_card_border: if pal.dark {
                 rgba(0xFFFFFF1C).into()
             } else {
                 rgba(0x0F172A14).into()
             },
-            check_accent: rgb(accent_hex).into(),
-            dot_color: rgb(primary_hex).into(),
+            check_accent: rgb(accent_hex),
+            dot_color: rgb(primary_hex),
         }
     }
 }
@@ -569,6 +569,7 @@ fn clamp_corner_radii(
 }
 
 /// 构造精确四角独立圆角矩形 GPU 闭合路径（用于深色遮罩等整面覆盖层，杜绝直角戳破圆角）
+#[allow(clippy::too_many_arguments)]
 fn build_rounded_rect_path(
     x0: f32,
     y0: f32,

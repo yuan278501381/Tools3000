@@ -3743,7 +3743,15 @@
     "animOptSlide": "阻尼滑入",
     "animOptPop": "气泡弹出",
     "animOptFade": "柔和淡入",
-    "animOptNone": "无动效"
+    "animOptNone": "无动效",
+    "showMouse": "鼠标回显（拟物矢量鼠标）",
+    "showMouseDesc": "通过纯矢量拟物鼠标实时展示左键、右键、中键点击与滚轮上滑/下滑。",
+    "bothMutedShort": "双通道静默",
+    "bothChannelsMutedTip": "键盘回显与鼠标回显当前均已关闭，桌面将保持静默（总开关仍保持开启）；开启任一项即可立即恢复展示。",
+    "testBothMutedToast": "键盘回显与鼠标回显当前均已关闭，请至少开启其中一项后再测试",
+    "channelSummaryBoth": "通道：键盘 + 鼠标",
+    "channelSummaryKeyboardOnly": "通道：仅键盘",
+    "channelSummaryMouseOnly": "通道：仅鼠标"
   },
   "quicklook": {
     "emptyTitle": "在资源管理器中选中文件并按空格键",

@@ -39,7 +39,7 @@ pub fn ascii_lower_byte(b: u8) -> u8 {
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
-unsafe fn find_byte_sse2(haystack: &[u8], start: usize, needle: u8) -> Option<usize> {
+unsafe fn find_byte_sse2(haystack: &[u8], start: usize, needle: u8) -> Option<usize> { unsafe {
     use core::arch::x86_64::*;
     let len = haystack.len();
     let ptr = haystack.as_ptr();
@@ -61,11 +61,11 @@ unsafe fn find_byte_sse2(haystack: &[u8], start: usize, needle: u8) -> Option<us
         i += 1;
     }
     None
-}
+}}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn find_byte_avx2(haystack: &[u8], needle: u8) -> Option<usize> {
+unsafe fn find_byte_avx2(haystack: &[u8], needle: u8) -> Option<usize> { unsafe {
     use core::arch::x86_64::*;
     let len = haystack.len();
     let ptr = haystack.as_ptr();
@@ -81,14 +81,16 @@ unsafe fn find_byte_avx2(haystack: &[u8], needle: u8) -> Option<usize> {
         i += 32;
     }
     find_byte_sse2(haystack, i, needle)
-}
+}}
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 unsafe fn neon_movemask_nibble(cmp_mask: core::arch::aarch64::uint8x16_t) -> u64 {
     use core::arch::aarch64::*;
-    let narrowed = vshrn_n_u16(vreinterpretq_u16_u8(cmp_mask), 4);
-    vget_lane_u64(vreinterpret_u64_u8(narrowed), 0)
+    unsafe {
+        let narrowed = vshrn_n_u16(vreinterpretq_u16_u8(cmp_mask), 4);
+        vget_lane_u64(vreinterpret_u64_u8(narrowed), 0)
+    }
 }
 
 #[inline]
@@ -98,7 +100,7 @@ pub fn find_byte_simd(haystack: &[u8], needle: u8) -> Option<usize> {
         if haystack.len() >= 32 && has_avx2() {
             return find_byte_avx2(haystack, needle);
         }
-        return find_byte_sse2(haystack, 0, needle);
+        find_byte_sse2(haystack, 0, needle)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -141,7 +143,7 @@ unsafe fn find_exact_bytes_sse2(
     needle: &[u8],
     start: usize,
     end: usize,
-) -> Option<usize> {
+) -> Option<usize> { unsafe {
     use core::arch::x86_64::*;
     let nlen = needle.len();
     let first = needle[0];
@@ -162,7 +164,7 @@ unsafe fn find_exact_bytes_sse2(
         while mask != 0 {
             let bit = mask.trailing_zeros() as usize;
             let pos = i + bit;
-            if nlen <= 2 || &haystack[pos + 1..pos + nlen - 1] == &needle[1..nlen - 1] {
+            if nlen <= 2 || haystack[pos + 1..pos + nlen - 1] == needle[1..nlen - 1] {
                 return Some(pos);
             }
             mask &= mask - 1;
@@ -173,18 +175,18 @@ unsafe fn find_exact_bytes_sse2(
     while i < end {
         if haystack[i] == first
             && haystack[i + nlen - 1] == last
-            && (nlen <= 2 || &haystack[i + 1..i + nlen - 1] == &needle[1..nlen - 1])
+            && (nlen <= 2 || haystack[i + 1..i + nlen - 1] == needle[1..nlen - 1])
         {
             return Some(i);
         }
         i += 1;
     }
     None
-}
+}}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn find_exact_bytes_avx2(haystack: &[u8], needle: &[u8], end: usize) -> Option<usize> {
+unsafe fn find_exact_bytes_avx2(haystack: &[u8], needle: &[u8], end: usize) -> Option<usize> { unsafe {
     use core::arch::x86_64::*;
     let nlen = needle.len();
     let first = needle[0];
@@ -205,7 +207,7 @@ unsafe fn find_exact_bytes_avx2(haystack: &[u8], needle: &[u8], end: usize) -> O
         while mask != 0 {
             let bit = mask.trailing_zeros() as usize;
             let pos = i + bit;
-            if nlen <= 2 || &haystack[pos + 1..pos + nlen - 1] == &needle[1..nlen - 1] {
+            if nlen <= 2 || haystack[pos + 1..pos + nlen - 1] == needle[1..nlen - 1] {
                 return Some(pos);
             }
             mask &= mask - 1;
@@ -214,7 +216,7 @@ unsafe fn find_exact_bytes_avx2(haystack: &[u8], needle: &[u8], end: usize) -> O
     }
 
     find_exact_bytes_sse2(haystack, needle, i, end)
-}
+}}
 
 #[inline]
 pub fn find_exact_bytes_simd(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -237,7 +239,7 @@ pub fn find_exact_bytes_simd(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         if end >= 32 && has_avx2() {
             return find_exact_bytes_avx2(haystack, needle, end);
         }
-        return find_exact_bytes_sse2(haystack, needle, 0, end);
+        find_exact_bytes_sse2(haystack, needle, 0, end)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -259,7 +261,7 @@ pub fn find_exact_bytes_simd(haystack: &[u8], needle: &[u8]) -> Option<usize> {
                 while nibble_mask != 0 {
                     let byte_idx = (nibble_mask.trailing_zeros() >> 2) as usize;
                     let pos = i + byte_idx;
-                    if nlen <= 2 || &haystack[pos + 1..pos + nlen - 1] == &needle[1..nlen - 1] {
+                    if nlen <= 2 || haystack[pos + 1..pos + nlen - 1] == needle[1..nlen - 1] {
                         return Some(pos);
                     }
                     nibble_mask &= !(0xFu64 << (byte_idx * 4));
@@ -271,7 +273,7 @@ pub fn find_exact_bytes_simd(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         while i < end {
             if haystack[i] == first
                 && haystack[i + nlen - 1] == last
-                && (nlen <= 2 || &haystack[i + 1..i + nlen - 1] == &needle[1..nlen - 1])
+                && (nlen <= 2 || haystack[i + 1..i + nlen - 1] == needle[1..nlen - 1])
             {
                 return Some(i);
             }
@@ -317,6 +319,7 @@ fn verify_ascii_caseless_tail(haystack: &[u8], needle: &[u8], pos: usize) -> boo
 
 #[cfg(target_arch = "x86_64")]
 #[inline]
+#[allow(clippy::too_many_arguments)]
 unsafe fn find_ascii_caseless_sse2(
     haystack: &[u8],
     needle: &[u8],
@@ -326,7 +329,7 @@ unsafe fn find_ascii_caseless_sse2(
     first_hi: u8,
     last_lo: u8,
     last_hi: u8,
-) -> Option<usize> {
+) -> Option<usize> { unsafe {
     use core::arch::x86_64::*;
     let nlen = needle.len();
     let ptr = haystack.as_ptr();
@@ -371,7 +374,7 @@ unsafe fn find_ascii_caseless_sse2(
         i += 1;
     }
     None
-}
+}}
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -383,7 +386,7 @@ unsafe fn find_ascii_caseless_avx2(
     first_hi: u8,
     last_lo: u8,
     last_hi: u8,
-) -> Option<usize> {
+) -> Option<usize> { unsafe {
     use core::arch::x86_64::*;
     let nlen = needle.len();
     let ptr = haystack.as_ptr();
@@ -423,7 +426,7 @@ unsafe fn find_ascii_caseless_avx2(
     find_ascii_caseless_sse2(
         haystack, needle, i, end, first_lo, first_hi, last_lo, last_hi,
     )
-}
+}}
 
 #[inline]
 pub fn find_ascii_bytes_simd(
@@ -456,9 +459,9 @@ pub fn find_ascii_bytes_simd(
                 haystack, needle, end, first_lo, first_hi, last_lo, last_hi,
             );
         }
-        return find_ascii_caseless_sse2(
+        find_ascii_caseless_sse2(
             haystack, needle, 0, end, first_lo, first_hi, last_lo, last_hi,
-        );
+        )
     }
 
     #[cfg(target_arch = "aarch64")]

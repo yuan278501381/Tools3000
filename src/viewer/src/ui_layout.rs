@@ -511,7 +511,7 @@ impl ViewerUiLayout {
 
         // 6. 左上角真 EXIF 相机详情玻璃卡（适配德/俄/法/波/阿等 16 语种标签列，零截断）
         if input.show_info {
-            let rows = input.exif_line_count.max(3).min(12) as f32;
+            let rows = input.exif_line_count.clamp(3, 12) as f32;
             let card_w = 412.0f32.min((vw - 36.0).max(280.0));
             let card_h = 54.0 + rows * 24.5 + 14.0;
             layout.info_card_rect = Some(RectF::new(18.0, 18.0, 18.0 + card_w, 18.0 + card_h));
@@ -609,11 +609,10 @@ impl ViewerUiLayout {
             {
                 return HitTarget::ToolbarButton(ToolbarAction::CloseViewer);
             }
-            if let Some(rc) = self.top_drag_handle_rect {
-                if rc.contains(x, y) {
+            if let Some(rc) = self.top_drag_handle_rect
+                && rc.contains(x, y) {
                     return HitTarget::OverlayDragHandle;
                 }
-            }
         }
 
         if ui_visible && !self.is_slideshow {
@@ -638,52 +637,46 @@ impl ViewerUiLayout {
                 return HitTarget::ToolbarBackground;
             }
             // 移动中的邻图可能从中心相框下经过，命中顺序与绘制顺序一致。
-            if let Some(current) = self.filmstrip_items.iter().find(|it| it.is_current) {
-                if current.rect.contains(x, y) {
+            if let Some(current) = self.filmstrip_items.iter().find(|it| it.is_current)
+                && current.rect.contains(x, y) {
                     return HitTarget::FilmstripItem(current.index);
                 }
-            }
             for item in &self.filmstrip_items {
                 if item.rect.contains(x, y) {
                     return HitTarget::FilmstripItem(item.index);
                 }
             }
-            if let Some(rc) = self.filmstrip_rect {
-                if rc.contains(x, y) {
+            if let Some(rc) = self.filmstrip_rect
+                && rc.contains(x, y) {
                     return HitTarget::FilmstripBackground;
                 }
-            }
             if self.toolbar_rect.contains(x, y) {
                 return HitTarget::ToolbarBackground;
             }
-            if let Some(rc) = self.anim_scrubber_rect {
-                if rc.contains(x, y) {
+            if let Some(rc) = self.anim_scrubber_rect
+                && rc.contains(x, y) {
                     return HitTarget::AnimScrubber;
                 }
-            }
             for btn in &self.anim_buttons {
                 if btn.rect.contains(x, y) {
                     return HitTarget::ToolbarButton(btn.action);
                 }
             }
-            if let Some(rc) = self.anim_bar_rect {
-                if rc.contains(x, y) {
+            if let Some(rc) = self.anim_bar_rect
+                && rc.contains(x, y) {
                     return HitTarget::ToolbarBackground;
                 }
-            }
         }
 
         if !self.is_slideshow {
-            if let Some(rc) = self.panorama_compass_rect {
-                if rc.contains(x, y) {
+            if let Some(rc) = self.panorama_compass_rect
+                && rc.contains(x, y) {
                     return HitTarget::PanoramaCompass;
                 }
-            }
-            if let Some(rc) = self.minimap_rect {
-                if rc.contains(x, y) {
+            if let Some(rc) = self.minimap_rect
+                && rc.contains(x, y) {
                     return HitTarget::Minimap;
                 }
-            }
         }
 
         if image_rect.contains(x, y) {

@@ -19,11 +19,10 @@ impl SettingsAppView {
             .insert(hotkey_name.to_string(), next_apps.clone());
         // 同步更新内存热键列表里的 excludedApps 便于即刻显示数量
         for item in &mut self.hotkeys_list {
-            if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
-                if let Some(obj) = item.as_object_mut() {
+            if item.get("name").and_then(Value::as_str) == Some(hotkey_name)
+                && let Some(obj) = item.as_object_mut() {
                     obj.insert("excludedApps".into(), json!(next_apps));
                 }
-            }
         }
         self.invoke_host_action_and_refresh(
             "hotkey.setHotkeyExclusions",
@@ -44,14 +43,13 @@ impl SettingsAppView {
     ) {
         // 乐观更新内存热键列表及兜底豁免集合，保障开关即点即响应
         for item in &mut self.hotkeys_list {
-            if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
-                if let Some(obj) = item.as_object_mut() {
+            if item.get("name").and_then(Value::as_str) == Some(hotkey_name)
+                && let Some(obj) = item.as_object_mut() {
                     obj.insert("userFullscreenExempt".into(), json!(exempt));
                     if exempt {
                         obj.insert("fullscreenExempt".into(), json!(true));
                     }
                 }
-            }
         }
         let mut next_list: Vec<String> = self
             .ui_values
@@ -111,11 +109,10 @@ impl SettingsAppView {
             if let (Some(proc_n), Some(uri)) = (
                 w.get("processName").and_then(Value::as_str).map(str::trim),
                 w.get("iconDataUrl").and_then(Value::as_str).map(str::trim),
-            ) {
-                if !proc_n.is_empty() && !uri.is_empty() && !is_tools3000_suite_process(proc_n) {
+            )
+                && !proc_n.is_empty() && !uri.is_empty() && !is_tools3000_suite_process(proc_n) {
                     cache_process_icon_uri(proc_n, uri);
                 }
-            }
         }
         let i18n_ctx = i18n::current_settings_i18n();
         let disp_name = resolve_hotkey_display_name_i18n(&hotkey_name, &i18n_ctx);
@@ -126,8 +123,8 @@ impl SettingsAppView {
             .get(&hotkey_name)
             .cloned()
             .unwrap_or_default();
-        if apps.is_empty() {
-            if let Some(arr) = self
+        if apps.is_empty()
+            && let Some(arr) = self
                 .hotkeys_list
                 .iter()
                 .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name.as_str()))
@@ -136,7 +133,6 @@ impl SettingsAppView {
             {
                 apps = arr.iter().filter_map(Value::as_str).map(String::from).collect();
             }
-        }
 
         let add_ph = i18n::t_or_str(
             "",

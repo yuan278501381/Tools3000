@@ -11,6 +11,8 @@
 //   4. 256 位兴趣位图 (Trigger Interest Mask) 供 C++ 钩子无锁快路径 <3ns 直通无关按键。
 // ─────────────────────────────────────────────────────────────────────────────
 
+#![allow(clippy::missing_safety_doc)]
+
 use std::collections::{HashMap, HashSet};
 use std::slice;
 
@@ -285,13 +287,11 @@ impl RemapperEngine {
         if !self.caps_layer_enabled {
             return false;
         }
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if scope.caps_rules.values().any(|r| r.allow_in_fullscreen) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && scope.caps_rules.values().any(|r| r.allow_in_fullscreen) {
                     return true;
                 }
-            }
-        }
         self.global_scope
             .caps_rules
             .values()
@@ -507,13 +507,11 @@ impl RemapperEngine {
     }
 
     fn lookup_key_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&SingleKeyRule> {
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(r) = scope.key_rules.get(&vk) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && let Some(r) = scope.key_rules.get(&vk) {
                     return (!self.fullscreen_suspended || r.allow_in_fullscreen).then_some(r);
                 }
-            }
-        }
         self.global_scope
             .key_rules
             .get(&vk)
@@ -527,14 +525,12 @@ impl RemapperEngine {
         vk: u32,
     ) -> Option<&RemapTarget> {
         let key = (mods & 0x0F, vk);
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(entry) = scope.shortcut_rules.get(&key) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && let Some(entry) = scope.shortcut_rules.get(&key) {
                     return (!self.fullscreen_suspended || entry.allow_in_fullscreen)
                         .then_some(&entry.target);
                 }
-            }
-        }
         self.global_scope
             .shortcut_rules
             .get(&key)
@@ -543,14 +539,12 @@ impl RemapperEngine {
     }
 
     fn lookup_caps_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&RemapTarget> {
-        if !fg_exe_lower.is_empty() {
-            if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(entry) = scope.caps_rules.get(&vk) {
+        if !fg_exe_lower.is_empty()
+            && let Some(scope) = self.app_scopes.get(fg_exe_lower)
+                && let Some(entry) = scope.caps_rules.get(&vk) {
                     return (!self.fullscreen_suspended || entry.allow_in_fullscreen)
                         .then_some(&entry.target);
                 }
-            }
-        }
         self.global_scope
             .caps_rules
             .get(&vk)
@@ -876,14 +870,13 @@ impl RemapperEngine {
             if is_modifier_vk(vk) {
                 return false;
             }
-            if is_down {
-                if let Some(target) = self.lookup_caps_rule(&fg_lower, vk).cloned() {
+            if is_down
+                && let Some(target) = self.lookup_caps_rule(&fg_lower, vk).cloned() {
                     self.caps_state = CapsLayerState::LayerActive;
                     // Caps 引导层保持修饰键正向透传（如 Caps+Shift+H -> Shift+Left 选字），严禁置位剥离标志
                     self.dispatch_target(vk, mods_mask, target, true, false, out);
                     return true;
                 }
-            }
             return false;
         }
 
@@ -893,14 +886,13 @@ impl RemapperEngine {
         }
 
         // 4. 快捷键映射 (Mods + Key -> Target)：优先于单键映射
-        if mods_mask != 0 && !is_modifier_vk(vk) {
-            if let Some(target) = self.lookup_shortcut_rule(&fg_lower, mods_mask, vk).cloned() {
+        if mods_mask != 0 && !is_modifier_vk(vk)
+            && let Some(target) = self.lookup_shortcut_rule(&fg_lower, mods_mask, vk).cloned() {
                 // 快捷键触发组合键/文本/程序均采用单次触发（防按住 Ctrl+Q 连关 20 个标签页）；
                 // 快捷键映射到单键（如 Ctrl+H -> Left）已消耗源修饰键，必须置位 strip_source_mods=true 防止串键！
                 self.dispatch_target(vk, mods_mask, target, false, true, out);
                 return true;
             }
-        }
 
         // 5. 单键映射 (Single Key -> Key / Combo / Program / Text / Disabled)
         if let Some(rule) = self.lookup_key_rule(&fg_lower, vk).cloned() {
@@ -962,7 +954,7 @@ fn is_os_protected_shortcut(mods_mask: u8, vk: u32) -> bool {
 fn normalize_exe(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"');
     let base = trimmed
-        .rsplit(|c| c == '\\' || c == '/')
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or(trimmed);
     base.to_ascii_lowercase()
@@ -992,88 +984,87 @@ fn target_from_ffi(target_type: u8, target_mods: u8, target_vk: u32, payload_ind
 // C ABI FFI 导出层
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn t3k_remap_create() -> *mut RemapperEngine {
     Box::into_raw(Box::new(RemapperEngine::new()))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_destroy(ptr: *mut RemapperEngine) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_destroy(ptr: *mut RemapperEngine) { unsafe {
     if !ptr.is_null() {
         drop(Box::from_raw(ptr));
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_set_enabled(ptr: *mut RemapperEngine, enabled: u8) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_set_enabled(ptr: *mut RemapperEngine, enabled: u8) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.set_enabled(enabled != 0);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_set_fullscreen_suspended(
     ptr: *mut RemapperEngine,
     suspended: u8,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.set_fullscreen_suspended(suspended != 0);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_has_fullscreen_allowed_rules(
     ptr: *const RemapperEngine,
-) -> u8 {
+) -> u8 { unsafe {
     match ptr.as_ref() {
         Some(engine) if engine.has_fullscreen_allowed_rules() => 1,
         _ => 0,
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_reset_state(ptr: *mut RemapperEngine) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_reset_state(ptr: *mut RemapperEngine) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.reset_state();
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_has_active_state(ptr: *const RemapperEngine) -> u8 {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_has_active_state(ptr: *const RemapperEngine) -> u8 { unsafe {
     match ptr.as_ref() {
         Some(engine) if engine.has_active_state() => 1,
         _ => 0,
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_get_trigger_bitmap(
     ptr: *const RemapperEngine,
     out_words: *mut u64,
-) {
-    if let Some(engine) = ptr.as_ref() {
-        if !out_words.is_null() {
+) { unsafe {
+    if let Some(engine) = ptr.as_ref()
+        && !out_words.is_null() {
             let bits = engine.trigger_vk_bitmap();
             let dst = slice::from_raw_parts_mut(out_words, 4);
             dst.copy_from_slice(&bits);
         }
-    }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_remap_clear_rules(ptr: *mut RemapperEngine) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_remap_clear_rules(ptr: *mut RemapperEngine) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.clear_rules();
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_set_caps_options(
     ptr: *mut RemapperEngine,
     caps_layer_enabled: u8,
     tap_action_code: u8,
     shift_caps_native: u8,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         let tap = match tap_action_code {
             1 => CapsTapAction::Escape,
@@ -1082,61 +1073,59 @@ pub unsafe extern "C" fn t3k_remap_set_caps_options(
         };
         engine.set_caps_options(caps_layer_enabled != 0, tap, shift_caps_native != 0);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_excluded_app(
     ptr: *mut RemapperEngine,
     exe_utf8: *const u8,
     exe_len: usize,
-) {
-    if let Some(engine) = ptr.as_mut() {
-        if !exe_utf8.is_null() && exe_len > 0 {
+) { unsafe {
+    if let Some(engine) = ptr.as_mut()
+        && !exe_utf8.is_null() && exe_len > 0 {
             let bytes = slice::from_raw_parts(exe_utf8, exe_len);
             if let Ok(s) = std::str::from_utf8(bytes) {
                 engine.add_excluded_app(s);
             }
         }
-    }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_passthrough_shortcut(
     ptr: *mut RemapperEngine,
     mods: u8,
     vk: u32,
-) {
+) { unsafe {
     if let Some(engine) = ptr.as_mut() {
         engine.add_passthrough_shortcut(mods, vk);
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_text(
     ptr: *mut RemapperEngine,
     text_utf8: *const u8,
     text_len: usize,
-) -> u32 {
-    if let Some(engine) = ptr.as_mut() {
-        if !text_utf8.is_null() && text_len > 0 {
+) -> u32 { unsafe {
+    if let Some(engine) = ptr.as_mut()
+        && !text_utf8.is_null() && text_len > 0 {
             let bytes = slice::from_raw_parts(text_utf8, text_len);
             if let Ok(s) = std::str::from_utf8(bytes) {
                 return engine.add_text(s);
             }
         }
-    }
     u32::MAX
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_get_text(
     ptr: *const RemapperEngine,
     text_index: u32,
     out_ptr: *mut *const u8,
     out_len: *mut usize,
-) -> u8 {
-    if let Some(engine) = ptr.as_ref() {
-        if let Some(text) = engine.get_text(text_index) {
+) -> u8 { unsafe {
+    if let Some(engine) = ptr.as_ref()
+        && let Some(text) = engine.get_text(text_index) {
             if !out_ptr.is_null() {
                 *out_ptr = text.as_ptr();
             }
@@ -1145,12 +1134,11 @@ pub unsafe extern "C" fn t3k_remap_get_text(
             }
             return 1;
         }
-    }
     0
-}
+}}
 
 /// rule_kind: 0 = single key rule, 1 = shortcut rule, 2 = caps leader layer rule
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_add_rule(
     ptr: *mut RemapperEngine,
     rule_kind: u8,
@@ -1162,7 +1150,7 @@ pub unsafe extern "C" fn t3k_remap_add_rule(
     target_mods: u8,
     target_vk: u32,
     payload_index: u32,
-) {
+) { unsafe {
     let Some(engine) = ptr.as_mut() else {
         return;
     };
@@ -1197,9 +1185,9 @@ pub unsafe extern "C" fn t3k_remap_add_rule(
         2 => engine.add_caps_rule_with_options(app_str, trigger_vk, target, allow_in_fullscreen),
         _ => {}
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_remap_process_key(
     ptr: *mut RemapperEngine,
     vk: u32,
@@ -1210,7 +1198,7 @@ pub unsafe extern "C" fn t3k_remap_process_key(
     out_actions: *mut RemapOutputAction,
     max_actions: usize,
     out_count: *mut usize,
-) -> u8 {
+) -> u8 { unsafe {
     let Some(engine) = ptr.as_mut() else {
         return 0;
     };
@@ -1231,7 +1219,7 @@ pub unsafe extern "C" fn t3k_remap_process_key(
         *out_count = copy_len;
     }
     if consumed { 1 } else { 0 }
-}
+}}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 单元测试 (覆盖 Issue #58 全场景 + CapsLock 引导层 + 滚键防卡键 + 安全护栏)

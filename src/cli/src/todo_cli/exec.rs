@@ -885,15 +885,15 @@ pub fn execute_todo_command(args: &[String], stdin_override: Option<&str>) -> To
             };
             if let Some(out_path) = output {
                 let p = Path::new(&out_path);
-                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-                    if let Err(e) = fs::create_dir_all(parent) {
-                        return emit_store_error(
-                            &TodoStoreError::Storage(format!(
-                                "create export parent dir failed: {e}"
-                            )),
-                            parsed.json,
-                        );
-                    }
+                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty())
+                    && let Err(e) = fs::create_dir_all(parent)
+                {
+                    return emit_store_error(
+                        &TodoStoreError::Storage(format!(
+                            "create export parent dir failed: {e}"
+                        )),
+                        parsed.json,
+                    );
                 }
                 if let Err(e) = fs::write(p, content.as_bytes()) {
                     return emit_store_error(

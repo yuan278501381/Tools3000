@@ -5,14 +5,15 @@
 # @t3k-e2e-id: v1-7-16-nas-mica-stage-resilience
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 51
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Search, Plugin_Capture, ui
-# @t3k-e2e-paths: src/service/FolderIndexPipeHandlers.cpp, src/service/MftParserExternalFolder.cpp, src/common/search_protocol/FolderIndexStore.cpp, src/search/UserFolderIndexWorker.cpp, src/search/SearchFolderIndexBridge.cpp, src/ui_shared/win32_shell/src/maximize_guard.rs, src/ui_shared/win32_shell/src/chrome.rs, src/ui_gpui/gpui_host/src/views/settings_control/search_folders.rs, src/ui_gpui/gpui_host/src/views/settings_control/trigger_corners_stage.rs, src/core/utils/WinUtilsShell.cpp, scripts/test_v1_7_16_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-service, tools3000_gpui_host, t3k-search, tools3000_win32_shell
+# @t3k-e2e-paths: crates/t3k-service, crates/t3k-search, crates/t3k-protocol, crates/t3k-app, src/ui_shared/win32_shell/src, src/ui_gpui/gpui_host/src/views/settings_control, scripts/test_v1_7_16_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 #363 SMB/NAS UNC 命名管道分块索引/增量Delta/离线缓存保留、#444 Win11 浅色 Mica 最大化零盖任务栏与零黑底像素采样、触发角 Studio Display 舞台渲染与 Tools3000 主进程零阻塞心跳
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -25,10 +26,10 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译 Release。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BinDir = Split-Path -Parent $ExePath
@@ -223,9 +224,14 @@ try {
 
     $svcPsi = [System.Diagnostics.ProcessStartInfo]::new()
     $svcPsi.FileName = $ServiceExePath
-    $svcPsi.Arguments = "--portable-isolated --pipe-token=$pipeToken --client-sid=$userSid --db-dir=`"$DbDir`""
+    $svcPsi.Arguments = "--portable-isolated --pipe-token=$pipeToken --client-sid=$userSid --db-dir=`"$DbDir`" --namespace $Namespace"
     $svcPsi.UseShellExecute = $false
     $svcPsi.CreateNoWindow = $true
+    $svcPsi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $svcPsi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $DataDir
+    $svcPsi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $DataDir
+    $svcPsi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $svcPsi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $svcPsi.EnvironmentVariables["TOOLS3000_TEST_ONLY_DRIVE"] = "Z" # 无本地重扫描，秒级进入管道就绪
     $svcProc = [System.Diagnostics.Process]::Start($svcPsi)
     $procsToClean.Add($svcProc)
@@ -283,12 +289,12 @@ try {
         throw "[ERROR] folderIndexCommit 失败: $($commitResp | ConvertTo-Json -Compress)"
     }
 
-    # 跨进程真实查询（中文 + 拼音首字母）
+    # 跨进程真实查询（中文 + 拼音首字母；走默认搜索路由）
     $qResp = Invoke-SearchPipeRpc -PipeName $pipeName -PayloadObj @{
-        action = "search"
         query = "群晖设计终稿_v1716"
+        searchMode = "name"
         limit = 20
-        pinyin = $true
+        pinyinEnabled = $true
     }
     $hitPaths = @($qResp.results | ForEach-Object { [string]$_.path })
     if (-not ($hitPaths | Where-Object { $_ -like "*SynologyNAS*Media*群晖设计终稿_v1716.psd" })) {
@@ -320,16 +326,16 @@ try {
     }
 
     $qDeltaNew = Invoke-SearchPipeRpc -PipeName $pipeName -PayloadObj @{
-        action = "search"
         query = "NAS实时新增合同_v1716"
+        searchMode = "name"
         limit = 10
-        pinyin = $true
+        pinyinEnabled = $true
     }
     if (@($qDeltaNew.results).Count -lt 1) { throw "[ERROR] Delta 新增文件未秒级可搜" }
 
     $qDeltaOld = Invoke-SearchPipeRpc -PipeName $pipeName -PayloadObj @{
-        action = "search"
         query = "财务备份表_旧版"
+        searchMode = "name"
         limit = 10
     }
     if (@($qDeltaOld.results).Count -ne 0) { throw "[ERROR] Delta 删除文件未从索引移除" }
@@ -345,8 +351,8 @@ try {
     if (-not $offResp.success -or $offResp.online -ne $false) { throw "[ERROR] folderIndexSetState 离线态切换失败" }
 
     $qOffline = Invoke-SearchPipeRpc -PipeName $pipeName -PayloadObj @{
-        action = "search"
         query = "NAS实时新增合同_v1716"
+        searchMode = "name"
         limit = 10
     }
     if (@($qOffline.results).Count -lt 1) { throw "[ERROR] NAS 离线后缓存被错误清空，违反 Everything 1.5 离线保留契约！" }
@@ -369,6 +375,10 @@ try {
     $gpuiPsi.FileName = $GpuiExePath
     $gpuiPsi.Arguments = "--standalone settings --light --material mica --page search --sub-tab service"
     $gpuiPsi.UseShellExecute = $false
+    $gpuiPsi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $gpuiPsi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $DataDir
+    $gpuiPsi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $DataDir
+    $gpuiPsi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
     $gpuiProc = [System.Diagnostics.Process]::Start($gpuiPsi)
     $procsToClean.Add($gpuiProc)
 
@@ -441,6 +451,10 @@ try {
     $hcPsi.FileName = $GpuiExePath
     $hcPsi.Arguments = "--standalone settings --light --material mica --page hotcorner"
     $hcPsi.UseShellExecute = $false
+    $hcPsi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $hcPsi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $DataDir
+    $hcPsi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $DataDir
+    $hcPsi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
     $hcProc = [System.Diagnostics.Process]::Start($hcPsi)
     $procsToClean.Add($hcProc)
 
@@ -480,9 +494,13 @@ try {
 
     $appPsi = [System.Diagnostics.ProcessStartInfo]::new()
     $appPsi.FileName = $ExePath
-    $appPsi.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $appPsi.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
     $appPsi.UseShellExecute = $false
+    $appPsi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $appPsi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $DataDir
     $appPsi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $DataDir
+    $appPsi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $appPsi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $appPsi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $appProc = [System.Diagnostics.Process]::Start($appPsi)
     $procsToClean.Add($appProc)

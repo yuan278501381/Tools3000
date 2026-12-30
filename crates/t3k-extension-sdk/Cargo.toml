@@ -1,0 +1,16 @@
+[package]
+name = "t3k-extension-sdk"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 纯净通用 OCP 功能模块扩展契约层（零业务反向依赖，强类型故障域/惰性激活/策略表 RPC 分发）"
+
+[lib]
+name = "t3k_extension_sdk"
+crate-type = ["rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

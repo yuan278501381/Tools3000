@@ -3743,7 +3743,15 @@
     "animOptSlide": "Gleiten",
     "animOptPop": "Aufpoppen",
     "animOptFade": "Einblenden",
-    "animOptNone": "Keine"
+    "animOptNone": "Keine",
+    "showMouse": "Mauseingabe anzeigen (Vektor-Maus)",
+    "showMouseDesc": "Zeigt Links-, Rechts- und Mittelklicks sowie Hoch-/Runterscrollen mit einer Vektor-Maus an.",
+    "bothMutedShort": "Beide stumm",
+    "bothChannelsMutedTip": "Tastatur- und Mausanzeige sind derzeit beide deaktiviert. Das Overlay bleibt stumm, während das Modul aktiv bleibt; aktiviere eine Option zum Fortsetzen.",
+    "testBothMutedToast": "Tastatur- und Mausanzeige sind deaktiviert. Aktiviere mindestens eine Option zum Testen.",
+    "channelSummaryBoth": "Kanäle: Tastatur + Maus",
+    "channelSummaryKeyboardOnly": "Kanal: Nur Tastatur",
+    "channelSummaryMouseOnly": "Kanal: Nur Maus"
   },
   "quicklook": {
     "emptyTitle": "Datei im Datei-Explorer auswählen und Leertaste drücken",

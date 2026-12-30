@@ -1,0 +1,90 @@
+[package]
+name = "t3k-overlay-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Tools3000 P3 统一原生视觉合成器（23 类原生桌面窗 + 原 WindowKit 5 窗，零 GPUI / 零 Slint / 零全局低级钩子）"
+
+[[bin]]
+name = "Tools3000_Overlay"
+path = "src/main.rs"
+
+[features]
+default = []
+# 仅正式生产发布构建启用，与 t3k-isolation 保持命名空间语义一致
+prod-namespace = ["t3k-isolation/prod-namespace"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+t3k-i18n = { path = "../t3k-i18n" }
+t3k-ipc = { path = "../t3k-ipc" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-graphics = { path = "../t3k-graphics" }
+t3k-screen-selector = { path = "../t3k-screen-selector" }
+t3k-capture-grab = { path = "../t3k-capture-grab" }
+t3k-capture-markup = { path = "../t3k-capture-markup" }
+t3k-capture-pin = { path = "../t3k-capture-pin" }
+t3k-capture-scroll = { path = "../t3k-capture-scroll" }
+t3k-capture-record = { path = "../t3k-capture-record" }
+t3k-ocr = { path = "../t3k-ocr" }
+t3k-overlays = { path = "../t3k-overlays" }
+t3k-gesture = { path = "../t3k-gesture" }
+t3k-keycast = { path = "../t3k-keycast" }
+t3k-dialog = { path = "../t3k-dialog" }
+t3k-window-manager = { path = "../t3k-window-manager" }
+tools3000_ipc_client = { path = "../../src/ui_shared/ipc_client" }
+serde.workspace = true
+serde_json.workspace = true
+png = "0.17"
+windows-numerics = "0.101.0"
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "Foundation_Numerics",
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }

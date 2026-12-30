@@ -168,7 +168,7 @@ fn live_win32_subclasses_clamp_maximized_nccalcsize_minmax_and_preserve_dwm_ligh
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     unsafe {
@@ -224,8 +224,8 @@ fn live_win32_subclasses_clamp_maximized_nccalcsize_minmax_and_preserve_dwm_ligh
         let lr = SendMessageW(
             hwnd_gpui,
             WM_NCCALCSIZE,
-            WPARAM(1),
-            LPARAM(&mut ncc as *mut NCCALCSIZE_PARAMS as isize),
+            Some(WPARAM(1)),
+            Some(LPARAM(&mut ncc as *mut NCCALCSIZE_PARAMS as isize)),
         );
         assert_eq!(lr, LRESULT(0));
         // 必须严格收敛在 rcWork 内（绝不覆盖任务栏，且绝不溢出 8~12px）
@@ -239,8 +239,8 @@ fn live_win32_subclasses_clamp_maximized_nccalcsize_minmax_and_preserve_dwm_ligh
         let _ = SendMessageW(
             hwnd_gpui,
             WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(setting_name.as_ptr() as isize),
+            Some(WPARAM(0)),
+            Some(LPARAM(setting_name.as_ptr() as isize)),
         );
         let mut dark_attr: i32 = -1;
         if DwmGetWindowAttribute(
@@ -283,8 +283,8 @@ fn live_win32_subclasses_clamp_maximized_nccalcsize_minmax_and_preserve_dwm_ligh
         let _ = SendMessageW(
             hwnd_uni,
             WM_GETMINMAXINFO,
-            WPARAM(0),
-            LPARAM(&mut mmi as *mut MINMAXINFO as isize),
+            Some(WPARAM(0)),
+            Some(LPARAM(&mut mmi as *mut MINMAXINFO as isize)),
         );
         let expected_work_w = mi.rcWork.right - mi.rcWork.left;
         let expected_work_h = mi.rcWork.bottom - mi.rcWork.top;
@@ -313,8 +313,8 @@ fn live_win32_subclasses_clamp_maximized_nccalcsize_minmax_and_preserve_dwm_ligh
         let lr2 = SendMessageW(
             hwnd_uni,
             WM_NCCALCSIZE,
-            WPARAM(1),
-            LPARAM(&mut ncc2 as *mut NCCALCSIZE_PARAMS as isize),
+            Some(WPARAM(1)),
+            Some(LPARAM(&mut ncc2 as *mut NCCALCSIZE_PARAMS as isize)),
         );
         assert_eq!(lr2, LRESULT(0));
         assert!(ncc2.rgrc[0].left >= mi.rcWork.left);
@@ -352,7 +352,7 @@ fn ime_composition_lparam_resolution_and_live_subclass_tracking_are_exact() {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     unsafe {
@@ -383,30 +383,30 @@ fn ime_composition_lparam_resolution_and_live_subclass_tracking_are_exact() {
         .expect("CreateWindowExW main");
         assert!(install_gpui_maximize_backdrop_guard(hwnd_main));
         assert!(!is_ime_composing(hwnd_main));
-        let _ = SendMessageW(hwnd_main, WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+        let _ = SendMessageW(hwnd_main, WM_IME_STARTCOMPOSITION, Some(WPARAM(0)), Some(LPARAM(0)));
         assert!(is_ime_composing(hwnd_main));
         let _ = SendMessageW(
             hwnd_main,
             WM_IME_COMPOSITION,
-            WPARAM(0),
-            LPARAM(GCS_CURSORPOS.0 as isize),
+            Some(WPARAM(0)),
+            Some(LPARAM(GCS_CURSORPOS.0 as isize)),
         );
         assert!(is_ime_composing(hwnd_main));
         let _ = SendMessageW(
             hwnd_main,
             WM_IME_COMPOSITION,
-            WPARAM(0),
-            LPARAM(GCS_RESULTSTR.0 as isize),
+            Some(WPARAM(0)),
+            Some(LPARAM(GCS_RESULTSTR.0 as isize)),
         );
         assert!(!is_ime_composing(hwnd_main));
         let _ = SendMessageW(
             hwnd_main,
             WM_IME_COMPOSITION,
-            WPARAM(0),
-            LPARAM(GCS_COMPSTR.0 as isize),
+            Some(WPARAM(0)),
+            Some(LPARAM(GCS_COMPSTR.0 as isize)),
         );
         assert!(is_ime_composing(hwnd_main));
-        let _ = SendMessageW(hwnd_main, WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        let _ = SendMessageW(hwnd_main, WM_IME_ENDCOMPOSITION, Some(WPARAM(0)), Some(LPARAM(0)));
         assert!(!is_ime_composing(hwnd_main));
         let _ = DestroyWindow(hwnd_main);
         assert!(query_ime_tracked_state(hwnd_main.0 as isize).is_none());
@@ -430,9 +430,9 @@ fn ime_composition_lparam_resolution_and_live_subclass_tracking_are_exact() {
         assert!(install_gpui_ime_observer(hwnd_popup));
         assert!(install_gpui_ime_observer(hwnd_popup)); // 幂等
         assert!(!is_ime_composing(hwnd_popup));
-        let _ = SendMessageW(hwnd_popup, WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+        let _ = SendMessageW(hwnd_popup, WM_IME_STARTCOMPOSITION, Some(WPARAM(0)), Some(LPARAM(0)));
         assert!(is_ime_composing(hwnd_popup));
-        let _ = SendMessageW(hwnd_popup, WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        let _ = SendMessageW(hwnd_popup, WM_IME_ENDCOMPOSITION, Some(WPARAM(0)), Some(LPARAM(0)));
         assert!(!is_ime_composing(hwnd_popup));
         let _ = DestroyWindow(hwnd_popup);
         assert!(query_ime_tracked_state(hwnd_popup.0 as isize).is_none());
@@ -545,7 +545,7 @@ fn live_gpui_guard_posts_single_resync_wm_size_on_minimize_restore_maximize_and_
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     unsafe {
@@ -584,7 +584,7 @@ fn live_gpui_guard_posts_single_resync_wm_size_on_minimize_restore_maximize_and_
         let drain_posted_wm_size = |target: HWND| -> Vec<(usize, i32, i32)> {
             let mut out = Vec::new();
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, target, WM_SIZE, WM_SIZE, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut msg, Some(target), WM_SIZE, WM_SIZE, PM_REMOVE).as_bool() {
                 let (w, h) = unpack_wm_size_lparam(msg.lParam);
                 out.push((msg.wParam.0, w, h));
                 let _ = DispatchMessageW(&msg);
@@ -594,12 +594,12 @@ fn live_gpui_guard_posts_single_resync_wm_size_on_minimize_restore_maximize_and_
         let _ = drain_posted_wm_size(hwnd);
 
         // 1. 最小化 -> 还原：恰好补发 1 条 WM_SIZE，分发消费后再无二次补发（0 循环）
-        let _ = SendMessageW(hwnd, WM_SIZE, WPARAM(SIZE_MINIMIZED as usize), LPARAM(0));
+        let _ = SendMessageW(hwnd, WM_SIZE, Some(WPARAM(SIZE_MINIMIZED as usize)), Some(LPARAM(0)));
         let _ = SendMessageW(
             hwnd,
             WM_SIZE,
-            WPARAM(SIZE_RESTORED as usize),
-            pack_wm_size_lparam(real_w, real_h),
+            Some(WPARAM(SIZE_RESTORED as usize)),
+            Some(pack_wm_size_lparam(real_w, real_h)),
         );
         let posted1 = drain_posted_wm_size(hwnd);
         assert_eq!(posted1, vec![(SIZE_RESTORED as usize, real_w, real_h)]);
@@ -609,19 +609,19 @@ fn live_gpui_guard_posts_single_resync_wm_size_on_minimize_restore_maximize_and_
         );
 
         // 2. 最小化 -> 最大化跨尺寸：同样恰好补发 1 条并保留 SIZE_MAXIMIZED 标志，消费后 0 循环
-        let _ = SendMessageW(hwnd, WM_SIZE, WPARAM(SIZE_MINIMIZED as usize), LPARAM(0));
+        let _ = SendMessageW(hwnd, WM_SIZE, Some(WPARAM(SIZE_MINIMIZED as usize)), Some(LPARAM(0)));
         let _ = SendMessageW(
             hwnd,
             WM_SIZE,
-            WPARAM(SIZE_MAXIMIZED as usize),
-            pack_wm_size_lparam(1950, 1858),
+            Some(WPARAM(SIZE_MAXIMIZED as usize)),
+            Some(pack_wm_size_lparam(1950, 1858)),
         );
         let posted2 = drain_posted_wm_size(hwnd);
         assert_eq!(posted2, vec![(SIZE_MAXIMIZED as usize, 1950, 1858)]);
         assert!(drain_posted_wm_size(hwnd).is_empty());
 
         // 3. WM_SHOWWINDOW(wparam=1) 从隐藏复显且客户区与上次记录漂移：补发真实 GetClientRect 尺寸且 0 循环
-        let _ = SendMessageW(hwnd, WM_SHOWWINDOW, WPARAM(1), LPARAM(0));
+        let _ = SendMessageW(hwnd, WM_SHOWWINDOW, Some(WPARAM(1)), Some(LPARAM(0)));
         let posted3 = drain_posted_wm_size(hwnd);
         assert_eq!(posted3, vec![(SIZE_RESTORED as usize, real_w, real_h)]);
         assert!(drain_posted_wm_size(hwnd).is_empty());
@@ -796,7 +796,7 @@ fn live_gpui_guard_blocks_nccalcsize_expansion_and_heals_shrunken_maximized_wind
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     unsafe {
@@ -841,8 +841,8 @@ fn live_gpui_guard_blocks_nccalcsize_expansion_and_heals_shrunken_maximized_wind
         let _ = SendMessageW(
             hwnd,
             WM_NCCALCSIZE,
-            WPARAM(1),
-            LPARAM(&mut ncc as *mut NCCALCSIZE_PARAMS as isize),
+            Some(WPARAM(1)),
+            Some(LPARAM(&mut ncc as *mut NCCALCSIZE_PARAMS as isize)),
         );
         assert!(
             ncc.rgrc[0].left >= wr_before.left
@@ -855,10 +855,10 @@ fn live_gpui_guard_blocks_nccalcsize_expansion_and_heals_shrunken_maximized_wind
         );
 
         // 2. WM_SHOWWINDOW(1) 显现自愈验证：异步投递 WM_APP_HEAL_MAXIMIZED_GEOM 并将外框拉回目标最大化外框
-        let _ = SendMessageW(hwnd, WM_SHOWWINDOW, WPARAM(1), LPARAM(0));
+        let _ = SendMessageW(hwnd, WM_SHOWWINDOW, Some(WPARAM(1)), Some(LPARAM(0)));
         let mut msg = MSG::default();
         let mut heal_dispatched = 0u32;
-        while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE).as_bool() {
+        while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
             if msg.message == WM_APP_HEAL_MAXIMIZED_GEOM {
                 heal_dispatched += 1;
             }

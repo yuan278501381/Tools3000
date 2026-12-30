@@ -787,8 +787,8 @@ pub(super) fn build_profiles_write_payload(
         .iter()
         .map(|p| {
             let mut val = profile_metadata_json(p);
-            if p.id == target_id {
-                if let Some(obj) = val.as_object_mut() {
+            if p.id == target_id
+                && let Some(obj) = val.as_object_mut() {
                     if clear_api_key {
                         obj.insert("clearApiKey".into(), json!(true));
                     } else if let Some(k) = new_api_key.map(str::trim).filter(|s| !s.is_empty()) {
@@ -800,7 +800,6 @@ pub(super) fn build_profiles_write_payload(
                         obj.insert("appId".into(), json!(a));
                     }
                 }
-            }
             val
         })
         .collect();
@@ -821,14 +820,13 @@ pub(super) fn catalog_spec_for_profile(p: &TranslateProfileItem) -> Option<&'sta
     {
         return TRANSLATE_SERVICE_CATALOG.iter().find(|s| s.kind == low_kind);
     }
-    if low_kind == "openai_compatible" && !low_url.is_empty() {
-        if let Some(found) = TRANSLATE_SERVICE_CATALOG
+    if low_kind == "openai_compatible" && !low_url.is_empty()
+        && let Some(found) = TRANSLATE_SERVICE_CATALOG
             .iter()
             .find(|s| !s.base_url.is_empty() && low_url.starts_with(&s.base_url.to_ascii_lowercase()))
         {
             return Some(found);
         }
-    }
     TRANSLATE_SERVICE_CATALOG.iter().find(|s| s.catalog_id == "custom_openai")
 }
 
@@ -988,8 +986,8 @@ pub(super) fn active_channel_summary_label(
             )
         };
     }
-    if !trimmed_active.is_empty() {
-        if let Some(prof) = profiles.iter().find(|p| p.id == trimmed_active) {
+    if !trimmed_active.is_empty()
+        && let Some(prof) = profiles.iter().find(|p| p.id == trimmed_active) {
             let name = if prof.display_name.trim().is_empty() {
                 profile_kind_label(&prof.kind)
             } else {
@@ -1002,7 +1000,6 @@ pub(super) fn active_channel_summary_label(
             };
             return fmt_bilingual("当前：{{name}}", "Active: {{name}}", &[("name", &display)]);
         }
-    }
     friendly_translate_provider_label(raw_provider)
 }
 
@@ -1057,7 +1054,7 @@ pub(super) fn friendly_translate_provider_label(raw: &str) -> String {
         "groq" => i18n::t_or_str("", "当前通道：Groq", "Channel: Groq"),
         "ollama" => i18n::t_or_str("", "当前通道：Ollama 本地模型", "Channel: Ollama Local"),
         "lm_studio" => i18n::t_or_str("", "当前通道：LM Studio 本地模型", "Channel: LM Studio Local"),
-        _ => i18n::tr_zh_fmt_str("当前通道：{{v1}}", &[("v1", &format!("{}", raw.trim()))]),
+        _ => i18n::tr_zh_fmt_str("当前通道：{{v1}}", &[("v1", raw.trim())]),
     }
 }
 

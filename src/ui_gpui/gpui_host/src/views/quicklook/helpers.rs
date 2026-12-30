@@ -293,11 +293,10 @@ impl QuickLookAppView {
             parts.push(ltr_isolate(&self.payload.modified).to_string());
         }
         if self.is_image_like() {
-            if let Some(ref f) = self.loaded_image {
-                if f.width > 0 && f.height > 0 {
+            if let Some(ref f) = self.loaded_image
+                && f.width > 0 && f.height > 0 {
                     parts.push(ltr_isolate(&format!("{}×{}", f.width, f.height)).to_string());
                 }
-            }
             parts.push(ltr_isolate(&format!("{:.0}%", self.image_scale * 100.0)).to_string());
             if self.image_rotate_deg != 0 {
                 parts.push(ltr_isolate(&format!("{}°", self.image_rotate_deg)).to_string());
@@ -336,8 +335,8 @@ impl QuickLookAppView {
                 &[("page", p_s.as_str()), ("total", t_s.as_str())],
             ));
             parts.push(ltr_isolate(&format!("{:.0}%", self.office_pdf.zoom * 100.0)).to_string());
-        } else if self.payload.file_type == "presentation" {
-            if let Some(ref pres) = self.payload.presentation {
+        } else if self.payload.file_type == "presentation"
+            && let Some(ref pres) = self.payload.presentation {
                 let total = pres.slides.len();
                 if total > 0 {
                     let p_s = (self.active_slide_idx + 1).min(total).to_string();
@@ -348,11 +347,11 @@ impl QuickLookAppView {
                     ));
                 }
             }
-        }
         parts.join("  ·  ")
     }
 
     /// 渲染画面左右居中大悬浮 `<` / `>` 按钮（多页文档=上一页/下一页，单页内容=上一个/下一个文件，RTL 自动镜像）
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_float_nav_button(
         &self,
         is_next: bool,
@@ -732,8 +731,8 @@ pub(super) fn build_offline_fallback_payload(path: &str) -> QuickLookPayload {
                 });
             }
         }
-    } else if matches!(file_type.as_str(), "code" | "markdown" | "csv" | "html") {
-        if let Ok(raw) = std::fs::read(p) {
+    } else if matches!(file_type.as_str(), "code" | "markdown" | "csv" | "html")
+        && let Ok(raw) = std::fs::read(p) {
             let take = raw.len().min(262144);
             if let Ok(txt) = std::str::from_utf8(&raw[..take]) {
                 payload.encoding = "UTF-8".into();
@@ -743,7 +742,6 @@ pub(super) fn build_offline_fallback_payload(path: &str) -> QuickLookPayload {
                 payload.file_type = "binary".into();
             }
         }
-    }
 
     payload
 }

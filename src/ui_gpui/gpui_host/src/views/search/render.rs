@@ -16,7 +16,7 @@ impl Render for SearchAppView {
         if std::mem::take(&mut self.pending_sync_query_input_and_placeholder) {
             let synced_q = self.query.clone();
             self.query_input.update(cx, |st, cx| {
-                if st.value().to_string() != synced_q {
+                if st.value() != synced_q {
                     st.set_value(synced_q, window, cx);
                 }
             });
@@ -28,14 +28,15 @@ impl Render for SearchAppView {
             self.last_applied_launch_scope = None;
             self.query = live_input;
             self.selected_idx = None;
-            self.trigger_search(cx);
+            // 严禁在 render 兜底同步中绕过 65ms/180ms 防抖直发 RPC，防止每个字符/IME 组合瞬发请求
+            self.schedule_debounced_search(cx);
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
         if std::mem::take(&mut self.pending_sync_query_input_and_placeholder) {
             let synced_q = self.query.clone();
             self.query_input.update(cx, |st, cx| {
-                if st.value().to_string() != synced_q {
+                if st.value() != synced_q {
                     st.set_value(synced_q, window, cx);
                 }
             });

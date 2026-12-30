@@ -1,0 +1,28 @@
+[package]
+name = "t3k-update"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 应用内更新验签、单调信任棘轮、SemVer 盲分桶灰度、Star 轻引导与三槽解耦零隐私预览领域引擎"
+
+[lib]
+name = "t3k_update"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek = "3.0.0"
+sha2 = "0.11.3"
+base64 = "0.23.1"
+hex = "0.4.3"
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+] }

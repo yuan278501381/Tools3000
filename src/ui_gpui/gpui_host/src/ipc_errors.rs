@@ -28,12 +28,14 @@ pub fn friendly_backend_error(raw: &str) -> String {
     }
     if lower.contains("window_kit_binary_missing")
         || lower.contains("tools3000_windowkit.exe not found")
+        || lower.contains("tools3000_overlay.exe not found")
     {
         return i18n::t_or_str(
             "",
             "未找到 Tools3000_WindowKit.exe，请重新安装或修复组件",
             "Tools3000_WindowKit.exe was not found. Please reinstall or repair the component.",
-        );
+        )
+        .replace("Tools3000_WindowKit.exe", "Tools3000_Overlay.exe");
     }
     if lower.contains("window_kit_launch_failed") {
         return i18n::t_or_str(
@@ -174,6 +176,41 @@ pub fn friendly_backend_error(raw: &str) -> String {
             "Attachment exceeds the 5 MB limit; trim videos to 10-15s or convert to GIF/WebP first.",
         );
     }
+    if lower.contains("e_policy_locked") || lower.contains("policy_locked") {
+        return i18n::t_or_str(
+            "",
+            "该配置项已由企业策略锁定，当前账号不可修改",
+            "This setting is locked by enterprise policy and cannot be modified.",
+        );
+    }
+    if lower.contains("e_gui_only_protected") || lower.contains("gui_only_protected") {
+        return i18n::t_or_str(
+            "",
+            "该受保护操作仅允许通过桌面端安全界面确认触发",
+            "This protected action can only be confirmed from the desktop GUI.",
+        );
+    }
+    if lower.contains("e_approval_queue_full") || lower.contains("approval_queue_full") {
+        return i18n::t_or_str(
+            "",
+            "待审批高危动作草稿已达上限，请先处理当前审批卡片",
+            "Pending high-risk approval queue is full. Please resolve an active approval first.",
+        );
+    }
+    if lower.contains("e_approval_calmdown_active") || lower.contains("approval_calmdown_active") {
+        return i18n::t_or_str(
+            "",
+            "为防误触，请等待 500 毫秒冷静期结束后再确认执行",
+            "To prevent accidental confirmation, please wait for the 500 ms cooldown.",
+        );
+    }
+    if lower.contains("e_approval_expired") || lower.contains("approval_expired") {
+        return i18n::t_or_str(
+            "",
+            "该高危动作审批请求已过期或已失效，请重新发起",
+            "This approval request has expired or is no longer valid. Please initiate it again.",
+        );
+    }
     if lower.contains("timeout") {
         return i18n::t_or_str(
             "",
@@ -200,18 +237,31 @@ mod tests {
         let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::i18n::set_locale_state("zh-CN", None, None, Some(""), Some(std::collections::HashMap::new()));
         assert!(friendly_backend_error("window kit is not running").contains("窗口引擎"));
+        let missing_zh = friendly_backend_error("window_kit_binary_missing");
+        assert!(missing_zh.contains("Tools3000_Overlay.exe"));
+        assert!(!missing_zh.contains("Tools3000_WindowKit.exe"));
         assert!(
-            friendly_backend_error("window_kit_binary_missing").contains("Tools3000_WindowKit.exe")
+            friendly_backend_error("Tools3000_WindowKit.exe not found")
+                .contains("Tools3000_Overlay.exe")
+        );
+        assert!(
+            friendly_backend_error("Tools3000_Overlay.exe not found")
+                .contains("Tools3000_Overlay.exe")
         );
         assert!(friendly_backend_error("search service initializing").contains("索引服务"));
         assert!(friendly_backend_error("invalid_webdav_url").contains("WebDAV"));
         assert!(friendly_backend_error("empty_scope_apps").contains("wechat.exe"));
         assert!(friendly_backend_error("duplicate_trigger").contains("触发词"));
+        assert!(friendly_backend_error("E_POLICY_LOCKED").contains("企业策略"));
+        assert!(friendly_backend_error("E_APPROVAL_CALMDOWN_ACTIVE").contains("500"));
         assert!(friendly_backend_error("").contains("请稍后重试"));
 
         // 切至英文时返回对应英文友好错误提示
         crate::i18n::set_locale_state("en", None, None, Some(""), Some(std::collections::HashMap::new()));
         assert!(friendly_backend_error("window kit is not running").contains("Window Manager engine"));
+        assert!(
+            friendly_backend_error("window_kit_binary_missing").contains("Tools3000_Overlay.exe")
+        );
         assert!(friendly_backend_error("empty_scope_apps").contains("target app"));
         assert!(friendly_backend_error("duplicate_trigger").contains("same app scope"));
         assert!(friendly_backend_error("").contains("try again"));

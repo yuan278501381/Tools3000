@@ -12,53 +12,53 @@
 //   - hotkey_exclusion.rs : 单条全局热键按应用自动避让管理器
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(in self) use std::collections::hash_map::DefaultHasher;
-pub(in self) use std::collections::HashMap;
-pub(in self) use std::hash::{Hash, Hasher};
-pub(in self) use std::path::Path;
-pub(in self) use std::sync::atomic::Ordering;
-pub(in self) use std::sync::{Arc, Mutex, OnceLock};
+ use std::collections::hash_map::DefaultHasher;
+ use std::collections::HashMap;
+ use std::hash::{Hash, Hasher};
+ use std::path::Path;
+ use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Mutex, OnceLock};
 
-pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::scroll::ScrollableElement;
-pub(in self) use gpui_kit::component::switch::Switch;
-pub(in self) use gpui_kit::component::tooltip::Tooltip;
-pub(in self) use gpui_kit::component::{h_flex, v_flex, Disableable};
-pub(in self) use gpui_kit::prelude::FluentBuilder;
-pub(in self) use gpui_kit::{
+ use gpui_kit::component::button::ButtonVariants;
+ use gpui_kit::component::scroll::ScrollableElement;
+ use gpui_kit::component::switch::Switch;
+ use gpui_kit::component::tooltip::Tooltip;
+ use gpui_kit::component::{h_flex, v_flex, Disableable};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::{
     canvas, div, hsla, img, point, px, rgb, AnyElement, Bounds, BoxShadow, ClipboardItem, Context,
     Div, ExternalPaths, FontWeight, HighlightStyle, Hsla, Image, ImageFormat, ImageSource,
     InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
     SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Window,
 };
-pub(in self) use serde_json::{json, Value};
-pub(in self) use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
-pub(in self) use tools3000_settings_model::{
+ use serde_json::{json, Value};
+ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
+ use tools3000_settings_model::{
     app_preset_category_en, app_preset_label_en, parse_inline_markdown,
     resolve_hotkey_display_name_i18n, strip_markdown_inline, structured_changelog,
     write_dotted_value, InlineSpan, ReleaseSection, SettingsViewMode, StructuredRelease,
     COMMON_APP_PRESETS,
 };
 
-pub(in self) use super::settings_topbar::{
+ use super::settings_topbar::{
     localized_accent_label, localized_material_desc, localized_material_label,
 };
-pub(in self) use super::{
+ use super::{
     flat_trash_button, fmt_bilingual, format_bytes_human, icon_button, selectable_chip,
     std_button, ActiveModal, LazyInputSlot, SettingsAppView,
 };
-pub(in self) use crate::assets_icons::lucide_svg;
-pub(in self) use crate::host_router::is_ipc_connected;
-pub(in self) use crate::i18n::{
+ use crate::assets_icons::lucide_svg;
+ use crate::host_router::is_ipc_connected;
+ use crate::i18n::{
     self, h_dir, icon_arrow_back, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt,
 };
-pub(in self) use crate::ipc_errors::friendly_backend_error;
-pub(in self) use crate::theme_bridge::{
+ use crate::ipc_errors::friendly_backend_error;
+ use crate::theme_bridge::{
     detect_system_dark_mode, find_accent_spec, hex_alpha, normalize_accent_id,
     resolved_mono_font_family, set_current_surface_material, GpuiPalette, ACCENT_PRESETS,
     MATERIAL_PRESETS,
 };
-pub(in self) use crate::ui_primitives::{
+ use crate::ui_primitives::{
     app_icon_badge, cache_process_icon_uri, card_shadows, decode_or_get_cached_app_icon,
     elevated_card, floating_shadows, get_cached_process_icon, physical_keycap,
     physical_syntax_keycap, pill_shadows, removable_entity_chip_with_icon, segmented_item,
@@ -77,8 +77,13 @@ mod hotkey_exclusion;
 mod onboarding;
 mod whats_new;
 mod window_picker;
+mod workflow_approval;
 
-pub(in self) use feedback_helpers::*;
+ use feedback_helpers::*;
+pub(in crate::views) use workflow_approval::{
+    enqueue_pending_workflow_approval, parse_pending_workflow_approval, PendingWorkflowApprovalDraft,
+    L3_APPROVAL_COOLDOWN_MS, MAX_PENDING_L3_DRAFTS,
+};
 pub(in crate::views) use data_dir_migration::DataDirMigrationModalState;
 pub(in crate::views::settings_view) use data_dir_migration::{
     DataDirDisplayInfo, FLAG_DATA_DIR_MIGRATING,
@@ -87,7 +92,7 @@ pub(in crate::views::settings_view) use feedback_history::{
     FB_HISTORY_AUTO_REFRESHED_KEY, FB_HISTORY_DOMAIN_KEY, FB_HISTORY_REFRESHING_KEY,
 };
 
-pub(in self) const BACKDROP_TAG_FB_LIGHTBOX: &str = "modal:fb_lightbox";
+ const BACKDROP_TAG_FB_LIGHTBOX: &str = "modal:fb_lightbox";
 
 /// 模态弹窗遮罩「双端命中（Down + Up）」防误关状态机（Radix UI / Figma / Chrome Dialog 标准，#567）：
 /// - 严禁仅靠 `on_click` 或单次 `on_mouse_up` 关闭模态遮罩，杜绝在弹窗输入框/文本域拖选文字越界松手时误关弹窗；
@@ -143,7 +148,7 @@ impl ModalBackdropDismissGuard {
     }
 }
 
-pub(in self) fn active_modal_backdrop_tag(modal: &ActiveModal) -> &'static str {
+ fn active_modal_backdrop_tag(modal: &ActiveModal) -> &'static str {
     match modal {
         ActiveModal::Onboarding { .. } => "modal:onboarding",
         ActiveModal::Feedback => "modal:feedback",
@@ -153,6 +158,7 @@ pub(in self) fn active_modal_backdrop_tag(modal: &ActiveModal) -> &'static str {
         ActiveModal::HotkeyExclusion { .. } => "modal:hotkey_exclusion",
         ActiveModal::DataDirMigration(_) => "modal:data_dir_migration",
         ActiveModal::AutoThemeRegistryConfirm(_) => "modal:auto_theme_registry_confirm",
+        ActiveModal::WorkflowApproval(_) => "modal:workflow_approval",
     }
 }
 
@@ -317,6 +323,7 @@ impl SettingsAppView {
         let is_hk_excl = matches!(modal, ActiveModal::HotkeyExclusion { .. });
         let is_wp = matches!(modal, ActiveModal::WindowPicker { .. });
         let is_data_dir_migration = matches!(modal, ActiveModal::DataDirMigration(_));
+        let is_workflow_approval = matches!(modal, ActiveModal::WorkflowApproval(_));
         let backdrop_tag = active_modal_backdrop_tag(&modal);
         let modal_expanded = *self.ui_flags.get("modal_expanded").unwrap_or(&false);
         let vp = window.viewport_size();
@@ -457,6 +464,11 @@ impl SettingsAppView {
                 self.render_auto_theme_registry_confirm_modal(state, pal, cx)
                     .into_any_element(),
             ),
+            ActiveModal::WorkflowApproval(draft_id) => (
+                ModalSizeTier::Standard,
+                self.render_workflow_approval_modal(draft_id, pal, cx)
+                    .into_any_element(),
+            ),
         };
 
         let (max_w_px, effective_max_h) = resolve_modal_bounds(tier, vp_w, vp_h, modal_expanded);
@@ -482,8 +494,10 @@ impl SettingsAppView {
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
-                    this.modal_backdrop_guard
-                        .on_mouse_move(ev.pressed_button == Some(gpui_kit::MouseButton::Left));
+                    if this.modal_backdrop_guard.is_armed() {
+                        this.modal_backdrop_guard
+                            .on_mouse_move(ev.pressed_button == Some(gpui_kit::MouseButton::Left));
+                    }
                 }))
                 .on_mouse_up(
                     gpui_kit::MouseButton::Left,
@@ -493,6 +507,9 @@ impl SettingsAppView {
                             .modal_backdrop_guard
                             .consume_backdrop_mouse_up(backdrop_tag)
                         {
+                            return;
+                        }
+                        if is_workflow_approval {
                             return;
                         }
                         if is_data_dir_migration

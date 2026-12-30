@@ -392,11 +392,9 @@ impl WebSearchConfig {
             .engines
             .iter()
             .any(|e| e.enabled && e.id.eq_ignore_ascii_case(&cfg.default_engine_id))
-        {
-            if let Some(first) = cfg.engines.iter().find(|e| e.enabled).or(cfg.engines.first()) {
+            && let Some(first) = cfg.engines.iter().find(|e| e.enabled).or(cfg.engines.first()) {
                 cfg.default_engine_id = first.id.clone();
             }
-        }
         cfg
     }
 }
@@ -612,7 +610,7 @@ pub fn detect_web_engine_trigger<'a>(
     }
 
     // 1. 空格触发（如 `bi rust`、`g `、`bd 环境变量`），绝不误触普通英文单词
-    if let Some(sp_idx) = trimmed_start.find(|c: char| c == ' ' || c == '\t') {
+    if let Some(sp_idx) = trimmed_start.find([' ', '\t']) {
         let head = &trimmed_start[..sp_idx];
         let rest = trimmed_start[sp_idx + 1..].trim_start();
         if !head.is_empty() && !head.contains(':') && !head.contains('\\') && !head.contains('/') {
@@ -641,15 +639,14 @@ pub fn detect_web_engine_trigger<'a>(
                 "pic", "video", "audio", "zip", "code", "depth", "len", "empty", "wfn", "ww",
                 "exact", "startwith", "endwith", "sort", "regex", "http", "https",
             ];
-            if !RESERVED_OPS.contains(&head_low.as_str()) {
-                if let Some(eng) = cfg
+            if !RESERVED_OPS.contains(&head_low.as_str())
+                && let Some(eng) = cfg
                     .engines
                     .iter()
                     .find(|e| e.enabled && !e.keyword.is_empty() && e.keyword == head_low)
                 {
                     return Some((eng, rest.trim_start().to_string()));
                 }
-            }
         }
     }
 
@@ -2424,8 +2421,7 @@ impl SearchAppView {
                                                         .web_search
                                                         .default_engine_id
                                                         .eq_ignore_ascii_case(&eid_del)
-                                                    {
-                                                        if let Some(f) = this
+                                                        && let Some(f) = this
                                                             .settings
                                                             .web_search
                                                             .engines
@@ -2436,7 +2432,6 @@ impl SearchAppView {
                                                                 .web_search
                                                                 .default_engine_id = f.id.clone();
                                                         }
-                                                    }
                                                     this.action_notice = Some(i18n::tr_zh_fmt_str(
                                                         "已删除自定义搜索引擎：{{engine}}",
                                                         &[("engine", &ename_del)],
@@ -2503,8 +2498,7 @@ impl SearchAppView {
                                                                     .default_engine_id,
                                                             )
                                                     })
-                                                {
-                                                    if let Some(f) = this
+                                                    && let Some(f) = this
                                                         .settings
                                                         .web_search
                                                         .engines
@@ -2515,7 +2509,6 @@ impl SearchAppView {
                                                             .web_search
                                                             .default_engine_id = f.id.clone();
                                                     }
-                                                }
                                                 this.persist_web_search_config(cx);
                                             }))
                                             .child(

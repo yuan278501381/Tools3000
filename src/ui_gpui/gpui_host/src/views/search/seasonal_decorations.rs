@@ -27,14 +27,14 @@ use serde_json::Value;
 use crate::i18n;
 use crate::theme_bridge::{GpuiPalette, SurfaceMaterial};
 
-/// ============================================================================
 /// 开发者调试预览控制开关（代码级写死常量，与 C++ 侧单一事实源严格同义）
-///   - true  : 在常规设置 UI 中展示「调试预览氛围」选项，且允许 seasonalPreviewTheme 覆写；
-///   - false : 彻底隐藏设置页中的调试预览选项，并将非测试环境下的 seasonalPreviewTheme 视为 "auto"。
+///
+/// - `true`  : 在常规设置 UI 中展示「调试预览氛围」选项，且允许 seasonalPreviewTheme 覆写；
+/// - `false` : 彻底隐藏设置页中的调试预览选项，并将非测试环境下的 seasonalPreviewTheme 视为 "auto"。
+///
 /// 【正式发版前必改】：发布公开正式版前请将本常量与 C++ 侧
-///   `src/core/utils/SeasonalDecorations.h::EXPOSE_SEASONAL_DEBUG_CONTROLS`
-///   同步修改为 false！
-/// ============================================================================
+/// `src/core/utils/SeasonalDecorations.h::EXPOSE_SEASONAL_DEBUG_CONTROLS`
+/// 同步修改为 false！
 pub const EXPOSE_SEASONAL_DEBUG_CONTROLS: bool = false;
 
 /// 极低频微飘雪步进间隔（76ms ≈ 13.1 FPS，窗口隐藏立即停止 0 CPU）
@@ -1727,6 +1727,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[allow(clippy::too_many_arguments)]
     fn eval(
         year: i32,
         month: u32,

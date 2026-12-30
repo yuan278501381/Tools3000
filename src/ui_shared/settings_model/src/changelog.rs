@@ -124,11 +124,10 @@ impl StructuredRelease {
                 _ => if is_zh { "[优化改进]" } else { "[Improvement]" },
             };
             out.push_str(&format!("{} {}\n", cat, strip_markdown_inline(&sec.title)));
-            if let Some(attr) = &sec.attribution {
-                if !attr.label.is_empty() {
+            if let Some(attr) = &sec.attribution
+                && !attr.label.is_empty() {
                     out.push_str(&format!("  ({})\n", attr.label));
                 }
-            }
             for item in &sec.items {
                 out.push_str(&format!("  - {}\n", strip_markdown_inline(item)));
             }
@@ -163,8 +162,8 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
 
     while i < len {
         // 1. 行内代码 `...`
-        if bytes[i] == b'`' {
-            if let Some(rel_end) = input[i + 1..].find('`') {
+        if bytes[i] == b'`'
+            && let Some(rel_end) = input[i + 1..].find('`') {
                 let code_txt = &input[i + 1..i + 1 + rel_end];
                 if !code_txt.is_empty() {
                     flush_plain(&mut plain, &mut out);
@@ -173,11 +172,10 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     continue;
                 }
             }
-        }
 
         // 2. 粗体 **...**
-        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*' {
-            if let Some(rel_end) = input[i + 2..].find("**") {
+        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*'
+            && let Some(rel_end) = input[i + 2..].find("**") {
                 let bold_raw = &input[i + 2..i + 2 + rel_end];
                 if !bold_raw.is_empty() {
                     flush_plain(&mut plain, &mut out);
@@ -196,11 +194,10 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     continue;
                 }
             }
-        }
 
         // 3. 链接 [label](url)
-        if bytes[i] == b'[' {
-            if let Some(mid) = input[i + 1..].find("](") {
+        if bytes[i] == b'['
+            && let Some(mid) = input[i + 1..].find("](") {
                 let url_start = i + 1 + mid + 2;
                 if let Some(end_paren) = input[url_start..].find(')') {
                     let label = &input[i + 1..i + 1 + mid];
@@ -216,11 +213,10 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     }
                 }
             }
-        }
 
         // 4. 单个斜体包裹 *(Thanks ...)* -> 剥离星号保留正文
-        if bytes[i] == b'*' && (i + 1 >= len || bytes[i + 1] != b'*') {
-            if let Some(rel_end) = input[i + 1..].find('*') {
+        if bytes[i] == b'*' && (i + 1 >= len || bytes[i + 1] != b'*')
+            && let Some(rel_end) = input[i + 1..].find('*') {
                 let inner = &input[i + 1..i + 1 + rel_end];
                 if !inner.is_empty() && !inner.starts_with(' ') {
                     flush_plain(&mut plain, &mut out);
@@ -229,7 +225,6 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     continue;
                 }
             }
-        }
 
         // 推进一个完整 UTF-8 字符
         let ch = input[i..].chars().next().unwrap();

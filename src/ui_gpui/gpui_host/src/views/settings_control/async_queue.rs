@@ -37,14 +37,14 @@ impl SettingsAppView {
                             .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
                             .unwrap_or_default();
                         let (next, added, dup, capped) =
-                            merge_excluded_paths(&existing, &[norm.clone()], MAX_CUSTOM_EXCLUDED_PATHS);
+                            merge_excluded_paths(&existing, std::slice::from_ref(&norm), MAX_CUSTOM_EXCLUDED_PATHS);
                         if added > 0 {
                             let dom = self.domains.entry("search".into()).or_insert_with(|| json!({}));
                             write_dotted_value(dom, "customExcludedPaths", json!(next));
                             self.invoke_host_action_and_refresh(
                                 "search.saveSettings",
                                 json!({ "customExcludedPaths": next }),
-                                i18n::tr_zh_fmt_str("已添加排除索引目录：{{norm}}", &[("norm", &format!("{}", norm))]),
+                                i18n::tr_zh_fmt_str("已添加排除索引目录：{{norm}}", &[("norm", &norm.to_string())]),
                                 "search",
                                 cx,
                             );
@@ -54,7 +54,7 @@ impl SettingsAppView {
                                 true,
                             ));
                         } else if dup > 0 {
-                            self.toast_text = Some((i18n::tr_zh_fmt_str("该目录已在排除列表中：{{norm}}", &[("norm", &format!("{}", norm))]), false));
+                            self.toast_text = Some((i18n::tr_zh_fmt_str("该目录已在排除列表中：{{norm}}", &[("norm", &norm.to_string())]), false));
                         }
                     }
                 }
@@ -75,7 +75,7 @@ impl SettingsAppView {
                             .and_then(Value::as_array)
                             .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
                             .unwrap_or_default();
-                        let (next, added, dup, capped) = merge_excluded_paths(&existing, &[norm.clone()], 32);
+                        let (next, added, dup, capped) = merge_excluded_paths(&existing, std::slice::from_ref(&norm), 32);
                         if added > 0 {
                             let dom = self.domains.entry("search".into()).or_insert_with(|| json!({}));
                             write_dotted_value(dom, "customShortcutDirs", json!(next));
@@ -131,7 +131,7 @@ impl SettingsAppView {
                             .unwrap_or("");
                         let existing = parse_multi_windows_paths(existing_raw);
                         let (next, added, dup, _) =
-                            merge_excluded_paths(&existing, &[norm.clone()], usize::MAX);
+                            merge_excluded_paths(&existing, std::slice::from_ref(&norm), usize::MAX);
                         if added > 0 {
                             let joined = join_semicolon_paths(&next);
                             let dom = self.domains.entry("search".into()).or_insert_with(|| json!({}));
@@ -182,7 +182,7 @@ impl SettingsAppView {
                         inp.update(cx, |s, cx| s.set_value(owned, window, cx));
                     }
                     self.toast_text = Some((
-                        i18n::tr_zh_fmt_str("已选择目录：{{norm}}，点击「添加收藏目录」即可保存", &[("norm", &format!("{}", norm))]),
+                        i18n::tr_zh_fmt_str("已选择目录：{{norm}}，点击「添加收藏目录」即可保存", &[("norm", &norm.to_string())]),
                         false,
                     ));
                 }
@@ -251,7 +251,7 @@ impl SettingsAppView {
                         if sp.is_empty() {
                             i18n::tr_zh_str("已在桌面创建工作区快捷方式")
                         } else {
-                            i18n::tr_zh_fmt_str("已创建桌面快捷方式：{{sp}}", &[("sp", &format!("{}", sp))])
+                            i18n::tr_zh_fmt_str("已创建桌面快捷方式：{{sp}}", &[("sp", sp)])
                         },
                         false,
                     ));
@@ -310,7 +310,7 @@ impl SettingsAppView {
                         "runAsAdmin": false,
                         "alwaysOnTop": false,
                     });
-                    self.append_entry_to_workspace(ws_id, entry, i18n::tr_zh_fmt_str("已添加应用「{{app_name}}」到工作区", &[("app_name", &format!("{}", app_name))]), cx);
+                    self.append_entry_to_workspace(ws_id, entry, i18n::tr_zh_fmt_str("已添加应用「{{app_name}}」到工作区", &[("app_name", &app_name.to_string())]), cx);
                 }
             } else if let Some(ws_id) = tag.strip_prefix("wm_browse_folder:") {
                 let accepted = val.get("accepted").and_then(Value::as_bool).unwrap_or(false);
@@ -353,7 +353,7 @@ impl SettingsAppView {
                         "runAsAdmin": false,
                         "alwaysOnTop": false,
                     });
-                    self.append_entry_to_workspace(ws_id, entry, i18n::tr_zh_fmt_str("已添加文件夹「{{app_name}}」到工作区", &[("app_name", &format!("{}", app_name))]), cx);
+                    self.append_entry_to_workspace(ws_id, entry, i18n::tr_zh_fmt_str("已添加文件夹「{{app_name}}」到工作区", &[("app_name", app_name)]), cx);
                 }
             } else if tag == "gst_export_profile" {
                 let cancelled = val
@@ -574,7 +574,7 @@ impl SettingsAppView {
                 name_inp.update(cx, |s, cx| s.set_value(v_name, window, cx));
                 cls_inp.update(cx, |s, cx| s.set_value("", window, cx));
                 title_inp.update(cx, |s, cx| s.set_value("", window, cx));
-                self.toast_text = Some((i18n::tr_zh_fmt_str("已锁定目标应用：{{friendly}} ({{norm}})，点击「保存并切换」生效", &[("friendly", &format!("{}", friendly)), ("norm", &format!("{}", norm))]), false));
+                self.toast_text = Some((i18n::tr_zh_fmt_str("已锁定目标应用：{{friendly}} ({{norm}})，点击「保存并切换」生效", &[("friendly", &friendly.to_string()), ("norm", &norm.to_string())]), false));
             }
         }
         if let Some(proc_raw) = self.ui_strings.remove("picked_app:wm_snap_excl") {
@@ -598,7 +598,7 @@ impl SettingsAppView {
                 self.invoke_host_action_and_refresh(
                     "windowManager.updateSettings",
                     json!({ "settings": { "snapZones": { "excludedApps": cur } } }),
-                    i18n::tr_zh_fmt_str("已将 {{norm}} 加入 SnapZones 排除名单", &[("norm", &format!("{}", norm))]),
+                    i18n::tr_zh_fmt_str("已将 {{norm}} 加入 SnapZones 排除名单", &[("norm", &norm.to_string())]),
                     "window_manager",
                     cx,
                 );
@@ -625,7 +625,7 @@ impl SettingsAppView {
                 self.invoke_host_action_and_refresh(
                     "windowManager.updateSettings",
                     json!({ "settings": { "altDrag": { "excludedApps": cur } } }),
-                    i18n::tr_zh_fmt_str("已将 {{norm}} 加入 Alt 拖拽排除名单", &[("norm", &format!("{}", norm))]),
+                    i18n::tr_zh_fmt_str("已将 {{norm}} 加入 Alt 拖拽排除名单", &[("norm", &norm.to_string())]),
                     "window_manager",
                     cx,
                 );
@@ -639,13 +639,12 @@ impl SettingsAppView {
                     let v = norm.clone();
                     inp.update(cx, |s, cx| s.set_value(v, window, cx));
                 }
-                if let Some(ninp) = self.text_inputs.get("rm-add-prof-name").cloned() {
-                    if ninp.read(cx).value().trim().is_empty() {
+                if let Some(ninp) = self.text_inputs.get("rm-add-prof-name").cloned()
+                    && ninp.read(cx).value().trim().is_empty() {
                         let v = norm.clone();
                         ninp.update(cx, |s, cx| s.set_value(v, window, cx));
                     }
-                }
-                self.toast_text = Some((i18n::tr_zh_fmt_str("已拾取进程：{{norm}}", &[("norm", &format!("{}", norm))]), false));
+                self.toast_text = Some((i18n::tr_zh_fmt_str("已拾取进程：{{norm}}", &[("norm", &norm.to_string())]), false));
             }
         }
         if let Some(proc_raw) = self.ui_strings.remove("picked_app:rm_excl") {
@@ -664,7 +663,7 @@ impl SettingsAppView {
                 self.invoke_host_action_and_refresh(
                     "keyboardRemapper.updateSettings",
                     json!({ "excludedApps": cur }),
-                    i18n::tr_zh_fmt_str("已将 {{norm}} 加入键盘映射排除名单", &[("norm", &format!("{}", norm))]),
+                    i18n::tr_zh_fmt_str("已将 {{norm}} 加入键盘映射排除名单", &[("norm", &norm.to_string())]),
                     "keyboard_remapper",
                     cx,
                 );
@@ -690,7 +689,7 @@ impl SettingsAppView {
                     self.invoke_host_action_and_refresh(
                         "dialog.setBlacklist",
                         json!({ "blacklist": next }),
-                        i18n::tr_zh_fmt_str("已将 {{label}} 加入对话框黑名单", &[("label", &format!("{}", label))]),
+                        i18n::tr_zh_fmt_str("已将 {{label}} 加入对话框黑名单", &[("label", &label.to_string())]),
                         "dialog_enhancer",
                         cx,
                     );
@@ -760,12 +759,11 @@ impl SettingsAppView {
                 proc_added = true;
             }
             let mut cls_added = false;
-            if let Some(ref cls) = win_cls {
-                if !next_classes.iter().any(|x| x.eq_ignore_ascii_case(cls)) {
+            if let Some(ref cls) = win_cls
+                && !next_classes.iter().any(|x| x.eq_ignore_ascii_case(cls)) {
                     next_classes.push(cls.clone());
                     cls_added = true;
                 }
-            }
 
             if proc_added || cls_added {
                 let mut patch = serde_json::Map::new();
@@ -780,16 +778,16 @@ impl SettingsAppView {
                 }
                 let toast_msg = match (proc_added, cls_added, win_cls.as_deref()) {
                     (true, true, Some(cls)) => {
-                        i18n::tr_zh_fmt_str("已双采远控窗口并加入白名单：进程 {{norm_proc}} + 窗口类名 {{cls}}", &[("norm_proc", &format!("{}", norm_proc)), ("cls", &format!("{}", cls))])
+                        i18n::tr_zh_fmt_str("已双采远控窗口并加入白名单：进程 {{norm_proc}} + 窗口类名 {{cls}}", &[("norm_proc", &norm_proc.to_string()), ("cls", cls)])
                     }
                     (true, false, Some(cls)) => {
-                        i18n::tr_zh_fmt_str("已添加远控进程 {{norm_proc}}（窗口类名 {{cls}} 已在白名单中）", &[("norm_proc", &format!("{}", norm_proc)), ("cls", &format!("{}", cls))])
+                        i18n::tr_zh_fmt_str("已添加远控进程 {{norm_proc}}（窗口类名 {{cls}} 已在白名单中）", &[("norm_proc", &norm_proc.to_string()), ("cls", cls)])
                     }
                     (false, true, Some(cls)) => {
-                        i18n::tr_zh_fmt_str("已添加远控窗口类名 {{cls}}（进程 {{norm_proc}} 已在白名单中）", &[("cls", &format!("{}", cls)), ("norm_proc", &format!("{}", norm_proc))])
+                        i18n::tr_zh_fmt_str("已添加远控窗口类名 {{cls}}（进程 {{norm_proc}} 已在白名单中）", &[("cls", cls), ("norm_proc", &norm_proc.to_string())])
                     }
                     (true, false, None) => {
-                        i18n::tr_zh_fmt_str("已采集并添加远控进程：{{norm_proc}}", &[("norm_proc", &format!("{}", norm_proc))])
+                        i18n::tr_zh_fmt_str("已采集并添加远控进程：{{norm_proc}}", &[("norm_proc", &norm_proc.to_string())])
                     }
                     _ => i18n::tr_zh_str("已更新远控白名单"),
                 };
@@ -802,9 +800,9 @@ impl SettingsAppView {
                 );
             } else if !norm_proc.is_empty() {
                 let msg = if let Some(cls) = win_cls {
-                    i18n::tr_zh_fmt_str("已识别远控窗口：进程 {{norm_proc}} 与窗口类名 {{cls}} 均已在受管名单中", &[("norm_proc", &format!("{}", norm_proc)), ("cls", &format!("{}", cls))])
+                    i18n::tr_zh_fmt_str("已识别远控窗口：进程 {{norm_proc}} 与窗口类名 {{cls}} 均已在受管名单中", &[("norm_proc", &norm_proc.to_string()), ("cls", &cls.to_string())])
                 } else {
-                    i18n::tr_zh_fmt_str("进程 {{norm_proc}} 已在受管远控名单中", &[("norm_proc", &format!("{}", norm_proc))])
+                    i18n::tr_zh_fmt_str("进程 {{norm_proc}} 已在受管远控名单中", &[("norm_proc", &norm_proc.to_string())])
                 };
                 self.toast_text = Some((msg, false));
             }
@@ -833,7 +831,7 @@ impl SettingsAppView {
                     raw_procs
                 };
                 if next_procs.iter().any(|x| x.eq_ignore_ascii_case(&norm_proc)) {
-                    self.toast_text = Some((i18n::tr_zh_fmt_str("进程 {{norm_proc}} 已在受管远控名单中", &[("norm_proc", &format!("{}", norm_proc))]), false));
+                    self.toast_text = Some((i18n::tr_zh_fmt_str("进程 {{norm_proc}} 已在受管远控名单中", &[("norm_proc", &norm_proc.to_string())]), false));
                 } else {
                     next_procs.push(norm_proc.clone());
                     let dom = self.domains.entry("remote".into()).or_insert_with(|| json!({}));
@@ -841,7 +839,7 @@ impl SettingsAppView {
                     self.invoke_host_action_and_refresh(
                         "remote.updateSettings",
                         json!({ "targetProcesses": next_procs }),
-                        i18n::tr_zh_fmt_str("已添加远控客户端进程：{{norm_proc}}", &[("norm_proc", &format!("{}", norm_proc))]),
+                        i18n::tr_zh_fmt_str("已添加远控客户端进程：{{norm_proc}}", &[("norm_proc", &norm_proc.to_string())]),
                         "remote_boost",
                         cx,
                     );
@@ -850,31 +848,26 @@ impl SettingsAppView {
         }
 
         // 3. 消费通用内联录键器返回结果 (`recorded_hk:<target>`)
-        if let Some(combo) = self.ui_strings.remove("recorded_hk:gst-hotkey") {
-            if let Some(inp) = self.text_inputs.get("gst-edit-keystroke").cloned() {
+        if let Some(combo) = self.ui_strings.remove("recorded_hk:gst-hotkey")
+            && let Some(inp) = self.text_inputs.get("gst-edit-keystroke").cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
-        }
-        if let Some(combo) = self.ui_strings.remove("recorded_hk:hc-hotkey") {
-            if let Some(inp) = self.try_lazy_input(super::LazyInputSlot::HotcornerKeystroke).cloned() {
+        if let Some(combo) = self.ui_strings.remove("recorded_hk:hc-hotkey")
+            && let Some(inp) = self.try_lazy_input(super::LazyInputSlot::HotcornerKeystroke).cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
-        }
-        if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-from") {
-            if let Some(inp) = self.try_lazy_input(super::LazyInputSlot::RmFromKey).cloned() {
+        if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-from")
+            && let Some(inp) = self.try_lazy_input(super::LazyInputSlot::RmFromKey).cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
-        }
-        if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-to") {
-            if let Some(inp) = self.try_lazy_input(super::LazyInputSlot::RmToVal).cloned() {
+        if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-to")
+            && let Some(inp) = self.try_lazy_input(super::LazyInputSlot::RmToVal).cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
-        }
-        if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-pt") {
-            if let Some(inp) = self.text_inputs.get("rm-passthrough-input").cloned() {
+        if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-pt")
+            && let Some(inp) = self.text_inputs.get("rm-passthrough-input").cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
-        }
         let wm_hk_keys: Vec<(String, String)> = self
             .ui_strings
             .iter()

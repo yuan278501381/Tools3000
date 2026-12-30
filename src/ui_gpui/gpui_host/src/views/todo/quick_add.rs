@@ -293,11 +293,10 @@ impl TodoQuickAddView {
                 return;
             }
             // #474 最高优先级 IME 组字态放行：绝不在拼音组字/候选选词期间抢走 Enter 或 Esc
-            if let Some(ent) = weak_self.upgrade() {
-                if ent.read(cx).is_input_ime_composing(cx) {
+            if let Some(ent) = weak_self.upgrade()
+                && ent.read(cx).is_input_ime_composing(cx) {
                     return;
                 }
-            }
             let key = ev.keystroke.key.as_str();
             let mods = ev.keystroke.modifiers;
             if key.eq_ignore_ascii_case("escape") && !mods.control && !mods.alt && !mods.platform {
@@ -1149,7 +1148,7 @@ mod tests {
         assert_eq!(w, 810);
         assert_eq!(h, 234);
         assert_eq!(x, (2560 - 810) / 2);
-        assert!(y >= 300 && y <= 400);
+        assert!((300..=400).contains(&y));
 
         // 副屏负坐标（左侧 1920x1040 @ 100%）
         let (x2, y2, w2, h2) = compute_quick_add_centered_rect_phys(

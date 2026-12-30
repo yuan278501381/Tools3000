@@ -80,13 +80,13 @@ fn sync_from_disk_if_changed_reloads_external_wal_and_clears_dirty_flag() {
     writeln!(
         wal_file,
         "{}",
-        serde_json::to_string(&WalRecord::UpsertTask { task: updated_t1 }).unwrap()
+        serde_json::to_string(&WalRecord::upsert_task(updated_t1)).unwrap()
     )
     .unwrap();
     writeln!(
         wal_file,
         "{}",
-        serde_json::to_string(&WalRecord::UpsertTask { task: ext_task }).unwrap()
+        serde_json::to_string(&WalRecord::upsert_task(ext_task)).unwrap()
     )
     .unwrap();
     wal_file.sync_data().unwrap();
@@ -239,7 +239,7 @@ fn corrupt_snapshot_quarantines_evidence_and_recovers_full_tasks_from_bak_and_wa
         last_report_at: 0,
     };
     let wal_line =
-        serde_json::to_string(&WalRecord::UpsertTask { task: wal_task }).expect("ser wal");
+        serde_json::to_string(&WalRecord::upsert_task(wal_task)).expect("ser wal");
     fs::write(dir.join("todo.wal.jsonl"), format!("{wal_line}\n")).expect("write wal");
 
     // 重开必须：1) 隔离出 todo.db.json.corrupt.* 现场；2) 从 .bak 无缝恢复全部清单与任务并重放 WAL

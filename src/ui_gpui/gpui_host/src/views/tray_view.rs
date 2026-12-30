@@ -752,14 +752,13 @@ fn parse_plugins_patch(val: &Value) -> Option<TrayAsyncPatch> {
         }
         let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
         let is_active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
-        if enabled && is_active {
-            if let Some(id) = p.get("id").and_then(Value::as_str) {
+        if enabled && is_active
+            && let Some(id) = p.get("id").and_then(Value::as_str) {
                 active.insert(id.to_string());
                 for a in expand_plugin_aliases(id) {
                     active.insert(a.to_string());
                 }
             }
-        }
     }
     Some(TrayAsyncPatch::Plugins {
         active,
@@ -871,8 +870,8 @@ fn parse_tray_snapshot_patches(val: &Value) -> Option<Vec<TrayAsyncPatch>> {
     {
         patches.push(r);
     }
-    if let Some(gen) = obj.get("general").and_then(parse_general_settings_patch) {
-        patches.push(gen);
+    if let Some(general) = obj.get("general").and_then(parse_general_settings_patch) {
+        patches.push(general);
     }
     if let Some(upd) = obj.get("updateState").and_then(parse_update_banner) {
         patches.push(TrayAsyncPatch::UpdateState(upd));
@@ -1065,7 +1064,7 @@ impl TrayMenuView {
             active_plugins: default_active_plugins(),
             gesture_enabled: true,
             gesture_paused: false,
-            remote_boost_enabled: true,
+            remote_boost_enabled: false,
             screen_annotator_enabled: true,
             elevated: false,
             elevating: false,
@@ -1082,7 +1081,7 @@ impl TrayMenuView {
             pin_name_draft: String::new(),
             pin_skip_blur_commit: false,
             pending_pin_confirm: None,
-            last_synced_height_dip: TRAY_DEFAULT_HEIGHT_DIP,
+            last_synced_height_dip: 0.0,
             last_synced_scale_bits: crate::typography::current_ui_scale_factor().to_bits(),
             last_locale_code: i18n::locale_code(),
             pending_patches,
@@ -1094,100 +1093,33 @@ impl TrayMenuView {
 
     /// 精确计算当前托盘菜单所需逻辑高度 (DIP)，驱动贴底向上无缝动态伸展，零截断零跳动
     pub fn desired_height_dip(&self) -> f32 {
-        let capture_active = self.active_plugins.contains("capture");
-        let search_active = self.active_plugins.contains("search");
-        let clipboard_active = self.active_plugins.contains("clipboard");
-        let todo_active = self.active_plugins.contains("todo");
-
-        let mut h = if probe_backdrop_capabilities().supports_win11_backdrop {
-            18.0
-        } else {
-            20.0
-        }; // 外壳 padding (9*2) + 非 Win11 软件边框 (2)
-        h += 30.0; // 顶栏
-        if self.update_banner.badge_visible
-            || (self.update_banner.has_update && self.update_banner.ready_to_install)
-        {
-            h += 54.0;
-        }
-        if self.pending_restart {
-            h += 42.0;
-        }
-
-        // Bento 控制舱：4 行 3 列 (4*29 + 3*4 = 128) + 1 行 2 列 (gap 4 + 30 = 34) + 槽内边距与边框 11 + 下间距 6
-        h += 179.0;
-
-        // 快捷动作列表
-        let mut action_rows = 1usize; // 偏好设置
-        if todo_active {
-            action_rows += 1;
-        }
-        if capture_active {
-            action_rows += 6;
-        }
-        if self.screen_annotator_enabled {
-            action_rows += 1;
-        }
-        if search_active {
-            action_rows += 1;
-        }
-        if clipboard_active {
-            action_rows += 1;
-        }
-        if self.remote_boost_enabled {
-            action_rows += 1;
-        }
-        h += 4.0 + (action_rows as f32) * 28.5 + (action_rows.saturating_sub(1) as f32) * 1.5;
-
-        // 贴图与分组 Bento 抽屉
-        if capture_active {
-            h += 5.0; // 顶部分隔线
-            h += 43.0; // 收起态 Bento 外框 + 触发头
-            if self.pin_expanded {
-                let st = &self.pin_groups;
-                let has_any = st.total_count > 0 || !st.groups.is_empty();
-                let is_group_selected = st.active_filter >= 1;
-                let show_meta_editor = is_group_selected || self.pin_customize_open;
-
-                h += 41.0; // 抽屉顶边分隔 + 内边距 + 顶部工具条（提示 + 样式 + 新建分组）
-                if has_any {
-                    let chip_count = 1
-                        + st.groups.len()
-                        + usize::from(st.ungrouped_count > 0 || st.active_filter == 0);
-                    let chip_rows = chip_count.div_ceil(4).clamp(1, 4);
-                    h += (chip_rows as f32) * 27.0 + 4.0;
-                }
-                if show_meta_editor {
-                    h += 10.0; // 分隔线与留白
-                    if !is_group_selected {
-                        let cat_len = st.editable_catalog().len().max(6);
-                        let target_rows = cat_len.div_ceil(6).clamp(1, 2);
-                        h += (target_rows as f32) * 25.0 + 4.0;
-                    }
-                    h += 32.0; // #id + 名称输入框 + 保存/重置按钮
-                    h += 24.0; // 12 色预设圆点色板
-                }
-                if is_group_selected {
-                    h += 33.0; // 整理本组 / 解散分组 / 关闭本组
-                }
-                if st.total_count > 0 {
-                    h += 33.0; // 整理全部 / 隐藏全部 / 关闭全部
-                }
-                if self.pending_pin_confirm.is_some() {
-                    h += 38.0; // 二次确认警示条
-                }
-            }
-        }
-
-        // 底栏（权限 + 退出）+ 抗舍入防滚动条余量
-        h += 43.0 + 2.0;
-        h.ceil()
+        compute_tray_desired_height_dip(
+            probe_backdrop_capabilities().supports_win11_backdrop,
+            self.active_plugins.contains("capture"),
+            self.active_plugins.contains("search"),
+            self.active_plugins.contains("clipboard"),
+            self.active_plugins.contains("todo"),
+            self.screen_annotator_enabled,
+            self.remote_boost_enabled,
+            self.update_banner.badge_visible
+                || (self.update_banner.has_update && self.update_banner.ready_to_install),
+            self.pending_restart,
+            self.pin_expanded,
+            self.pin_customize_open,
+            self.pending_pin_confirm.is_some(),
+            &self.pin_groups,
+        )
     }
 
     fn maybe_sync_tray_height(&mut self, cx: &mut Context<Self>) {
+        // 窗口尚未完成 ShowWindow 可见前绝不提前改写 `last_synced_height_dip`，
+        // 防止异步首帧 patch 返回时被静默丢弃缩放并永久投毒缓存高度。
+        if !is_own_window_visible(TRAY_WINDOW_TITLE) {
+            return;
+        }
         let target_h = self.desired_height_dip();
         let cur_scale_bits = crate::typography::current_ui_scale_factor().to_bits();
-        if (target_h - self.last_synced_height_dip).abs() < 2.0
+        if (target_h - self.last_synced_height_dip).abs() < 1.0
             && cur_scale_bits == self.last_synced_scale_bits
         {
             return;
@@ -1195,12 +1127,17 @@ impl TrayMenuView {
         self.last_synced_height_dip = target_h;
         self.last_synced_scale_bits = cur_scale_bits;
         // 延后至下一事件循环执行贴底向上调高，严禁在 render/on_click 借用内同步触发 WM_SIZE 重入
-        cx.spawn(async move |_, _| {
-            resize_popup_keeping_bottom_anchor_dip(
+        cx.spawn(async move |this, cx| {
+            let resized = resize_popup_keeping_bottom_anchor_dip(
                 TRAY_WINDOW_TITLE,
                 TRAY_DEFAULT_WIDTH_DIP,
                 target_h,
             );
+            if !resized {
+                let _ = this.update(cx, |v, _| {
+                    v.last_synced_height_dip = 0.0;
+                });
+            }
         })
         .detach();
     }
@@ -1302,8 +1239,31 @@ impl TrayMenuView {
         self.shown_at = Instant::now();
         self.show_gen = self.show_gen.wrapping_add(1);
         self.pending_pin_confirm = None;
+        self.last_synced_height_dip = 0.0;
         self.refresh_from_ipc(cx);
         self.start_auto_dismiss_watchdog(cx);
+        // 显窗后短延迟兜底复核真实高度，防止首帧 ShowWindow 与异步 IPC 竞态漏缩底部留白
+        let shown_gen = self.show_gen;
+        cx.spawn(async move |this, cx| {
+            for wait_ms in [32u64, 64u64] {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait_ms))
+                    .await;
+                let keep_going = this
+                    .update(cx, |v, cx| {
+                        if v.show_gen != shown_gen {
+                            return false;
+                        }
+                        v.maybe_sync_tray_height(cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1493,11 +1453,10 @@ impl TrayMenuView {
                         };
                         need_backdrop_sync = true;
                     }
-                    if let Some(ac) = accent_color {
-                        if !ac.trim().is_empty() {
+                    if let Some(ac) = accent_color
+                        && !ac.trim().is_empty() {
                             self.accent = normalize_accent_id(&ac).to_string();
                         }
-                    }
                     if let Some(mat) = surface_material {
                         let parsed = SurfaceMaterial::from_id(&mat);
                         self.surface_material = parsed;
@@ -2499,6 +2458,7 @@ impl TrayMenuView {
         div().w_full().pb(crate::typography::spx(6.0)).child(well)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_action_row(
         &self,
         id: &'static str,
@@ -4189,161 +4149,103 @@ impl Render for TrayMenuView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tray_modules_cover_exact_14_registry_items_including_todo() {
-        assert_eq!(TRAY_MODULES.len(), 14);
-        assert!(TRAY_MODULES.iter().any(|m| m.id == "todo"));
-        let grid_count = TRAY_MODULES.iter().filter(|m| !m.wide).count();
-        let wide_count = TRAY_MODULES.iter().filter(|m| m.wide).count();
-        assert_eq!(grid_count, 12);
-        assert_eq!(wide_count, 2);
+/// 纯策略函数：计算托盘菜单逻辑高度 (DIP)，供运行期动态贴底缩放与无窗单元测试共用。
+#[allow(clippy::too_many_arguments)]
+fn compute_tray_desired_height_dip(
+    supports_win11_backdrop: bool,
+    capture_active: bool,
+    search_active: bool,
+    clipboard_active: bool,
+    todo_active: bool,
+    screen_annotator_enabled: bool,
+    remote_boost_enabled: bool,
+    show_update_banner: bool,
+    pending_restart: bool,
+    pin_expanded: bool,
+    pin_customize_open: bool,
+    has_pin_confirm: bool,
+    pin_groups: &TrayPinGroupState,
+) -> f32 {
+    let mut h = if supports_win11_backdrop { 18.0 } else { 20.0 }; // 外壳 padding (9*2) + 非 Win11 软件边框 (2)
+    h += 30.0; // 顶栏
+    if show_update_banner {
+        h += 54.0;
+    }
+    if pending_restart {
+        h += 42.0;
     }
 
-    #[test]
-    fn compact_shortcut_normalizes_verbose_names() {
-        assert_eq!(format_compact_shortcut("Control+Shift+PrintScreen"), "Ctrl+Shift+PrtSc");
-        assert_eq!(format_compact_shortcut("Alt+Escape"), "Alt+Esc");
-        assert_eq!(format_compact_shortcut("Ctrl+Alt+Bksp"), "Ctrl+Alt+Backspace");
-        assert_eq!(format_compact_shortcut("  "), "");
+    // Bento 控制舱：4 行 3 列 (4*29 + 3*4 = 128) + 1 行 2 列 (gap 4 + 30 = 34) + 槽内边距与边框 11 + 下间距 6
+    h += 179.0;
+
+    // 快捷动作列表
+    let mut action_rows = 1usize; // 偏好设置
+    if todo_active {
+        action_rows += 1;
     }
-
-    #[test]
-    fn update_banner_and_pin_group_parsers_handle_json_payloads() {
-        let banner = parse_update_banner(&json!({
-            "hasUpdate": true,
-            "badgeVisible": true,
-            "status": "downloading",
-            "latestVersion": "v2.8.0",
-            "progress": 64,
-            "readyToInstall": false
-        }))
-        .expect("banner parsed");
-        assert!(banner.badge_visible);
-        assert_eq!(banner.progress, 64);
-
-        let pins = parse_pin_group_state(&json!({
-            "totalCount": 3,
-            "ungroupedCount": 1,
-            "activeFilter": 1,
-            "allHidden": false,
-            "nextAvailableGroupId": 2,
-            "groups": [{
-                "id": 1,
-                "count": 2,
-                "shortLabel": "设计稿",
-                "customName": "设计稿",
-                "customColorHex": "#10B981",
-                "colorHex": "#10B981",
-                "hasCustomization": true
-            }]
-        }));
-        assert_eq!(pins.total_count, 3);
-        assert_eq!(pins.groups.len(), 1);
-        assert_eq!(pins.groups[0].color_hex, 0x10B981);
-        assert_eq!(pins.groups[0].short_label, "设计稿");
-        assert!(pins.groups[0].has_custom_meta());
-        assert_eq!(pins.editable_catalog().len(), 6);
-        assert_eq!(pins.resolved_presets().len(), 12);
+    if capture_active {
+        action_rows += 6;
     }
-
-    #[test]
-    fn tray_module_toggles_enforce_plugins_set_enabled_single_source_of_truth() {
-        let src = include_str!("tray_view.rs");
-        assert!(
-            !src.contains("\"gesture.updateSettings\""),
-            "tray gesture toggle must route through plugins.setEnabled SSOT, never gesture.updateSettings"
-        );
-        assert!(
-            !src.contains("\"remote.updateSettings\""),
-            "tray remote_boost toggle must route through plugins.setEnabled SSOT, never remote.updateSettings"
-        );
-        assert!(
-            TRAY_MODULES.iter().any(|m| m.id == "search" && m.label == "搜索"),
-            "tray search label must stay unified as 搜索"
-        );
+    if screen_annotator_enabled {
+        action_rows += 1;
     }
-
-    #[test]
-    fn tray_snapshot_parser_unpacks_all_7_domains_and_falls_back_on_error() {
-        let snap = json!({
-            "success": true,
-            "general": { "elevated": true, "theme": "dark", "accentColor": "emerald" },
-            "plugins": [
-                { "id": "capture", "enabled": true, "active": true },
-                { "id": "search", "enabled": true, "active": true }
-            ],
-            "hotkeys": [
-                { "name": "Toggle Search", "shortcut": "Alt+Space" },
-                { "name": "Screenshot", "shortcut": "F1" }
-            ],
-            "updateState": { "hasUpdate": false, "badgeVisible": false },
-            "gestureState": { "enabled": true, "paused": true },
-            "pinGroups": { "totalCount": 2, "ungroupedCount": 2, "groups": [] },
-            "remoteSettings": { "enabled": true, "emergencyShortcut": "Ctrl+Alt+F12" }
-        });
-        let patches = parse_tray_snapshot_patches(&snap).expect("valid snapshot");
-        assert_eq!(patches.len(), 7);
-
-        // 后端未实现 / 报错 -> 返回 None 触发平滑回退 7 路独立 RPC
-        assert!(parse_tray_snapshot_patches(&json!({ "error": "unknown method" })).is_none());
-        assert!(parse_tray_snapshot_patches(&json!({ "success": false })).is_none());
-        assert!(parse_tray_snapshot_patches(&json!({})).is_none());
+    if search_active {
+        action_rows += 1;
     }
+    if clipboard_active {
+        action_rows += 1;
+    }
+    if remote_boost_enabled {
+        action_rows += 1;
+    }
+    h += 4.0 + (action_rows as f32) * 28.5 + (action_rows.saturating_sub(1) as f32) * 1.5;
 
-    #[test]
-    fn tray_shortcuts_default_and_hotkey_patch_cover_delayed_capture_and_pin_undo() {
-        let dft = TrayShortcuts::default();
-        assert_eq!(dft.pin_undo_close, "Shift+F3");
-        assert_eq!(dft.translator, "Alt+Shift+T");
-        assert_eq!(dft.screen_annotator, "Ctrl+Alt+D");
-        assert!(dft.delayed_capture.is_empty());
+    // 贴图与分组 Bento 抽屉
+    if capture_active {
+        h += 5.0; // 顶部分隔线
+        h += 43.0; // 收起态 Bento 外框 + 触发头
+        if pin_expanded {
+            let has_any = pin_groups.total_count > 0 || !pin_groups.groups.is_empty();
+            let is_group_selected = pin_groups.active_filter >= 1;
+            let show_meta_editor = is_group_selected || pin_customize_open;
 
-        let patch = parse_hotkeys_patch(&json!([
-            { "name": "Delayed Capture", "shortcut": "Ctrl+Shift+F1" },
-            { "name": "Pin Undo Close", "shortcut": "Shift+F3" },
-            { "name": "Open Translator", "shortcut": "Alt+Shift+T" },
-            { "name": "Toggle Screen Annotator", "shortcut": "Ctrl+Alt+D" }
-        ]))
-        .expect("hotkeys patch parsed");
-        match patch {
-            TrayAsyncPatch::Hotkeys(map) => {
-                assert_eq!(map.get("Delayed Capture").map(String::as_str), Some("Ctrl+Shift+F1"));
-                assert_eq!(map.get("Pin Undo Close").map(String::as_str), Some("Shift+F3"));
-                assert_eq!(map.get("Open Translator").map(String::as_str), Some("Alt+Shift+T"));
-                assert_eq!(
-                    map.get("Toggle Screen Annotator").map(String::as_str),
-                    Some("Ctrl+Alt+D")
-                );
+            h += 41.0; // 抽屉顶边分隔 + 内边距 + 顶部工具条（提示 + 样式 + 新建分组）
+            if has_any {
+                let chip_count = 1
+                    + pin_groups.groups.len()
+                    + usize::from(
+                        pin_groups.ungrouped_count > 0 || pin_groups.active_filter == 0,
+                    );
+                let chip_rows = chip_count.div_ceil(4).clamp(1, 4);
+                h += (chip_rows as f32) * 27.0 + 4.0;
             }
-            _ => panic!("expected Hotkeys patch"),
+            if show_meta_editor {
+                h += 10.0; // 分隔线与留白
+                if !is_group_selected {
+                    let cat_len = pin_groups.editable_catalog().len().max(6);
+                    let target_rows = cat_len.div_ceil(6).clamp(1, 2);
+                    h += (target_rows as f32) * 25.0 + 4.0;
+                }
+                h += 32.0; // #id + 名称输入框 + 保存/重置按钮
+                h += 24.0; // 12 色预设圆点色板
+            }
+            if is_group_selected {
+                h += 33.0; // 整理本组 / 解散分组 / 关闭本组
+            }
+            if pin_groups.total_count > 0 {
+                h += 33.0; // 整理全部 / 隐藏全部 / 关闭全部
+            }
+            if has_pin_confirm {
+                h += 38.0; // 二次确认警示条
+            }
         }
-        let sa_patch = parse_screen_annotator_state_patch(&json!({ "enabled": false }))
-            .expect("screenAnnotator patch parsed");
-        assert!(matches!(
-            sa_patch,
-            TrayAsyncPatch::ScreenAnnotatorState { enabled: false }
-        ));
-        // 核验默认托盘高度已为「独立翻译窗 + 屏幕画图」行留足空间（绝不溢出截断）
-        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0);
     }
 
-    #[test]
-    fn tray_hot_toggle_keeps_restart_banner_hidden_unless_extension_needs_restart() {
-        assert_eq!(parse_toggle_plugin_response(&json!({ "success": true, "restartRequired": false })), (true, false));
-        assert_eq!(parse_toggle_plugin_response(&json!({ "success": true, "restartRequired": true })), (true, true));
-        let hot_off = parse_plugins_patch(&json!([
-            { "id": "gesture", "enabled": false, "active": false, "restartRequired": false },
-            { "id": "capture", "enabled": true, "active": true, "restartRequired": false }
-        ])).expect("plugins patch");
-        assert!(matches!(hot_off, TrayAsyncPatch::Plugins { ref active, pending_restart: Some(false) } if !active.contains("gesture") && active.contains("capture")));
-        let ext_pending = parse_plugins_patch(&json!([
-            { "id": "gesture", "enabled": false, "active": false, "restartRequired": false },
-            { "id": "third_party_ext", "enabled": false, "active": false, "restartRequired": true }
-        ])).expect("plugins patch");
-        assert!(matches!(ext_pending, TrayAsyncPatch::Plugins { pending_restart: Some(true), .. }));
-    }
+    // 底栏（权限 + 退出）+ 抗舍入防滚动条余量
+    h += 43.0 + 2.0;
+    h.ceil()
 }
+
+#[cfg(test)]
+#[path = "tray_view_tests.rs"]
+mod tests;

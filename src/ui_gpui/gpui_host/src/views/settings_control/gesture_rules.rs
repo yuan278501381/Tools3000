@@ -42,8 +42,8 @@ impl SettingsAppView {
             window,
             cx,
         );
-        if let Some(captured) = self.ui_values.remove("gst_screen_record_captured") {
-            if let Some(code_str) = captured
+        if let Some(captured) = self.ui_values.remove("gst_screen_record_captured")
+            && let Some(code_str) = captured
                 .get("code")
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -53,7 +53,6 @@ impl SettingsAppView {
                 gst_code_inp.update(cx, |s, cx| s.set_value(owned, window, cx));
                 self.gesture_editor_open = true;
             }
-        }
 
         let gst_scope_proc_inp = self.get_or_create_input(
             "gst-scope-proc",
@@ -173,7 +172,7 @@ impl SettingsAppView {
                 if !win_cls.is_empty() {
                     sub_parts.push(i18n::tr_zh_fmt_str(
                         "窗口类 {{win_cls}}",
-                        &[("win_cls", &format!("{}", win_cls))],
+                        &[("win_cls", win_cls)],
                     ));
                 }
                 let base_sub = if sub_parts.is_empty() {
@@ -213,7 +212,7 @@ impl SettingsAppView {
                 let sub = if pname == "browser" {
                     i18n::tr_zh_str("在 Chrome / Edge / Firefox 等主流浏览器中自动优先匹配")
                 } else {
-                    i18n::tr_zh_fmt_str("独立手势配置：{{pname}}", &[("pname", &format!("{}", pname))])
+                    i18n::tr_zh_fmt_str("独立手势配置：{{pname}}", &[("pname", pname)])
                 };
                 (
                     gesture_profile_display_name(pname),
@@ -1063,7 +1062,7 @@ impl SettingsAppView {
                                                 let tip = if wtitle.is_empty() {
                                                     format!("{friendly} ({proc_n})")
                                                 } else {
-                                                    i18n::tr_zh_fmt_str("{{wtitle}}\n进程：{{proc_n}}", &[("wtitle", &format!("{}", wtitle)), ("proc_n", &format!("{}", proc_n))])
+                                                    i18n::tr_zh_fmt_str("{{wtitle}}\n进程：{{proc_n}}", &[("wtitle", &wtitle.to_string()), ("proc_n", &proc_n.to_string())])
                                                 };
                                                 h_dir()
                                                     .id(SharedString::from(format!("gst-sc-pick-{pi}")))
@@ -1463,9 +1462,9 @@ impl SettingsAppView {
                                                         &[("name", disp_name.as_str())],
                                                     )
                                                 } else if eff == 2 {
-                                                    i18n::tr_zh_fmt_str("已为 {{disp_name}} 创建专属手势配置", &[("disp_name", &format!("{}", disp_name))])
+                                                    i18n::tr_zh_fmt_str("已为 {{disp_name}} 创建专属手势配置", &[("disp_name", &disp_name.to_string())])
                                                 } else {
-                                                    i18n::tr_zh_fmt_str("已将 {{disp_name}} 加入手势免打扰", &[("disp_name", &format!("{}", disp_name))])
+                                                    i18n::tr_zh_fmt_str("已将 {{disp_name}} 加入手势免打扰", &[("disp_name", &disp_name.to_string())])
                                                 },
                                                 "gesture",
                                                 cx,
@@ -1782,7 +1781,7 @@ impl SettingsAppView {
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
-                                .child(i18n::tr_zh_fmt_str("「{{target_title}}」已开启手势免打扰", &[("target_title", &format!("{}", target_title))])),
+                                .child(i18n::tr_zh_fmt_str("「{{target_title}}」已开启手势免打扰", &[("target_title", &target_title.to_string())])),
                         )
                         .child(
                             div()
@@ -1973,9 +1972,9 @@ impl SettingsAppView {
                                                 "state": next_state,
                                             }),
                                             if on {
-                                                i18n::tr_zh_fmt_str("已关闭「{{trig_lbl}}」触发", &[("trig_lbl", &format!("{}", trig_lbl))])
+                                                i18n::tr_zh_fmt_str("已关闭「{{trig_lbl}}」触发", &[("trig_lbl", &trig_lbl.to_string())])
                                             } else {
-                                                i18n::tr_zh_fmt_str("已开启「{{trig_lbl}}」触发", &[("trig_lbl", &format!("{}", trig_lbl))])
+                                                i18n::tr_zh_fmt_str("已开启「{{trig_lbl}}」触发", &[("trig_lbl", &trig_lbl.to_string())])
                                             },
                                             "gesture",
                                             cx,
@@ -2063,9 +2062,9 @@ impl SettingsAppView {
                                                             "state": next_state,
                                                         }),
                                                         if on {
-                                                            i18n::tr_zh_fmt_str("已关闭「{{trig_lbl}}」", &[("trig_lbl", &format!("{}", trig_lbl))])
+                                                            i18n::tr_zh_fmt_str("已关闭「{{trig_lbl}}」", &[("trig_lbl", &trig_lbl.to_string())])
                                                         } else {
-                                                            i18n::tr_zh_fmt_str("已开启「{{trig_lbl}}」", &[("trig_lbl", &format!("{}", trig_lbl))])
+                                                            i18n::tr_zh_fmt_str("已开启「{{trig_lbl}}」", &[("trig_lbl", &trig_lbl.to_string())])
                                                         },
                                                         "gesture",
                                                         cx,
@@ -2291,14 +2290,12 @@ impl SettingsAppView {
                                                         p.get("name").and_then(Value::as_str)
                                                             == Some(prof_dis.as_str())
                                                     })
-                                                {
-                                                    if let Some(obj) = prof.as_object_mut() {
+                                                    && let Some(obj) = prof.as_object_mut() {
                                                         obj.insert(
                                                             "mappings".into(),
                                                             Value::Array(next_maps.clone()),
                                                         );
                                                     }
-                                                }
                                                 this.invoke_host_action_and_refresh(
                                                     "gesture.updateProfile",
                                                     json!({
@@ -2419,8 +2416,7 @@ impl SettingsAppView {
                                                                         .and_then(Value::as_str)
                                                                         == Some(prof_p.as_str())
                                                                 })
-                                                            {
-                                                                if let Some(obj) =
+                                                                && let Some(obj) =
                                                                     prof.as_object_mut()
                                                                 {
                                                                     obj.insert(
@@ -2434,7 +2430,6 @@ impl SettingsAppView {
                                                                         next_trigs.clone(),
                                                                     );
                                                                 }
-                                                            }
                                                             let toast_msg = i18n::tf_str(
                                                                 "gesture.rocker.presetAppliedToast",
                                                                 &[("name", title_for_toast.as_str())],
@@ -2885,7 +2880,7 @@ impl SettingsAppView {
                                             }
                                             this.open_confirm_modal(
                                                 i18n::tr_zh_str("确认删除手势规则"),
-                                                i18n::tr_zh_fmt_str("确定要从当前配置中移除手势「{{del_label}}」吗？此操作无法撤销。", &[("del_label", &format!("{}", del_label))]),
+                                                i18n::tr_zh_fmt_str("确定要从当前配置中移除手势「{{del_label}}」吗？此操作无法撤销。", &[("del_label", &del_label.to_string())]),
                                                 i18n::tr_zh_str("确认删除"),
                                                 true,
                                                 "gesture.updateProfile",
@@ -3084,6 +3079,7 @@ impl SettingsAppView {
             });
 
         let prof_export_top = active_profile_name.clone();
+        let prof_reset_top = active_profile_name.clone();
         v_flex()
             .gap(px(12.0))
             // 顶部紧凑状态与临时控制栏：未暂停时提供低调的「临时暂停 ▾」「忽略下一次」与导入/导出；暂停或单次忽略时升级为清晰语义恢复横幅
@@ -3319,6 +3315,37 @@ impl SettingsAppView {
                                 .icon(t3k_btn_icon("download"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.trigger_gesture_import_profile(cx);
+                                })),
+                            )
+                            .child(
+                                std_button(
+                                    "gst-top-reset-presets",
+                                    i18n::t_or_str("", "恢复默认预置", "Reset Default Presets"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("rotate-ccw"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let is_builtin_prof = matches!(
+                                        prof_reset_top.as_str(),
+                                        "default" | "browser" | "special_desktop" | "special_taskbar"
+                                    );
+                                    let target_prof = if is_builtin_prof {
+                                        prof_reset_top.as_str()
+                                    } else {
+                                        "all"
+                                    };
+                                    this.invoke_host_action_and_refresh(
+                                        "gesture.resetDefaultPresets",
+                                        json!({ "profile": target_prof }),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已恢复完整出厂默认手势预置方案",
+                                            "Default gesture presets restored",
+                                        ),
+                                        "gesture",
+                                        cx,
+                                    );
                                 })),
                             )
                             .child(

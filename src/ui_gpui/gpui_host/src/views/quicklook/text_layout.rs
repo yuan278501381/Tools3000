@@ -228,7 +228,7 @@ pub fn wrap_line_into_segments(
     effective_font_px: f32,
 ) -> Vec<Range<usize>> {
     if expanded_line.is_empty() {
-        return vec![0..0];
+        return vec![Range { start: 0, end: 0 }];
     }
 
     let safe_max_w = max_width_px.max(effective_font_px.max(10.0) * 3.0);
@@ -992,7 +992,7 @@ mod tests {
     fn assert_segments_lossless(text: &str, segs: &[Range<usize>]) {
         assert!(!segs.is_empty(), "segments must never be empty");
         if text.is_empty() {
-            assert_eq!(segs, &[0..0]);
+            assert_eq!(segs, &[Range { start: 0, end: 0 }]);
             return;
         }
         assert_eq!(segs[0].start, 0);
@@ -1167,7 +1167,7 @@ mod tests {
         assert!(e0 > 28 && e0 < 80);
 
         let (sm, em) = compute_virtual_row_window(10_000, 21_000.0, 600.0, 21.0, 24);
-        assert!(sm >= 950 && sm <= 1000);
+        assert!((950..=1000).contains(&sm));
         assert!(em > sm && em - sm < 100);
 
         let (se, ee) = compute_virtual_row_window(10_000, 250_000.0, 600.0, 21.0, 24);

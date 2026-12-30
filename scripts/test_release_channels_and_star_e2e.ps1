@@ -5,14 +5,15 @@
 # @t3k-e2e-id: release-channels-rollout-star
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 53
-# @t3k-e2e-depends: Tools3000, Tools3000Core, ui
-# @t3k-e2e-paths: src/core/update/UpdateRolloutPolicy.h, src/core/update/StarPromptPolicy.h, src/core/update/UpdateChecker.h, src/core/update/UpdateChecker.cpp, src/core/update/UpdateTrustPolicy.h, src/core/ipc/MessageBridgeConfigHandlers.cpp, src/core/stats/StatsManager.h, src/core/stats/StatsManager.cpp, src/tray/TrayIcon.cpp, src/core/diagnostics/FeedbackDiagnosticService.cpp, src/core/diagnostics/FeedbackMediaRpc.h, src/ui_gpui/gpui_host/src/views/settings_system/update_channel.rs, src/ui_gpui/gpui_host/src/views/settings_system/star_prompt.rs, src/ui_gpui/gpui_host/src/views/settings_system/about.rs, src/ui_gpui/gpui_host/src/views/settings_system/general.rs, src/ui_gpui/gpui_host/src/views/settings_modals/feedback.rs, src/ui_gpui/gpui_host/src/views/settings_modals/whats_new.rs, infra/update-worker/src/rollout_policy.js, infra/update-worker/src/index.js, scripts/rollout.ps1, scripts/rollout-helpers.mjs, scripts/test_release_channels_and_star_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-update, t3k-config, t3k-tray, tools3000_gpui_host
+# @t3k-e2e-paths: crates/t3k-update, crates/t3k-config, crates/t3k-tray, crates/t3k-app, src/ui_gpui/gpui_host/src/views/settings_system, src/ui_gpui/gpui_host/src/views/settings_modals, infra/update-worker/src/rollout_policy.js, infra/update-worker/src/index.js, scripts/rollout.ps1, scripts/rollout-helpers.mjs, scripts/test_release_channels_and_star_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 Beta 通道与零 PII 灰度发布、真实 Ed25519 验签与篡改拦截、5 秒熔断撤销暂存包、取消订阅温和停留与正式版自然毕业、便携包事务升级保配置、rollout.ps1 协议闭环与 GPUI 零阻塞及 Star 引导状态机
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -24,23 +25,22 @@ Write-Host " Tools3000 双通道 Beta / 灰度熔断 / 真实升级防失败 / S
 Write-Host "===============================================================================" -ForegroundColor Cyan
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
+$RepoNorm = (Resolve-Path -LiteralPath $ProjectRoot).Path.Replace('/', '\').TrimEnd('\') + '\'
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $candidates = @(
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"),
-        (Join-Path $ProjectRoot "deploy_dist\Tools3000.exe")
+        (Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"),
+        (Join-Path $ProjectRoot "target\release\Tools3000.exe")
     ) | Where-Object { Test-Path -LiteralPath $_ } |
         ForEach-Object { Get-Item -LiteralPath $_ } |
         Sort-Object LastWriteTimeUtc -Descending
     if ($candidates.Count -gt 0) { $ExePath = $candidates[0].FullName }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先执行 cargo build --release 或 deploy.ps1。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BinDir = Split-Path -Parent $ExePath
 $GpuiExePath = [System.IO.Path]::GetFullPath((Join-Path $BinDir "Tools3000_GpuiHost.exe"))
-$CoreDllPath = [System.IO.Path]::GetFullPath((Join-Path $BinDir "Tools3000Core.dll"))
 
 if (-not (Test-Path -LiteralPath $GpuiExePath)) { throw "[ERROR] 缺少 Tools3000_GpuiHost.exe: $GpuiExePath" }
-if (-not (Test-Path -LiteralPath $CoreDllPath)) { throw "[ERROR] 缺少 Tools3000Core.dll: $CoreDllPath" }
 if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) { throw "[ERROR] 缺少 Node.js，无法启动本地真实回环网关。" }
 
 Write-Host "[INFO] 主程序:   $ExePath" -ForegroundColor Gray
@@ -81,7 +81,9 @@ public static class RelChanE2EWin32 {
             if (pid != targetPid) return true;
             var sb = new StringBuilder(128);
             GetClassNameW(h, sb, sb.Capacity);
-            if (string.Equals(sb.ToString(), clsName, StringComparison.Ordinal)) {
+            string actual = sb.ToString();
+            if (string.Equals(actual, clsName, StringComparison.Ordinal) ||
+                (clsName == "Tools3000_MessageWindow" && actual.IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0)) {
                 found = h;
                 return false;
             }
@@ -197,7 +199,7 @@ function New-PortableTestZip([string]$ZipPath, [string]$VersionLabel) {
     try {
         $entries = @{
             "Tools3000.exe" = "MZ_PORTABLE_PAYLOAD_$VersionLabel`r`n" + ("P" * 4096)
-            "Tools3000Core.dll" = "MZ_CORE_PAYLOAD_$VersionLabel`r`n" + ("C" * 2048)
+            "Tools3000_GpuiHost.exe" = "MZ_GPUI_PAYLOAD_$VersionLabel`r`n" + ("G" * 2048)
             "VERSION_MARKER_$VersionLabel.txt" = "upgraded=$VersionLabel"
         }
         foreach ($kv in $entries.GetEnumerator()) {
@@ -215,7 +217,9 @@ New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
 
 $GwProc = $null
 $RunningProcs = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
-$PreServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$PreServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Where-Object {
+    try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+} | Select-Object -ExpandProperty Id)
 
 try {
     # ═══════════════════════════════════════════════════════════════════════════
@@ -599,10 +603,14 @@ server.listen(0, '127.0.0.1', () => {
         $targetExe = if (-not [string]::IsNullOrWhiteSpace($CustomExePath)) { $CustomExePath } else { $ExePath }
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $targetExe
-        $psi.Arguments = "--no-elevate --lifecycle-test-instance"
+        $psi.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace"
         $psi.WorkingDirectory = (Split-Path -Parent $targetExe)
         $psi.UseShellExecute = $false
+        $psi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $psi.Environment["TOOLS3000_DATA_DIR"] = $DataDir
         $psi.Environment["TOOLS3000_DATA_ROOT"] = $DataDir
+        $psi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $psi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
         $psi.Environment["TOOLS3000_TEST_MODE"] = "1"
         $psi.Environment["TOOLS3000_UPDATE_GATEWAY_URL"] = $GwOrigin
         $psi.Environment["TOOLS3000_TEST_CURRENT_VERSION"] = $CurrentVer
@@ -848,7 +856,7 @@ server.listen(0, '127.0.0.1', () => {
     New-Item -ItemType Directory -Path $PortableTarget, $PortableDataDir -Force | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $PortableTarget "portable.flag"), "Tools3000 Portable Edition", [System.Text.UTF8Encoding]::new($false))
     [System.IO.File]::WriteAllText((Join-Path $PortableTarget "Tools3000.exe"), "OLD_BINARY_1_7_21", [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::WriteAllText((Join-Path $PortableTarget "Tools3000Core.dll"), "OLD_CORE_1_7_21", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $PortableTarget "Tools3000_GpuiHost.exe"), "OLD_GPUI_1_7_21", [System.Text.UTF8Encoding]::new($false))
     [System.IO.File]::WriteAllText((Join-Path $PortableDataDir "config.json"), '{"sentinel":"KEEP_ME_SAFE_1722","general":{"receiveBetaUpdates":false}}', [System.Text.UTF8Encoding]::new($false))
 
     # 提取 UpdateChecker.cpp 中 buildPortableUpdaterScript 的相同事务式替换协议进行真实解压覆写（跳过重启假二进制）
@@ -908,7 +916,9 @@ server.listen(0, '127.0.0.1', () => {
     # Stage 7: DEMAND_START 服务隔离与 0 孤儿进程守卫
     # ═══════════════════════════════════════════════════════════════════════════
     Write-Host "`n[Stage 7] 验收 DEMAND_START 服务零误启动与零残留进程..." -ForegroundColor Yellow
-    $PostServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+    $PostServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Where-Object {
+        try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | Select-Object -ExpandProperty Id)
     $NewServicePids = @($PostServicePids | Where-Object { $PreServicePids -notcontains $_ })
     Assert-True ($NewServicePids.Count -eq 0) "全流程严格遵守 DEMAND_START，未误拉起任何新的 Tools3000_Service.exe"
 

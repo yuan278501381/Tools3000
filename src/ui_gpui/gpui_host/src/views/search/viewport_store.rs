@@ -206,11 +206,10 @@ impl VirtualViewportStore {
     }
 
     pub fn try_claim_stale_reopen(&mut self, now: Instant) -> bool {
-        if let Some(prev) = self.stale_reopen_at {
-            if now.saturating_duration_since(prev) < VIEWPORT_STALE_REOPEN_COOLDOWN {
+        if let Some(prev) = self.stale_reopen_at
+            && now.saturating_duration_since(prev) < VIEWPORT_STALE_REOPEN_COOLDOWN {
                 return false;
             }
-        }
         self.stale_reopen_at = Some(now);
         true
     }
@@ -247,11 +246,10 @@ impl VirtualViewportStore {
             self.page_lru.push_back(page_idx);
             if self.session_id != 0 {
                 while self.page_lru.len() > VIEWPORT_MAX_CACHED_PAGES {
-                    if let Some(evict) = self.page_lru.pop_front() {
-                        if evict != page_idx {
+                    if let Some(evict) = self.page_lru.pop_front()
+                        && evict != page_idx {
                             self.pages.remove(&evict);
                         }
-                    }
                 }
             }
         }

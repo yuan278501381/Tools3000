@@ -3743,7 +3743,15 @@
     "animOptSlide": "Glisser",
     "animOptPop": "Pop",
     "animOptFade": "Fondu",
-    "animOptNone": "Aucun"
+    "animOptNone": "Aucun",
+    "showMouse": "Afficher la souris (souris vectorielle)",
+    "showMouseDesc": "Affiche les clics gauche, droit et central ainsi que le défilement haut/bas via une souris vectorielle.",
+    "bothMutedShort": "Tous coupés",
+    "bothChannelsMutedTip": "L'affichage du clavier et de la souris est désactivé. L'incrustation reste silencieuse tant que le module est actif ; activez l'un des deux pour reprendre.",
+    "testBothMutedToast": "Le clavier et la souris sont désactivés. Activez au moins un canal avant de tester.",
+    "channelSummaryBoth": "Canaux : Clavier + Souris",
+    "channelSummaryKeyboardOnly": "Canal : Clavier seul",
+    "channelSummaryMouseOnly": "Canal : Souris seule"
   },
   "quicklook": {
     "emptyTitle": "Sélectionnez un fichier dans l'Explorateur de fichiers et appuyez sur Espace",

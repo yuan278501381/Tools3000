@@ -38,6 +38,7 @@ pub enum SettingsViewMode {
 }
 
 impl SettingsViewMode {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "simple" | "minimal" => Self::Simple,
@@ -1298,7 +1299,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("gen-changelog-upd", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "showChangelogOnUpdate", "general.updateSettings", "true", "更新后弹出版本更新日志", "Show Release Notes After Update", "升级后首次启动展示本版新特性摘要", "Show What's New dialog after upgrade", "changelog whatsnew"),
     def_toggle!("gen-privacy-ping", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "anonymousUpdatePing", "general.updateSettings", "true", "匿名版本统计心跳（零设备 ID）", "Anonymous Version Ping", "仅统计大版本号与架构，不含任何设备标识或个人隐私", "Aggregate version stats only with zero personal IDs", "privacy ping telemetry yinsi"),
 
-    def_choice!("gen-log-level", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Advanced, "general", "logLevel", "general.updateSettings", "\"info\"", LOG_LEVEL_CHOICES, "日志记录级别", "Log Level", "排查疑难问题时可临时切换至 DEBUG 或 TRACE", "Adjust diagnostic log verbosity", "log level debug trace rizhi"),
+    def_choice!("gen-log-level", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Advanced, "general", "logLevel", "general.updateSettings", "\"trace\"", LOG_LEVEL_CHOICES, "日志记录级别", "Log Level", "排查疑难问题时可临时切换至 DEBUG 或 TRACE", "Adjust diagnostic log verbosity", "log level debug trace rizhi"),
     def_choice!("gen-log-days", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Advanced, "general", "logRetentionDays", "general.updateSettings", "7", LOG_DAYS_CHOICES, "日志自动保留天数", "Log Retention Days", "过期历史日志将在启动时自动清理释放空间", "Automatically prune old diagnostic logs", "log retention days"),
     def_action!("gen-act-logs", "general", "", "诊断日志与维护", "Diagnostics & Maintenance", SettingLevel::Standard, "导出诊断日志", "打开日志目录", false, "诊断日志导出与目录定位", "Diagnostic Logs", "一键打包脱敏运行日志与环境信息用于排障反馈", "Export diagnostic logs or open log folder", "export logs folder zhenduan"),
     def_action!("gen-act-reset", "general", "", "重置与恢复", "Danger Zone", SettingLevel::Advanced, "重置所有设置", "", true, "恢复全部出厂默认设置", "Reset All Settings", "危险操作：将清空所有自定义配置并还原出厂默认值（需二次确认）", "Reset all settings back to factory defaults", "reset default danger chongzhi"),
@@ -2182,27 +2183,38 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     // 14. 按键回显 (keycast) — keycast.updateSettings（总启停收归「功能模块」）
     // ═══════════════════════════════════════════════════════════════════════════
+    def_toggle!("kc-show-keyboard", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "keycast", "showKeyboard", "keycast.updateSettings", "true", "键盘回显", "Keyboard Echo", "在屏幕上实时展示按下的快捷键与键盘按键胶囊", "Display pressed keyboard shortcuts and keystrokes on screen", "keycast showKeyboard keyboard")
+        .with_i18n_keys("keycast.showKeyboard", "keycast.showKeyboardDesc"),
+    def_toggle!("kc-show-mouse", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "keycast", "showMouse", "keycast.updateSettings", "true", "鼠标回显（拟物矢量鼠标）", "Mouse Echo (Vector Mouse)", "通过纯矢量拟物鼠标实时呈现左键、右键、中键与滚轮上滑/下滑", "Show left/right/middle clicks and scroll up/down via a vector mouse", "keycast showMouse mouse wheel click")
+        .with_i18n_keys("keycast.showMouse", "keycast.showMouseDesc"),
     def_hotkey!("kc-hk-toggle", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "Toggle Keycast", "快速开关按键回显快捷键", "Toggle Keycast Shortcut", "演示途中一键开启或关闭按键可视化", "Quickly toggle keycast on/off", "keycast hotkey"),
-    def_choice!("kc-filter", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "keycast", "filterMode", "keycast.updateSettings", "\"smart_shortcuts\"", KEYCAST_FILTER_CHOICES, "按键过滤模式", "Keystroke Filter Mode", "智能仅显组合快捷键（打字不刷屏）或显示全部按键", "Filter which keystrokes appear", "keycast filterMode"),
+    def_choice!("kc-filter", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "keycast", "filterMode", "keycast.updateSettings", "\"smart_shortcuts\"", KEYCAST_FILTER_CHOICES, "按键过滤模式", "Keystroke Filter Mode", "智能仅显组合快捷键（打字不刷屏）或显示全部按键", "Filter which keystrokes appear", "keycast filterMode")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
     def_toggle!("kc-fn", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Standard, "keycast", "includeFunctionKeys", "keycast.updateSettings", "false", "包含功能键 (F1~F12 / Esc / Enter)", "Include Function Keys", "单独按下功能键时也展示回显", "Show standalone F1-F12/Esc/Enter keys", "includeFunctionKeys")
         .with_dep("kc-filter", DepCondition::NotEquals("all_keys"), DepUnmetBehavior::Hide, "全部按键模式已自动包含所有功能键", "All Keys mode already includes all function keys"),
     def_toggle!("kc-bypass-fs", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Standard, "keycast", "autoBypassFullscreen", "keycast.updateSettings", "true", "全屏游戏自动静默（PPT 演示保留）", "Auto-Bypass Fullscreen Games", "防游戏画面遮挡干扰", "Hide in fullscreen games", "keycast fullscreen"),
 
-    def_toggle!("kc-merge", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "mergeRecentKeys", "keycast.updateSettings", "true", "连击相同按键自动合并计数 (x2 / x3)", "Merge Repeated Keys", "连续敲击同一按键时以角标计数更清爽", "Combine repeated presses with counter", "mergeRecentKeys"),
+    def_toggle!("kc-merge", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "mergeRecentKeys", "keycast.updateSettings", "true", "连击相同按键自动合并计数 (x2 / x3)", "Merge Repeated Keys", "连续敲击同一按键时以角标计数更清爽", "Combine repeated presses with counter", "mergeRecentKeys")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
     def_int!("kc-merge-ms", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "mergeTimeoutMs", "keycast.updateSettings", "1200", 300, 5000, 100, "ms", "连击合并时间窗口", "Merge Timeout Window", "在此间隔内连续按键将同行合并展示（300~5000 ms）", "Time window for merging consecutive keystrokes", "mergeTimeoutMs")
         .with_dep("kc-merge", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启连击相同按键自动合并", "Enable Repeat Key Merging first"),
     def_int!("kc-duration", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "displayDurationMs", "keycast.updateSettings", "2500", 500, 10000, 500, "ms", "按键胶囊停留时长", "Display Duration", "松开按键后停留在屏幕上的毫秒数（500~10000 ms）", "How long HUD remains visible", "displayDurationMs"),
     def_int!("kc-fontsize", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "fontSize", "keycast.updateSettings", "36", 12, 64, 2, "px", "键帽字体大小", "Font Size", "大屏投屏演示时可适当调大字号（12~64 px）", "Keycap font size (12-64 px)", "keycast fontSize"),
     def_int!("kc-opacity", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "opacity", "keycast.updateSettings", "80", 20, 100, 5, "%", "浮层整体不透明度", "HUD Opacity", "调节背景胶囊透光程度（20~100%）", "HUD opacity percent", "keycast opacity"),
-    def_int!("kc-mod-opa", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierKeycapOpacity", "keycast.updateSettings", "50", 0, 100, 2, "%", "修饰键帽底色不透明度", "Modifier Keycap Opacity", "调节 Ctrl/Alt/Shift 修饰键微晶底色浓度（0~100%）", "Background opacity of modifier keycaps", "modifierKeycapOpacity"),
+    def_int!("kc-mod-opa", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierKeycapOpacity", "keycast.updateSettings", "50", 0, 100, 2, "%", "修饰键帽底色不透明度", "Modifier Keycap Opacity", "调节 Ctrl/Alt/Shift 修饰键微晶底色浓度（0~100%）", "Background opacity of modifier keycaps", "modifierKeycapOpacity")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
     def_color!("kc-txt-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "textColor", "keycast.updateSettings", "\"#FFFFFF\"", "键帽文字颜色", "Text Color", "自定义按键文字前景色（auto 跟随主题强调色）", "Keycap label color", "keycast textColor"),
     def_color!("kc-bg-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "backgroundColor", "keycast.updateSettings", "\"#1c1c22\"", "浮层背景色", "Background Color", "自定义胶囊背景底色", "HUD capsule background", "keycast backgroundColor"),
     def_color!("kc-mod-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierKeycapColor", "keycast.updateSettings", "\"auto\"", "修饰键帽高亮色 (Ctrl/Alt/Shift)", "Modifier Key Color", "设为 auto 自动跟随全局强调色，或自定义修饰键胶囊底色", "Accent color for modifier keycaps", "modifierKeycapColor"),
-    def_color!("kc-mod-txt-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierTextColor", "keycast.updateSettings", "\"auto\"", "修饰键文字颜色（智能高对比）", "Modifier Text Color", "设为 auto 自动依据修饰键底色亮度智能切换纯黑/纯白防看不清", "Auto high-contrast or custom text color for modifier keycaps", "modifierTextColor contrast"),
+    def_color!("kc-mod-txt-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierTextColor", "keycast.updateSettings", "\"auto\"", "修饰键文字颜色（智能高对比）", "Modifier Text Color", "设为 auto 自动依据修饰键底色亮度智能切换纯黑/纯白防看不清", "Auto high-contrast or custom text color for modifier keycaps", "modifierTextColor contrast")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
 
-    def_choice!("kc-anim-first", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "firstKeyAnim", "keycast.updateSettings", "\"slide\"", KEYCAST_ANIM_CHOICES, "首行按键入场动效", "First Key Animation", "新起一行按键胶囊首次出现时的入场过渡", "Entrance animation for the first keycap in a row", "firstKeyAnim"),
-    def_choice!("kc-anim-sub", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "subsequentKeyAnim", "keycast.updateSettings", "\"fade\"", KEYCAST_ANIM_CHOICES, "同行后续按键动效", "Subsequent Key Animation", "连续按键追加到同行末尾时的过渡动画", "Entrance animation for subsequent keycaps", "subsequentKeyAnim"),
-    def_toggle!("kc-anim-cascade", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "rowCascadeAnim", "keycast.updateSettings", "true", "换行时旧行物理级联平滑上推", "Row Cascade Push", "新起一行时历史行平滑上移让位", "Smoothly cascade previous rows when wrapping", "rowCascadeAnim"),
+    def_choice!("kc-anim-first", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "firstKeyAnim", "keycast.updateSettings", "\"slide\"", KEYCAST_ANIM_CHOICES, "首行按键入场动效", "First Key Animation", "新起一行按键胶囊首次出现时的入场过渡", "Entrance animation for the first keycap in a row", "firstKeyAnim")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
+    def_choice!("kc-anim-sub", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "subsequentKeyAnim", "keycast.updateSettings", "\"fade\"", KEYCAST_ANIM_CHOICES, "同行后续按键动效", "Subsequent Key Animation", "连续按键追加到同行末尾时的过渡动画", "Entrance animation for subsequent keycaps", "subsequentKeyAnim")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
+    def_toggle!("kc-anim-cascade", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "rowCascadeAnim", "keycast.updateSettings", "true", "换行时旧行物理级联平滑上推", "Row Cascade Push", "新起一行时历史行平滑上移让位", "Smoothly cascade previous rows when wrapping", "rowCascadeAnim")
+        .with_dep("kc-show-keyboard", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「键盘回显」", "Enable 'Keyboard Echo' first"),
     def_toggle!("kc-anim-exit", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "exitDriftAnim", "keycast.updateSettings", "true", "淡出时轻盈飘升消融动效", "Exit Drift Fade-Out", "按键胶囊停留结束时附带轻盈上飘淡出", "Gentle upward drift while fading out", "exitDriftAnim"),
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2422,13 +2434,11 @@ pub fn write_dotted_value(root: &mut Value, dotted: &str, value: Value) {
 
 /// 从分域状态缓存解析某设置项的当前有效值（缺省回落 default_json）
 pub fn resolve_domain_value(domains: &HashMap<String, Value>, def: &SettingDef) -> Value {
-    if let Some(dom) = domains.get(def.domain) {
-        if let Some(v) = read_dotted_value(dom, def.field_path) {
-            if !v.is_null() {
+    if let Some(dom) = domains.get(def.domain)
+        && let Some(v) = read_dotted_value(dom, def.field_path)
+            && !v.is_null() {
                 return v.clone();
             }
-        }
-    }
     default_value(def)
 }
 
@@ -2473,7 +2483,7 @@ pub fn is_modified(domains: &HashMap<String, Value>, def: &SettingDef) -> bool {
             _ => true,
         },
         (Value::String(a), Value::String(b)) => !a.trim().eq_ignore_ascii_case(b.trim()),
-        _ => &normalized_cur != &dft,
+        _ => normalized_cur != dft,
     }
 }
 
@@ -2580,7 +2590,7 @@ pub fn build_domain_update_rpc_with_context(
                 .map(|s| s.to_string())
                 .collect(),
             Value::String(s) => s
-                .split(|c| matches!(c, ',' | ';' | '，' | '；' | '\n'))
+                .split([',', ';', '，', '；', '\n'])
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(|p| p.to_string())
@@ -2597,8 +2607,7 @@ pub fn build_domain_update_rpc_with_context(
             def.field_path,
             "beautyShellMinimalBorder" | "beautyShellMinimalShadow"
         )
-    {
-        if new_value.as_bool() == Some(false) {
+        && new_value.as_bool() == Some(false) {
             let other_key = if def.field_path == "beautyShellMinimalBorder" {
                 "beautyShellMinimalShadow"
             } else {
@@ -2616,7 +2625,6 @@ pub fn build_domain_update_rpc_with_context(
                 return Some(("capture.updateSettings".to_string(), payload));
             }
         }
-    }
     if def.rpc_method == "clipboard.updateSettings"
         && matches!(def.field_path, "fixedX" | "fixedY")
     {
@@ -2739,8 +2747,8 @@ fn eval_dependency_bilingual_depth(
         return Ok(());
     };
 
-    if !dep.parent_id.is_empty() {
-        if let Some(parent) = find_setting_by_id(dep.parent_id) {
+    if !dep.parent_id.is_empty()
+        && let Some(parent) = find_setting_by_id(dep.parent_id) {
             match eval_dependency_bilingual_depth(domains, parent, depth + 1) {
                 Err(None) => return Err(None),
                 Err(Some(parent_hints)) => {
@@ -2760,7 +2768,6 @@ fn eval_dependency_bilingual_depth(
             }
             return Ok(());
         }
-    }
 
     if !dep.domain.is_empty() && !dep.field_path.is_empty() {
         let cur_val = domains
@@ -2823,6 +2830,39 @@ pub fn is_workbench_owned_setting(id: &str) -> bool {
     matches!(id, "srch-def-cat")
 }
 
+fn build_setting_search_haystack(i18n: &SettingsI18n, def: &SettingDef) -> String {
+    let label = i18n.t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en);
+    let desc = i18n.t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en);
+    let section = i18n.t_or_bilingual("", def.section_zh, def.section_en);
+    let mut hay = String::with_capacity(256);
+    for seg in [
+        label.as_str(), desc.as_str(), section.as_str(),
+        def.fallback_zh, def.fallback_en, def.section_zh, def.section_en,
+        def.keywords, page_search_aliases(def.page_id), def.page_id, def.id,
+    ] {
+        hay.push(' ');
+        hay.push_str(&seg.to_ascii_lowercase());
+    }
+    for opt in def.choices {
+        hay.push(' ');
+        hay.push_str(&opt.fallback_zh.to_ascii_lowercase());
+        hay.push(' ');
+        hay.push_str(&opt.fallback_en.to_ascii_lowercase());
+    }
+    hay
+}
+
+/// 按语种缓存 `SETTINGS_SCHEMA` 预构建小写搜索文本，消除每帧重绘重复拼接数百条大字符串。
+fn cached_locale_search_haystacks(i18n: &SettingsI18n) -> Option<std::sync::Arc<Vec<String>>> {
+    if !i18n.custom_overrides.is_empty() { return None; }
+    static CACHE: std::sync::OnceLock<std::sync::RwLock<HashMap<String, std::sync::Arc<Vec<String>>>>> = std::sync::OnceLock::new();
+    let lock = CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
+    if let Some(hit) = lock.read().unwrap_or_else(|e| e.into_inner()).get(&i18n.code).cloned() { return Some(hit); }
+    let arc = std::sync::Arc::new(SETTINGS_SCHEMA.iter().map(|def| build_setting_search_haystack(i18n, def)).collect());
+    lock.write().unwrap_or_else(|e| e.into_inner()).insert(i18n.code.clone(), std::sync::Arc::clone(&arc));
+    Some(arc)
+}
+
 pub fn query_settings(
     domains: &HashMap<String, Value>,
     i18n: &SettingsI18n,
@@ -2832,11 +2872,16 @@ pub fn query_settings(
     let is_global_search = !q.is_empty();
     let tokens: Vec<&str> = q.split_whitespace().collect();
     let max_direct = filter.view_mode.max_direct_level();
+    let cached_hays = if is_global_search {
+        cached_locale_search_haystacks(i18n)
+    } else {
+        None
+    };
 
     // (def, is_primary, is_static_deferred) — 单遍严格保持 SETTINGS_SCHEMA 原始单调顺序
     let mut candidates: Vec<(&'static SettingDef, bool, bool)> = Vec::new();
 
-    for def in SETTINGS_SCHEMA {
+    for (schema_idx, def) in SETTINGS_SCHEMA.iter().enumerate() {
         if !is_global_search {
             if def.page_id != filter.page_id {
                 continue;
@@ -2859,38 +2904,14 @@ pub fn query_settings(
             continue;
         }
         if is_global_search {
-            let label = i18n
-                .t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en)
-                .to_ascii_lowercase();
-            let desc = i18n
-                .t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en)
-                .to_ascii_lowercase();
-            let section = i18n
-                .t_or_bilingual("", def.section_zh, def.section_en)
-                .to_ascii_lowercase();
-            let mut choices_hay = String::new();
-            for opt in def.choices {
-                choices_hay.push(' ');
-                choices_hay.push_str(&opt.fallback_zh.to_ascii_lowercase());
-                choices_hay.push(' ');
-                choices_hay.push_str(&opt.fallback_en.to_ascii_lowercase());
-            }
-            let hay = format!(
-                "{} {} {} {} {} {} {} {} {} {} {}{}",
-                label,
-                desc,
-                section,
-                def.fallback_zh.to_ascii_lowercase(),
-                def.fallback_en.to_ascii_lowercase(),
-                def.section_zh.to_ascii_lowercase(),
-                def.section_en.to_ascii_lowercase(),
-                def.keywords.to_ascii_lowercase(),
-                page_search_aliases(def.page_id).to_ascii_lowercase(),
-                def.page_id,
-                def.id,
-                choices_hay
-            );
-            if !tokens.iter().all(|t| hay.contains(t)) {
+            let matched = if let Some(ref hays) = cached_hays {
+                let hay = &hays[schema_idx];
+                tokens.iter().all(|t| hay.contains(t))
+            } else {
+                let hay = build_setting_search_haystack(i18n, def);
+                tokens.iter().all(|t| hay.contains(t))
+            };
+            if !matched {
                 continue;
             }
         }
@@ -2904,13 +2925,12 @@ pub fn query_settings(
                 if dep.on_unmet != DepUnmetBehavior::Hide {
                     return false;
                 }
-                if !dep.parent_id.is_empty() {
-                    if let Some(parent) = find_setting_by_id(dep.parent_id) {
+                if !dep.parent_id.is_empty()
+                    && let Some(parent) = find_setting_by_id(dep.parent_id) {
                         return parent.level <= max_direct
                             && (is_modified(domains, parent)
                                 || matches!(dep.condition, DepCondition::Equals(_) | DepCondition::OneOf(_)));
                     }
-                }
                 !dep.domain.is_empty()
             });
 
@@ -3148,5 +3168,20 @@ mod close_tab_policy_tests {
                 assert_ne!(lbl, def.fallback_zh, "non-Chinese locale {lang} fell back to zh");
             }
         }
+    }
+
+    #[test]
+    fn query_settings_cached_locale_haystacks_match_uncached_and_respect_custom_overrides() {
+        let domains = HashMap::new();
+        let zh = SettingsI18n::from_tag("zh-CN");
+        let f = QueryFilter { search_query: "快捷键", ..Default::default() };
+        let ids1: Vec<&str> = query_settings(&domains, &zh, &f).ordered_visible_items.iter().map(|d| d.id).collect();
+        let ids2: Vec<&str> = query_settings(&domains, &zh, &f).ordered_visible_items.iter().map(|d| d.id).collect();
+        assert!(!ids1.is_empty() && ids1 == ids2);
+        let mut ov = HashMap::new();
+        ov.insert("recording.copyToClipboard".into(), "CustomMagicOverrideToken999".into());
+        let custom_i18n = SettingsI18n::with_overrides("en", None, ov);
+        let r_custom = query_settings(&domains, &custom_i18n, &QueryFilter { search_query: "custommagicoverridetoken999", ..Default::default() });
+        assert!(r_custom.ordered_visible_items.iter().any(|d| d.id == "rec-copy-clip"));
     }
 }

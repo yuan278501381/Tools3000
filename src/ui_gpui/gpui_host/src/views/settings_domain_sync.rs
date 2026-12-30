@@ -213,11 +213,10 @@ impl SettingsAppView {
         }
         let mut seen: HashSet<&'static str> = HashSet::with_capacity(domains.len());
         for raw in domains {
-            if let Some(canon) = normalize_sync_domain_name(raw) {
-                if seen.insert(canon) {
+            if let Some(canon) = normalize_sync_domain_name(raw)
+                && seen.insert(canon) {
                     self.invalidate_single_sync_domain(canon, cx);
                 }
-            }
         }
     }
 

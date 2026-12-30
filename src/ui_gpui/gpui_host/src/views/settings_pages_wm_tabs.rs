@@ -94,11 +94,10 @@ fn resolve_ws_app_icon(app: &Value) -> Option<Arc<Image>> {
     let mut hasher = DefaultHasher::new();
     uri.hash(&mut hasher);
     let key = hasher.finish();
-    if let Ok(guard) = ws_app_icon_cache().lock() {
-        if let Some(cached) = guard.get(&key) {
+    if let Ok(guard) = ws_app_icon_cache().lock()
+        && let Some(cached) = guard.get(&key) {
             return cached.clone();
         }
-    }
     let decoded = crate::views::quicklook::types::decode_data_uri_to_gpui_image(uri);
     if let Ok(mut guard) = ws_app_icon_cache().lock() {
         if guard.len() >= 128 {
@@ -193,14 +192,13 @@ fn resolve_app_monitor_bucket(app: &Value, stage_monitors: &[WsStageMonitor]) ->
             return idx;
         }
     }
-    if let Some(mid) = app.get("monitorId").and_then(Value::as_str) {
-        if let Some(idx) = stage_monitors
+    if let Some(mid) = app.get("monitorId").and_then(Value::as_str)
+        && let Some(idx) = stage_monitors
             .iter()
             .position(|m| m.id.eq_ignore_ascii_case(mid))
         {
             return idx;
         }
-    }
     0
 }
 
@@ -217,15 +215,14 @@ fn normalize_workspace_app_stage_box_for_monitor(
         let y = rr.get("relY").or_else(|| rr.get("y")).and_then(Value::as_f64);
         let w = rr.get("relW").or_else(|| rr.get("w")).and_then(Value::as_f64);
         let h = rr.get("relH").or_else(|| rr.get("h")).and_then(Value::as_f64);
-        if let (Some(rx), Some(ry), Some(rw), Some(rh)) = (x, y, w, h) {
-            if rw > 0.0 && rh > 0.0 {
+        if let (Some(rx), Some(ry), Some(rw), Some(rh)) = (x, y, w, h)
+            && rw > 0.0 && rh > 0.0 {
                 let cw = (rw as f32).clamp(0.14, 0.96);
                 let ch = (rh as f32).clamp(0.16, 0.96);
                 let cx = (rx as f32).clamp(0.01, (0.99 - cw).max(0.01));
                 let cy = (ry as f32).clamp(0.01, (0.99 - ch).max(0.01));
                 return (cx, cy, cw, ch);
             }
-        }
     }
     let mw = mon.work_w.max(640.0);
     let mh = mon.work_h.max(400.0);
@@ -263,8 +260,8 @@ fn normalize_workspace_app_stage_box(app: &Value, phys_w: u32, phys_h: u32) -> (
 /// 提取路径末级目录/文件名，作为文件夹或项目工作区条目的友好短标题
 fn extract_leaf_name(path: &str) -> String {
     path.trim()
-        .trim_end_matches(|c| c == '\\' || c == '/')
-        .rsplit(|c| c == '\\' || c == '/')
+        .trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or("")
         .to_string()
@@ -1433,6 +1430,7 @@ impl SettingsAppView {
             .enumerate()
             .filter(|(_, a)| a.get("minimized").and_then(Value::as_bool).unwrap_or(false))
             .collect();
+        #[allow(clippy::type_complexity)]
         let screen_groups: Vec<(usize, &WsStageMonitor, Vec<(usize, &Value)>)> = stage_monitors
             .iter()
             .enumerate()
@@ -1637,12 +1635,11 @@ impl SettingsAppView {
 
                 // 确保当前悬停的打开窗口最后绘制（最高 Z 层级），彻底免受其他叠放窗口遮挡！
                 let mut ordered_entries: Vec<(usize, &Value)> = entries.clone();
-                if let Some(hi) = hovered_idx {
-                    if let Some(pos) = ordered_entries.iter().position(|(ai, _)| *ai == hi) {
+                if let Some(hi) = hovered_idx
+                    && let Some(pos) = ordered_entries.iter().position(|(ai, _)| *ai == hi) {
                         let active_item = ordered_entries.remove(pos);
                         ordered_entries.push(active_item);
                     }
-                }
 
                 let stage_body: AnyElement = if ordered_entries.is_empty() {
                     div()
@@ -2858,11 +2855,9 @@ impl SettingsAppView {
                                         .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_del.as_str()))
                                         .and_then(|w| w.get_mut("apps"))
                                         .and_then(Value::as_array_mut)
-                                    {
-                                        if ai < arr.len() {
+                                        && ai < arr.len() {
                                             arr.remove(ai);
                                         }
-                                    }
                                     if this.ws_hovered_app_idx == Some(ai) {
                                         this.ws_hovered_app_idx = None;
                                     }

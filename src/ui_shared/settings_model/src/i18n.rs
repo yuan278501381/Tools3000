@@ -145,13 +145,11 @@ impl SettingsI18n {
 
     /// 完整四级查表：`custom_overrides[key] -> builtin[active_code][key] -> builtin["en"][key] -> fallback`
     pub fn t_owned(&self, key: &str, fallback: &str) -> String {
-        if !key.is_empty() {
-            if let Some(ov) = self.custom_overrides.get(key) {
-                if !ov.is_empty() {
+        if !key.is_empty()
+            && let Some(ov) = self.custom_overrides.get(key)
+                && !ov.is_empty() {
                     return ov.clone();
                 }
-            }
-        }
         self.t(key, fallback).to_string()
     }
 
@@ -172,11 +170,10 @@ impl SettingsI18n {
     /// 按 `key` 优先查 16 语种词典，未命中时按当前语种智能回退至 `fallback_zh`（中文）或 `fallback_en`（其他语种）
     pub fn t_or_bilingual(&self, key: &str, fallback_zh: &str, fallback_en: &str) -> String {
         if !key.is_empty() {
-            if let Some(ov) = self.custom_overrides.get(key) {
-                if !ov.is_empty() {
+            if let Some(ov) = self.custom_overrides.get(key)
+                && !ov.is_empty() {
                     return ov.clone();
                 }
-            }
             let hit = lookup_builtin(&self.code, key);
             if !hit.is_empty() {
                 return hit.to_string();
@@ -187,11 +184,10 @@ impl SettingsI18n {
             }
         }
         // 尝试用中文原文反查 16 语种唯一事实源（例如已在 i18n/locales/*.json 存在的相同文案）
-        if !fallback_zh.is_empty() {
-            if let Some(auto_key) = lookup_key_by_zh(fallback_zh) {
+        if !fallback_zh.is_empty()
+            && let Some(auto_key) = lookup_key_by_zh(fallback_zh) {
                 return self.t_owned(auto_key, fallback_en);
             }
-        }
         if self.code == "zh" {
             fallback_zh.to_string()
         } else if !fallback_en.is_empty() {
@@ -275,7 +271,7 @@ impl SettingsI18n {
                 if zh { "恢复默认" } else if tw { "恢復預設" } else { "Reset" }
             }
             "modified_badge" => {
-                if zh { "已修改" } else if tw { "已修改" } else { "Modified" }
+                if zh || tw { "已修改" } else { "Modified" }
             }
             "feedback_entry" => {
                 if zh { "问题反馈" } else if tw { "問題回饋" } else { "Feedback" }
@@ -296,24 +292,24 @@ impl SettingsI18n {
                 if zh { "保存失败，请检查后端状态" } else if tw { "儲存失敗，請檢查後端狀態" } else { "Failed to save setting" }
             }
             "theme_light" => if zh { "浅色" } else if tw { "淺色" } else { "Light" },
-            "theme_dark" => if zh { "深色" } else if tw { "深色" } else { "Dark" },
+            "theme_dark" => if zh || tw { "深色" } else { "Dark" },
             "theme_system" => if zh { "跟随系统" } else if tw { "跟隨系統" } else { "System" },
             "lang_auto" => if zh { "跟随系统" } else if tw { "跟隨系統" } else { "Auto (System)" },
             "accent_color" => if zh { "主题强调色" } else if tw { "主題強調色" } else { "Accent Color" },
             "admin_badge" => if zh { "管理员" } else if tw { "管理員" } else { "Admin" },
             "group_system" => if zh { "系统" } else if tw { "系統" } else { "SYSTEM" },
-            "group_core" => if zh { "效率工具" } else if tw { "效率工具" } else { "CORE TOOLS" },
+            "group_core" => if zh || tw { "效率工具" } else { "CORE TOOLS" },
             "group_insights" => if zh { "统计与关于" } else if tw { "統計與關於" } else { "INSIGHTS" },
             "search_empty" => if zh { "未找到匹配的设置项或模块" } else if tw { "找不到相符的設定項目或模組" } else { "No matching settings or modules" },
             "hotkey_recording" => if zh { "请按下快捷键... (Esc 取消)" } else if tw { "請按下快速鍵... (Esc 取消)" } else { "Press shortcut... (Esc to cancel)" },
             "hotkey_unbound" => if zh { "未绑定" } else if tw { "未綁定" } else { "Unbound" },
-            "hotkey_clear" => if zh { "清除" } else if tw { "清除" } else { "Clear" },
+            "hotkey_clear" => if zh || tw { "清除" } else { "Clear" },
             "hotkey_exclusions" => if zh { "排除应用" } else if tw { "排除應用程式" } else { "Exclusions" },
             "apply_btn" => if zh { "保存" } else if tw { "儲存" } else { "Save" },
-            "cancel_btn" => if zh { "取消" } else if tw { "取消" } else { "Cancel" },
+            "cancel_btn" => if zh || tw { "取消" } else { "Cancel" },
             "confirm_btn" => if zh { "确认" } else if tw { "確認" } else { "Confirm" },
             "close_btn" => if zh { "关闭" } else if tw { "關閉" } else { "Close" },
-            "add_btn" => if zh { "新增" } else if tw { "新增" } else { "Add" },
+            "add_btn" => if zh || tw { "新增" } else { "Add" },
             "edit_btn" => if zh { "编辑" } else if tw { "編輯" } else { "Edit" },
             "delete_btn" => if zh { "删除" } else if tw { "刪除" } else { "Delete" },
             "browse_btn" => if zh { "浏览..." } else if tw { "瀏覽..." } else { "Browse..." },

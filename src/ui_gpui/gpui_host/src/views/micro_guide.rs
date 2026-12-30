@@ -154,11 +154,10 @@ where
         json!({ "key": MICRO_GUIDES_CONFIG_KEY }),
         move |val| {
             let store = MicroGuideStore::from_config_value(&val);
-            if let Ok(mut slot) = cb.lock() {
-                if let Some(f) = slot.take() {
+            if let Ok(mut slot) = cb.lock()
+                && let Some(f) = slot.take() {
                     f(store);
                 }
-            }
         },
     );
 }

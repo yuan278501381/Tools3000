@@ -20,12 +20,11 @@ scoop install tools3000/tools3000
 
 ## 2. Winget（符合 `microsoft/winget-pkgs` 1.10.0 官方规范）
 
-目录 [`packaging/winget/`](winget/) 包含 4 份完整的微软官方多文件清单：
+目录 [`packaging/winget/`](winget/) 包含 17 份完整的微软官方多文件清单（Version + Installer + 16 语种 Locale）：
 
 - `Yy1.Tools3000.yaml`
 - `Yy1.Tools3000.installer.yaml`
-- `Yy1.Tools3000.locale.en-US.yaml`
-- `Yy1.Tools3000.locale.zh-CN.yaml`
+- `Yy1.Tools3000.locale.<lang>.yaml`（16 语种全覆盖）
 
 ### 本地验证（微软官方验证器）
 

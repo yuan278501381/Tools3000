@@ -183,8 +183,8 @@ pub fn recommend_safe_hotkey_for_conflict(
     let conflict = detect_mainstream_app_conflict(current_combo, false)?;
     let cur_norm = normalize_hotkey_chord_for_advisory(current_combo)?;
 
-    if let Some(factory_dft) = default_capture_hotkey(raw_name) {
-        if !factory_dft.is_empty()
+    if let Some(factory_dft) = default_capture_hotkey(raw_name)
+        && !factory_dft.is_empty()
             && detect_mainstream_app_conflict(factory_dft, false).is_none()
             && normalize_hotkey_chord_for_advisory(factory_dft)
                 .map(|n| !n.eq_ignore_ascii_case(&cur_norm))
@@ -193,7 +193,6 @@ pub fn recommend_safe_hotkey_for_conflict(
         {
             return Some(factory_dft.to_string());
         }
-    }
 
     let key = conflict.main_key;
     let candidates = [

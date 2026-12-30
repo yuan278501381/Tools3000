@@ -3743,7 +3743,15 @@
     "animOptSlide": "Wysunięcie",
     "animOptPop": "Wyskoczenie",
     "animOptFade": "Zanikanie",
-    "animOptNone": "Brak"
+    "animOptNone": "Brak",
+    "showMouse": "Pokaż akcje myszy (mysz wektorowa)",
+    "showMouseDesc": "Wyświetla kliknięcia lewym, prawym i środkowym przyciskiem oraz przewijanie w górę i w dół na myszy wektorowej.",
+    "bothMutedShort": "Oba wyciszone",
+    "bothChannelsMutedTip": "Wyświetlanie klawiatury i myszy jest wyłączone. Nakładka pozostaje cicha przy włączonym module; włącz dowolną opcję, aby wznowić.",
+    "testBothMutedToast": "Klawiatura i mysz są wyłączone. Włącz co najmniej jeden kanał przed testem.",
+    "channelSummaryBoth": "Kanały: Klawiatura + Mysz",
+    "channelSummaryKeyboardOnly": "Kanał: Tylko klawiatura",
+    "channelSummaryMouseOnly": "Kanał: Tylko mysz"
   },
   "quicklook": {
     "emptyTitle": "Wybierz plik w Eksploratorze plików i naciśnij Spację",

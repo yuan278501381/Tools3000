@@ -1,0 +1,24 @@
+[package]
+name = "t3k-keycast"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 按键回显纯 Rust 2024 引擎（胶囊合批连击 xN、密码框与隐私应用静音、3x3 九宫格定位与 WCAG AAA 高对比样式令牌）"
+
+[lib]
+name = "t3k_keycast"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

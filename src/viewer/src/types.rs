@@ -323,12 +323,11 @@ impl DefaultZoomMode {
                 // 识别高分屏截图/设计稿自身内嵌的显示 DPI（115..=290 DPI，如 120/144/168/192/240）：
                 // 扣减图片自带的高分倍率，使 2x 截图在 4K 200% 屏上自动呈现精准物理 1:1，绝不二次放大；
                 // 72/96 DPI 或缺失 DPI 按普通 1x 位图处理；>=300 DPI 属于冲印打印标注，不误杀舒适缩放。
-                if let Some(img_dpi) = image_source_dpi {
-                    if img_dpi.is_finite() && (115.0..=290.0).contains(&img_dpi) {
+                if let Some(img_dpi) = image_source_dpi
+                    && img_dpi.is_finite() && (115.0..=290.0).contains(&img_dpi) {
                         let screen_dpi = screen_scale * 96.0;
                         return (screen_dpi / img_dpi).clamp(1.0, screen_scale);
                     }
-                }
                 screen_scale
             }
             Self::Scale125 => 1.25,

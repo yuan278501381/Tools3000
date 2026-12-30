@@ -190,6 +190,8 @@ impl ClipboardEntry {
             push_json_str(&self.html_rel_path, &mut out);
             out.push_str(",\"rtfFile\":");
             push_json_str(&self.rtf_rel_path, &mut out);
+            out.push_str(",\"contentHash\":");
+            push_json_str(&self.content_hash, &mut out);
         }
         out.push_str(",\"hasRichText\":");
         out.push_str(if self.has_rich_text() { "true" } else { "false" });
@@ -294,8 +296,8 @@ pub fn detect_color_hex(raw: &str) -> Option<String> {
         return None;
     }
 
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if let Some(hex) = trimmed.strip_prefix('#')
+        && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             match hex.len() {
                 3 => {
                     let b = hex.as_bytes();
@@ -315,7 +317,6 @@ pub fn detect_color_hex(raw: &str) -> Option<String> {
                 _ => return None,
             }
         }
-    }
 
     let low = trimmed.to_ascii_lowercase();
     if let Some(inner) = low.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
@@ -400,7 +401,7 @@ pub fn push_json_str(s: &str, out: &mut String) {
 
 pub fn sanitize_blob_filename(raw: &str) -> String {
     let base = raw
-        .rsplit(|c| c == '\\' || c == '/')
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or("")
         .trim();
@@ -445,11 +446,10 @@ pub fn sanitize_image_ext(raw: &str) -> Option<&'static str> {
 /// 从安全 blob 文件名提取受支持的图片扩展名（失败默认回退 "png"）
 pub fn extract_safe_image_ext_from_filename(filename: &str) -> &'static str {
     let safe = sanitize_blob_filename(filename);
-    if let Some((_, ext)) = safe.rsplit_once('.') {
-        if let Some(valid) = sanitize_image_ext(ext) {
+    if let Some((_, ext)) = safe.rsplit_once('.')
+        && let Some(valid) = sanitize_image_ext(ext) {
             return valid;
         }
-    }
     "png"
 }
 

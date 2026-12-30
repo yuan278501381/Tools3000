@@ -204,7 +204,7 @@ fn paint_dxf_scene(bounds: Bounds<Pixels>, dxf: &DxfData, state: &DxfViewState, 
                 if ent.pts.len() >= 4 {
                     let p0 = to_pt(ent.pts[0], ent.pts[1]);
                     pb.move_to(p0);
-                    for pair in ent.pts[2..].chunks_exact(2) {
+                    for pair in ent.pts[2..].as_chunks::<2>().0 {
                         pb.line_to(to_pt(pair[0], pair[1]));
                     }
                     if ent.closed {
@@ -231,8 +231,8 @@ fn paint_dxf_scene(bounds: Bounds<Pixels>, dxf: &DxfData, state: &DxfViewState, 
                 }
             }
             // 3 = Arc
-            3 => {
-                if ent.pts.len() >= 2 && ent.radius > 0.0 {
+            3
+                if ent.pts.len() >= 2 && ent.radius > 0.0 => {
                     let ccx = ent.pts[0];
                     let ccy = ent.pts[1];
                     let r = ent.radius;
@@ -254,7 +254,6 @@ fn paint_dxf_scene(bounds: Bounds<Pixels>, dxf: &DxfData, state: &DxfViewState, 
                         }
                     }
                 }
-            }
             _ => {}
         }
     }
@@ -319,6 +318,7 @@ impl Model3dViewState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_mesh_3d_canvas_view<FWheel, FLeftDown, FRightDown, FMove, FUp>(
     mesh: MeshData,
     state: Model3dViewState,
@@ -493,8 +493,8 @@ fn paint_mesh_3d_scene(
         }
     }
 
-    if let Some(wpb) = wire_pb {
-        if let Ok(path) = wpb.build() {
+    if let Some(wpb) = wire_pb
+        && let Ok(path) = wpb.build() {
             let wc = if dark {
                 hex_alpha(0xE2E8F0, 0x3A)
             } else {
@@ -502,5 +502,4 @@ fn paint_mesh_3d_scene(
             };
             window.paint_path(path, wc);
         }
-    }
 }

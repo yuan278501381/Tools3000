@@ -3743,7 +3743,15 @@
     "animOptSlide": "Kaydır",
     "animOptPop": "Kabarcık",
     "animOptFade": "Solma",
-    "animOptNone": "Yok"
+    "animOptNone": "Yok",
+    "showMouse": "Fare girişini göster (vektörel fare)",
+    "showMouseDesc": "Sol, sağ ve orta tıklamalar ile yukarı/aşağı kaydırmayı vektörel fare göstergesiyle canlı gösterir.",
+    "bothMutedShort": "İkisi de kapalı",
+    "bothChannelsMutedTip": "Klavye ve fare gösterimi şu anda kapalı. Modül açık kalsa da ekranda gösterim yapılmaz; devam etmek için en az birini açın.",
+    "testBothMutedToast": "Klavye ve fare gösterimi kapalı. Test etmek için en az birini etkinleştirin.",
+    "channelSummaryBoth": "Kanallar: Klavye + Fare",
+    "channelSummaryKeyboardOnly": "Kanal: Yalnızca klavye",
+    "channelSummaryMouseOnly": "Kanal: Yalnızca fare"
   },
   "quicklook": {
     "emptyTitle": "Dosya Gezgini'nde bir dosya seçin ve Space tuşuna basın",

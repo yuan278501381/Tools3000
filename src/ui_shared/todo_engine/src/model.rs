@@ -509,8 +509,7 @@ where
     }
 
     deserializer
-        .deserialize_seq(AttSeqVisitor)
-        .or_else(|e| Err(de::Error::custom(e)))
+        .deserialize_seq(AttSeqVisitor).map_err(de::Error::custom)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -720,11 +719,10 @@ pub fn parse_reminder_local_dt(raw: &str) -> Option<DateTime<Local>> {
         "%Y-%m-%dT%H:%M",
     ];
     for fmt in LOCAL_FMTS {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
-            if let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt)
+            && let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
                 return Some(dt);
             }
-        }
     }
     None
 }
@@ -766,11 +764,10 @@ pub fn suggested_later_today_reminder(now: DateTime<Local>) -> String {
     } else {
         (now.date_naive() + Duration::days(1)).and_hms_opt(9, 0, 0)
     };
-    if let Some(ndt) = target {
-        if let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
+    if let Some(ndt) = target
+        && let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
             return format_reminder_local_input(dt);
         }
-    }
     format_reminder_local_input(now + Duration::hours(2))
 }
 
@@ -1001,23 +998,21 @@ pub fn compute_between_position_key(low: &str, high: Option<&str>) -> String {
         }
         if nb > pb.saturating_add(1) {
             let mid = pb + (nb - pb) / 2;
-            if mid >= MIN_B && mid <= MAX_B {
+            if (MIN_B..=MAX_B).contains(&mid) {
                 out.push(mid);
-                if let Ok(s) = String::from_utf8(out.clone()) {
-                    if s.as_str() > low && s.as_str() < n_str {
+                if let Ok(s) = String::from_utf8(out.clone())
+                    && s.as_str() > low && s.as_str() < n_str {
                         return s;
                     }
-                }
             }
         }
         out.push(pb);
         let mut tail = out.clone();
         tail.push(b'm');
-        if let Ok(s) = String::from_utf8(tail) {
-            if s.as_str() > low && s.as_str() < n_str {
+        if let Ok(s) = String::from_utf8(tail)
+            && s.as_str() > low && s.as_str() < n_str {
                 return s;
             }
-        }
     }
     format!("{low}m")
 }
@@ -1034,11 +1029,10 @@ pub fn compute_position_key_before(upper: &str) -> String {
             let mut out = bytes[..i].to_vec();
             out.push(bytes[i] - 1);
             out.push(b'm');
-            if let Ok(s) = String::from_utf8(out) {
-                if !s.is_empty() && s.as_str() < upper {
+            if let Ok(s) = String::from_utf8(out)
+                && !s.is_empty() && s.as_str() < upper {
                     return s;
                 }
-            }
         }
     }
     if bytes.len() > 1 {

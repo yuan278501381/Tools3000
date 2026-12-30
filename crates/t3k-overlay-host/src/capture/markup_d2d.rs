@@ -1,0 +1,2188 @@
+//! P3 D2D 实时矢量标注预览与纯 GPU 美化外壳渲染器 (`markup_d2d.rs`)。
+//!
+//! 严格对齐 `main (v1.7.25)` 与 `t3k-capture-markup` SSOT：
+//! 1. 严格 3 层合成顺序（滤镜层 -> 多聚光灯并集遮罩层 -> 前景矢量层），支持选区圆角/矩形裁剪且控柄在裁剪层外绘制；
+//! 2. `LayerParamsGuard` RAII 守卫彻底根治 `ManuallyDrop` COM 泄漏；
+//! 3. 局部放大镜采用 `HIGH_QUALITY_CUBIC` + `BORDER_REPLICATE`、DPI 缩放半径与角标 (`>= 11.8px`)、圆/方镜双形态及先引出后镜面图层序；
+//! 4. 完整复刻 10 种端帽、空心回缩不穿心、锁角虚线、全工具 `Wavy`、`SweepFade` 尾无黑印、曲线文字弧长 LUT 防倒立、自由荧光笔/多点折线；
+//! 5. 导出纯 GPU D2D 外扩美化外壳实时预览 API（原图 1:1 原位不动、绝不压扁、0 每帧 CPU `BeautyShell::apply`、支持先标注后美壳）。
+
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::f32::consts::PI;
+use std::mem::ManuallyDrop;
+
+use t3k_capture_markup::preview_bridge::hash_non_magnifier_scene_signature;
+use t3k_capture_markup::{
+    AdaptiveDashResult, ArrowStyle, BeautyShellOptions, BeautyShellStyle, LineCapGeometry,
+    LineCapStyle, LineStyle, MarkupColor, MarkupElement, MarkupRasterizer, MarkupTool,
+    NumberBadgeShape, PointI, TextAlign, TextMarkupMode, TextReplaceEngine, TextReplaceRenderSpec,
+    WatermarkConfig, WatermarkContext, apply_blur_effect, apply_inpaint_element_to_canvas,
+    apply_mosaic_effect, build_cubic_ribbon_arrow_mesh, build_curved_path_lut,
+    build_ellipse_float_contour, build_line_cap_geometry, build_line_or_curve_path,
+    build_rounded_rect_float_contour, build_sweep_fade_arrow_mesh, build_tapered_arrow_mesh,
+    compute_adaptive_text_outline_color, compute_cap_trim_metrics, compute_effect_roi,
+    compute_loupe_boundary_distance, crop_bgra_roi, element_selection_box, eval_wavy_points,
+    generate_catmull_rom_spline, hash_element_roi_key, layout_curved_glyphs,
+    needs_catmull_rom_smoothing, resolve_arrow_outline_color, resolve_cubic_ribbon_points,
+    resolve_curved_text_control_points, resolve_effective_beauty_padding,
+    resolve_effective_line_caps, resolve_sweep_fade_points, sample_region_luminance,
+    solve_closed_smooth_adaptive_dash, solve_open_adaptive_dash, solve_phase_locked_wavy_polyline,
+    solve_rect_adaptive_dash, trim_polyline_ends,
+};
+use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI};
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_FLAT,
+    D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_EXCLUDE, D2D1_COMBINE_MODE_UNION,
+    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1Brush, ID2D1DeviceContext, ID2D1Geometry,
+    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS,
+    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, IDWriteTextFormat, IDWriteTextLayout,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::core::Interface;
+
+use crate::capture::inplace_translate_flow::TextReplaceSessionState;
+use crate::native_win::{draw_image_buf_d2d, rect_f_to_d2d};
+use crate::overlay_i18n::OverlayI18n;
+use crate::render::d2d::{
+    SharedGraphics, TextAlign as D2dTextAlign, TextParaAlign, rect_f, rgba, rounded_rect,
+};
+
+const MAX_ROI_BITMAP_CACHE: usize = 24;
+const MAX_LOCAL_FILTER_PATCH_CACHE: usize = 16;
+const MAX_STATIC_TEXT_LAYOUT_CACHE: usize = 16;
+const BEAUTY_MAC_TITLE_BAR_HEIGHT: f32 = 28.0;
+const BEAUTY_THIN_LINE_PADDING_MAX: u32 = 8;
+
+/// 高效 8 方向等距单位描边偏移表（零三角函数、减少 33% 实时预览 `DrawTextLayout` Pass 数）。
+const OUTLINE_8_DIRS: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2),
+    (0.0, 1.0),
+    (-std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2),
+    (-1.0, 0.0),
+    (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2),
+    (0.0, -1.0),
+    (std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2),
+];
+
+#[derive(Clone)]
+struct CachedRoiEntry {
+    rt_raw: usize,
+    key: u64,
+    roi: RectI,
+    bitmap: ID2D1Bitmap,
+}
+
+#[derive(Clone)]
+struct CachedLocalPatchEntry {
+    key: u64,
+    roi: RectI,
+    image: ImageBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedTextLayoutKey {
+    factory_raw: usize,
+    text: String,
+    family: String,
+    locale: String,
+    font_size_bits: u32,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    align: u8,
+    wrap: bool,
+    rtl: bool,
+    max_w_bits: u32,
+    max_h_bits: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InlineTextBitmapKey {
+    rt_raw: usize,
+    layout_key: CachedTextLayoutKey,
+    color_rgba: [u8; 4],
+    outline_enabled: bool,
+    outline_rgba: [u8; 4],
+    outline_px_bits: u32,
+    shadow_enabled: bool,
+}
+
+struct CachedInlineTextBitmap {
+    key: InlineTextBitmapKey,
+    pad: f32,
+    width: f32,
+    height: f32,
+    bitmap: ID2D1Bitmap,
+}
+
+thread_local! {
+    static ROI_BITMAP_CACHE: RefCell<VecDeque<CachedRoiEntry>> = const { RefCell::new(VecDeque::new()) };
+    static LOCAL_FILTER_PATCH_CACHE: RefCell<VecDeque<CachedLocalPatchEntry>> = const { RefCell::new(VecDeque::new()) };
+    static INLINE_TEXT_LAYOUT_CACHE: RefCell<Option<(CachedTextLayoutKey, IDWriteTextLayout, DWRITE_TEXT_METRICS)>> = const { RefCell::new(None) };
+    static STATIC_TEXT_LAYOUT_CACHE: RefCell<VecDeque<(CachedTextLayoutKey, IDWriteTextLayout)>> = const { RefCell::new(VecDeque::new()) };
+    static INLINE_TEXT_BITMAP_CACHE: RefCell<Option<CachedInlineTextBitmap>> = const { RefCell::new(None) };
+    static CACHED_DASH_4_3_STROKE: RefCell<Option<(usize, ID2D1StrokeStyle)>> = const { RefCell::new(None) };
+}
+
+/// 冷路径/离屏渲染目标销毁前清空全部线程局部标注 D2D/DWrite 缓存，防 `LdrShutdownProcess` 竞态。
+pub(crate) fn clear_roi_bitmap_cache() {
+    ROI_BITMAP_CACHE.with(|cell| cell.borrow_mut().clear());
+    LOCAL_FILTER_PATCH_CACHE.with(|cell| cell.borrow_mut().clear());
+    INLINE_TEXT_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+    STATIC_TEXT_LAYOUT_CACHE.with(|cell| cell.borrow_mut().clear());
+    INLINE_TEXT_BITMAP_CACHE.with(|cell| *cell.borrow_mut() = None);
+    CACHED_DASH_4_3_STROKE.with(|cell| *cell.borrow_mut() = None);
+    crate::capture::markup_d2d_handles::clear_magnifier_gpu_cache();
+}
+
+#[cfg(test)]
+pub(crate) fn inline_text_layout_cache_raw_ptr() -> Option<usize> {
+    INLINE_TEXT_LAYOUT_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|(_, layout, _)| layout.as_raw() as usize)
+    })
+}
+
+/// RAII 守卫：确保 `D2D1_LAYER_PARAMETERS` 的 `ManuallyDrop` COM 接口在任意退出路径 100% 释放。
+struct LayerParamsGuard(D2D1_LAYER_PARAMETERS);
+impl Drop for LayerParamsGuard {
+    fn drop(&mut self) {
+        unsafe {
+            ManuallyDrop::drop(&mut self.0.geometricMask);
+            ManuallyDrop::drop(&mut self.0.opacityBrush);
+        }
+    }
+}
+
+fn with_geometry_clip_layer(rt: &ID2D1RenderTarget, bounds: D2D_RECT_F, clip_geo: ID2D1Geometry, f: impl FnOnce()) {
+    let Ok(layer) = (unsafe { rt.CreateLayer(None) }) else {
+        f();
+        return;
+    };
+    let guard = LayerParamsGuard(D2D1_LAYER_PARAMETERS {
+        contentBounds: bounds,
+        geometricMask: ManuallyDrop::new(Some(clip_geo)),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: mat_identity(),
+        opacity: 1.0,
+        opacityBrush: ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+    });
+    unsafe { rt.PushLayer(&guard.0, &layer) };
+    f();
+    unsafe { rt.PopLayer() };
+}
+
+fn with_rounded_or_rect_clip(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, rc: D2D_RECT_F, r: f32, bounds: D2D_RECT_F, f: impl FnOnce()) {
+    if r > 0.5
+        && let Ok(rr_geo) = unsafe { gfx.d2d_factory.CreateRoundedRectangleGeometry(&rounded_rect(rc, r)) }
+        && let Ok(cg) = rr_geo.cast::<ID2D1Geometry>()
+    {
+        with_geometry_clip_layer(rt, bounds, cg, f);
+    } else {
+        unsafe { rt.PushAxisAlignedClip(&rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        f();
+        unsafe { rt.PopAxisAlignedClip() };
+    }
+}
+
+fn draw_bitmap_high_quality_cubic(rt: &ID2D1RenderTarget, bmp: &ID2D1Bitmap, dst: D2D_RECT_F, src: Option<D2D_RECT_F>, opacity: f32) {
+    if let Ok(dc) = rt.cast::<ID2D1DeviceContext>() {
+        unsafe {
+            dc.DrawBitmap(bmp, Some(&dst), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, src.as_ref().map(|r| r as *const D2D_RECT_F), None);
+        }
+    } else {
+        unsafe {
+            rt.DrawBitmap(bmp, Some(&dst), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src.as_ref().map(|r| r as *const D2D_RECT_F));
+        }
+    }
+}
+
+#[inline]
+fn mc_to_d2d(c: MarkupColor) -> D2D1_COLOR_F {
+    rgba(c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, c.a as f32 / 255.0)
+}
+#[inline]
+fn pt2f(x: f32, y: f32) -> Vector2 { Vector2 { x, y } }
+#[inline]
+fn mat_identity() -> Matrix3x2 { Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 } }
+#[inline]
+fn mat_translate(dx: f32, dy: f32) -> Matrix3x2 { Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: dx, m32: dy } }
+#[inline]
+fn infinite_rect() -> D2D_RECT_F { rect_f(-1.0e7, -1.0e7, 1.0e7, 1.0e7) }
+
+#[inline]
+pub(crate) fn mul_mat_pub(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
+    mul_mat(a, b)
+}
+
+#[inline]
+pub(crate) fn mat_rotate_at_pub(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    mat_rotate_at(deg, cx, cy)
+}
+
+pub(crate) fn make_custom_dash_style_pub(gfx: &SharedGraphics, dashes: &[f32]) -> Option<ID2D1StrokeStyle> {
+    make_custom_dash_style(gfx, dashes)
+}
+
+pub(crate) fn build_polygon_geometry_pub(gfx: &SharedGraphics, pts: &[(f32, f32)], closed: bool) -> Option<ID2D1PathGeometry> {
+    build_polygon_geometry(gfx, pts, closed)
+}
+
+pub(crate) fn make_text_format_pub(gfx: &SharedGraphics, spec: &D2dTextFormatSpec<'_>) -> Option<IDWriteTextFormat> {
+    make_text_format(gfx, spec)
+}
+
+pub(crate) fn draw_number_badge_d2d_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    elem: &MarkupElement,
+) {
+    draw_number_badge_d2d(gfx, rt, brush, elem);
+}
+
+pub(crate) fn draw_rect_stroke_styled_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rc: D2D_RECT_F,
+    r: f32,
+    style: LineStyle,
+    brush: &ID2D1SolidColorBrush,
+    sw: f32,
+) {
+    draw_rect_stroke_styled(gfx, rt, rc, r, style, brush, sw);
+}
+
+pub(crate) fn draw_ellipse_stroke_styled_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    style: LineStyle,
+    brush: &ID2D1SolidColorBrush,
+    sw: f32,
+) {
+    draw_ellipse_stroke_styled(gfx, rt, cx, cy, rx, ry, style, brush, sw);
+}
+
+pub(crate) fn draw_adaptive_dash_d2d_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    dash: &AdaptiveDashResult,
+    brush: &ID2D1Brush,
+    width: f32,
+) {
+    draw_adaptive_dash_d2d(gfx, rt, dash, brush, width);
+}
+
+pub(crate) fn create_d2d_bitmap_from_image_pub(
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+) -> Option<ID2D1Bitmap> {
+    create_d2d_bitmap_from_image(rt, img)
+}
+
+pub(crate) fn draw_bitmap_high_quality_cubic_pub(
+    rt: &ID2D1RenderTarget,
+    bmp: &ID2D1Bitmap,
+    dst: D2D_RECT_F,
+    src: Option<D2D_RECT_F>,
+    opacity: f32,
+) {
+    draw_bitmap_high_quality_cubic(rt, bmp, dst, src, opacity);
+}
+
+pub(crate) fn with_geometry_clip_layer_pub(
+    rt: &ID2D1RenderTarget,
+    bounds: D2D_RECT_F,
+    clip_geo: ID2D1Geometry,
+    f: impl FnOnce(),
+) {
+    with_geometry_clip_layer(rt, bounds, clip_geo, f);
+}
+
+pub(crate) fn with_rounded_or_rect_clip_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rc: D2D_RECT_F,
+    r: f32,
+    bounds: D2D_RECT_F,
+    f: impl FnOnce(),
+) {
+    with_rounded_or_rect_clip(gfx, rt, rc, r, bounds, f);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_multi_layer_rr_shadow_pub(
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rc: D2D_RECT_F,
+    r: f32,
+    steps: i32,
+    max_sp: f32,
+    max_dy: f32,
+    dy_pow: f32,
+    top_k: f32,
+    peak_a: f32,
+    rgb: (f32, f32, f32),
+) {
+    draw_multi_layer_rr_shadow(rt, brush, rc, r, steps, max_sp, max_dy, dy_pow, top_k, peak_a, rgb);
+}
+
+#[inline]
+pub(crate) fn rect_i_intersects_pub(a: RectI, b: RectI) -> bool {
+    rect_i_intersects(a, b)
+}
+
+#[inline]
+pub(crate) fn blit_patch_overlap_into_roi_pub(
+    dst: &mut ImageBuf,
+    dst_roi: RectI,
+    patch_roi: RectI,
+    patch: &ImageBuf,
+) {
+    blit_patch_overlap_into_roi(dst, dst_roi, patch_roi, patch);
+}
+
+#[inline]
+fn mul_mat(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
+    Matrix3x2 {
+        m11: a.m11 * b.m11 + a.m12 * b.m21, m12: a.m11 * b.m12 + a.m12 * b.m22,
+        m21: a.m21 * b.m11 + a.m22 * b.m21, m22: a.m21 * b.m12 + a.m22 * b.m22,
+        m31: a.m31 * b.m11 + a.m32 * b.m21 + b.m31, m32: a.m31 * b.m12 + a.m32 * b.m22 + b.m32,
+    }
+}
+
+#[inline]
+fn mat_rotate_at(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    if deg.abs() < 0.05 { return mat_identity(); }
+    let (s, c) = deg.to_radians().sin_cos();
+    Matrix3x2 { m11: c, m12: s, m21: -s, m22: c, m31: cx - cx * c + cy * s, m32: cy - cx * s - cy * c }
+}
+
+fn make_miter_stroke_style(gfx: &SharedGraphics) -> Option<ID2D1StrokeStyle> {
+    let props = D2D1_STROKE_STYLE_PROPERTIES {
+        startCap: D2D1_CAP_STYLE_FLAT, endCap: D2D1_CAP_STYLE_FLAT, dashCap: D2D1_CAP_STYLE_FLAT,
+        lineJoin: D2D1_LINE_JOIN_MITER, miterLimit: 3.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0,
+    };
+    unsafe { gfx.d2d_factory.CreateStrokeStyle(&props, None).ok() }
+}
+
+fn make_custom_dash_style(gfx: &SharedGraphics, dashes: &[f32]) -> Option<ID2D1StrokeStyle> {
+    let props = D2D1_STROKE_STYLE_PROPERTIES {
+        startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND,
+        lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_CUSTOM, dashOffset: 0.0,
+    };
+    unsafe { gfx.d2d_factory.CreateStrokeStyle(&props, Some(dashes)).ok() }
+}
+
+fn get_or_create_dash_4_3_stroke(gfx: &SharedGraphics) -> Option<ID2D1StrokeStyle> {
+    let fac_raw = gfx.d2d_factory.as_raw() as usize;
+    if let Some(hit) = CACHED_DASH_4_3_STROKE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|(raw, _)| *raw == fac_raw)
+            .map(|(_, s)| s.clone())
+    }) {
+        return Some(hit);
+    }
+    let created = make_custom_dash_style(gfx, &[4.0, 3.0])?;
+    CACHED_DASH_4_3_STROKE.with(|cell| *cell.borrow_mut() = Some((fac_raw, created.clone())));
+    Some(created)
+}
+
+pub(crate) struct D2dTextFormatSpec<'a> {
+    pub(crate) family: &'a str, pub(crate) locale: &'a str, pub(crate) font_sz: f32, pub(crate) bold: bool, pub(crate) italic: bool,
+    pub(crate) align: TextAlign, pub(crate) center_para: bool, pub(crate) wrap: bool, pub(crate) rtl: bool,
+}
+
+fn make_text_format(gfx: &SharedGraphics, spec: &D2dTextFormatSpec<'_>) -> Option<IDWriteTextFormat> {
+    let weight_u32 = if spec.bold {
+        DWRITE_FONT_WEIGHT_BOLD.0 as u32
+    } else {
+        DWRITE_FONT_WEIGHT_NORMAL.0 as u32
+    };
+    let align = match spec.align {
+        TextAlign::Left => D2dTextAlign::Leading,
+        TextAlign::Center => D2dTextAlign::Center,
+        TextAlign::Right => D2dTextAlign::Trailing,
+    };
+    let para = if spec.center_para {
+        TextParaAlign::Center
+    } else {
+        TextParaAlign::Near
+    };
+    gfx.create_text_format_cached_ex(
+        spec.family,
+        spec.locale,
+        spec.font_sz.max(8.0),
+        weight_u32,
+        spec.italic,
+        align,
+        para,
+        spec.rtl,
+        spec.wrap,
+        false,
+    )
+    .ok()
+}
+
+fn get_or_create_inline_text_layout(
+    gfx: &SharedGraphics,
+    key: &CachedTextLayoutKey,
+    spec: &D2dTextFormatSpec<'_>,
+    max_w: f32,
+    max_h: f32,
+) -> Option<(IDWriteTextLayout, DWRITE_TEXT_METRICS)> {
+    if let Some(hit) = INLINE_TEXT_LAYOUT_CACHE.with(|cell| {
+        let guard = cell.borrow();
+        guard
+            .as_ref()
+            .filter(|(k, _, _)| k == key)
+            .map(|(_, l, m)| (l.clone(), *m))
+    }) {
+        return Some(hit);
+    }
+    let fmt = make_text_format(gfx, spec)?;
+    let wide: Vec<u16> = key.text.encode_utf16().collect();
+    let layout = unsafe {
+        gfx.dwrite_factory
+            .CreateTextLayout(&wide, &fmt, max_w, max_h)
+            .ok()?
+    };
+    if key.underline {
+        unsafe {
+            let _ = layout.SetUnderline(
+                true,
+                DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                },
+            );
+        }
+    }
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    let _ = unsafe { layout.GetMetrics(&mut metrics) };
+    INLINE_TEXT_LAYOUT_CACHE.with(|cell| {
+        *cell.borrow_mut() = Some((key.clone(), layout.clone(), metrics));
+    });
+    Some((layout, metrics))
+}
+
+fn get_or_create_static_text_layout(
+    gfx: &SharedGraphics,
+    key: &CachedTextLayoutKey,
+    spec: &D2dTextFormatSpec<'_>,
+    max_w: f32,
+    max_h: f32,
+) -> Option<IDWriteTextLayout> {
+    if let Some(hit) = STATIC_TEXT_LAYOUT_CACHE.with(|cell| {
+        let mut q = cell.borrow_mut();
+        let pos = q.iter().position(|(k, _)| k == key)?;
+        let entry = q.remove(pos)?;
+        let cloned = entry.1.clone();
+        q.push_back(entry);
+        Some(cloned)
+    }) {
+        return Some(hit);
+    }
+    let fmt = make_text_format(gfx, spec)?;
+    let wide: Vec<u16> = key.text.encode_utf16().collect();
+    let layout = unsafe {
+        gfx.dwrite_factory
+            .CreateTextLayout(&wide, &fmt, max_w, max_h)
+            .ok()?
+    };
+    if key.underline {
+        unsafe {
+            let _ = layout.SetUnderline(
+                true,
+                DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: wide.len() as u32,
+                },
+            );
+        }
+    }
+    STATIC_TEXT_LAYOUT_CACHE.with(|cell| {
+        let mut q = cell.borrow_mut();
+        while q.len() >= MAX_STATIC_TEXT_LAYOUT_CACHE {
+            q.pop_front();
+        }
+        q.push_back((key.clone(), layout.clone()));
+    });
+    Some(layout)
+}
+
+fn build_polygon_geometry(gfx: &SharedGraphics, pts: &[(f32, f32)], closed: bool) -> Option<ID2D1PathGeometry> {
+    if pts.len() < 2 { return None; }
+    unsafe {
+        let geo = gfx.d2d_factory.CreatePathGeometry().ok()?;
+        let sink = geo.Open().ok()?;
+        if closed { sink.SetFillMode(D2D1_FILL_MODE_WINDING); }
+        sink.BeginFigure(pt2f(pts[0].0, pts[0].1), if closed { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+        for &p in &pts[1..] { sink.AddLine(pt2f(p.0, p.1)); }
+        sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+        sink.Close().ok()?;
+        Some(geo)
+    }
+}
+
+fn draw_adaptive_dash_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, dash: &AdaptiveDashResult, brush: &ID2D1Brush, width: f32) {
+    let rs = gfx.get_or_create_round_stroke_style();
+    let sw = width.max(1.0);
+    unsafe {
+        for seg in &dash.segments {
+            if seg.len() == 2 {
+                rt.DrawLine(pt2f(seg[0].0, seg[0].1), pt2f(seg[1].0, seg[1].1), brush, sw, rs.as_ref());
+            } else if let Some(geo) = build_polygon_geometry(gfx, seg, false) {
+                rt.DrawGeometry(&geo, brush, sw, rs.as_ref());
+            }
+        }
+        let r = (sw * 0.52).max(0.8);
+        for &(dx, dy) in &dash.dots {
+            rt.FillEllipse(&D2D1_ELLIPSE { point: pt2f(dx, dy), radiusX: r, radiusY: r }, brush);
+        }
+    }
+}
+
+fn draw_wavy_polyline_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, pts: &[(f32, f32)], closed: bool, brush: &ID2D1Brush, width: f32) {
+    let wave = solve_phase_locked_wavy_polyline(pts, closed, width, 0.0, 0.0);
+    if let Some(geo) = build_polygon_geometry(gfx, &wave, closed) {
+        let rs = gfx.get_or_create_round_stroke_style();
+        unsafe { rt.DrawGeometry(&geo, brush, width.max(1.0), rs.as_ref()) };
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_styled_polyline_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, pts: &[(f32, f32)], style: LineStyle,
+    brush: &ID2D1Brush, width: f32, start_inset: f32, end_inset: f32, start_gap: bool, end_gap: bool,
+) {
+    if pts.len() < 2 { return; }
+    let sw = width.max(1.0);
+    match style {
+        LineStyle::Solid => {
+            let rs = gfx.get_or_create_round_stroke_style();
+            unsafe {
+                if pts.len() == 2 {
+                    rt.DrawLine(pt2f(pts[0].0, pts[0].1), pt2f(pts[1].0, pts[1].1), brush, sw, rs.as_ref());
+                } else if let Some(geo) = build_polygon_geometry(gfx, pts, false) {
+                    rt.DrawGeometry(&geo, brush, sw, rs.as_ref());
+                }
+            }
+        }
+        LineStyle::Wavy => draw_wavy_polyline_d2d(gfx, rt, pts, false, brush, sw),
+        LineStyle::Dashed | LineStyle::Dotted | LineStyle::DashDot => {
+            let dash = solve_open_adaptive_dash(pts, sw, style, start_inset, end_inset, start_gap, end_gap);
+            draw_adaptive_dash_d2d(gfx, rt, &dash, brush, sw);
+        }
+    }
+}
+
+fn draw_rect_stroke_styled(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, rc: D2D_RECT_F, r: f32, style: LineStyle, brush: &ID2D1SolidColorBrush, sw: f32) {
+    let rs = gfx.get_or_create_round_stroke_style();
+    match style {
+        LineStyle::Solid => unsafe {
+            if r > 0.5 { rt.DrawRoundedRectangle(&rounded_rect(rc, r), brush, sw, rs.as_ref()); }
+            else { rt.DrawRectangle(&rc, brush, sw, rs.as_ref()); }
+        },
+        LineStyle::Wavy => {
+            let c = build_rounded_rect_float_contour(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, r, 10);
+            if let Ok(b) = brush.cast::<ID2D1Brush>() { draw_wavy_polyline_d2d(gfx, rt, &c, true, &b, sw); }
+        }
+        _ => {
+            let dash = solve_rect_adaptive_dash(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, r, sw, style, 0.0);
+            if let Ok(b) = brush.cast::<ID2D1Brush>() { draw_adaptive_dash_d2d(gfx, rt, &dash, &b, sw); }
+        }
+    }
+}
+
+fn draw_ellipse_stroke_styled(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, cx: f32, cy: f32, rx: f32, ry: f32, style: LineStyle, brush: &ID2D1SolidColorBrush, sw: f32) {
+    let rs = gfx.get_or_create_round_stroke_style();
+    match style {
+        LineStyle::Solid => unsafe {
+            rt.DrawEllipse(&D2D1_ELLIPSE { point: pt2f(cx, cy), radiusX: rx, radiusY: ry }, brush, sw, rs.as_ref());
+        },
+        LineStyle::Wavy => {
+            if let Ok(b) = brush.cast::<ID2D1Brush>() {
+                draw_wavy_polyline_d2d(gfx, rt, &build_ellipse_float_contour(cx, cy, rx, ry, 0.0), true, &b, sw);
+            }
+        }
+        _ => {
+            let dash = solve_closed_smooth_adaptive_dash(&build_ellipse_float_contour(cx, cy, rx, ry, 0.0), sw, style, 0.0, 4);
+            if let Ok(b) = brush.cast::<ID2D1Brush>() { draw_adaptive_dash_d2d(gfx, rt, &dash, &b, sw); }
+        }
+    }
+}
+
+fn draw_multi_layer_rr_shadow(
+    rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, rc: D2D_RECT_F, r: f32,
+    steps: i32, max_sp: f32, max_dy: f32, dy_pow: f32, top_k: f32, peak_a: f32, rgb: (f32, f32, f32),
+) {
+    unsafe {
+        for i in (1..=steps).rev() {
+            let t = i as f32 / steps as f32;
+            let sp = max_sp * t * t;
+            let dy = max_dy * t.powf(dy_pow);
+            brush.SetColor(&rgba(rgb.0, rgb.1, rgb.2, (1.0 - t * 0.72) * peak_a));
+            let sr = rounded_rect(rect_f(rc.left - sp, rc.top + dy - sp * top_k, rc.right + sp, rc.bottom + dy + sp), r + sp);
+            rt.FillRoundedRectangle(&sr, brush);
+        }
+    }
+}
+
+fn create_d2d_bitmap_from_image(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option<ID2D1Bitmap> {
+    if img.width() == 0 || img.height() == 0 { return None; }
+    let premul = img.convert_to(PixelFormat::Bgra8Premul);
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0, dpiY: 96.0,
+    };
+    let size = D2D_SIZE_U { width: premul.width(), height: premul.height() };
+    unsafe { rt.CreateBitmap(size, Some(premul.as_bytes().as_ptr().cast()), premul.stride() as u32, &props).ok() }
+}
+
+#[inline]
+fn rect_i_intersects(a: RectI, b: RectI) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+#[inline]
+fn blit_patch_overlap_into_roi(dst: &mut ImageBuf, dst_roi: RectI, patch_roi: RectI, patch: &ImageBuf) {
+    let il = dst_roi.left.max(patch_roi.left);
+    let it = dst_roi.top.max(patch_roi.top);
+    let ir = dst_roi.right.min(patch_roi.right);
+    let ib = dst_roi.bottom.min(patch_roi.bottom);
+    if ir <= il || ib <= it {
+        return;
+    }
+    let copy_w = (ir - il) as usize;
+    let copy_bytes = copy_w * 4;
+    let dst_x_off = ((il - dst_roi.left) as usize) * 4;
+    let src_x_off = ((il - patch_roi.left) as usize) * 4;
+    for gy in it..ib {
+        let srow = patch.row((gy - patch_roi.top) as u32);
+        let drow = dst.row_mut((gy - dst_roi.top) as u32);
+        if src_x_off + copy_bytes <= srow.len() && dst_x_off + copy_bytes <= drow.len() {
+            drow[dst_x_off..dst_x_off + copy_bytes]
+                .copy_from_slice(&srow[src_x_off..src_x_off + copy_bytes]);
+        }
+    }
+}
+
+/// 纯局部包围盒合成单条滤镜图元（0 整屏克隆，仅在 `roi` 上叠加相交前置补丁并运行滤镜）。
+pub(crate) fn compute_local_filter_patch(
+    elem: &MarkupElement,
+    bg: &ImageBuf,
+    bg_hash: u64,
+    prior_patches: &[(RectI, u64, ImageBuf)],
+) -> Option<(RectI, u64, ImageBuf)> {
+    let roi = compute_effect_roi(elem, bg.width() as i32, bg.height() as i32)?;
+    let mut key = hash_element_roi_key(elem, bg_hash);
+    for (pr, pk, _) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            key = key.wrapping_mul(0x0100_0000_01b3) ^ *pk;
+        }
+    }
+    if let Some(hit) = LOCAL_FILTER_PATCH_CACHE.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|e| e.key == key && e.roi == roi)
+            .map(|e| (e.roi, e.key, e.image.clone()))
+    }) {
+        return Some(hit);
+    }
+    let mut sub = crop_bgra_roi(bg, roi)?;
+    for (pr, _, pimg) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            blit_patch_overlap_into_roi(&mut sub, roi, *pr, pimg);
+        }
+    }
+    let mut shifted = elem.clone();
+    shifted.translate(-roi.left, -roi.top);
+    match elem.tool {
+        MarkupTool::Mosaic => apply_mosaic_effect(&mut sub, &shifted),
+        MarkupTool::Blur => apply_blur_effect(&mut sub, &shifted),
+        MarkupTool::Inpaint => {
+            let _ = apply_inpaint_element_to_canvas(&mut sub, &shifted, true);
+        }
+        _ => return None,
+    }
+    LOCAL_FILTER_PATCH_CACHE.with(|cell| {
+        let mut q = cell.borrow_mut();
+        while q.len() >= MAX_LOCAL_FILTER_PATCH_CACHE {
+            q.pop_front();
+        }
+        q.push_back(CachedLocalPatchEntry {
+            key,
+            roi,
+            image: sub.clone(),
+        });
+    });
+    Some((roi, key, sub))
+}
+
+fn get_or_build_local_filter_bitmap(
+    rt: &ID2D1RenderTarget,
+    elem: &MarkupElement,
+    bg: &ImageBuf,
+    bg_hash: u64,
+    prior_patches: &[(RectI, u64, ImageBuf)],
+    need_cpu_patch_for_later: bool,
+) -> Option<(RectI, u64, ID2D1Bitmap, Option<ImageBuf>)> {
+    let roi = compute_effect_roi(elem, bg.width() as i32, bg.height() as i32)?;
+    let mut key = hash_element_roi_key(elem, bg_hash);
+    for (pr, pk, _) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            key = key.wrapping_mul(0x0100_0000_01b3) ^ *pk;
+        }
+    }
+    let rt_raw = rt.as_raw() as usize;
+    if !need_cpu_patch_for_later
+        && let Some(hit) = ROI_BITMAP_CACHE.with(|cell| {
+            cell.borrow()
+                .iter()
+                .find(|e| e.rt_raw == rt_raw && e.key == key && e.roi == roi)
+                .map(|e| (e.roi, e.key, e.bitmap.clone(), None))
+        })
+    {
+        return Some(hit);
+    }
+    let (patch_roi, patch_key, sub) = compute_local_filter_patch(elem, bg, bg_hash, prior_patches)?;
+    let bmp = if let Some(hit_bmp) = ROI_BITMAP_CACHE.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|e| e.rt_raw == rt_raw && e.key == patch_key && e.roi == patch_roi)
+            .map(|e| e.bitmap.clone())
+    }) {
+        hit_bmp
+    } else {
+        let created = create_d2d_bitmap_from_image(rt, &sub)?;
+        ROI_BITMAP_CACHE.with(|cell| {
+            let mut q = cell.borrow_mut();
+            while q.len() >= MAX_ROI_BITMAP_CACHE {
+                q.pop_front();
+            }
+            q.push_back(CachedRoiEntry {
+                rt_raw,
+                key: patch_key,
+                roi: patch_roi,
+                bitmap: created.clone(),
+            });
+        });
+        created
+    };
+    Some((patch_roi, patch_key, bmp, need_cpu_patch_for_later.then_some(sub)))
+}
+
+fn get_or_build_effect_roi_bitmap(
+    rt: &ID2D1RenderTarget,
+    elem: &MarkupElement,
+    bg: &ImageBuf,
+    bg_hash: u64,
+    prior_patches: &[(RectI, u64, ImageBuf)],
+) -> Option<(RectI, ID2D1Bitmap)> {
+    let roi = compute_effect_roi(elem, bg.width() as i32, bg.height() as i32)?;
+    let rt_raw = rt.as_raw() as usize;
+    let mut key = hash_element_roi_key(elem, bg_hash);
+    for (pr, pk, _) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            key = key.wrapping_mul(0x0100_0000_01b3) ^ *pk;
+        }
+    }
+    if let Some(hit) = ROI_BITMAP_CACHE.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find(|e| e.rt_raw == rt_raw && e.key == key && e.roi == roi)
+            .map(|e| (e.roi, e.bitmap.clone()))
+    }) {
+        return Some(hit);
+    }
+
+    let mut sub = crop_bgra_roi(bg, roi)?;
+    for (pr, _, pimg) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            blit_patch_overlap_into_roi(&mut sub, roi, *pr, pimg);
+        }
+    }
+    let mut shifted = elem.clone();
+    shifted.translate(-roi.left, -roi.top);
+    match elem.tool {
+        MarkupTool::Mosaic => apply_mosaic_effect(&mut sub, &shifted),
+        MarkupTool::Blur => apply_blur_effect(&mut sub, &shifted),
+        MarkupTool::Inpaint => {
+            let _ = apply_inpaint_element_to_canvas(&mut sub, &shifted, true);
+        }
+        MarkupTool::TextReplace => {
+            let spec = TextReplaceRenderSpec {
+                source_rect: shifted.bounding_box(),
+                char_boxes: shifted.replace_char_boxes.clone(),
+                original_text: shifted.replace_original_text.clone(),
+                new_text: shifted.text.clone(),
+                text_color: shifted.color,
+                font_size_px: shifted.font_size,
+                font_weight: if shifted.font_bold { 700 } else { 400 },
+                font_class: shifted.replace_font_class,
+                offset_x: 0.0,
+                offset_y: 0.0,
+                bg_mode: shifted.replace_bg_mode,
+                style_initialized: false,
+                reflow_right_tail: false,
+                right_tail_rect: RectI::default(),
+            };
+            let _ = TextReplaceEngine::render_replacement(&mut sub, &spec);
+        }
+        MarkupTool::Highlight => MarkupRasterizer::render_element(&mut sub, &shifted),
+        _ => return None,
+    }
+    let bmp = create_d2d_bitmap_from_image(rt, &sub)?;
+    ROI_BITMAP_CACHE.with(|cell| {
+        let mut q = cell.borrow_mut();
+        while q.len() >= MAX_ROI_BITMAP_CACHE {
+            q.pop_front();
+        }
+        q.push_back(CachedRoiEntry {
+            rt_raw,
+            key,
+            roi,
+            bitmap: bmp.clone(),
+        });
+    });
+    Some((roi, bmp))
+}
+
+/// 后置滤镜（排在常规前景标注之后的马赛克/模糊/消除）局部 ROI 合成：
+/// 若有早先文字/矢量标注与该滤镜 ROI 相交，仅在极小局部 ROI 内先光栅化相交早先标注再运行滤镜，
+/// 彻底避免整屏 CPU 拷贝，同时保证后打的马赛克/模糊自然盖住早先文字与图形（与 CPU 导出 100% 同构）。
+#[allow(clippy::too_many_arguments)]
+fn get_or_build_post_fg_filter_bitmap(
+    rt: &ID2D1RenderTarget,
+    elem: &MarkupElement,
+    bg: &ImageBuf,
+    bg_hash: u64,
+    prior_patches: &[(RectI, u64, ImageBuf)],
+    prior_fg: &[&MarkupElement],
+    need_cpu_patch_for_later: bool,
+) -> Option<(RectI, u64, ID2D1Bitmap, Option<ImageBuf>)> {
+    let roi = compute_effect_roi(elem, bg.width() as i32, bg.height() as i32)?;
+    let overlapping_fg: Vec<&MarkupElement> = prior_fg
+        .iter()
+        .copied()
+        .filter(|pe| {
+            let pb = pe.bounding_box();
+            let pad = (pe.thickness * pe.dpi_scale.clamp(1.0, 4.0) * 4.0 + 16.0).ceil() as i32;
+            let expanded = RectI::new(pb.left - pad, pb.top - pad, pb.right + pad, pb.bottom + pad);
+            rect_i_intersects(roi, expanded)
+        })
+        .collect();
+    if overlapping_fg.is_empty() {
+        return get_or_build_local_filter_bitmap(
+            rt,
+            elem,
+            bg,
+            bg_hash,
+            prior_patches,
+            need_cpu_patch_for_later,
+        );
+    }
+
+    let mut key = hash_element_roi_key(elem, bg_hash);
+    for (pr, pk, _) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            key = key.wrapping_mul(0x0100_0000_01b3) ^ *pk;
+        }
+    }
+    for pe in &overlapping_fg {
+        let pk = hash_element_roi_key(pe, bg_hash);
+        key = key.wrapping_mul(0x0100_0000_01b3) ^ pk;
+    }
+
+    let rt_raw = rt.as_raw() as usize;
+    if !need_cpu_patch_for_later
+        && let Some(hit) = ROI_BITMAP_CACHE.with(|cell| {
+            cell.borrow()
+                .iter()
+                .find(|e| e.rt_raw == rt_raw && e.key == key && e.roi == roi)
+                .map(|e| (e.roi, e.key, e.bitmap.clone(), None))
+        })
+    {
+        return Some(hit);
+    }
+
+    let mut sub = crop_bgra_roi(bg, roi)?;
+    for (pr, _, pimg) in prior_patches {
+        if rect_i_intersects(roi, *pr) {
+            blit_patch_overlap_into_roi(&mut sub, roi, *pr, pimg);
+        }
+    }
+    for pe in &overlapping_fg {
+        let mut shifted_prior = (*pe).clone();
+        shifted_prior.translate(-roi.left, -roi.top);
+        MarkupRasterizer::render_element(&mut sub, &shifted_prior);
+    }
+    let mut shifted = elem.clone();
+    shifted.translate(-roi.left, -roi.top);
+    match elem.tool {
+        MarkupTool::Mosaic => apply_mosaic_effect(&mut sub, &shifted),
+        MarkupTool::Blur => apply_blur_effect(&mut sub, &shifted),
+        MarkupTool::Inpaint => {
+            let _ = apply_inpaint_element_to_canvas(&mut sub, &shifted, true);
+        }
+        _ => return None,
+    }
+    let bmp = create_d2d_bitmap_from_image(rt, &sub)?;
+    ROI_BITMAP_CACHE.with(|cell| {
+        let mut q = cell.borrow_mut();
+        while q.len() >= MAX_ROI_BITMAP_CACHE {
+            q.pop_front();
+        }
+        q.push_back(CachedRoiEntry {
+            rt_raw,
+            key,
+            roi,
+            bitmap: bmp.clone(),
+        });
+    });
+    Some((roi, key, bmp, need_cpu_patch_for_later.then_some(sub)))
+}
+
+fn draw_line_cap_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush,
+    tip: (f32, f32), dir: (f32, f32), cap: LineCapStyle, thickness: f32, max_head_len: f32, color: MarkupColor,
+) {
+    let Some(cmd) = build_line_cap_geometry(tip, dir, cap, thickness, max_head_len) else { return };
+    let rs = gfx.get_or_create_round_stroke_style();
+    unsafe {
+        brush.SetColor(&mc_to_d2d(color));
+        match cmd {
+            LineCapGeometry::FilledPoly(pts) => {
+                if let Some(g) = build_polygon_geometry(gfx, &pts, true) { rt.FillGeometry(&g, brush, None); }
+            }
+            LineCapGeometry::StrokedPoly { pts, closed, width } => {
+                if let Some(g) = build_polygon_geometry(gfx, &pts, closed) { rt.DrawGeometry(&g, brush, width, rs.as_ref()); }
+            }
+            LineCapGeometry::Circle { cx, cy, r, filled, stroke_w } => {
+                let ell = D2D1_ELLIPSE { point: pt2f(cx, cy), radiusX: r, radiusY: r };
+                if filled { rt.FillEllipse(&ell, brush); } else { rt.DrawEllipse(&ell, brush, stroke_w, rs.as_ref()); }
+            }
+        }
+    }
+}
+
+unsafe fn with_offset_shadow(rt: &ID2D1RenderTarget, dx: f32, dy: f32, f: impl FnOnce()) {
+    let mut cur = Matrix3x2::default();
+    unsafe {
+        rt.GetTransform(&mut cur);
+        rt.SetTransform(&mul_mat(mat_translate(dx, dy), cur));
+        f();
+        rt.SetTransform(&cur);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_sweep_fade_brush(
+    rt: &ID2D1RenderTarget, start: (f32, f32), end: (f32, f32), opaque_stop: f32,
+    r: f32, g: f32, b: f32, mid_a: f32, max_a: f32,
+) -> Option<ID2D1LinearGradientBrush> {
+    let stops = [
+        D2D1_GRADIENT_STOP { position: 0.0, color: rgba(r, g, b, 0.0) },
+        D2D1_GRADIENT_STOP { position: 0.36, color: rgba(r, g, b, mid_a) },
+        D2D1_GRADIENT_STOP { position: opaque_stop, color: rgba(r, g, b, max_a) },
+        D2D1_GRADIENT_STOP { position: 1.0, color: rgba(r, g, b, max_a) },
+    ];
+    unsafe {
+        let sc = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+        rt.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt2f(start.0, start.1), endPoint: pt2f(end.0, end.1) },
+            None, &sc,
+        ).ok()
+    }
+}
+
+fn draw_line_or_arrow_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, elem: &MarkupElement) {
+    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let w = (elem.thickness * eff_dpi).max(1.0);
+    let is_arrow = matches!(elem.tool, MarkupTool::Arrow | MarkupTool::CurvedArrow);
+    let border_w = if is_arrow && elem.arrow_outline_width > 0.05 { elem.arrow_outline_width.clamp(0.0, 12.0) * eff_dpi } else { 0.0 };
+    let border_col = resolve_arrow_outline_color(elem);
+    let has_shadow = is_arrow && elem.arrow_shadow;
+    let rs = gfx.get_or_create_round_stroke_style();
+    let miter = make_miter_stroke_style(gfx);
+    let sh_soft = rgba(12.0 / 255.0, 18.0 / 255.0, 30.0 / 255.0, 0.14);
+    let sh_core = rgba(12.0 / 255.0, 18.0 / 255.0, 30.0 / 255.0, 0.26);
+
+    if is_arrow && elem.arrow_style == ArrowStyle::SweepFade {
+        let pts = resolve_sweep_fade_points(elem);
+        let mesh = build_sweep_fade_arrow_mesh(pts[0], pts[1], pts[2], w.max(2.0 * eff_dpi));
+        if mesh.valid && let Some(geo) = build_polygon_geometry(gfx, &mesh.outline, true) {
+            let ba = if elem.color.a > 0 { elem.color.a as f32 / 255.0 } else { 1.0 };
+            unsafe {
+                if has_shadow && let Some(sg) = make_sweep_fade_brush(rt, mesh.fade_start, mesh.fade_end, mesh.opaque_stop, 12.0 / 255.0, 18.0 / 255.0, 30.0 / 255.0, 0.16 * ba, 0.28 * ba) {
+                    with_offset_shadow(rt, 2.0 * eff_dpi, 2.8 * eff_dpi, || rt.FillGeometry(&geo, &sg, None));
+                }
+                if border_w > 0.05 {
+                    let oa = if border_col.a > 0 { border_col.a as f32 / 255.0 } else { 1.0 };
+                    if let Some(bg) = make_sweep_fade_brush(rt, mesh.fade_start, mesh.fade_end, mesh.opaque_stop, border_col.r as f32 / 255.0, border_col.g as f32 / 255.0, border_col.b as f32 / 255.0, 0.55 * oa, oa) {
+                        rt.DrawGeometry(&geo, &bg, border_w * 1.85, miter.as_ref());
+                    }
+                }
+                if let Some(fg) = make_sweep_fade_brush(rt, mesh.fade_start, mesh.fade_end, mesh.opaque_stop, elem.color.r as f32 / 255.0, elem.color.g as f32 / 255.0, elem.color.b as f32 / 255.0, 0.56 * ba, ba) {
+                    rt.FillGeometry(&geo, &fg, None);
+                } else {
+                    brush.SetColor(&mc_to_d2d(elem.color));
+                    rt.FillGeometry(&geo, brush, None);
+                }
+            }
+        }
+        return;
+    }
+
+    if is_arrow && elem.arrow_style == ArrowStyle::CubicRibbon {
+        let pts = resolve_cubic_ribbon_points(elem);
+        let mesh = build_cubic_ribbon_arrow_mesh(pts[0], pts[1], pts[2], pts[3], w.max(2.0 * eff_dpi));
+        if mesh.valid && let Some(geo) = build_polygon_geometry(gfx, &mesh.outline, true) {
+            unsafe {
+                if has_shadow {
+                    with_offset_shadow(rt, 3.2 * eff_dpi, 4.4 * eff_dpi, || { brush.SetColor(&sh_soft); rt.FillGeometry(&geo, brush, None); });
+                    with_offset_shadow(rt, 1.8 * eff_dpi, 2.6 * eff_dpi, || { brush.SetColor(&sh_core); rt.FillGeometry(&geo, brush, None); });
+                }
+                if border_w > 0.05 { brush.SetColor(&mc_to_d2d(border_col)); rt.DrawGeometry(&geo, brush, border_w * 1.9, miter.as_ref()); }
+                brush.SetColor(&mc_to_d2d(elem.color));
+                rt.FillGeometry(&geo, brush, None);
+            }
+        }
+        return;
+    }
+
+    if is_arrow && elem.arrow_style.is_tapered() {
+        let mesh = build_tapered_arrow_mesh((elem.start_pt.x as f32, elem.start_pt.y as f32), (elem.end_pt.x as f32, elem.end_pt.y as f32), w.max(2.0 * eff_dpi));
+        if mesh.valid && let Some(geo) = build_polygon_geometry(gfx, &mesh.vertices, true) {
+            let sw = w.clamp(1.6 * eff_dpi, 7.0 * eff_dpi);
+            unsafe {
+                if elem.arrow_style == ArrowStyle::SolidTapered {
+                    if has_shadow {
+                        with_offset_shadow(rt, 2.8 * eff_dpi, 4.0 * eff_dpi, || { brush.SetColor(&sh_soft); rt.FillGeometry(&geo, brush, None); });
+                        with_offset_shadow(rt, 1.6 * eff_dpi, 2.5 * eff_dpi, || {
+                            brush.SetColor(&sh_core);
+                            if border_w > 0.05 { rt.DrawGeometry(&geo, brush, border_w * 2.0, rs.as_ref()); }
+                            rt.FillGeometry(&geo, brush, None);
+                        });
+                    }
+                    if border_w > 0.05 { brush.SetColor(&mc_to_d2d(border_col)); rt.DrawGeometry(&geo, brush, border_w * 2.0, rs.as_ref()); }
+                    brush.SetColor(&mc_to_d2d(elem.color));
+                    rt.FillGeometry(&geo, brush, None);
+                } else {
+                    if has_shadow {
+                        with_offset_shadow(rt, 2.0 * eff_dpi, 3.0 * eff_dpi, || { brush.SetColor(&sh_core); rt.DrawGeometry(&geo, brush, sw + border_w * 2.0, rs.as_ref()); });
+                    }
+                    if border_w > 0.05 { brush.SetColor(&mc_to_d2d(border_col)); rt.DrawGeometry(&geo, brush, sw + border_w * 2.0, rs.as_ref()); }
+                    brush.SetColor(&mc_to_d2d(elem.color));
+                    rt.DrawGeometry(&geo, brush, sw, rs.as_ref());
+                }
+            }
+        }
+        return;
+    }
+
+    let path_pts = build_line_or_curve_path(elem);
+    if path_pts.len() < 2 { return; }
+    let style = if elem.tool == MarkupTool::DashedLine && elem.line_style == LineStyle::Solid { LineStyle::Dashed } else { elem.line_style };
+    let (start_cap, end_cap) = resolve_effective_line_caps(elem);
+    let total_len: f32 = path_pts.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum();
+    if total_len < 0.5 { return; }
+    let max_head_len = if start_cap != LineCapStyle::None && end_cap != LineCapStyle::None {
+        ((total_len - w * 1.2) * 0.42).max(4.0)
+    } else { total_len * 0.45 };
+    let s_met = compute_cap_trim_metrics(start_cap, w, max_head_len);
+    let e_met = compute_cap_trim_metrics(end_cap, w, max_head_len);
+
+    let lookback = (w * 3.0).max(10.0 * eff_dpi).min(max_head_len.max(4.0));
+    let (mut start_ref, mut acc) = (path_pts[1], 0.0f32);
+    for i in 1..path_pts.len() {
+        acc += (path_pts[i].0 - path_pts[i - 1].0).hypot(path_pts[i].1 - path_pts[i - 1].1);
+        start_ref = path_pts[i];
+        if acc >= lookback { break; }
+    }
+    let (mut end_ref, mut acc_e) = (path_pts[path_pts.len() - 2], 0.0f32);
+    for i in (1..path_pts.len()).rev() {
+        acc_e += (path_pts[i].0 - path_pts[i - 1].0).hypot(path_pts[i].1 - path_pts[i - 1].1);
+        end_ref = path_pts[i - 1];
+        if acc_e >= lookback { break; }
+    }
+    let last = *path_pts.last().unwrap();
+    let start_dir = (path_pts[0].0 - start_ref.0, path_pts[0].1 - start_ref.1);
+    let end_dir = (last.0 - end_ref.0, last.1 - end_ref.1);
+    let is_dashed = matches!(style, LineStyle::Dashed | LineStyle::Dotted | LineStyle::DashDot);
+    let shaft_pts = if is_dashed { path_pts.clone() } else { trim_polyline_ends(&path_pts, s_met.solid_trim, e_met.solid_trim) };
+
+    let draw_pass = |pass_col: MarkupColor, pass_w: f32| {
+        unsafe { brush.SetColor(&mc_to_d2d(pass_col)) };
+        if let Ok(b) = brush.cast::<ID2D1Brush>() {
+            if is_dashed {
+                draw_styled_polyline_d2d(gfx, rt, &path_pts, style, &b, pass_w, s_met.dashed_visual_edge, e_met.dashed_visual_edge, s_met.dashed_clean_gap, e_met.dashed_clean_gap);
+            } else if shaft_pts.len() >= 2 {
+                draw_styled_polyline_d2d(gfx, rt, &shaft_pts, style, &b, pass_w, 0.0, 0.0, false, false);
+            }
+        }
+        draw_line_cap_d2d(gfx, rt, brush, path_pts[0], start_dir, start_cap, pass_w, max_head_len, pass_col);
+        draw_line_cap_d2d(gfx, rt, brush, last, end_dir, end_cap, pass_w, max_head_len, pass_col);
+    };
+
+    if has_shadow { unsafe { with_offset_shadow(rt, 2.0 * eff_dpi, 3.0 * eff_dpi, || draw_pass(MarkupColor::rgba(12, 18, 30, 68), w + border_w * 2.0)); } }
+    if border_w > 0.05 { draw_pass(border_col, w + border_w * 2.0); }
+    draw_pass(elem.color, w);
+}
+
+fn draw_text_element_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, elem: &MarkupElement, frozen_bg: Option<&ImageBuf>) {
+    if elem.is_curved_text || elem.tool == MarkupTool::CurvedText {
+        draw_curved_text_d2d(gfx, rt, brush, elem, frozen_bg);
+        return;
+    }
+    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let bbox = element_selection_box(elem);
+    let pad = 6.0 * eff_dpi;
+    let box_rect = rect_f(
+        bbox.left as f32 - pad, bbox.top as f32 - pad,
+        (bbox.right as f32 + pad).max(bbox.left as f32 + 24.0),
+        (bbox.bottom as f32 + pad).max(bbox.top as f32 + elem.font_size * eff_dpi + pad * 2.0),
+    );
+    let box_r = elem.text_box_corner_radius * eff_dpi;
+    unsafe {
+        if elem.text_shadow && (elem.text_box_fill || elem.text_box_border) {
+            for (dx, dy, a) in [(2.2, 3.2, 0.14), (1.2, 1.8, 0.22)] {
+                let sr = rounded_rect(rect_f(box_rect.left + dx * eff_dpi, box_rect.top + dy * eff_dpi, box_rect.right + dx * eff_dpi, box_rect.bottom + dy * eff_dpi), box_r);
+                brush.SetColor(&rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, a));
+                rt.FillRoundedRectangle(&sr, brush);
+            }
+        }
+        if elem.text_box_fill {
+            brush.SetColor(&mc_to_d2d(elem.text_box_fill_color));
+            rt.FillRoundedRectangle(&rounded_rect(box_rect, box_r), brush);
+        }
+        if elem.text_box_border {
+            brush.SetColor(&mc_to_d2d(elem.text_box_border_color));
+            draw_rect_stroke_styled(gfx, rt, box_rect, box_r, elem.text_box_border_style, brush, (elem.text_box_border_width * eff_dpi).max(1.0));
+        }
+    }
+    if elem.text.is_empty() { return; }
+
+    let font_sz = (elem.font_size * eff_dpi).max(10.0);
+    let i18n = OverlayI18n::global();
+    let fam = if elem.font_family.trim().is_empty() { i18n.preferred_font_family() } else { elem.font_family.as_str() };
+    let max_w = if elem.text_max_width > 10.0 { elem.text_max_width * eff_dpi } else { (bbox.width().max(240) as f32).max(2048.0) };
+    let max_h = (bbox.height().max(120) as f32).max(2048.0);
+    let spec = D2dTextFormatSpec {
+        family: fam, locale: i18n.dwrite_locale(), font_sz, bold: elem.font_bold, italic: elem.font_italic,
+        align: elem.text_align, center_para: false, wrap: elem.text_max_width > 10.0, rtl: i18n.is_rtl(),
+    };
+    let layout_key = CachedTextLayoutKey {
+        factory_raw: gfx.dwrite_factory.as_raw() as usize,
+        text: elem.text.clone(),
+        family: fam.to_string(),
+        locale: i18n.dwrite_locale().to_string(),
+        font_size_bits: ((font_sz * 20.0).round() / 20.0).to_bits(),
+        bold: elem.font_bold,
+        italic: elem.font_italic,
+        underline: elem.font_underline,
+        align: elem.text_align as u8,
+        wrap: elem.text_max_width > 10.0,
+        rtl: i18n.is_rtl(),
+        max_w_bits: max_w.round().to_bits(),
+        max_h_bits: max_h.round().to_bits(),
+    };
+    let Some(layout) = get_or_create_static_text_layout(gfx, &layout_key, &spec, max_w, max_h) else { return };
+    let (x, y) = (elem.start_pt.x as f32, elem.start_pt.y as f32);
+    unsafe {
+        if elem.text_shadow {
+            brush.SetColor(&rgba(0.0, 0.0, 0.0, 72.0 / 255.0));
+            rt.DrawTextLayout(pt2f(x + 2.4 * eff_dpi, y + 3.0 * eff_dpi), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            brush.SetColor(&rgba(0.0, 0.0, 0.0, 128.0 / 255.0));
+            rt.DrawTextLayout(pt2f(x + 1.2 * eff_dpi, y + 1.6 * eff_dpi), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+        if elem.text_outline {
+            let oc = if elem.text_outline_color.is_auto() {
+                compute_adaptive_text_outline_color(elem.color, frozen_bg.map(|bg| sample_region_luminance(bg, bbox)).unwrap_or(0.5))
+            } else { elem.text_outline_color };
+            brush.SetColor(&mc_to_d2d(oc));
+            let ot = elem.outline_thickness.clamp(1.0, 6.0) * eff_dpi;
+            for &(dx, dy) in &OUTLINE_8_DIRS {
+                rt.DrawTextLayout(pt2f(x + dx * ot, y + dy * ot), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+        }
+        brush.SetColor(&mc_to_d2d(elem.color));
+        rt.DrawTextLayout(pt2f(x, y), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+}
+
+fn draw_curved_text_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, elem: &MarkupElement, frozen_bg: Option<&ImageBuf>) {
+    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let cp = resolve_curved_text_control_points(elem);
+    let lut = build_curved_path_lut(cp, 96);
+    if lut.is_empty() { return; }
+    let path_w = (elem.text_box_border_width.clamp(1.5, 8.0) * eff_dpi).max(1.5);
+    if elem.curved_text_show_path {
+        let dot_r = (path_w * 1.45).max(3.8 * eff_dpi);
+        let cap_m = compute_cap_trim_metrics(if elem.curved_text_show_end_dots { LineCapStyle::SolidCircle } else { LineCapStyle::None }, path_w, 0.0);
+        let trim = if elem.curved_text_show_end_dots { (dot_r * 1.05).max(cap_m.dashed_visual_edge) } else { 0.0 };
+        unsafe { brush.SetColor(&mc_to_d2d(elem.text_box_border_color)) };
+        if let Ok(b) = brush.cast::<ID2D1Brush>() {
+            draw_styled_polyline_d2d(gfx, rt, &lut.points, elem.curved_text_path_style, &b, path_w, trim, trim, cap_m.dashed_clean_gap, cap_m.dashed_clean_gap);
+        }
+        if elem.curved_text_show_end_dots {
+            unsafe { for &ep in &[cp[0], cp[3]] { rt.FillEllipse(&D2D1_ELLIPSE { point: pt2f(ep.0, ep.1), radiusX: dot_r, radiusY: dot_r }, brush); } }
+        }
+    }
+    let chars: Vec<char> = elem.text.chars().collect();
+    if chars.is_empty() { return; }
+    let font_sz = (elem.font_size * eff_dpi).max(10.0);
+    let i18n = OverlayI18n::global();
+    let fam = if elem.font_family.trim().is_empty() { i18n.preferred_font_family() } else { elem.font_family.as_str() };
+    let Some(fmt) = make_text_format(gfx, &D2dTextFormatSpec {
+        family: fam, locale: i18n.dwrite_locale(), font_sz, bold: elem.font_bold, italic: elem.font_italic,
+        align: TextAlign::Center, center_para: true, wrap: false, rtl: false,
+    }) else { return };
+
+    let advances: Vec<f32> = chars.iter().map(|&ch| {
+        let mut buf = [0u16; 2];
+        let s = ch.encode_utf16(&mut buf);
+        unsafe {
+            gfx.dwrite_factory.CreateTextLayout(s, &fmt, font_sz * 4.0, font_sz * 2.0).ok()
+                .and_then(|l| { let mut m = Default::default(); l.GetMetrics(&mut m).ok().map(|_| m.widthIncludingTrailingWhitespace.max(m.width)) })
+                .unwrap_or(font_sz * 0.65).max(font_sz * 0.25)
+        }
+    }).collect();
+    let ot = if elem.text_outline { elem.outline_thickness.clamp(1.0, 5.0) * eff_dpi } else { 0.0 };
+    let placements = layout_curved_glyphs(&lut, &advances, elem.text_align, font_sz, elem.curved_text_show_path, path_w, ot);
+    let outline_c = if elem.text_outline_color.is_auto() {
+        compute_adaptive_text_outline_color(elem.color, frozen_bg.map(|bg| sample_region_luminance(bg, element_selection_box(elem))).unwrap_or(0.5))
+    } else { elem.text_outline_color };
+
+    let mut base_tf = Matrix3x2::default();
+    unsafe { rt.GetTransform(&mut base_tf) };
+    for (idx, pl) in placements.into_iter().enumerate() {
+        let Some(&ch) = chars.get(idx) else { continue };
+        let mut buf = [0u16; 2];
+        let s_slice = ch.encode_utf16(&mut buf);
+        let hw = (pl.advance * 0.75).max(font_sz * 0.7);
+        let rc = rect_f(pl.cx - hw, pl.cy - font_sz * 0.65, pl.cx + hw, pl.cy + font_sz * 0.65);
+        unsafe {
+            rt.SetTransform(&mul_mat(mat_rotate_at(pl.angle_deg, pl.cx, pl.cy), base_tf));
+            if elem.text_shadow {
+                brush.SetColor(&rgba(0.0, 0.0, 0.0, 115.0 / 255.0));
+                let sr = rect_f(rc.left + 1.4 * eff_dpi, rc.top + 1.8 * eff_dpi, rc.right + 1.4 * eff_dpi, rc.bottom + 1.8 * eff_dpi);
+                rt.DrawText(s_slice, &fmt, &sr, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, Default::default());
+            }
+            if elem.text_outline {
+                brush.SetColor(&mc_to_d2d(outline_c));
+                for step in 0..8 {
+                    let ang = (step as f32) * (2.0 * PI / 8.0);
+                    let (ox, oy) = (ang.cos() * ot, ang.sin() * ot);
+                    let ro = rect_f(rc.left + ox, rc.top + oy, rc.right + ox, rc.bottom + oy);
+                    rt.DrawText(s_slice, &fmt, &ro, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, Default::default());
+                }
+            }
+            brush.SetColor(&mc_to_d2d(elem.color));
+            rt.DrawText(s_slice, &fmt, &rc, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, Default::default());
+        }
+    }
+    unsafe { rt.SetTransform(&base_tf) };
+}
+
+fn build_spotlight_hole_geometry(gfx: &SharedGraphics, elem: &MarkupElement) -> Option<ID2D1Geometry> {
+    let bbox = elem.bounding_box();
+    let hole = rect_f(bbox.left as f32, bbox.top as f32, bbox.right as f32, bbox.bottom as f32);
+    if hole.right <= hole.left + 1.0 || hole.bottom <= hole.top + 1.0 { return None; }
+    let raw: ID2D1Geometry = unsafe {
+        if elem.spotlight_ellipse {
+            let ell = D2D1_ELLIPSE { point: pt2f((hole.left + hole.right) * 0.5, (hole.top + hole.bottom) * 0.5), radiusX: (hole.right - hole.left) * 0.5, radiusY: (hole.bottom - hole.top) * 0.5 };
+            gfx.d2d_factory.CreateEllipseGeometry(&ell).ok()?.cast().ok()?
+        } else {
+            let r = elem.corner_radius.clamp(0.0, (hole.right - hole.left).min(hole.bottom - hole.top) * 0.5);
+            if r > 0.5 { gfx.d2d_factory.CreateRoundedRectangleGeometry(&rounded_rect(hole, r)).ok()?.cast().ok()? }
+            else { gfx.d2d_factory.CreateRectangleGeometry(&hole).ok()?.cast().ok()? }
+        }
+    };
+    if elem.supports_rotation() && elem.rotation_deg.abs() >= 0.05 {
+        let tf = mat_rotate_at(elem.rotation_deg, (hole.left + hole.right) * 0.5, (hole.top + hole.bottom) * 0.5);
+        unsafe { gfx.d2d_factory.CreateTransformedGeometry(&raw, &tf).ok()?.cast().ok() }
+    } else { Some(raw) }
+}
+
+/// Layer 2：多聚光灯几何并集 + 选区/画布范围一次性压暗 + 可选高亮描边（绝不全屏二次压黑！）。
+fn draw_unified_spotlights_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, spotlights: &[&MarkupElement], bounds_rect: D2D_RECT_F) {
+    let mut union_geo: Option<ID2D1Geometry> = None;
+    for sp in spotlights {
+        let Some(hole_geo) = build_spotlight_hole_geometry(gfx, sp) else { continue };
+        union_geo = match union_geo {
+            None => Some(hole_geo),
+            Some(prev) => unsafe {
+                gfx.d2d_factory.CreatePathGeometry().ok().and_then(|path| {
+                    let sink = path.Open().ok()?;
+                    prev.CombineWithGeometry(&hole_geo, D2D1_COMBINE_MODE_UNION, None, 0.25, &sink).ok()?;
+                    sink.Close().ok()?;
+                    path.cast::<ID2D1Geometry>().ok()
+                }).or(Some(prev))
+            },
+        };
+    }
+    if let Some(lit_union) = union_geo
+        && let Ok(outer_geo) = unsafe { gfx.d2d_factory.CreateRectangleGeometry(&bounds_rect) }
+        && let Ok(mask_geo) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
+        && let Ok(sink) = unsafe { mask_geo.Open() }
+    {
+        if unsafe { outer_geo.CombineWithGeometry(&lit_union, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink).is_ok() && sink.Close().is_ok() } {
+            let dim_a = spotlights.last().map(|s| s.spotlight_dim_alpha.clamp(0.15, 0.85)).unwrap_or(0.55);
+            unsafe { brush.SetColor(&rgba(0.0, 0.0, 0.0, dim_a)); rt.FillGeometry(&mask_geo, brush, None); }
+        }
+    }
+    let mut base_tf = Matrix3x2::default();
+    unsafe { rt.GetTransform(&mut base_tf) };
+    for sp in spotlights {
+        if !sp.spotlight_border { continue; }
+        let bbox = sp.bounding_box();
+        let hole = rect_f(bbox.left as f32, bbox.top as f32, bbox.right as f32, bbox.bottom as f32);
+        let sw = (sp.thickness * sp.dpi_scale.clamp(1.0, 4.0)).max(2.0);
+        if sp.supports_rotation() && sp.rotation_deg.abs() >= 0.05 {
+            unsafe { rt.SetTransform(&mul_mat(mat_rotate_at(sp.rotation_deg, (hole.left + hole.right) * 0.5, (hole.top + hole.bottom) * 0.5), base_tf)); }
+        }
+        unsafe { brush.SetColor(&mc_to_d2d(sp.color)) };
+        if sp.spotlight_ellipse {
+            draw_ellipse_stroke_styled(gfx, rt, (hole.left + hole.right) * 0.5, (hole.top + hole.bottom) * 0.5, (hole.right - hole.left) * 0.5, (hole.bottom - hole.top) * 0.5, sp.line_style, brush, sw);
+        } else {
+            let r = sp.corner_radius.clamp(0.0, (hole.right - hole.left).min(hole.bottom - hole.top) * 0.5);
+            draw_rect_stroke_styled(gfx, rt, hole, r, sp.line_style, brush, sw);
+        }
+        unsafe { rt.SetTransform(&base_tf) };
+    }
+}
+
+fn draw_number_badge_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, elem: &MarkupElement) {
+    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let (cx, cy) = (elem.start_pt.x as f32, elem.start_pt.y as f32);
+    let base_r = (15.0 * eff_dpi * elem.effective_number_scale()).max(2.0);
+    let label = if elem.hide_number_label { String::new() } else { elem.number_format.format_value(elem.number_value) };
+    let char_cnt = label.chars().count();
+    let half_w = if char_cnt <= 1 { base_r } else { (base_r + (char_cnt as f32 - 1.0) * base_r * 0.42).min(base_r * 2.6) };
+    let half_h = base_r;
+    let is_sq = elem.number_shape == NumberBadgeShape::RoundedSquare;
+    let corner_r = if is_sq { half_h * 0.35 } else { half_h };
+
+    if elem.has_leader_arrow && elem.end_pt != elem.start_pt {
+        let (dx, dy) = (elem.end_pt.x as f32 - cx, elem.end_pt.y as f32 - cy);
+        let dist = dx.hypot(dy);
+        if dist > 2.0 {
+            let (ux, uy) = (dx / dist, dy / dist);
+            let edge_d = if !elem.fill { compute_loupe_boundary_distance(ux, uy, half_w, half_h, corner_r, is_sq) } else { 0.0 };
+            if dist > edge_d + 2.0 {
+                let mut arrow = elem.clone();
+                arrow.tool = MarkupTool::Arrow;
+                arrow.start_pt = PointI::new((cx + ux * edge_d).round() as i32, (cy + uy * edge_d).round() as i32);
+                draw_line_or_arrow_d2d(gfx, rt, brush, &arrow);
+            }
+        }
+    }
+
+    let rs = gfx.get_or_create_round_stroke_style();
+    let sw = (base_r * 0.18).max(1.5);
+    let badge_rc = rect_f(cx - half_w, cy - half_h, cx + half_w, cy + half_h);
+    unsafe {
+        brush.SetColor(&mc_to_d2d(elem.color));
+        if !is_sq && (half_w - half_h).abs() < 0.5 {
+            let ell = D2D1_ELLIPSE { point: pt2f(cx, cy), radiusX: half_w, radiusY: half_h };
+            if elem.fill { rt.FillEllipse(&ell, brush); } else { rt.DrawEllipse(&ell, brush, sw, rs.as_ref()); }
+        } else {
+            let rr = rounded_rect(badge_rc, corner_r);
+            if elem.fill { rt.FillRoundedRectangle(&rr, brush); } else { rt.DrawRoundedRectangle(&rr, brush, sw, rs.as_ref()); }
+        }
+        if !label.is_empty() {
+            let font_sz = (base_r * if char_cnt >= 3 { 0.88 } else { 1.12 }).clamp(8.0, 64.0);
+            let label_col = if elem.fill {
+                let luma = (0.2126 * elem.color.r as f32 + 0.7152 * elem.color.g as f32 + 0.0722 * elem.color.b as f32) / 255.0;
+                if luma > 0.62 { MarkupColor::BLACK } else { MarkupColor::WHITE }
+            } else { elem.color };
+            let i18n = OverlayI18n::global();
+            if let Some(fmt) = make_text_format(gfx, &D2dTextFormatSpec { family: i18n.preferred_font_family(), locale: i18n.dwrite_locale(), font_sz, bold: true, italic: false, align: TextAlign::Center, center_para: true, wrap: false, rtl: false }) {
+                let wide: Vec<u16> = label.encode_utf16().collect();
+                brush.SetColor(&mc_to_d2d(label_col));
+                rt.DrawText(&wide, &fmt, &badge_rc, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, Default::default());
+            }
+        }
+    }
+}
+
+fn draw_selection_overlay_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    elem: &MarkupElement,
+    canvas_height: i32,
+) {
+    crate::capture::markup_d2d_handles::draw_selection_overlay_d2d(gfx, rt, brush, elem, canvas_height);
+}
+
+fn draw_foreground_element_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush,
+    elem: &MarkupElement, effective_bg: Option<&ImageBuf>, bg_hash: u64,
+    prior_patches: &[(RectI, u64, ImageBuf)],
+) {
+    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let mut base_tf = Matrix3x2::default();
+    unsafe { rt.GetTransform(&mut base_tf) };
+    if elem.supports_rotation() && elem.rotation_deg.abs() >= 0.05 {
+        let bbox = elem.bounding_box();
+        unsafe { rt.SetTransform(&mul_mat(mat_rotate_at(elem.rotation_deg, (bbox.left + bbox.right) as f32 * 0.5, (bbox.top + bbox.bottom) as f32 * 0.5), base_tf)); }
+    }
+    let rs = gfx.get_or_create_round_stroke_style();
+    match elem.tool {
+        MarkupTool::Rectangle | MarkupTool::RoundedRectangle => {
+            let bbox = elem.bounding_box();
+            let r = rect_f(bbox.left as f32, bbox.top as f32, bbox.right as f32, bbox.bottom as f32);
+            let rad = (if elem.tool == MarkupTool::RoundedRectangle { elem.corner_radius.max(8.0) } else { elem.corner_radius }).clamp(0.0, (r.right - r.left).min(r.bottom - r.top) * 0.5);
+            let bw = (if elem.shape_border_width > 0.0 { elem.shape_border_width } else { elem.thickness }) * eff_dpi;
+            if elem.fill {
+                let fc = if elem.shape_fill_color.is_auto() { elem.color } else { elem.shape_fill_color };
+                unsafe { brush.SetColor(&mc_to_d2d(fc)); rt.FillRoundedRectangle(&rounded_rect(r, rad), brush); }
+            }
+            if elem.shape_border_enabled || !elem.fill {
+                let bc = if elem.shape_border_color.is_auto() { elem.color } else { elem.shape_border_color };
+                unsafe { brush.SetColor(&mc_to_d2d(bc)) };
+                draw_rect_stroke_styled(gfx, rt, r, rad, elem.line_style, brush, bw);
+            }
+        }
+        MarkupTool::Ellipse => {
+            let bbox = elem.bounding_box();
+            let (cx, cy) = ((bbox.left + bbox.right) as f32 * 0.5, (bbox.top + bbox.bottom) as f32 * 0.5);
+            let (rx, ry) = (bbox.width() as f32 * 0.5, bbox.height() as f32 * 0.5);
+            let bw = (if elem.shape_border_width > 0.0 { elem.shape_border_width } else { elem.thickness }) * eff_dpi;
+            if elem.fill {
+                let fc = if elem.shape_fill_color.is_auto() { elem.color } else { elem.shape_fill_color };
+                unsafe { brush.SetColor(&mc_to_d2d(fc)); rt.FillEllipse(&D2D1_ELLIPSE { point: pt2f(cx, cy), radiusX: rx, radiusY: ry }, brush); }
+            }
+            if elem.shape_border_enabled || !elem.fill {
+                let bc = if elem.shape_border_color.is_auto() { elem.color } else { elem.shape_border_color };
+                unsafe { brush.SetColor(&mc_to_d2d(bc)) };
+                draw_ellipse_stroke_styled(gfx, rt, cx, cy, rx, ry, elem.line_style, brush, bw);
+            }
+        }
+        MarkupTool::Line | MarkupTool::DashedLine | MarkupTool::Arrow | MarkupTool::CurvedArrow => draw_line_or_arrow_d2d(gfx, rt, brush, elem),
+        MarkupTool::Pen => if !elem.pen_points.is_empty() {
+            let w = (elem.thickness * eff_dpi).max(1.0);
+            unsafe { brush.SetColor(&mc_to_d2d(elem.color)) };
+            if elem.pen_points.len() == 1 {
+                let p = elem.pen_points[0];
+                unsafe { rt.FillEllipse(&D2D1_ELLIPSE { point: pt2f(p.x as f32, p.y as f32), radiusX: w * 0.5, radiusY: w * 0.5 }, brush); }
+            } else {
+                let raw: Vec<(f32, f32)> = elem.pen_points.iter().map(|p| (p.x as f32, p.y as f32)).collect();
+                let pts = if needs_catmull_rom_smoothing(&elem.pen_points, elem.smooth_curve) { generate_catmull_rom_spline(&raw, 6) } else { raw };
+                if let Ok(b) = brush.cast::<ID2D1Brush>() { draw_styled_polyline_d2d(gfx, rt, &pts, elem.line_style, &b, w, 0.0, 0.0, false, false); }
+            }
+        },
+        MarkupTool::Highlight => {
+            let hl_a = if elem.color.a == 255 { 110.0 / 255.0 } else { elem.color.a as f32 / 255.0 };
+            let spans = if !elem.text_spans.is_empty() { elem.text_spans.clone() } else { vec![elem.bounding_box()] };
+            match elem.text_markup_mode {
+                TextMarkupMode::Highlight | TextMarkupMode::RectRegion => {
+                    if let Some(bg) = effective_bg && let Some((roi, bmp)) = get_or_build_effect_roi_bitmap(rt, elem, bg, bg_hash, prior_patches) {
+                        let dst = rect_f(roi.left as f32, roi.top as f32, roi.right as f32, roi.bottom as f32);
+                        unsafe { rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); }
+                    } else {
+                        unsafe {
+                            brush.SetColor(&rgba(elem.color.r as f32 / 255.0, elem.color.g as f32 / 255.0, elem.color.b as f32 / 255.0, (hl_a * 0.72).clamp(0.16, 0.52)));
+                            if elem.text_markup_mode == TextMarkupMode::Highlight && !elem.pen_points.is_empty() {
+                                let bw = (elem.thickness * eff_dpi * 3.5).max(14.0 * eff_dpi);
+                                let pts: Vec<(f32, f32)> = elem.pen_points.iter().map(|p| (p.x as f32, p.y as f32)).collect();
+                                if pts.len() == 1 { rt.FillEllipse(&D2D1_ELLIPSE { point: pt2f(pts[0].0, pts[0].1), radiusX: bw * 0.5, radiusY: bw * 0.5 }, brush); }
+                                else if let Some(g) = build_polygon_geometry(gfx, &pts, false) { rt.DrawGeometry(&g, brush, bw, rs.as_ref()); }
+                            } else {
+                                for s in spans { rt.FillRoundedRectangle(&rounded_rect(rect_f(s.left as f32, s.top as f32, s.right as f32, s.bottom as f32), 3.0), brush); }
+                            }
+                        }
+                    }
+                }
+                TextMarkupMode::StraightUnderline => unsafe {
+                    brush.SetColor(&mc_to_d2d(elem.color));
+                    let sw = (elem.thickness * eff_dpi).max(2.0 * eff_dpi);
+                    for s in spans { rt.DrawLine(pt2f(s.left as f32, s.bottom as f32), pt2f(s.right as f32, s.bottom as f32), brush, sw, rs.as_ref()); }
+                },
+                TextMarkupMode::WavyUnderline => unsafe {
+                    brush.SetColor(&mc_to_d2d(elem.color));
+                    let sw = (elem.thickness * eff_dpi).max(1.8 * eff_dpi);
+                    for s in spans {
+                        let pts = eval_wavy_points((s.left as f32, s.bottom as f32), (s.right as f32, s.bottom as f32), 2.5 * eff_dpi, 10.0 * eff_dpi);
+                        if let Some(g) = build_polygon_geometry(gfx, &pts, false) { rt.DrawGeometry(&g, brush, sw, rs.as_ref()); }
+                    }
+                },
+            }
+        }
+        MarkupTool::Number => draw_number_badge_d2d(gfx, rt, brush, elem),
+        MarkupTool::TextReplace => {
+            if let Some(bg) = effective_bg && let Some((roi, bmp)) = get_or_build_effect_roi_bitmap(rt, elem, bg, bg_hash, prior_patches) {
+                let dst = rect_f(roi.left as f32, roi.top as f32, roi.right as f32, roi.bottom as f32);
+                unsafe { rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None); }
+            } else if !elem.text.is_empty() { draw_text_element_d2d(gfx, rt, brush, elem, None); }
+        }
+        MarkupTool::Text | MarkupTool::CurvedText => draw_text_element_d2d(gfx, rt, brush, elem, effective_bg),
+        MarkupTool::Magnifier
+        | MarkupTool::Spotlight
+        | MarkupTool::Mosaic
+        | MarkupTool::Blur
+        | MarkupTool::Inpaint
+        | MarkupTool::Watermark
+        | MarkupTool::Eraser => {}
+    }
+    unsafe { rt.SetTransform(&base_tf) };
+}
+
+/// 渲染 Layer 1 全部非放大镜标注（Layer 1A 前置滤镜 -> Layer 1B 多聚光灯联合遮罩 -> Layer 1C 常规前景与后置滤镜）。
+#[allow(clippy::too_many_arguments)]
+fn render_layer1_non_magnifier_d2d(
+    gfx: &SharedGraphics,
+    draw_rt: &ID2D1RenderTarget,
+    cache_rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    elements: &[MarkupElement],
+    frozen_bg: Option<&ImageBuf>,
+    bg_hash: u64,
+    spot_bounds: D2D_RECT_F,
+    has_magnifier: bool,
+) -> Vec<(RectI, u64, ImageBuf)> {
+    let is_filter = |t: MarkupTool| matches!(t, MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint);
+    let is_regular_fg = |t: MarkupTool| {
+        !is_filter(t)
+            && !matches!(
+                t,
+                MarkupTool::Spotlight
+                    | MarkupTool::Magnifier
+                    | MarkupTool::Eraser
+                    | MarkupTool::Watermark
+            )
+    };
+    let first_fg_idx = elements
+        .iter()
+        .position(|e| is_regular_fg(e.tool))
+        .unwrap_or(elements.len());
+    let filter_indices: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| is_filter(e.tool).then_some(idx))
+        .collect();
+    let has_bg_reading_foreground = has_magnifier
+        || elements.iter().any(|e| {
+            matches!(e.tool, MarkupTool::Highlight | MarkupTool::TextReplace)
+        });
+    let mut prior_patches: Vec<(RectI, u64, ImageBuf)> = Vec::new();
+    let mut spotlights: Vec<&MarkupElement> = Vec::new();
+
+    // Layer 1A: 排在首个常规前景之前的初始隐私滤镜
+    for (idx, elem) in elements.iter().enumerate() {
+        if elem.tool == MarkupTool::Spotlight {
+            spotlights.push(elem);
+        } else if idx < first_fg_idx && is_filter(elem.tool) {
+            if let Some(bg) = frozen_bg {
+                let has_later_filter = filter_indices.iter().any(|&fi| fi > idx);
+                let need_patch = has_later_filter || has_bg_reading_foreground;
+                if let Some((roi, pkey, bmp, patch_opt)) = get_or_build_local_filter_bitmap(
+                    cache_rt,
+                    elem,
+                    bg,
+                    bg_hash,
+                    &prior_patches,
+                    need_patch,
+                ) {
+                    let dst = rect_f(roi.left as f32, roi.top as f32, roi.right as f32, roi.bottom as f32);
+                    unsafe {
+                        draw_rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    }
+                    if let Some(patch_img) = patch_opt {
+                        prior_patches.push((roi, pkey, patch_img));
+                    }
+                }
+            } else {
+                let b = elem.bounding_box();
+                let fc = match elem.tool {
+                    MarkupTool::Inpaint => rgba(0.16, 0.80, 0.56, 0.34),
+                    MarkupTool::Blur => rgba(0.58, 0.64, 0.72, 0.36),
+                    _ => rgba(0.24, 0.54, 0.98, 0.32),
+                };
+                unsafe {
+                    brush.SetColor(&fc);
+                    draw_rt.FillRoundedRectangle(
+                        &rounded_rect(rect_f(b.left as f32, b.top as f32, b.right as f32, b.bottom as f32), 4.0),
+                        brush,
+                    );
+                }
+            }
+        }
+    }
+
+    // Layer 1B: 多聚光灯联合遮罩层
+    if !spotlights.is_empty() {
+        draw_unified_spotlights_d2d(gfx, draw_rt, brush, &spotlights, spot_bounds);
+    }
+
+    // Layer 1C: 按创建顺序渲染常规前景标注 + 排在前景之后的后置隐私滤镜
+    let mut drawn_fg: Vec<&MarkupElement> = Vec::new();
+    for (idx, elem) in elements.iter().enumerate() {
+        if matches!(elem.tool, MarkupTool::Spotlight | MarkupTool::Magnifier) {
+            continue;
+        }
+        if is_filter(elem.tool) {
+            if idx < first_fg_idx {
+                continue;
+            }
+            if let Some(bg) = frozen_bg {
+                let has_later_filter = filter_indices.iter().any(|&fi| fi > idx);
+                let need_patch = has_later_filter || has_bg_reading_foreground;
+                if let Some((roi, pkey, bmp, patch_opt)) = get_or_build_post_fg_filter_bitmap(
+                    cache_rt,
+                    elem,
+                    bg,
+                    bg_hash,
+                    &prior_patches,
+                    &drawn_fg,
+                    need_patch,
+                ) {
+                    let dst = rect_f(roi.left as f32, roi.top as f32, roi.right as f32, roi.bottom as f32);
+                    unsafe {
+                        draw_rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    }
+                    if let Some(patch_img) = patch_opt {
+                        prior_patches.push((roi, pkey, patch_img));
+                    }
+                }
+            }
+            continue;
+        }
+        draw_foreground_element_d2d(gfx, draw_rt, brush, elem, frozen_bg, bg_hash, &prior_patches);
+        if is_regular_fg(elem.tool) {
+            drawn_fg.push(elem);
+        }
+    }
+    prior_patches
+}
+
+/// 带选区裁剪、原位翻译叠加与双层光学放大镜 GPU 离屏脏缓存的矢量标注实时渲染 API。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_markup_elements_clipped_with_overlay_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    elements: &[MarkupElement],
+    selected_id: Option<u64>,
+    frozen_bg: Option<&ImageBuf>,
+    translate_overlay: Option<(&ImageBuf, RectF)>,
+    clip_rect: Option<RectF>,
+    clip_corner_radius: f32,
+) {
+    if elements.is_empty() {
+        return;
+    }
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None) }) else {
+        return;
+    };
+    let mut old_tf = Matrix3x2::default();
+    unsafe {
+        rt.GetTransform(&mut old_tf);
+        if origin_offset.0.abs() > 0.01 || origin_offset.1.abs() > 0.01 {
+            rt.SetTransform(&mul_mat(mat_translate(origin_offset.0, origin_offset.1), old_tf));
+        }
+    }
+    let rt_sz = unsafe { rt.GetSize() };
+    let spot_bounds = clip_rect.map(rect_f_to_d2d).unwrap_or_else(|| {
+        rect_f(
+            -origin_offset.0,
+            -origin_offset.1,
+            rt_sz.width - origin_offset.0,
+            rt_sz.height - origin_offset.1,
+        )
+    });
+
+    let render_layers = || {
+        let magnifiers: Vec<&MarkupElement> = elements
+            .iter()
+            .filter(|e| e.tool == MarkupTool::Magnifier)
+            .collect();
+        let bg_hash = frozen_bg
+            .map(|b| {
+                ((b.width() as u64) << 32)
+                    ^ (b.height() as u64)
+                    ^ (b.as_bytes().as_ptr() as u64)
+            })
+            .unwrap_or(0);
+
+        if magnifiers.is_empty() {
+            let _ = render_layer1_non_magnifier_d2d(
+                gfx,
+                rt,
+                rt,
+                &brush,
+                elements,
+                frozen_bg,
+                bg_hash,
+                spot_bounds,
+                false,
+            );
+            return;
+        }
+
+        // 存在局部放大镜：计算 Layer 1 GPU 离屏合成位图边界与脏签名
+        let cache_bounds = if let Some(cr) = clip_rect.filter(|r| r.is_valid()) {
+            let l = cr.left.floor() as i32;
+            let t = cr.top.floor() as i32;
+            let r = cr.right.ceil() as i32;
+            let b = cr.bottom.ceil() as i32;
+            if let Some(bg) = frozen_bg {
+                let cl = l.clamp(0, bg.width() as i32);
+                let ct = t.clamp(0, bg.height() as i32);
+                let cr_i = r.clamp(0, bg.width() as i32);
+                let cb_i = b.clamp(0, bg.height() as i32);
+                if cr_i > cl && cb_i > ct {
+                    RectI::new(cl, ct, cr_i, cb_i)
+                } else {
+                    RectI::new(l, t, r, b)
+                }
+            } else {
+                RectI::new(l, t, r, b)
+            }
+        } else if let Some(bg) = frozen_bg {
+            RectI::new(0, 0, bg.width() as i32, bg.height() as i32)
+        } else {
+            RectI::new(
+                0,
+                0,
+                rt_sz.width.ceil().max(1.0) as i32,
+                rt_sz.height.ceil().max(1.0) as i32,
+            )
+        };
+
+        let overlay_hash = translate_overlay
+            .map(|(img, rc)| {
+                ((img.width() as u64) << 32)
+                    ^ (img.height() as u64)
+                    ^ (img.as_bytes().as_ptr() as u64)
+                    ^ (rc.left.to_bits() as u64).rotate_left(7)
+                    ^ (rc.top.to_bits() as u64).rotate_left(19)
+            })
+            .unwrap_or(0);
+        let spot_q = [
+            spot_bounds.left.round() as i32,
+            spot_bounds.top.round() as i32,
+            spot_bounds.right.round() as i32,
+            spot_bounds.bottom.round() as i32,
+        ];
+        let sig = hash_non_magnifier_scene_signature(
+            elements,
+            bg_hash,
+            cache_bounds,
+            spot_q,
+            overlay_hash,
+        );
+
+        let layer1_bmp = crate::capture::markup_d2d_handles::acquire_or_build_magnifier_layer1_bitmap(
+            rt,
+            sig,
+            cache_bounds,
+            frozen_bg,
+            bg_hash,
+            translate_overlay,
+            |crt| {
+                if let Ok(cbr) = unsafe { crt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None) } {
+                    let _ = render_layer1_non_magnifier_d2d(
+                        gfx,
+                        crt,
+                        rt,
+                        &cbr,
+                        elements,
+                        frozen_bg,
+                        bg_hash,
+                        spot_bounds,
+                        true,
+                    );
+                }
+            },
+        );
+
+        if let Some(ref bmp) = layer1_bmp {
+            // 1 次 GPU 贴图输出 Layer 1（底图 + 翻译 + 全部非放大镜标注），拖动放大镜时 0 重绘常规标注层！
+            let dst = rect_f(
+                cache_bounds.left as f32,
+                cache_bounds.top as f32,
+                cache_bounds.right as f32,
+                cache_bounds.bottom as f32,
+            );
+            unsafe {
+                rt.DrawBitmap(
+                    bmp,
+                    Some(&dst),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                );
+            }
+            // Layer 2: 全部局部放大镜统一采样纯净 Layer 1 GPU 位图（互不自采样递归）
+            for mag in &magnifiers {
+                crate::capture::markup_d2d_handles::draw_magnifier_d2d(
+                    gfx,
+                    rt,
+                    &brush,
+                    mag,
+                    Some((bmp, cache_bounds)),
+                    frozen_bg,
+                    &[],
+                );
+            }
+        } else {
+            // 兜底路径（兼容目标不可用时降级直绘）
+            let prior_patches = render_layer1_non_magnifier_d2d(
+                gfx,
+                rt,
+                rt,
+                &brush,
+                elements,
+                frozen_bg,
+                bg_hash,
+                spot_bounds,
+                true,
+            );
+            for mag in &magnifiers {
+                crate::capture::markup_d2d_handles::draw_magnifier_d2d(
+                    gfx,
+                    rt,
+                    &brush,
+                    mag,
+                    None,
+                    frozen_bg,
+                    &prior_patches,
+                );
+            }
+        }
+    };
+
+    if let Some(cr) = clip_rect.filter(|r| r.is_valid()) {
+        let d2d_cr = rect_f_to_d2d(cr);
+        let rad = clip_corner_radius.clamp(0.0, cr.width().min(cr.height()) * 0.5);
+        with_rounded_or_rect_clip(gfx, rt, d2d_cr, rad, d2d_cr, render_layers);
+    } else {
+        render_layers();
+    }
+    if let Some(sel_id) = selected_id
+        && let Some(sel_elem) = elements.iter().find(|e| e.id == sel_id)
+    {
+        draw_selection_overlay_d2d(gfx, rt, &brush, sel_elem, rt_sz.height.round() as i32);
+    }
+    unsafe { rt.SetTransform(&old_tf) };
+}
+
+/// 带选区裁剪与双层光学合成顺序的矢量标注实时渲染 API（供 Sub-wave 1B 直接接线）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_markup_elements_clipped_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, origin_offset: (f32, f32), elements: &[MarkupElement],
+    selected_id: Option<u64>, frozen_bg: Option<&ImageBuf>, clip_rect: Option<RectF>, clip_corner_radius: f32,
+) {
+    draw_markup_elements_clipped_with_overlay_d2d(
+        gfx,
+        rt,
+        origin_offset,
+        elements,
+        selected_id,
+        frozen_bg,
+        None,
+        clip_rect,
+        clip_corner_radius,
+    );
+}
+
+/// 绘制全部矢量标注图元与选中态焦框（向后兼容旧签名，委托 `draw_markup_elements_clipped_d2d`）。
+pub fn draw_markup_elements_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, origin_offset: (f32, f32),
+    elements: &[MarkupElement], selected_id: Option<u64>, frozen_bg: Option<&ImageBuf>,
+) {
+    draw_markup_elements_clipped_d2d(gfx, rt, origin_offset, elements, selected_id, frozen_bg, None, 0.0);
+}
+
+/// 绘制实时内联文本编辑器：四通道样式 + 多行换行 + 选区高亮 + 闪烁光标（SPEC §2.2.5 契约）。
+pub fn draw_active_inline_text_editor_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, origin_offset: (f32, f32), elem: &MarkupElement,
+    caret_pos: usize, sel_range: Option<(usize, usize)>, caret_visible: bool,
+) {
+    let Ok(brush) = (unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None) }) else { return };
+    let mut old_tf = Matrix3x2::default();
+    unsafe {
+        rt.GetTransform(&mut old_tf);
+        if origin_offset.0.abs() > 0.01 || origin_offset.1.abs() > 0.01 {
+            rt.SetTransform(&mul_mat(mat_translate(origin_offset.0, origin_offset.1), old_tf));
+        }
+    }
+    if elem.is_curved_text || elem.tool == MarkupTool::CurvedText {
+        draw_curved_text_d2d(gfx, rt, &brush, elem, None);
+        if caret_visible {
+            let lut = build_curved_path_lut(resolve_curved_text_control_points(elem), 96);
+            if !lut.is_empty() {
+                let n = elem.text.chars().count().max(1);
+                let s = lut.sample(lut.total_length * (caret_pos.min(n) as f32 / n as f32).clamp(0.05, 0.95));
+                let h = (elem.font_size * elem.dpi_scale.clamp(1.0, 4.0)).max(14.0);
+                unsafe { brush.SetColor(&mc_to_d2d(elem.color)); rt.DrawLine(pt2f(s.x, s.y - h * 0.9), pt2f(s.x, s.y + 2.0), &brush, 1.8, None); }
+            }
+        }
+        unsafe { rt.SetTransform(&old_tf) };
+        return;
+    }
+
+    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let font_sz = (elem.font_size * eff_dpi).max(12.0);
+    let bbox = element_selection_box(elem);
+    // elem.text_max_width 已为物理像素坐标（由 sync_text_element_bounds 依选区右界计算），严禁再次乘以 eff_dpi。
+    let max_w = if elem.text_max_width > 12.0 { elem.text_max_width } else { (bbox.width().max(160) as f32).max(240.0) };
+    let max_h = (bbox.height().max(32) as f32).max(font_sz * 1.4) * 4.0;
+    let i18n = OverlayI18n::global();
+    let fam = if elem.font_family.trim().is_empty() { i18n.preferred_font_family() } else { elem.font_family.as_str() };
+    let spec = D2dTextFormatSpec {
+        family: fam, locale: i18n.dwrite_locale(), font_sz, bold: elem.font_bold, italic: elem.font_italic,
+        align: elem.text_align, center_para: false, wrap: true, rtl: i18n.is_rtl(),
+    };
+    let layout_key = CachedTextLayoutKey {
+        factory_raw: gfx.dwrite_factory.as_raw() as usize,
+        text: elem.text.clone(),
+        family: fam.to_string(),
+        locale: i18n.dwrite_locale().to_string(),
+        font_size_bits: ((font_sz * 20.0).round() / 20.0).to_bits(),
+        bold: elem.font_bold,
+        italic: elem.font_italic,
+        underline: elem.font_underline,
+        align: elem.text_align as u8,
+        wrap: true,
+        rtl: i18n.is_rtl(),
+        max_w_bits: max_w.round().to_bits(),
+        max_h_bits: max_h.round().to_bits(),
+    };
+    let Some((layout, metrics)) = get_or_create_inline_text_layout(gfx, &layout_key, &spec, max_w, max_h) else {
+        unsafe { rt.SetTransform(&old_tf) };
+        return;
+    };
+    let (x, y) = (elem.start_pt.x as f32, elem.start_pt.y as f32);
+    let text_w = metrics.widthIncludingTrailingWhitespace.max(metrics.width);
+    let text_h = metrics.height.max(font_sz * 1.35);
+    let edit_rc = rect_f(x - 6.0, y - 6.0, x + text_w.max(32.0) + 12.0, y + text_h + 6.0);
+    unsafe {
+        if elem.text_box_fill { brush.SetColor(&mc_to_d2d(elem.text_box_fill_color)); rt.FillRoundedRectangle(&rounded_rect(edit_rc, elem.text_box_corner_radius), &brush); }
+        else { brush.SetColor(&rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.14)); rt.FillRoundedRectangle(&rounded_rect(edit_rc, 6.0), &brush); }
+        if elem.text_box_border {
+            brush.SetColor(&mc_to_d2d(elem.text_box_border_color));
+            let rs = gfx.get_or_create_round_stroke_style();
+            rt.DrawRoundedRectangle(&rounded_rect(edit_rc, elem.text_box_corner_radius), &brush, elem.text_box_border_width.max(1.0), rs.as_ref());
+        } else if let Some(dash) = get_or_create_dash_4_3_stroke(gfx) {
+            brush.SetColor(&rgba(59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0, 0.90));
+            rt.DrawRoundedRectangle(&rounded_rect(edit_rc, 6.0), &brush, 1.3, Some(&dash));
+        }
+        if let Some((s0, s1)) = sel_range && s0 != s1 {
+            let total = elem.text.chars().count();
+            let (a, b) = (s0.min(s1).min(total), s0.max(s1).min(total));
+            let u16_a: u32 = elem.text.chars().take(a).map(|c| c.len_utf16() as u32).sum();
+            let u16_len: u32 = elem.text.chars().skip(a).take(b - a).map(|c| c.len_utf16() as u32).sum();
+            if u16_len > 0 {
+                let mut hit_buf = [DWRITE_HIT_TEST_METRICS::default(); 8];
+                let mut actual = 0u32;
+                let _ = layout.HitTestTextRange(u16_a, u16_len, x, y, Some(&mut hit_buf), &mut actual);
+                brush.SetColor(&rgba(59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0, 0.34));
+                for m in &hit_buf[..(actual as usize).min(8)] { rt.FillRectangle(&rect_f(m.left, m.top, m.left + m.width, m.top + m.height), &brush); }
+            }
+        }
+        let ot = if elem.text_outline { elem.outline_thickness.clamp(1.0, 5.0) * eff_dpi } else { 0.0 };
+        let oc = if elem.text_outline {
+            if elem.text_outline_color.is_auto() { compute_adaptive_text_outline_color(elem.color, 0.5) } else { elem.text_outline_color }
+        } else { MarkupColor::rgba(0, 0, 0, 0) };
+
+        // 编辑态描边提速：开启描边时优先走 GPU 单层离屏位图缓存（1 次 DrawBitmap 替代多 Pass DrawTextLayout），
+        // 并在未命中或离屏目标不可用时采用 8 方向常量表（较原 12 方向降 33% 渲染开销）。
+        let mut drew_cached_layer = false;
+        if elem.text_outline && !elem.text.is_empty() && text_w > 0.5 && text_h > 0.5 && text_w <= 2048.0 && text_h <= 1024.0 {
+            let bmp_key = InlineTextBitmapKey {
+                rt_raw: rt.as_raw() as usize,
+                layout_key,
+                color_rgba: [elem.color.r, elem.color.g, elem.color.b, elem.color.a],
+                outline_enabled: elem.text_outline,
+                outline_rgba: [oc.r, oc.g, oc.b, oc.a],
+                outline_px_bits: ot.to_bits(),
+                shadow_enabled: elem.text_shadow,
+            };
+            let pad = (ot + 4.0).ceil();
+            let bw = (text_w.ceil() + pad * 2.0).max(4.0);
+            let bh = (text_h.ceil() + pad * 2.0).max(4.0);
+            let cached = INLINE_TEXT_BITMAP_CACHE.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if let Some(hit) = slot.as_ref() && hit.key == bmp_key {
+                    return Some((hit.pad, hit.width, hit.height, hit.bitmap.clone()));
+                }
+                let pf = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+                let sz_f = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: bw, height: bh };
+                let sz_u = D2D_SIZE_U { width: bw as u32, height: bh as u32 };
+                let compat = rt.CreateCompatibleRenderTarget(Some(&sz_f), Some(&sz_u), Some(&pf), D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
+                let crt: ID2D1RenderTarget = compat.cast().ok()?;
+                let cbr = crt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None).ok()?;
+                crt.BeginDraw();
+                crt.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
+                if elem.text_shadow {
+                    cbr.SetColor(&rgba(0.0, 0.0, 0.0, 120.0 / 255.0));
+                    crt.DrawTextLayout(pt2f(pad + 1.5, pad + 1.5), &layout, &cbr, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+                cbr.SetColor(&mc_to_d2d(oc));
+                for &(dx, dy) in &OUTLINE_8_DIRS {
+                    crt.DrawTextLayout(pt2f(pad + dx * ot, pad + dy * ot), &layout, &cbr, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+                cbr.SetColor(&mc_to_d2d(elem.color));
+                crt.DrawTextLayout(pt2f(pad, pad), &layout, &cbr, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                if crt.EndDraw(None, None).is_err() { return None; }
+                let bmp = compat.GetBitmap().ok()?;
+                *slot = Some(CachedInlineTextBitmap { key: bmp_key, pad, width: bw, height: bh, bitmap: bmp.clone() });
+                Some((pad, bw, bh, bmp))
+            });
+            if let Some((cpad, cw, ch, bmp)) = cached {
+                let dst = rect_f(x - cpad, y - cpad, x - cpad + cw, y - cpad + ch);
+                rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+                drew_cached_layer = true;
+            }
+        }
+        if !drew_cached_layer {
+            if elem.text_shadow {
+                brush.SetColor(&rgba(0.0, 0.0, 0.0, 120.0 / 255.0));
+                rt.DrawTextLayout(pt2f(x + 1.5, y + 1.5), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+            if elem.text_outline {
+                brush.SetColor(&mc_to_d2d(oc));
+                for &(dx, dy) in &OUTLINE_8_DIRS {
+                    rt.DrawTextLayout(pt2f(x + dx * ot, y + dy * ot), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
+            }
+            brush.SetColor(&mc_to_d2d(elem.color));
+            rt.DrawTextLayout(pt2f(x, y), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        }
+        if caret_visible {
+            let u16_pos: u32 = elem.text.chars().take(caret_pos.min(elem.text.chars().count())).map(|c| c.len_utf16() as u32).sum();
+            let (mut cx, mut cy, mut hm) = (0.0f32, 0.0f32, DWRITE_HIT_TEST_METRICS::default());
+            if layout.HitTestTextPosition(u16_pos, false, &mut cx, &mut cy, &mut hm).is_ok() {
+                brush.SetColor(&mc_to_d2d(elem.color));
+                rt.DrawLine(pt2f(x + cx, y + hm.top), pt2f(x + cx, y + hm.top + hm.height.max(font_sz * 1.15)), &brush, 1.8, None);
+            }
+        }
+        // D-13：内联文本编辑态同步呈现顶边微晶拖移抓手胶囊，支持随时拖拽移动文本框而不退出打字态
+        crate::capture::markup_d2d_handles::draw_text_move_grip_d2d(gfx, rt, &brush, bbox, eff_dpi);
+        rt.SetTransform(&old_tf);
+    }
+}
+
+/// 计算 4 套美化外壳在纯 GPU 外扩实时预览下的外框矩形（供 HUD 避让与选区交互框定位）。
+pub fn compute_beauty_shell_outer_rect(sel_rect: RectF, options: &BeautyShellOptions, dpi_scale: f32) -> RectF {
+    if !options.enabled || !sel_rect.is_valid() { return sel_rect; }
+    let scale = dpi_scale.clamp(1.0, 5.0);
+    match options.style {
+        BeautyShellStyle::Canvas => {
+            let p = resolve_effective_beauty_padding(options.padding, (sel_rect.width() / scale).round().max(1.0) as u32, (sel_rect.height() / scale).round().max(1.0) as u32) as f32 * scale;
+            RectF::new(sel_rect.left - p, sel_rect.top - p, sel_rect.right + p, sel_rect.bottom + p)
+        }
+        BeautyShellStyle::MacOsWindow => RectF::new(sel_rect.left, sel_rect.top - BEAUTY_MAC_TITLE_BAR_HEIGHT * scale, sel_rect.right, sel_rect.bottom),
+        BeautyShellStyle::MinimalFrame | BeautyShellStyle::TornEdge => sel_rect,
+    }
+}
+
+/// 纯 GPU Direct2D 外扩美化外壳实时预览 API（零拷贝 ROI 边缘采样版本，彻底消除 `crop_image_buf`）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_beauty_shell_gpu_preview_subrect_d2d<F>(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    sel_rect: RectF,
+    options: &BeautyShellOptions,
+    dpi_scale: f32,
+    full_bg: Option<(&ImageBuf, RectI)>,
+    torn_backdrop_dim_alpha: f32,
+    draw_inner_content: F,
+) where
+    F: FnOnce(&ID2D1RenderTarget),
+{
+    crate::capture::markup_d2d_handles::draw_beauty_shell_gpu_preview_subrect_impl(
+        gfx,
+        rt,
+        sel_rect,
+        options,
+        dpi_scale,
+        full_bg,
+        torn_backdrop_dim_alpha,
+        draw_inner_content,
+    );
+}
+
+/// 纯 GPU Direct2D 外扩美化外壳实时预览 API（向后兼容旧签名，委托零拷贝 ROI 管线）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_beauty_shell_gpu_preview_d2d<F>(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, sel_rect: RectF, options: &BeautyShellOptions,
+    dpi_scale: f32, content_bg: Option<&ImageBuf>, torn_backdrop_dim_alpha: f32, draw_inner_content: F,
+) where F: FnOnce(&ID2D1RenderTarget) {
+    let full_bg = content_bg.map(|img| {
+        (img, RectI::new(0, 0, img.width() as i32, img.height() as i32))
+    });
+    draw_beauty_shell_gpu_preview_subrect_d2d(
+        gfx,
+        rt,
+        sel_rect,
+        options,
+        dpi_scale,
+        full_bg,
+        torn_backdrop_dim_alpha,
+        draw_inner_content,
+    );
+}
+
+/// 美化外壳 D2D 实时预览（向后兼容旧签名，已彻底移除每帧 CPU `BeautyShell::apply`，改走纯 GPU 外扩管线）。
+pub fn draw_beauty_shell_preview_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, canvas_rect: RectF, options: &BeautyShellOptions, inner_image: Option<&ImageBuf>,
+) {
+    let mut gpu_opts = options.clone();
+    gpu_opts.enabled = true;
+    draw_beauty_shell_gpu_preview_d2d(gfx, rt, canvas_rect, &gpu_opts, 1.0, inner_image, 0.0, |rt| {
+        if let Some(img) = inner_image { draw_image_buf_d2d(rt, img, canvas_rect, 1.0); }
+    });
+}
+
+/// 单源水印实时预览渲染（SPEC §2.2.5 契约，CornerText 补齐微晶胶囊底衬与导出同构）。
+pub fn draw_watermark_preview_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, target_rect: RectF, config: &WatermarkConfig, ctx: &WatermarkContext,
+) {
+    crate::capture::markup_d2d_handles::draw_watermark_preview_impl(gfx, rt, target_rect, config, ctx);
+}
+
+/// 文字无痕替换悬停可选行高亮与实时编辑预览叠加（SPEC §2.2.5 契约）。
+pub fn draw_text_replace_overlay_d2d(
+    gfx: &SharedGraphics, rt: &ID2D1RenderTarget, origin_offset: (f32, f32),
+    state: &TextReplaceSessionState, caret_pos: usize, caret_visible: bool,
+) {
+    crate::capture::markup_d2d_handles::draw_text_replace_overlay_impl(
+        gfx, rt, origin_offset, state, caret_pos, caret_visible,
+    );
+}
+
+#[cfg(test)]
+#[path = "markup_d2d_tests.rs"]
+mod tests;

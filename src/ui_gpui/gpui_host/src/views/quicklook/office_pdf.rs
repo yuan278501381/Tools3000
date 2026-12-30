@@ -31,6 +31,7 @@ use crate::views::quicklook::types::{
 };
 
 /// 渲染 Excel 多 Sheet / CSV 交互式数据表（支持实时过滤与单元格点击复制）
+#[allow(clippy::too_many_arguments)]
 pub fn render_spreadsheet_table_view<FSelectSheet, FCopyCell>(
     sheets: &[SpreadsheetSheet],
     active_sheet: usize,
@@ -294,6 +295,7 @@ where
 }
 
 /// 渲染 PPTX 幻灯片视图（缩略导航栏 + 等比主舞台 + 演讲者备注，支持 RTL 镜像）
+#[allow(clippy::too_many_arguments)]
 pub fn render_presentation_view<FSelectSlide, FToggleNotes>(
     pres: &PresentationData,
     active_slide: usize,
@@ -698,6 +700,7 @@ where
 }
 
 /// 渲染突破 6 页上限的无限页高清 PDF 查看器（支持按需渲染任意页 + 缩放重绘）
+#[allow(clippy::too_many_arguments)]
 pub fn render_pdf_pages_view<FGoPage, FOpenDefault>(
     total_pages: u32,
     active_page: u32,

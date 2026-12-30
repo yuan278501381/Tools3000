@@ -15,9 +15,9 @@
 
 .EXAMPLE
     pwsh scripts/test.ps1 -Mode smart
-    pwsh scripts/test.ps1 -Mode affected -Scope cpp,rust
+    pwsh scripts/test.ps1 -Mode affected -Scope rust,gates
     pwsh scripts/test.ps1 -Mode release -Scope all
-    pwsh scripts/test.ps1 -Mode full-nocache -Scope cpp
+    pwsh scripts/test.ps1 -Mode full-nocache -Scope rust
 #>
 param(
     [ValidateSet("smart", "affected", "release", "full-nocache", "plan", "status", "prune")]
@@ -43,6 +43,16 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $EngineScript = Join-Path $PSScriptRoot "cat-tia\engine.mjs"
+
+if ([string]::IsNullOrWhiteSpace($env:TOOLS3000_RUNTIME_NS)) {
+    $env:TOOLS3000_RUNTIME_NS = "Tools3000RustE2E"
+}
+if ([string]::IsNullOrWhiteSpace($env:TOOLS3000_ALLOW_SCM_SERVICE)) {
+    $env:TOOLS3000_ALLOW_SCM_SERVICE = "0"
+}
+if ([string]::IsNullOrWhiteSpace($env:TOOLS3000_REPO_ISOLATION_ROOT)) {
+    $env:TOOLS3000_REPO_ISOLATION_ROOT = $ProjectRoot
+}
 
 if (-not (Get-Command "node" -ErrorAction SilentlyContinue)) {
     throw "未找到 Node.js，无法启动 CAT-TIA 测试引擎。"

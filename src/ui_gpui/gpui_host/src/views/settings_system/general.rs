@@ -72,10 +72,10 @@ impl SettingsAppView {
     ) -> impl IntoElement {
         // 消费本地异步 RPC 回调（不改 settings_view.rs）
         self.consume_data_dir_rpc_results(cx);
-        if let Some(res) = self.domains.remove("__fm_browse_draft") {
-            if res.get("accepted").and_then(Value::as_bool).unwrap_or(false) {
-                if let Some(exe) = res.get("exePath").and_then(Value::as_str).map(str::trim) {
-                    if !exe.is_empty() {
+        if let Some(res) = self.domains.remove("__fm_browse_draft")
+            && res.get("accepted").and_then(Value::as_bool).unwrap_or(false)
+                && let Some(exe) = res.get("exePath").and_then(Value::as_str).map(str::trim)
+                    && !exe.is_empty() {
                         let owned = exe.to_string();
                         let inp = self.get_or_create_input(
                             "fm-custom-exe",
@@ -85,11 +85,8 @@ impl SettingsAppView {
                         );
                         inp.update(cx, |st, cx| st.set_value(owned.clone(), window, cx));
                         self.ui_strings.insert("fm_browse_tab".into(), "custom".into());
-                        self.toast_text = Some((i18n::tr_zh_fmt_str("已选取程序路径：{{owned}}，点击「保存并启用」生效", &[("owned", &format!("{}", owned))]), false));
+                        self.toast_text = Some((i18n::tr_zh_fmt_str("已选取程序路径：{{owned}}，点击「保存并启用」生效", &[("owned", &owned.to_string())]), false));
                     }
-                }
-            }
-        }
         if let Some(res) = self.domains.remove("__i18n_action_res") {
             let ok = res.get("success").and_then(Value::as_bool).unwrap_or(true);
             let canceled = res
@@ -114,7 +111,7 @@ impl SettingsAppView {
                         .or_else(|| {
                             res.get("path")
                                 .and_then(Value::as_str)
-                                .map(|p| i18n::tr_zh_fmt_str("语言包操作完成：{{p}}", &[("p", &format!("{}", p))]))
+                                .map(|p| i18n::tr_zh_fmt_str("语言包操作完成：{{p}}", &[("p", p)]))
                         })
                         .unwrap_or_else(|| i18n::tr_zh_str("自定义语言包操作已完成"));
                     self.toast_text = Some((msg, false));
@@ -201,7 +198,7 @@ impl SettingsAppView {
             .pointer("/effective/displayName")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .map(|s| i18n::tr_zh_fmt_str("当前：{{s}}", &[("s", &format!("{}", s))]))
+            .map(|s| i18n::tr_zh_fmt_str("当前：{{s}}", &[("s", s)]))
             .unwrap_or_else(|| i18n::tr_zh_str("自动跟随系统默认"));
         let engine_summary = if is_advanced {
             format!(
@@ -762,6 +759,7 @@ impl SettingsAppView {
 
         if is_simple {
             // Simple 模式：首屏聚焦外观与常用快捷入口，低频工作台折叠为可按需展开的摘要行
+            #[allow(clippy::type_complexity)]
             let rows: Vec<(
                 &'static str,
                 &'static str,
@@ -995,17 +993,14 @@ impl SettingsAppView {
                                         i18n::tr_zh_fmt_str(
                                             "{{name}} · {{v2}} · 当前宿主内存 {{size}} MB",
                                             &[
-                                                ("name", &format!("{}", self.diag.gpu.primary_adapter_name)),
+                                                ("name", &self.diag.gpu.primary_adapter_name.to_string()),
                                                 (
                                                     "v2",
-                                                    &format!(
-                                                        "{}",
-                                                        if self.diag.warp_env_hint_applied {
+                                                    &(if self.diag.warp_env_hint_applied {
                                                             i18n::tr_zh_str("WARP 软渲染")
                                                         } else {
                                                             i18n::tr_zh_str("D3D11 硬件加速")
-                                                        }
-                                                    ),
+                                                        }).to_string(),
                                                 ),
                                                 ("size", &format!("{:.1}", current_working_set_mb())),
                                             ],
@@ -1078,7 +1073,7 @@ impl SettingsAppView {
         self.toast_text = Some((
             i18n::tr_zh_fmt_str(
                 "正在校验并导入语言包：{{fname}}...",
-                &[("fname", &format!("{}", fname))],
+                &[("fname", &fname.to_string())],
             ),
             false,
         ));
@@ -1459,7 +1454,7 @@ impl SettingsAppView {
 
                                 let mut meta_parts = vec![pid.clone()];
                                 if !author.is_empty() {
-                                    meta_parts.push(i18n::tr_zh_fmt_str("作者 {{author}}", &[("author", &format!("{}", author))]));
+                                    meta_parts.push(i18n::tr_zh_fmt_str("作者 {{author}}", &[("author", author)]));
                                 }
                                 if !ver.is_empty() {
                                     meta_parts.push(format!("v{ver}"));
@@ -1525,7 +1520,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "general.updateSettings",
                                                             json!({ "language": lang_pref_act }),
-                                                            i18n::tr_zh_fmt_str("已切换界面语言为：{{name_act}}", &[("name_act", &format!("{}", name_act))]),
+                                                            i18n::tr_zh_fmt_str("已切换界面语言为：{{name_act}}", &[("name_act", &name_act.to_string())]),
                                                             "general",
                                                             cx,
                                                         );
@@ -1541,12 +1536,12 @@ impl SettingsAppView {
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.open_confirm_modal(
                                                         i18n::tr_zh_str("卸载自定义语言包"),
-                                                        i18n::tr_zh_fmt_str("确定要卸载自定义语言包「{{name_del}} ({{pid_del}})」吗？", &[("name_del", &format!("{}", name_del)), ("pid_del", &format!("{}", pid_del))]),
+                                                        i18n::tr_zh_fmt_str("确定要卸载自定义语言包「{{name_del}} ({{pid_del}})」吗？", &[("name_del", &name_del.to_string()), ("pid_del", &pid_del.to_string())]),
                                                         i18n::tr_zh_str("确认卸载"),
                                                         true,
                                                         "i18n.removeCustomPack",
                                                         json!({ "id": pid_del }),
-                                                        i18n::tr_zh_fmt_str("已卸载语言包：{{name_del}}", &[("name_del", &format!("{}", name_del))]),
+                                                        i18n::tr_zh_fmt_str("已卸载语言包：{{name_del}}", &[("name_del", &name_del.to_string())]),
                                                         "general",
                                                         cx,
                                                     );
@@ -1601,11 +1596,10 @@ impl SettingsAppView {
                     }
                 }
             }
-            if let Some(slots_arr) = p.get("slots").and_then(Value::as_array) {
-                if let Some(v) = slots_arr.get(idx) {
+            if let Some(slots_arr) = p.get("slots").and_then(Value::as_array)
+                && let Some(v) = slots_arr.get(idx) {
                     return Some(v);
                 }
-            }
             for k in keys {
                 if let Some(v) = p.get(*k) {
                     return Some(v);
@@ -2264,7 +2258,7 @@ impl SettingsAppView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let raw = this.lazy_input(super::LazyInputSlot::GlobalExcl).read(cx).value().to_string();
                                 let tokens: Vec<String> = raw
-                                    .split(|c| c == ',' || c == ';' || c == '，' || c == '；' || c == '\n')
+                                    .split([',', ';', '，', '；', '\n'])
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                     .map(String::from)
@@ -2356,7 +2350,7 @@ impl SettingsAppView {
                                         this.invoke_host_action(
                                             "hotkey.setGlobalExclusions",
                                             json!({ "apps": next }),
-                                            i18n::tr_zh_fmt_str("已移出全局排除名单：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
+                                            i18n::tr_zh_fmt_str("已移出全局排除名单：{{p_rm}}", &[("p_rm", &p_rm.to_string())]),
                                             cx,
                                         );
                                         cx.notify();

@@ -1,0 +1,34 @@
+[package]
+name = "t3k-backup"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 .t3kpack v2 全量配置备份、DPAPI 凭据保护、AES-256-GCM 零知识端到端加密信封、AWS S3 SigV4 与多云传输引擎"
+
+[lib]
+name = "t3k_backup"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+serde.workspace = true
+serde_json.workspace = true
+aes-gcm = "0.11.1"
+pbkdf2 = { version = "0.13.0", features = ["hmac", "sha2"] }
+hmac = "0.13.0"
+sha2 = "0.11.3"
+base64 = "0.23.1"
+hex = "0.4.3"
+zeroize = "1.9.2"
+getrandom = "0.4.4"
+windows = { package = "windows", version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }

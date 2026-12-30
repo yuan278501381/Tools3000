@@ -242,11 +242,13 @@ mod tests {
             let mut enc = gif::Encoder::new(file, 16, 12, &palette).expect("gif enc");
             enc.set_repeat(gif::Repeat::Infinite).expect("repeat");
             for color_idx in 0u8..3u8 {
-                let mut frame = gif::Frame::default();
-                frame.width = 16;
-                frame.height = 12;
-                frame.delay = 8; // 80ms
-                frame.buffer = std::borrow::Cow::Owned(vec![color_idx; 16 * 12]);
+                let frame = gif::Frame {
+                    width: 16,
+                    height: 12,
+                    delay: 8, // 80ms
+                    buffer: std::borrow::Cow::Owned(vec![color_idx; 16 * 12]),
+                    ..Default::default()
+                };
                 enc.write_frame(&frame).expect("write frame");
             }
         }

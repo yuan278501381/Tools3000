@@ -1,17 +1,16 @@
-name: 'Tools3000 Cloud Release & SignPath Pipeline'
+name: 'Tools3000 Pure Rust Cloud Release & SignPath Pipeline'
 
-# 统一云端可信并行发布流水线（4-Job 双机并行加速 + 无缝兼容 GitHub SLSA/Ed25519 与 SignPath/Azure 正式证书）：
-# - preflight: 版本契约 + 不可变 Tag 安全门禁 + 8 重静态规范门禁（~30s 极速 Fail-Fast）；
-# - build-cpp (云机 A, 与 build-rust 100% 并行): vcpkg 缓存 + C++20 核心/插件/服务编译 + 6 域独立 C++ 单测；
-# - build-rust (云机 B, 与 build-cpp 100% 并行): 统一唯一 Rust Workspace (ThinLTO + rust-lld) + 全仓 Rust 单测；
-# - package-and-release (汇聚云机 C): 合并 C++ 与 Rust 成品 -> 补跑依赖 ClipboardUi.dll 的 UI 域单测 (7/7 零漏测) ->
-#   版本强校验 -> 签名策略 -> Inno Setup & Portable ZIP -> Ed25519 SHA256SUMS.txt.sig -> SLSA Build Provenance ->
-#   回写 Release Notes/Scoop/Winget/Tag -> 3 步草稿不可变 Release 原子发布。
+# 统一纯 Rust 2024 云端可信并行发布流水线（3-Job 极速架构 · 0 C++ / 0 CMake / 0 vcpkg / 0 Slint）：
+# - preflight: 版本单一事实源 + EXPOSE_SEASONAL_DEBUG_CONTROLS==false + 不可变 Tag 安全门禁 + 全量并发静态规范门禁；
+# - build-rust: 纯 Cargo x64 / ARM64 双架构 Release 编译 (ThinLTO + rust-lld + crt-static) + PDB 符号归档 + 全仓单测 + PE 0 重型 DLL 探针；
+# - package-and-release: 组装 7 大终局可执行文件 -> 实机冒烟看门狗 -> 便携 ZIP (恒保持 uiAccess=false) ->
+#   云端正式签名流水线条件化注入 uiAccess="true" (仅 release-signing 安装包) -> Inno Setup -> Ed25519 SHA256SUMS.txt.sig ->
+#   SLSA Build Provenance -> 回写 Release Notes/Scoop/Winget/Tag -> 3 步草稿不可变 Release 原子发布。
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release Version (e.g. 1.7.14, leave empty to read VERSION)'
+        description: 'Release Version (e.g. 1.7.25, leave empty to read VERSION)'
         required: false
         default: ''
         type: string
@@ -24,7 +23,7 @@ on:
           - 'x64'
           - 'arm64'
       signing_policy:
-        description: 'Trust & Signing Policy (github-attestation: CI + Ed25519 + SLSA; bridge-self-sign: one-time transition bridge + Ed25519 + SLSA; release-signing: SignPath/Azure CA + Ed25519 + SLSA; test-signing: SignPath test cert)'
+        description: 'Trust & Signing Policy (github-attestation: CI + Ed25519 + SLSA; bridge-self-sign: one-time transition bridge + Ed25519 + SLSA; release-signing: SignPath/Azure CA + uiAccess=true + Ed25519 + SLSA; test-signing: SignPath test cert)'
         required: false
         default: 'github-attestation'
         type: choice
@@ -62,7 +61,7 @@ permissions:
 
 jobs:
   # ═══════════════════════════════════════════════════════════════════════════
-  # Job 1: Preflight — 版本解析、不可变安全门禁、签名策略路由与 8 重静态门禁 (~30s)
+  # Job 1: Preflight — 版本解析、节日开关锁死校验、不可变安全门禁与静态规范门禁
   # ═══════════════════════════════════════════════════════════════════════════
   preflight:
     name: Preflight Gates (${{ inputs.arch }} · ${{ inputs.release_stage || 'stable-full' }} · ${{ inputs.signing_policy }})
@@ -83,6 +82,7 @@ jobs:
       notes_file: ${{ steps.release-gate.outputs.notes_file }}
       signing_provider: ${{ steps.signing-config.outputs.provider }}
       signing_enabled: ${{ steps.signing-config.outputs.enabled }}
+      inject_ui_access: ${{ steps.signing-config.outputs.inject_ui_access }}
       signpath_project_slug: ${{ steps.signing-config.outputs.signpath_project_slug }}
       signpath_policy_slug: ${{ steps.signing-config.outputs.signpath_policy_slug }}
 
@@ -97,7 +97,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Resolve Version, Target Architecture, Release Stage & Artifact Naming
+      - name: Resolve Version, Target Architecture, Release Stage & Seasonal Guard
         id: resolve-version
         shell: pwsh
         env:
@@ -147,6 +147,16 @@ jobs:
               $EffectiveRolloutPercent = "$ParsedPct"
             } else {
               $EffectiveRolloutPercent = "100"
+            }
+          }
+
+          foreach ($guardRel in @("crates\t3k-graphics\src\seasonal.rs", "src\ui_gpui\gpui_host\src\views\search\seasonal_decorations.rs")) {
+            if (-not (Test-Path -LiteralPath $guardRel -PathType Leaf)) {
+              throw "[ERROR] Missing seasonal guard file: $guardRel"
+            }
+            $guardRaw = [System.IO.File]::ReadAllText($guardRel, [System.Text.Encoding]::UTF8)
+            if ($guardRaw -notmatch 'pub\s+const\s+EXPOSE_SEASONAL_DEBUG_CONTROLS\s*:\s*bool\s*=\s*false\s*;') {
+              throw "[ERROR] EXPOSE_SEASONAL_DEBUG_CONTROLS must be false in $guardRel"
             }
           }
 
@@ -257,7 +267,7 @@ jobs:
           "notes_file=$NotesFile" >> $env:GITHUB_OUTPUT
           exit 0
 
-      - name: Resolve Cloud Code Signing Provider & SignPath Policy Slugs
+      - name: Resolve Cloud Code Signing Provider & uiAccess Policy
         id: signing-config
         shell: pwsh
         env:
@@ -293,13 +303,19 @@ jobs:
             $PolicySlug = if (-not [string]::IsNullOrWhiteSpace($env:CFG_SIGNPATH_RELEASE_POLICY)) { $env:CFG_SIGNPATH_RELEASE_POLICY.Trim() } else { "release-signing" }
           }
 
-          Write-Host "[SIGN] Resolved cloud signing provider: $Provider | Project=$ProjectSlug | Policy=$PolicySlug" -ForegroundColor Cyan
+          # 仅云端可信正式签名安装包 (release-signing 且具备有效签名提供方) 注入 uiAccess="true"，
+          # 其余策略（github-attestation / test-signing / bridge-self-sign）及全部便携包严格保持 uiAccess="false"。
+          $SigningEnabled = ($Provider -ne 'none')
+          $InjectUiAccess = ($env:SIGNING_POLICY_MODE -eq 'release-signing' -and $SigningEnabled)
+
+          Write-Host "[SIGN] Resolved cloud signing provider: $Provider | Project=$ProjectSlug | Policy=$PolicySlug | InjectUiAccess=$InjectUiAccess" -ForegroundColor Cyan
           "provider=$Provider" >> $env:GITHUB_OUTPUT
-          "enabled=$(($Provider -ne 'none').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "enabled=$($SigningEnabled.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "inject_ui_access=$($InjectUiAccess.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "signpath_project_slug=$ProjectSlug" >> $env:GITHUB_OUTPUT
           "signpath_policy_slug=$PolicySlug" >> $env:GITHUB_OUTPUT
 
-      - name: Run 8 Static Quality Gates (i18n / Log / Architecture / DPI)
+      - name: Run All Static Quality Gates
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -307,228 +323,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Static quality gates failed with exit code $LASTEXITCODE" }
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # Job 2: Build Native C++20 Core, Plugins, Service & 6-Domain Unit Tests (云机 A)
-  # ═══════════════════════════════════════════════════════════════════════════
-  build-cpp:
-    name: Build & Test C++ Core (${{ needs.preflight.outputs.target_arch }})
-    needs: preflight
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    env:
-      RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.release_version }}
-      TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
-
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          submodules: recursive
-
-      - name: Setup Node.js Environment
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      # CMake 仅直接调用 rustc 编译 4 个零依赖单文件静态库 (~3s)，不拉取任何 Cargo 依赖或编译 GUI 栈
-      - name: Setup Rust Compiler for Zero-Dependency C++ Staticlibs
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Add Rust ARM64 Target When Needed
-        if: needs.preflight.outputs.target_arch == 'arm64'
-        shell: pwsh
-        run: |
-          rustup target add aarch64-pc-windows-msvc
-          Write-Host "[OK] Rust ARM64 target installed for staticlibs."
-
-      - name: Setup MSVC & CMake Developer Command Prompt
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ needs.preflight.outputs.target_arch == 'arm64' && 'x64_arm64' || 'x64' }}
-
-      - name: Restore vcpkg Binary Artifacts Cache
-        id: vcpkg-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-${{ needs.preflight.outputs.target_arch }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            vcpkg-archives-${{ runner.os }}-${{ needs.preflight.outputs.target_arch }}-
-
-      - name: Prepare vcpkg Fixed Baseline & Populate Binary Cache
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ArchVal = $env:TARGET_ARCH
-          $Triplet = "$ArchVal-windows"
-          $VcpkgManifest = Get-Content -LiteralPath "vcpkg.json" -Raw | ConvertFrom-Json
-          $VcpkgBaseline = [string]$VcpkgManifest.'builtin-baseline'
-          if ($VcpkgBaseline -notmatch '^[0-9a-f]{40}$') {
-            throw "Invalid vcpkg.json builtin-baseline: $VcpkgBaseline"
-          }
-
-          $VcpkgRoot = $null
-          foreach ($cand in @($env:VCPKG_ROOT, "C:\vcpkg")) {
-            if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath (Join-Path $cand "scripts\buildsystems\vcpkg.cmake"))) {
-              $VcpkgRoot = $cand
-              break
-            }
-          }
-          if ($VcpkgRoot) {
-            git config --global --add safe.directory $VcpkgRoot 2>$null
-            $head = (git -C $VcpkgRoot rev-parse HEAD 2>$null | Out-String).Trim()
-            if ($head -ne $VcpkgBaseline) {
-              git -C $VcpkgRoot fetch --depth=1 origin $VcpkgBaseline 2>$null
-              git -C $VcpkgRoot checkout --force --detach $VcpkgBaseline 2>$null
-              $head = (git -C $VcpkgRoot rev-parse HEAD 2>$null | Out-String).Trim()
-            }
-            if ($head -ne $VcpkgBaseline) { $VcpkgRoot = $null }
-          }
-          if (-not $VcpkgRoot) {
-            $VcpkgRoot = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) "Tools3000\vcpkg-ci"
-            if (Test-Path -LiteralPath $VcpkgRoot) { Remove-Item -LiteralPath $VcpkgRoot -Recurse -Force }
-            New-Item -ItemType Directory -Path (Split-Path -Parent $VcpkgRoot) -Force | Out-Null
-            git init $VcpkgRoot
-            git -C $VcpkgRoot remote add origin https://github.com/microsoft/vcpkg.git
-            git -C $VcpkgRoot fetch --depth=1 origin $VcpkgBaseline 2>$null
-            if ($LASTEXITCODE -ne 0) {
-              Remove-Item -LiteralPath $VcpkgRoot -Recurse -Force
-              git clone --no-checkout https://github.com/microsoft/vcpkg.git $VcpkgRoot
-              if ($LASTEXITCODE -ne 0) { throw "Failed to clone vcpkg" }
-            }
-            git -C $VcpkgRoot checkout --detach $VcpkgBaseline
-            if ($LASTEXITCODE -ne 0) { throw "Failed to checkout vcpkg baseline $VcpkgBaseline" }
-          }
-          git -C $VcpkgRoot reset --hard $VcpkgBaseline 2>$null
-          git -C $VcpkgRoot clean -fd 2>$null
-
-          $VcpkgExe = Join-Path $VcpkgRoot "vcpkg.exe"
-          if (-not (Test-Path -LiteralPath $VcpkgExe)) {
-            & (Join-Path $VcpkgRoot "bootstrap-vcpkg.bat") -disableMetrics
-            if ($LASTEXITCODE -ne 0) { throw "bootstrap-vcpkg.bat failed" }
-          }
-
-          $ArchiveDir = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
-          New-Item -ItemType Directory -Path $ArchiveDir -Force | Out-Null
-          $env:VCPKG_ROOT = $VcpkgRoot
-          $env:VCPKG_INSTALLATION_ROOT = $VcpkgRoot
-          $env:VCPKG_DEFAULT_BINARY_CACHE = $ArchiveDir
-          "VCPKG_ROOT=$VcpkgRoot" >> $env:GITHUB_ENV
-          "VCPKG_INSTALLATION_ROOT=$VcpkgRoot" >> $env:GITHUB_ENV
-          "VCPKG_DEFAULT_BINARY_CACHE=$ArchiveDir" >> $env:GITHUB_ENV
-
-          Write-Host "[INFO] Installing vcpkg dependencies (triplet=$Triplet, cache=$ArchiveDir)..." -ForegroundColor Cyan
-          & $VcpkgExe install --triplet=$Triplet --x-manifest-root="$PWD" --x-install-root="$PWD\vcpkg_installed" --x-wait-for-lock
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed with exit code $LASTEXITCODE" }
-          Write-Host "[OK] vcpkg dependencies ready and binary cache populated." -ForegroundColor Green
-
-      - name: Save vcpkg Binary Artifacts Cache Immediately
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/vcpkg-archives
-          key: vcpkg-archives-${{ runner.os }}-${{ needs.preflight.outputs.target_arch }}-${{ hashFiles('vcpkg.json') }}
-
-      - name: Build Native C++ Core, Plugins & Service (Dedicated 4-Core Runner)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $env:VCPKG_DEFAULT_BINARY_CACHE = Join-Path $env:RUNNER_TEMP "vcpkg-archives"
-          New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
-          pwsh -File .\deploy.ps1 `
-            -Configuration Release `
-            -Arch $env:TARGET_ARCH `
-            -SkipRustBuild `
-            -SkipTests `
-            -SkipInstaller `
-            -SkipSymbolsArchive `
-            -SkipPreStaticGates
-          if ($LASTEXITCODE -ne 0) { throw "C++ deploy_dist build failed with exit code $LASTEXITCODE" }
-
-      - name: Run C++ Native Unit Tests (6 Independent Domains, x64 Runner)
-        if: needs.preflight.outputs.target_arch == 'x64'
-        timeout-minutes: 15
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          Write-Host "[INFO] Running 6 independent C++ domains (core/gesture/search/dialog/capture/ocr; ui domain runs post-merge with live Tools3000_ClipboardUi.dll)..." -ForegroundColor Cyan
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-ParallelNativeTests.ps1 `
-            -Arch $env:TARGET_ARCH `
-            -Config Release `
-            -NoCache `
-            -ExcludeDomains @("ui")
-          if ($LASTEXITCODE -ne 0) { throw "Native C++ unit tests failed with exit code $LASTEXITCODE" }
-
-      - name: Stage C++ UI Unit Test Bundle for Post-Merge FFI Verification
-        if: needs.preflight.outputs.target_arch == 'x64'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $BundleDir = "Output\UiTestBundle"
-          if (Test-Path $BundleDir) { Remove-Item -Recurse -Force $BundleDir }
-          New-Item -ItemType Directory -Path $BundleDir -Force | Out-Null
-          $BinDir = "build\bin\Release"
-          foreach ($f in @("Tools3000Tests_Ui.exe", "gtest.dll")) {
-            $src = Join-Path $BinDir $f
-            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-              throw "[ERROR] Missing UI unit test artifact: $src"
-            }
-            Copy-Item -LiteralPath $src -Destination (Join-Path $BundleDir $f) -Force
-          }
-          Write-Host "[OK] Staged UI unit test bundle (Tools3000Tests_Ui.exe + gtest.dll) for post-merge Slint FFI verification." -ForegroundColor Green
-
-      - name: Upload C++ deploy_dist Skeleton Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: t3k-cpp-dist-${{ needs.preflight.outputs.target_arch }}
-          path: deploy_dist
-          retention-days: 1
-          compression-level: 1
-
-      - name: Upload C++ UI Unit Test Bundle Artifact
-        if: needs.preflight.outputs.target_arch == 'x64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: t3k-cpp-ui-test-${{ needs.preflight.outputs.target_arch }}
-          path: Output\UiTestBundle
-          retention-days: 1
-          compression-level: 1
-
-      - name: Stage Internal Release PDB Symbols (Private Forensics Archive)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $SymDir = "Output\Symbols"
-          if (Test-Path $SymDir) { Remove-Item -Recurse -Force $SymDir }
-          New-Item -ItemType Directory -Path $SymDir -Force | Out-Null
-          $BinDir = "build\bin\Release"
-          $copied = 0
-          foreach ($pdb in (Get-ChildItem -Path $BinDir -Filter "*.pdb" -Recurse -File -ErrorAction SilentlyContinue)) {
-            if ($pdb.Name -like "Tools3000Tests*") { continue }
-            $rel = [System.IO.Path]::GetRelativePath((Resolve-Path $BinDir).Path, $pdb.FullName)
-            $dst = Join-Path $SymDir $rel
-            $dstParent = Split-Path -Parent $dst
-            if (-not (Test-Path $dstParent)) { New-Item -ItemType Directory -Path $dstParent -Force | Out-Null }
-            Copy-Item -LiteralPath $pdb.FullName -Destination $dst -Force
-            $copied++
-          }
-          Write-Host "[OK] Staged $copied internal Release PDB symbol files for crash forensics." -ForegroundColor Green
-
-      - name: Upload Internal Release PDB Symbols Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: t3k-cpp-symbols-${{ needs.preflight.outputs.target_arch }}
-          path: Output\Symbols
-          retention-days: 90
-          compression-level: 6
-
-  # ═══════════════════════════════════════════════════════════════════════════
-  # Job 3: Build & Test Unified Rust Workspace (云机 B, 与 build-cpp 100% 并行)
+  # Job 2: Build & Test Pure Rust Workspace (7 大终局可执行文件 + PDB 归档)
   # ═══════════════════════════════════════════════════════════════════════════
   build-rust:
-    name: Build & Test Unified Rust Workspace (${{ needs.preflight.outputs.target_arch }})
+    name: Build & Test Pure Rust Workspace (${{ needs.preflight.outputs.target_arch }})
     needs: preflight
     runs-on: windows-latest
     permissions:
@@ -537,7 +335,7 @@ jobs:
       RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
       RELEASE_VERSION: ${{ needs.preflight.outputs.release_version }}
       TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
-      # 正式云端构建显式开启 ThinLTO，兼顾本地极速增量开发与公网极致紧凑体积
+      # 正式云端构建显式开启 ThinLTO 与全量代码生成单元优化，保证对外正式版极致紧凑体量
       CARGO_PROFILE_RELEASE_LTO: thin
       CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
 
@@ -546,6 +344,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Setup Rust Stable Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -557,7 +360,7 @@ jobs:
           rustup target add aarch64-pc-windows-msvc
           Write-Host "[OK] Rust ARM64 target installed."
 
-      - name: Setup MSVC SDK & Resource Compiler (rc.exe)
+      - name: Setup MSVC SDK & Resource Compiler (rc.exe / mt.exe)
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ needs.preflight.outputs.target_arch == 'arm64' && 'x64_arm64' || 'x64' }}
@@ -565,24 +368,56 @@ jobs:
       - name: Cache Cargo Registry and Unified Rust Workspace
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: "t3k-release-rust-lld-v1-${{ needs.preflight.outputs.target_arch }}"
+          shared-key: "t3k-pure-rust-release-v2-${{ needs.preflight.outputs.target_arch }}"
           cache-on-failure: false
 
-      - name: Build All 5 Rust Release Binaries (Unified Workspace · ThinLTO + rust-lld)
+      - name: Sync Offline Changelog Bundle
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-RustViewerTrack.ps1 `
-            -ViewerProjectDir "$PWD\src\viewer" `
-            -CliProjectDir "$PWD\src\cli" `
-            -WindowKitProjectDir "$PWD\src\window_kit" `
-            -ClipboardUiProjectDir "$PWD\src\clipboard_ui" `
-            -Arch $env:TARGET_ARCH `
-            -CargoPath (Get-Command "cargo" -ErrorAction Stop).Source `
-            -SkipTests
-          if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace release build failed with exit code $LASTEXITCODE" }
+          if (Test-Path -LiteralPath "scripts\generate-changelog-bundle.mjs") {
+            node scripts/generate-changelog-bundle.mjs
+            if ($LASTEXITCODE -ne 0) { throw "generate-changelog-bundle.mjs failed ($LASTEXITCODE)" }
+          }
 
-      - name: Stage & Version-Verify Rust Release Binaries
+      - name: Build All 7 Final Pure Rust Release Binaries (ThinLTO + rust-lld + crt-static)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ArchVal = $env:TARGET_ARCH
+          $TargetTriple = if ($ArchVal -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+          $HostArch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "arm64" } else { "x64" }
+          $IsCrossCompile = ($ArchVal -ne $HostArch)
+
+          $Targets = @(
+            @{ Package = "t3k-app";                 Bin = "Tools3000.exe";               AllowNoDefaultArm64 = $true;  SupportsProdNs = $true  },
+            @{ Package = "tools3000_gpui_host";     Bin = "Tools3000_GpuiHost.exe";      AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
+            @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
+            @{ Package = "t3k-media-worker";        Bin = "Tools3000_Worker.exe";        AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
+            @{ Package = "t3k-service";             Bin = "Tools3000_Service.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
+            @{ Package = "tools3000_picasa_viewer"; Bin = "Tools3000_Picasa_Viewer.exe"; AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
+            @{ Package = "tools3000_cli";           Bin = "tools3000-cli.exe";           AllowNoDefaultArm64 = $false; SupportsProdNs = $false }
+          )
+
+          foreach ($t in $Targets) {
+            $cargoArgs = [System.Collections.Generic.List[string]]@("build", "--release", "-p", $t.Package)
+            if ($IsCrossCompile) {
+              $cargoArgs.Add("--target")
+              $cargoArgs.Add($TargetTriple)
+            }
+            if ($ArchVal -eq "arm64" -and $t.AllowNoDefaultArm64) {
+              $cargoArgs.Add("--no-default-features")
+            }
+            if ($t.SupportsProdNs) {
+              $cargoArgs.Add("--features")
+              $cargoArgs.Add("prod-namespace")
+            }
+            Write-Host "[RUST] Building $($t.Bin) (package=$($t.Package), cross=$IsCrossCompile)..." -ForegroundColor Cyan
+            & cargo @cargoArgs
+            if ($LASTEXITCODE -ne 0) { throw "[ERROR] Cargo build failed for $($t.Package) (exit=$LASTEXITCODE)" }
+          }
+
+      - name: Stage, Verify PE Architecture & Version-Check All 7 Rust Release Binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -590,42 +425,102 @@ jobs:
           if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
           New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
-          $ReleaseDir = if ($env:TARGET_ARCH -eq 'arm64') {
+          $ArchVal = $env:TARGET_ARCH
+          $HostArch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "arm64" } else { "x64" }
+          $ReleaseDir = if ($ArchVal -ne $HostArch) {
             "target\aarch64-pc-windows-msvc\release"
           } else {
             "target\release"
           }
+          $ExpectedMachine = if ($ArchVal -eq "arm64") { 0xAA64 } else { 0x8664 }
           $Bins = @(
+            "Tools3000.exe",
             "Tools3000_GpuiHost.exe",
+            "Tools3000_Overlay.exe",
+            "Tools3000_Worker.exe",
+            "Tools3000_Service.exe",
             "Tools3000_Picasa_Viewer.exe",
-            "Tools3000_WindowKit.exe",
-            "Tools3000_ClipboardUi.dll",
             "tools3000-cli.exe"
           )
+
           foreach ($b in $Bins) {
             $src = Join-Path $ReleaseDir $b
             if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-              throw "[ERROR] Missing built Rust release artifact: $src"
+              throw "[ERROR] Missing built pure Rust release artifact: $src"
+            }
+            $bytes = [System.IO.File]::ReadAllBytes($src)
+            $peOff = [BitConverter]::ToInt32($bytes, 0x3c)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+            if ($machine -ne $ExpectedMachine) {
+              throw ("[ERROR] PE Machine mismatch for {0}: expected 0x{1:X4}, got 0x{2:X4}" -f $b, $ExpectedMachine, $machine)
             }
             Copy-Item -LiteralPath $src -Destination (Join-Path $OutDir $b) -Force
             $szMb = [math]::Round((Get-Item -LiteralPath $src).Length / 1MB, 2)
-            Write-Host "[OK] Staged Rust binary: $b (${szMb} MB)" -ForegroundColor Green
+            Write-Host "[OK] Staged Rust binary: $b (${szMb} MB, PE=0x$($machine.ToString('X4')))" -ForegroundColor Green
+          }
+
+          $IsBetaStage = ($env:RELEASE_STAGE -eq 'beta')
+          foreach ($verBin in $Bins) {
+            $p = Join-Path $OutDir $verBin
+            $vi = (Get-Item -LiteralPath $p).VersionInfo
+            $prodVer = [string]$vi.ProductVersion
+            $semVer = "$($vi.ProductMajorPart).$($vi.ProductMinorPart).$($vi.ProductBuildPart)"
+            if ([string]::IsNullOrWhiteSpace($prodVer) -or ($prodVer -ne $env:RELEASE_VERSION -and ($IsBetaStage -or $semVer -ne $env:RELEASE_VERSION))) {
+              throw "[ERROR] $verBin ProductVersion ($prodVer / $semVer) is empty or != $($env:RELEASE_VERSION)"
+            }
+            Write-Host "[OK] $verBin ProductVersion verified: $prodVer" -ForegroundColor Green
           }
 
           pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -BinaryDir $OutDir -RequireBinary
-          if ($LASTEXITCODE -ne 0) { throw "Rust binary ProductVersion verification failed with exit code $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "verify-version.ps1 failed with exit code $LASTEXITCODE" }
 
-      # 独立 Rust 云机无 vcpkg 与 C++ 构建树占用，直接复用 workspace target/ 并纳入 rust-cache 跨次提速单测
-      - name: Run Unified Rust Workspace Unit Tests (x64 Runner)
-        if: needs.preflight.outputs.target_arch == 'x64'
-        timeout-minutes: 15
+      - name: Stage Internal Release PDB Symbols (Private Forensics Archive)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Write-Host "[INFO] Running unified Rust workspace unit tests (cargo test --workspace, shared cache)..." -ForegroundColor Cyan
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { throw "Unified Rust workspace unit tests failed (exit=$LASTEXITCODE)" }
-          Write-Host "[OK] Unified Rust workspace test suites passed." -ForegroundColor Green
+          $SymDir = "Output\Symbols"
+          if (Test-Path $SymDir) { Remove-Item -Recurse -Force $SymDir }
+          New-Item -ItemType Directory -Path $SymDir -Force | Out-Null
+
+          $ArchVal = $env:TARGET_ARCH
+          $HostArch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [System.Runtime.InteropServices.Architecture]::Arm64) { "arm64" } else { "x64" }
+          $ReleaseDir = if ($ArchVal -ne $HostArch) {
+            "target\aarch64-pc-windows-msvc\release"
+          } else {
+            "target\release"
+          }
+
+          $copied = 0
+          foreach ($pdb in (Get-ChildItem -Path $ReleaseDir -Filter "*.pdb" -File -ErrorAction SilentlyContinue)) {
+            if ($pdb.Name -like "*tests*" -or $pdb.Name -like "Tools3000Tests*") { continue }
+            Copy-Item -LiteralPath $pdb.FullName -Destination (Join-Path $SymDir $pdb.Name) -Force
+            $copied++
+          }
+          Write-Host "[OK] Staged $copied pure Rust Release PDB symbol files for crash forensics." -ForegroundColor Green
+
+      - name: Run Full Pure Rust Workspace Tests & P1 Zero-Heavy-DLL Probe (x64 Runner)
+        if: needs.preflight.outputs.target_arch == 'x64'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "[INFO] Running full pure Rust workspace test suite via CAT-TIA (scripts/test.ps1)..." -ForegroundColor Cyan
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1 `
+            -Mode release `
+            -Scope rust `
+            -Arch x64 `
+            -Config Release `
+            -NoCache
+          if ($LASTEXITCODE -ne 0) { throw "Pure Rust workspace tests failed (exit=$LASTEXITCODE)" }
+
+          Write-Host "[INFO] Running P1 Tools3000.exe --probe-startup PE 0-heavy-DLL audit..." -ForegroundColor Cyan
+          $ProbeRaw = (& .\Output\RustBins\Tools3000.exe --probe-startup --namespace Tools3000CiProbe | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Tools3000.exe --probe-startup failed (exit=$LASTEXITCODE)" }
+          $Probe = $ProbeRaw | ConvertFrom-Json
+          if (-not $Probe.ok -or -not $Probe.heavyDllAudit.zeroHeavyDllPassed -or $Probe.activeDomains -ne 0) {
+            throw "P1 startup probe failed: ok=$($Probe.ok), zeroHeavyDll=$($Probe.heavyDllAudit.zeroHeavyDllPassed), activeDomains=$($Probe.activeDomains)"
+          }
+          Write-Host "[OK] Pure Rust workspace tests and P1 zero-heavy-DLL startup probe passed." -ForegroundColor Green
 
       - name: Upload Rust Release Binaries Artifact
         uses: actions/upload-artifact@v4
@@ -635,12 +530,20 @@ jobs:
           retention-days: 1
           compression-level: 1
 
+      - name: Upload Internal Release PDB Symbols Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t3k-rust-symbols-${{ needs.preflight.outputs.target_arch }}
+          path: Output\Symbols
+          retention-days: 90
+          compression-level: 6
+
   # ═══════════════════════════════════════════════════════════════════════════
-  # Job 4: Package, Sign, Attest & Publish Immutable Release (汇聚云机 C, ~2.5m)
+  # Job 3: Package, Conditional uiAccess, Sign, Attest & Publish Immutable Release
   # ═══════════════════════════════════════════════════════════════════════════
   package-and-release:
     name: Package, Sign & Publish (${{ needs.preflight.outputs.target_arch }} · ${{ needs.preflight.outputs.release_stage }} · ${{ needs.preflight.outputs.signing_policy_mode }})
-    needs: [preflight, build-cpp, build-rust]
+    needs: [preflight, build-rust]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -653,6 +556,7 @@ jobs:
       EFFECTIVE_ROLLOUT_PERCENT: ${{ needs.preflight.outputs.effective_rollout_percent }}
       TARGET_ARCH: ${{ needs.preflight.outputs.target_arch }}
       SIGNING_POLICY_MODE: ${{ needs.preflight.outputs.signing_policy_mode }}
+      INJECT_UI_ACCESS: ${{ needs.preflight.outputs.inject_ui_access }}
       SETUP_BASE_NAME: ${{ needs.preflight.outputs.setup_base_name }}
       SETUP_FILENAME: ${{ needs.preflight.outputs.setup_filename }}
       PORTABLE_FILENAME: ${{ needs.preflight.outputs.portable_filename }}
@@ -669,6 +573,11 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup MSVC SDK (mt.exe for Conditional uiAccess Manifest)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ needs.preflight.outputs.target_arch == 'arm64' && 'x64_arm64' || 'x64' }}
+
       - name: Setup Inno Setup Compiler (6.4.1+ with Arabic.isl)
         shell: pwsh
         run: |
@@ -684,7 +593,7 @@ jobs:
             (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) "Default.isl") -PathType Leaf)
           } | Select-Object -First 1
           if (-not $ISCC) {
-            throw "[ERROR] No real Inno Setup installation found after choco upgrade innosetup (candidates: $($Candidates -join '; '))."
+            throw "[ERROR] No real Inno Setup installation found after choco upgrade innosetup."
           }
           $InnoDir = Split-Path -Parent $ISCC
           $ArabicIsl = Join-Path $InnoDir "Languages\Arabic.isl"
@@ -694,89 +603,52 @@ jobs:
           "INNO_ISCC=$ISCC" >> $env:GITHUB_ENV
           Write-Host "[OK] Inno Setup ready ($ISCC) with Arabic.isl verified."
 
-      - name: Download C++ deploy_dist Skeleton
-        uses: actions/download-artifact@v4
-        with:
-          name: t3k-cpp-dist-${{ needs.preflight.outputs.target_arch }}
-          path: deploy_dist
-
       - name: Download Rust Release Binaries
         uses: actions/download-artifact@v4
         with:
           name: t3k-rust-bins-${{ needs.preflight.outputs.target_arch }}
           path: Output\RustBins
 
-      - name: Download C++ UI Unit Test Bundle
-        if: needs.preflight.outputs.target_arch == 'x64'
-        uses: actions/download-artifact@v4
-        with:
-          name: t3k-cpp-ui-test-${{ needs.preflight.outputs.target_arch }}
-          path: Output\UiTestBundle
-
-      - name: Merge C++ & Rust Artifacts into Unified deploy_dist & Verify Binary Versions
+      - name: Assemble Pure Rust deploy_dist & Runtime Assets
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $RustBins = @(
+          if (Test-Path "deploy_dist") { Remove-Item -Recurse -Force "deploy_dist" }
+          New-Item -ItemType Directory -Path "deploy_dist" -Force | Out-Null
+
+          $Bins = @(
+            "Tools3000.exe",
             "Tools3000_GpuiHost.exe",
+            "Tools3000_Overlay.exe",
+            "Tools3000_Worker.exe",
+            "Tools3000_Service.exe",
             "Tools3000_Picasa_Viewer.exe",
-            "Tools3000_WindowKit.exe",
-            "Tools3000_ClipboardUi.dll",
             "tools3000-cli.exe"
           )
-          foreach ($b in $RustBins) {
+          foreach ($b in $Bins) {
             $src = Join-Path "Output\RustBins" $b
             if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-              throw "[ERROR] Missing downloaded Rust artifact: $src"
+              throw "[ERROR] Missing downloaded pure Rust binary: $src"
             }
             Copy-Item -LiteralPath $src -Destination (Join-Path "deploy_dist" $b) -Force
           }
 
-          $IsBetaStage = ($env:RELEASE_STAGE -eq 'beta')
-          foreach ($core in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000Core.dll")) {
-            $p = Join-Path "deploy_dist" $core
-            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
-              throw "[ERROR] Missing core C++ artifact in deploy_dist: $p"
+          foreach ($SubDir in @("resources", "i18n\locales")) {
+            if (Test-Path -LiteralPath $SubDir) {
+              $dstDir = Join-Path "deploy_dist" $SubDir
+              New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+              Copy-Item -Path (Join-Path $SubDir "*") -Destination $dstDir -Recurse -Force
             }
-            $vi = (Get-Item -LiteralPath $p).VersionInfo
-            $semVer = "$($vi.ProductMajorPart).$($vi.ProductMinorPart).$($vi.ProductBuildPart)"
-            if ($vi.ProductVersion -ne $env:RELEASE_VERSION -and ($IsBetaStage -or $semVer -ne $env:RELEASE_VERSION)) {
-              throw "[ERROR] $core ProductVersion ($($vi.ProductVersion) / $semVer) != $($env:RELEASE_VERSION)"
+          }
+          foreach ($LicFile in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
+            if (Test-Path -LiteralPath $LicFile -PathType Leaf) {
+              Copy-Item -LiteralPath $LicFile -Destination (Join-Path "deploy_dist" $LicFile) -Force
             }
-            Write-Host "[OK] $core ProductVersion verified: $($vi.ProductVersion)" -ForegroundColor Green
           }
-
-          pwsh -File .\scripts\verify-version.ps1 -Tag $env:RELEASE_TAG -RequireBinary
-          if ($LASTEXITCODE -ne 0) { throw "Merged deploy_dist ProductVersion verification failed with exit code $LASTEXITCODE" }
-
-      - name: Run C++ UI & Slint ClipboardUi FFI Contract Unit Tests (7th Domain, x64 Runner)
-        if: needs.preflight.outputs.target_arch == 'x64'
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $UiTestDir = Join-Path $env:RUNNER_TEMP "t3k-ui-test-sandbox"
-          $UiDataDir = Join-Path $env:RUNNER_TEMP "t3k-ui-test-data"
-          if (Test-Path $UiTestDir) { Remove-Item -Recurse -Force $UiTestDir }
-          if (Test-Path $UiDataDir) { Remove-Item -Recurse -Force $UiDataDir }
-          New-Item -ItemType Directory -Path $UiTestDir, $UiDataDir -Force | Out-Null
-          try {
-            Copy-Item -Path "deploy_dist\*" -Destination $UiTestDir -Recurse -Force
-            Copy-Item -Path "Output\UiTestBundle\*" -Destination $UiTestDir -Force
-            $env:TOOLS3000_DATA_ROOT = $UiDataDir
-            $env:TOOLS3000_TEST_MODE = "1"
-            Write-Host "[INFO] Running Tools3000Tests_Ui.exe against live merged Tools3000_ClipboardUi.dll..." -ForegroundColor Cyan
-            & (Join-Path $UiTestDir "Tools3000Tests_Ui.exe") --gtest_brief=1
-            if ($LASTEXITCODE -ne 0) { throw "Tools3000Tests_Ui.exe failed with exit code $LASTEXITCODE" }
-            Write-Host "[OK] C++ UI & Slint ClipboardUi FFI unit tests passed (7/7 C++ domains complete)." -ForegroundColor Green
-          } finally {
-            Remove-Item Env:TOOLS3000_DATA_ROOT -ErrorAction SilentlyContinue
-            Remove-Item Env:TOOLS3000_TEST_MODE -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $UiTestDir -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath $UiDataDir -Recurse -Force -ErrorAction SilentlyContinue
-          }
+          Write-Host "[OK] Assembled pure Rust 7-binary deploy_dist (0 C++ DLLs, uiAccess=false)." -ForegroundColor Green
 
       - name: Run Packaged Artifact Smoke & UI Heartbeat Anti-Blocking Watchdog Gate
+        if: needs.preflight.outputs.target_arch == 'x64'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -791,7 +663,7 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # 第一轮签名 (Azure Trusted Signing)
+      # 第一轮签名 (Azure Trusted Signing — deploy_dist 便携/基础产物，uiAccess=false)
       - name: First-Pass Inner Binary Signing via Azure Trusted Signing
         if: needs.preflight.outputs.signing_provider == 'azure'
         uses: azure/trusted-signing-action@v0.5
@@ -800,14 +672,14 @@ jobs:
           trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
           files-folder: deploy_dist
-          files-folder-filter: exe,dll
-          files-folder-recurse: true
+          files-folder-filter: exe
+          files-folder-recurse: false
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
           description: Tools3000
 
-      # 第一轮签名 (Bridge PFX)
+      # 第一轮签名 (Bridge PFX — uiAccess=false)
       - name: First-Pass Inner Binary Signing via Transition Bridge PFX
         if: needs.preflight.outputs.signing_provider == 'bridge-pfx'
         shell: pwsh
@@ -819,26 +691,18 @@ jobs:
           $PfxPath = Join-Path $env:RUNNER_TEMP "t3k-bridge-inner.pfx"
           try {
             [System.IO.File]::WriteAllBytes($PfxPath, [System.Convert]::FromBase64String($env:BRIDGE_SIGN_PFX_BASE64.Trim()))
-            $env:TOOLS3000_PFX_PATH = $PfxPath
-            $env:TOOLS3000_PFX_PASSWORD = $env:BRIDGE_SIGN_PFX_PASSWORD
-            $InnerPaths = [System.Collections.Generic.List[string]]@()
-            Get-ChildItem -Path "deploy_dist" -File | Where-Object {
-              $_.Extension -in @(".exe", ".dll") -and (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid"
-            } | ForEach-Object { $InnerPaths.Add($_.FullName) }
-            if (Test-Path "deploy_dist\plugins") {
-              Get-ChildItem -Path "deploy_dist\plugins\Plugin_*.dll" -File | Where-Object {
-                (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid"
-              } | ForEach-Object { $InnerPaths.Add($_.FullName) }
-            }
+            $env:TOOLS3000_SIGNING_PFX = $PfxPath
+            $env:TOOLS3000_SIGNING_PASSWORD = $env:BRIDGE_SIGN_PFX_PASSWORD
+            $InnerPaths = @(Get-ChildItem -Path "deploy_dist\*.exe" -File | Select-Object -ExpandProperty FullName)
             if ($InnerPaths.Count -gt 0) {
-              pwsh -File .\scripts\sign-artifacts.ps1 -Provider pfx -Required -Paths $InnerPaths.ToArray()
+              pwsh -File .\scripts\sign-artifacts.ps1 -Provider pfx -Required -Paths $InnerPaths
               if ($LASTEXITCODE -ne 0) { throw "Bridge first-pass PFX signing failed (exit=$LASTEXITCODE)" }
             }
           } finally {
             Remove-Item -LiteralPath $PfxPath -Force -ErrorAction SilentlyContinue
           }
 
-      # 第一轮签名 (SignPath)
+      # 第一轮签名 (SignPath — deploy_dist 7 大纯 Rust 可执行文件)
       - name: Stage Unsigned Inner Binaries for First-Pass SignPath Signing
         id: stage-unsigned-inner
         if: needs.preflight.outputs.signing_provider == 'signpath'
@@ -847,46 +711,30 @@ jobs:
           $ErrorActionPreference = "Stop"
           $InnerStage = "Output\UnsignedInner"
           if (Test-Path $InnerStage) { Remove-Item -Recurse -Force $InnerStage }
-          New-Item -ItemType Directory -Path "$InnerStage\plugins" -Force | Out-Null
-
-          $StagedCount = 0
-          Get-ChildItem -Path "deploy_dist" -File | Where-Object {
-            $_.Extension -in @(".exe", ".dll") -and
-            (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid"
-          } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $InnerStage $_.Name) -Force
-            $StagedCount++
-          }
-
-          if (Test-Path "deploy_dist\plugins") {
-            Get-ChildItem -Path "deploy_dist\plugins\Plugin_*.dll" -File | Where-Object {
-              (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne "Valid"
-            } | ForEach-Object {
-              Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "$InnerStage\plugins" $_.Name) -Force
-              $StagedCount++
-            }
-          }
+          New-Item -ItemType Directory -Path $InnerStage -Force | Out-Null
 
           $RequiredCore = @(
             "Tools3000.exe",
+            "Tools3000_GpuiHost.exe",
+            "Tools3000_Overlay.exe",
+            "Tools3000_Worker.exe",
             "Tools3000_Service.exe",
             "Tools3000_Picasa_Viewer.exe",
-            "Tools3000_WindowKit.exe",
-            "Tools3000_GpuiHost.exe",
-            "Tools3000_ClipboardUi.dll",
-            "tools3000-cli.exe",
-            "Tools3000Core.dll"
+            "tools3000-cli.exe"
           )
+          $StagedCount = 0
           foreach ($req in $RequiredCore) {
-            if (-not (Test-Path -LiteralPath (Join-Path $InnerStage $req))) {
-              throw "[ERROR] Expected core binary missing from SignPath first-pass staging directory: $req"
+            $src = Join-Path "deploy_dist" $req
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "[ERROR] Expected pure Rust binary missing from deploy_dist: $req"
             }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $InnerStage $req) -Force
+            $StagedCount++
           }
-
-          Write-Host "[OK] Staged $StagedCount unsigned inner binaries under $InnerStage for SignPath." -ForegroundColor Green
+          Write-Host "[OK] Staged $StagedCount unsigned pure Rust inner binaries under $InnerStage for SignPath." -ForegroundColor Green
           "staged_count=$StagedCount" >> $env:GITHUB_OUTPUT
 
-      - name: Upload Unsigned Inner Binaries Artifact for SignPath (Single-Layer ZIP)
+      - name: Upload Unsigned Inner Binaries Artifact for SignPath
         if: needs.preflight.outputs.signing_provider == 'signpath'
         uses: actions/upload-artifact@v4
         id: upload-unsigned-inner
@@ -925,32 +773,21 @@ jobs:
           }
 
           $AppliedCount = 0
-          Get-ChildItem -Path $ExtractDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | ForEach-Object {
+          Get-ChildItem -Path $ExtractDir -Filter "*.exe" -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "deploy_dist" $_.Name) -Force
             $AppliedCount++
           }
-          if (Test-Path "$ExtractDir\plugins") {
-            Get-ChildItem -Path "$ExtractDir\plugins\Plugin_*.dll" -File | ForEach-Object {
-              Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "deploy_dist\plugins" $_.Name) -Force
-              $AppliedCount++
-            }
-          }
-
           if ($AppliedCount -lt [int]$env:EXPECTED_COUNT) {
             throw "[ERROR] SignPath first-pass returned $AppliedCount signed binaries, fewer than expected $($env:EXPECTED_COUNT)."
           }
           Write-Host "[OK] Applied $AppliedCount first-pass signed binaries back into deploy_dist." -ForegroundColor Green
 
-      # 打包阶段：并行生成绿色便携包 (含 portable.flag) 与 Inno Setup 安装包
-      - name: Build Portable Archive and Inno Setup Installer
+      # 打包绿色便携包（始终保持 uiAccess="false"，确保任意用户解压目录直接运行无 740 权限拒绝）
+      - name: Build Portable Archive (uiAccess=false)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           if (-not (Test-Path "Output")) { New-Item -ItemType Directory -Path "Output" -Force | Out-Null }
-          $Ver = $env:RELEASE_VERSION
-          $ArchVal = $env:TARGET_ARCH
-          $SetupBaseName = $env:SETUP_BASE_NAME
-          $SetupPath = Join-Path "Output" $env:SETUP_FILENAME
           $PortablePath = Join-Path "Output" $env:PORTABLE_FILENAME
 
           Get-ChildItem -LiteralPath "Output" -File -ErrorAction SilentlyContinue | Where-Object {
@@ -964,18 +801,134 @@ jobs:
             -ExtraMarkerEntryName "portable.flag" `
             -ExtraMarkerContent "Tools3000 Portable Edition"
           if ($LASTEXITCODE -ne 0) { throw "Portable ZIP creation failed with exit code $LASTEXITCODE" }
+          Write-Host "[OK] Built portable archive ($PortablePath, uiAccess=false)." -ForegroundColor Green
 
-          $ISCC = $env:INNO_ISCC
-          if (-not $ISCC -or -not (Test-Path -LiteralPath $ISCC -PathType Leaf)) {
-            throw "ISCC.exe not found (INNO_ISCC='$ISCC'); the 'Setup Inno Setup Compiler' step must resolve it first."
+      # 准备安装包载荷目录；仅当 release-signing 云端正式签名时对 P1 Tools3000.exe 注入 uiAccess="true" 清单
+      - name: Prepare Installer Payload & Conditional uiAccess="true" Manifest Injection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $InstallerDist = "Output\InstallerDist"
+          if (Test-Path $InstallerDist) { Remove-Item -Recurse -Force $InstallerDist }
+          New-Item -ItemType Directory -Path $InstallerDist -Force | Out-Null
+          Copy-Item -Path "deploy_dist\*" -Destination $InstallerDist -Recurse -Force
+
+          if ($env:INJECT_UI_ACCESS -eq 'true') {
+            $MtExe = (Get-Command "mt.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+            if (-not $MtExe) {
+              $MtExe = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            }
+            if (-not $MtExe -or -not (Test-Path -LiteralPath $MtExe -PathType Leaf)) {
+              throw "[ERROR] mt.exe not found; cannot inject uiAccess=true manifest for release-signing build."
+            }
+            $ManifestTmpl = "packaging\installer\Tools3000.uiaccess.manifest"
+            $ManifestTmp = "Output\Tools3000.uiaccess.resolved.manifest"
+            $VerCore = ($env:RELEASE_VERSION -split '-')[0]
+            $ManifestXml = (Get-Content -LiteralPath $ManifestTmpl -Raw -Encoding UTF8).Replace('version="1.7.25.0"', "version=`"$VerCore.0`"")
+            [System.IO.File]::WriteAllText($ManifestTmp, $ManifestXml, [System.Text.UTF8Encoding]::new($false))
+
+            $TargetExe = Join-Path $InstallerDist "Tools3000.exe"
+            & $MtExe -nologo -manifest $ManifestTmp "-outputresource:$TargetExe;#1"
+            if ($LASTEXITCODE -ne 0) {
+              throw "[ERROR] mt.exe failed to inject uiAccess=true manifest into $TargetExe (exit=$LASTEXITCODE)"
+            }
+            Write-Host "[OK] Injected uiAccess=true manifest into InstallerDist\Tools3000.exe (release-signing)." -ForegroundColor Green
+          } else {
+            Write-Host "[INFO] Keeping uiAccess=false on InstallerDist\Tools3000.exe (policy=$($env:SIGNING_POLICY_MODE))." -ForegroundColor Cyan
           }
 
-          $CompressionArg = "/DCompressionLevel=lzma2/ultra64"
-          & $ISCC "/OOutput" "/DTools3000Version=$Ver" "/DTools3000Architecture=$ArchVal" "/DTools3000SetupBaseFilename=$SetupBaseName" "/DDeployDir=deploy_dist" $CompressionArg "packaging\installer\installer.iss"
-          if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed with exit code $LASTEXITCODE" }
+      # 若注入了 uiAccess="true"，必须对变更后的 InstallerDist\Tools3000.exe 重新执行云端正式签名
+      - name: Re-Sign uiAccess Tools3000.exe via Azure Trusted Signing
+        if: needs.preflight.outputs.inject_ui_access == 'true' && needs.preflight.outputs.signing_provider == 'azure'
+        uses: azure/trusted-signing-action@v0.5
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: Output\InstallerDist\Tools3000.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Tools3000
 
+      - name: Stage uiAccess Tools3000.exe for SignPath Signing
+        if: needs.preflight.outputs.inject_ui_access == 'true' && needs.preflight.outputs.signing_provider == 'signpath'
+        uses: actions/upload-artifact@v4
+        id: upload-uiaccess-exe
+        with:
+          name: Tools3000-UiAccess-Unsigned-${{ env.TARGET_ARCH }}
+          path: Output\InstallerDist\Tools3000.exe
+          retention-days: 1
+
+      - name: Submit uiAccess Tools3000.exe Signing Request to SignPath
+        if: needs.preflight.outputs.inject_ui_access == 'true' && needs.preflight.outputs.signing_provider == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID || vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ needs.preflight.outputs.signpath_project_slug }}
+          signing-policy-slug: ${{ needs.preflight.outputs.signpath_policy_slug }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_INNER }}
+          github-artifact-id: ${{ steps.upload-uiaccess-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: 'Output\SignedUiAccess'
+
+      - name: Apply Signed uiAccess Tools3000.exe to InstallerDist
+        if: needs.preflight.outputs.inject_ui_access == 'true' && needs.preflight.outputs.signing_provider == 'signpath'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $SignedExe = Get-ChildItem "Output\SignedUiAccess\*.exe" -Recurse | Select-Object -First 1
+          if (-not $SignedExe) {
+            $SignedZip = Get-ChildItem "Output\SignedUiAccess\*.zip" -Recurse | Select-Object -First 1
+            if ($SignedZip) {
+              $UnzipDir = "Output\SignedUiAccess\extracted"
+              if (Test-Path $UnzipDir) { Remove-Item -Recurse -Force $UnzipDir }
+              Expand-Archive -LiteralPath $SignedZip.FullName -DestinationPath $UnzipDir -Force
+              $SignedExe = Get-ChildItem "$UnzipDir\*.exe" -Recurse | Select-Object -First 1
+            }
+          }
+          if (-not $SignedExe) {
+            throw "[ERROR] SignPath failed to return signed uiAccess Tools3000.exe"
+          }
+          Copy-Item -LiteralPath $SignedExe.FullName -Destination "Output\InstallerDist\Tools3000.exe" -Force
+          Write-Host "[OK] Applied signed uiAccess=true Tools3000.exe to Output\InstallerDist." -ForegroundColor Green
+
+      - name: Build Inno Setup Installer
+        shell: pwsh
+        env:
+          SIGNING_ENABLED: ${{ needs.preflight.outputs.signing_enabled }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ISCC = $env:INNO_ISCC
+          if (-not $ISCC -or -not (Test-Path -LiteralPath $ISCC -PathType Leaf)) {
+            throw "ISCC.exe not found (INNO_ISCC='$ISCC')."
+          }
+          $Ver = $env:RELEASE_VERSION
+          $ArchVal = $env:TARGET_ARCH
+          $SetupBaseName = $env:SETUP_BASE_NAME
+          $SetupPath = Join-Path "Output" $env:SETUP_FILENAME
+          $UiAccessFlag = if ($env:INJECT_UI_ACCESS -eq 'true') { "true" } else { "false" }
+
+          $IsccArgs = [System.Collections.Generic.List[string]]@(
+            "/OOutput",
+            "/DTools3000Version=$Ver",
+            "/DTools3000Architecture=$ArchVal",
+            "/DTools3000SetupBaseFilename=$SetupBaseName",
+            "/DDeployDir=Output\InstallerDist",
+            "/DTools3000UiAccess=$UiAccessFlag",
+            "/DCompressionLevel=lzma2/ultra64"
+          )
+          if ($env:SIGNING_ENABLED -eq 'true' -and $env:INJECT_UI_ACCESS -eq 'true') {
+            $IsccArgs.Add("/DTools3000SignedBuild=1")
+          }
+          $IsccArgs.Add("packaging\installer\installer.iss")
+
+          & $ISCC @IsccArgs
+          if ($LASTEXITCODE -ne 0) { throw "ISCC compilation failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path -LiteralPath $SetupPath)) { throw "Installer artifact not found at: $SetupPath" }
-          Write-Host "[OK] Built portable archive ($PortablePath) and installer ($SetupPath)." -ForegroundColor Green
+          Write-Host "[OK] Built installer ($SetupPath, uiAccess=$UiAccessFlag)." -ForegroundColor Green
 
       # 第二轮签名 (Azure Trusted Signing)
       - name: Second-Pass Outer Installer Signing via Azure Trusted Signing
@@ -1003,8 +956,8 @@ jobs:
           $PfxPath = Join-Path $env:RUNNER_TEMP "t3k-bridge-outer.pfx"
           try {
             [System.IO.File]::WriteAllBytes($PfxPath, [System.Convert]::FromBase64String($env:BRIDGE_SIGN_PFX_BASE64.Trim()))
-            $env:TOOLS3000_PFX_PATH = $PfxPath
-            $env:TOOLS3000_PFX_PASSWORD = $env:BRIDGE_SIGN_PFX_PASSWORD
+            $env:TOOLS3000_SIGNING_PFX = $PfxPath
+            $env:TOOLS3000_SIGNING_PASSWORD = $env:BRIDGE_SIGN_PFX_PASSWORD
             $SetupPath = Join-Path "Output" $env:SETUP_FILENAME
             pwsh -File .\scripts\sign-artifacts.ps1 -Provider pfx -Required -Paths @($SetupPath)
             if ($LASTEXITCODE -ne 0) { throw "Bridge second-pass PFX signing failed (exit=$LASTEXITCODE)" }
@@ -1013,7 +966,7 @@ jobs:
           }
 
       # 第二轮签名 (SignPath)
-      - name: Upload Unsigned Outer Installer for SignPath (Single-Layer ZIP)
+      - name: Upload Unsigned Outer Installer for SignPath
         if: needs.preflight.outputs.signing_provider == 'signpath'
         uses: actions/upload-artifact@v4
         id: upload-unsigned-installer
@@ -1064,20 +1017,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           $VerifyPaths = [System.Collections.Generic.List[string]]@(
             "deploy_dist\Tools3000.exe",
+            "deploy_dist\Tools3000_GpuiHost.exe",
+            "deploy_dist\Tools3000_Overlay.exe",
+            "deploy_dist\Tools3000_Worker.exe",
             "deploy_dist\Tools3000_Service.exe",
             "deploy_dist\Tools3000_Picasa_Viewer.exe",
-            "deploy_dist\Tools3000_WindowKit.exe",
-            "deploy_dist\Tools3000_GpuiHost.exe",
-            "deploy_dist\Tools3000_ClipboardUi.dll",
             "deploy_dist\tools3000-cli.exe",
-            "deploy_dist\Tools3000Core.dll",
+            "Output\InstallerDist\Tools3000.exe",
             (Join-Path "Output" $env:SETUP_FILENAME)
           )
-          if (Test-Path "deploy_dist\plugins") {
-            Get-ChildItem -Path "deploy_dist\plugins\Plugin_*.dll" -File | ForEach-Object {
-              $VerifyPaths.Add($_.FullName)
-            }
-          }
 
           if ($env:SIGNING_POLICY_MODE -eq 'test-signing' -or $env:SIGNING_POLICY_MODE -eq 'bridge-self-sign') {
             $ExpectedBridgeThumb = if (-not [string]::IsNullOrWhiteSpace("${{ vars.BRIDGE_EXPECTED_THUMBPRINT }}")) {

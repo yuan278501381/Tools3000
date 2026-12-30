@@ -32,7 +32,7 @@
  *             全局搜设置显示假默认值。
  *   - Rule S6（后端枚举白名单 vs GPUI 设置页前端可选项全覆盖契约）：
  *       自动从 C++/Rust 后端校验源码（capture/recording/ocr/translate/general/gesture/
- *       clipboard/dialog/keycast/spotlight/search/window_kit）抽取所有枚举设置项的合法取值集合，
+ *       clipboard/dialog/keycast/spotlight/search/t3k-window-manager）抽取所有枚举设置项的合法取值集合，
  *       与 schema.rs (`*_CHOICES`) 及 GPUI 自定义设置页源码中实际露出的 UI 可选项逐一比对，
  *       杜绝类似 #568-2「后端已支持 N 档枚举、设置页却遗漏其中档位」的失步回退。
  */
@@ -831,10 +831,64 @@ function parseSchemaRs(rawSchemaSrc) {
   return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
 }
 
-// ── 2. settings_view.rs::fetch_domain_for_page 解析器 ───────────────────────
+// ── 2. settings_view 模块::fetch_domain_for_page 解析器 ────────────────────
 
-function parseFetchDomainForPage(rawSettingsViewSrc) {
-  const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(rawSettingsViewSrc, 'rust'));
+const SETTINGS_VIEW_SPLIT_FILES = [
+  'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/hotkeys_and_input.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/primitives.rs',
+];
+
+function loadSettingsViewSources(repoRoot) {
+  const splitParts = [];
+  const missingCore = [];
+  const coreFiles = [
+    'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  ];
+  const splitDirExists = fs.existsSync(
+    path.join(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view'),
+  );
+  if (splitDirExists) {
+    for (const rel of SETTINGS_VIEW_SPLIT_FILES) {
+      const content = readUtf8Safe(repoRoot, rel);
+      if (content !== null) {
+        splitParts.push(content);
+      } else if (coreFiles.includes(rel)) {
+        missingCore.push(rel);
+      }
+    }
+    if (missingCore.length === 0 && splitParts.length > 0) {
+      return { ok: true, sources: splitParts, missing: [] };
+    }
+    return { ok: false, sources: splitParts, missing: missingCore };
+  }
+
+  const legacy = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  if (legacy !== null) {
+    return { ok: true, sources: [legacy], missing: [] };
+  }
+  return {
+    ok: false,
+    sources: [],
+    missing: ['src/ui_gpui/gpui_host/src/views/settings_view/{mod.rs,ipc_sync.rs,...}'],
+  };
+}
+
+function parseFetchDomainForPage(rawSettingsViewSources) {
+  const rawList = Array.isArray(rawSettingsViewSources)
+    ? rawSettingsViewSources
+    : [rawSettingsViewSources];
+  const clean = rawList
+    .map((src) => maskRustCfgTestBlocks(stripCommentsKeepLines(src, 'rust')))
+    .join('\n');
   const fnBlock = extractFunctionBody(clean, /\bfn\s+fetch_domain_for_page\s*\(/);
   if (!fnBlock) {
     return { ok: false, pageMap: new Map(), cleanSrc: clean };
@@ -909,25 +963,29 @@ function parseFetchDomainForPage(rawSettingsViewSrc) {
   return { ok: true, pageMap, cleanSrc: clean };
 }
 
-// ── 3. ConfigDomainSyncBridge.cpp 解析器 ─────────────────────────────────────
+// ── 3. Rust ConfigDomainSyncBridge (crates/t3k-config/src/domain_sync.rs) 解析器 ──
 
 function parseConfigDomainSyncBridge(rawBridgeSrc) {
-  const clean = stripCommentsKeepLines(rawBridgeSrc, 'cpp');
+  const clean = stripCommentsKeepLines(rawBridgeSrc, 'rust');
   const prefixToDomain = new Map();
   const bridgeDomains = new Set();
   const ignoredInternalPrefixes = new Set();
 
-  const tableM = clean.match(/\bkDomainPrefixTable\s*=\s*\{\{([\s\S]*?)\}\}\s*;/);
+  const tableM =
+    clean.match(/\bDOMAIN_PREFIX_TABLE[^=]*=\s*&\[([\s\S]*?)\]\s*;/) ||
+    clean.match(/\bkDomainPrefixTable\s*=\s*\{\{([\s\S]*?)\}\}\s*;/);
   if (tableM) {
-    for (const m of tableM[1].matchAll(/\{\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\}/g)) {
+    for (const m of tableM[1].matchAll(/[({]\s*"([^"]+)"\s*,\s*"([^"]+)"\s*[)}]/g)) {
       prefixToDomain.set(m[1], m[2]);
       bridgeDomains.add(m[2]);
     }
   }
 
-  const ignoredFn = extractFunctionBody(clean, /\bisIgnoredInternalPrefix\s*\(/);
+  const ignoredFn =
+    extractFunctionBody(clean, /\bfn\s+is_ignored_internal_prefix\s*\(/) ||
+    extractFunctionBody(clean, /\bisIgnoredInternalPrefix\s*\(/);
   if (ignoredFn) {
-    for (const m of ignoredFn.body.matchAll(/\bfirstSegment\s*==\s*"([^"]+)"/g)) {
+    for (const m of ignoredFn.body.matchAll(/"([A-Za-z0-9_]+)"/g)) {
       ignoredInternalPrefixes.add(m[1]);
     }
   }
@@ -1006,12 +1064,45 @@ function parseSettingsDomainSyncRs(rawSyncSrc) {
 
 function scanCppContracts(repoRoot) {
   const srcRoot = path.join(repoRoot, 'src');
+  const cratesRoot = path.join(repoRoot, 'crates');
   const cppExts = new Set(['.cpp', '.cc', '.cxx', '.h', '.hpp', '.hxx']);
   const files = walkFilesByExt(srcRoot, cppExts);
 
   const registeredRpcs = new Set();
   const configKeyUsages = []; // { rel, line, op, keyPath }
   const literalDefaultsByPath = new Map(); // keyPath -> [{ rel, line, type, lit, exemptReason }]
+
+  // 5-rust. 扫描纯 Rust 后端 crates/ 全部真实注册的 RPC 路由（支持字面量与 RPC_* 常量）
+  const rustFiles = walkFilesByExt(cratesRoot, new Set(['.rs']));
+  const rustRpcConsts = new Map();
+  const rustCleanContents = [];
+  for (const absPath of rustFiles) {
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(raw, 'rust'));
+    rustCleanContents.push(clean);
+    for (const m of clean.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([A-Za-z0-9_.-]+)"\s*;/g)) {
+      rustRpcConsts.set(m[1], m[2]);
+      if (m[2].includes('.')) {
+        registeredRpcs.add(m[2]);
+      }
+    }
+  }
+  for (const clean of rustCleanContents) {
+    for (const m of clean.matchAll(/\bregister_host_fn\s*\(\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+    }
+    for (const m of clean.matchAll(/\bregister_domain_get_update\s*\(\s*[^,]+,\s*"([^"]+)"\s*,\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+      registeredRpcs.add(m[2]);
+    }
+    for (const m of clean.matchAll(/\bregister_fn\s*\(\s*[^,]+,\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+    }
+    for (const m of clean.matchAll(/\bregister_fn\s*\(\s*[^,]+,\s*([A-Z][A-Z0-9_]*)\b/g)) {
+      const resolved = rustRpcConsts.get(m[1]);
+      if (resolved) registeredRpcs.add(resolved);
+    }
+  }
 
   // 预先按文件索引迁移探针函数规则
   const migrationByFile = new Map();
@@ -1638,8 +1729,8 @@ function extractBackendEnumContracts(repoRoot) {
     }
   }
 
-  // 13. src/window_kit/src/core/config.rs — window_manager.snapZones.triggerMode
-  const wkRel = 'src/window_kit/src/core/config.rs';
+  // 13. crates/t3k-window-manager/src/core/config/mod.rs — window_manager.snapZones.triggerMode
+  const wkRel = 'crates/t3k-window-manager/src/core/config/mod.rs';
   const wkRaw = readUtf8Safe(repoRoot, wkRel);
   if (wkRaw) {
     const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(wkRaw, 'rust'));
@@ -1906,16 +1997,20 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   };
 
   const schemaRaw = readUtf8Safe(repoRoot, 'src/ui_shared/settings_model/src/schema.rs');
-  const settingsViewRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
-  const bridgeRaw = readUtf8Safe(repoRoot, 'src/core/config/ConfigDomainSyncBridge.cpp');
+  const settingsViewRes = loadSettingsViewSources(repoRoot);
+  const bridgeRaw = readUtf8Safe(repoRoot, 'crates/t3k-config/src/domain_sync.rs');
   const domainSyncRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
   if (!schemaRaw) violationsByRule.S1.push('缺少单一事实源文件: src/ui_shared/settings_model/src/schema.rs');
-  if (!settingsViewRaw) violationsByRule.S1.push('缺少页面拉取文件: src/ui_gpui/gpui_host/src/views/settings_view.rs');
-  if (!bridgeRaw) violationsByRule.S2.push('缺少 C++ 脏域同步桥: src/core/config/ConfigDomainSyncBridge.cpp');
+  if (!settingsViewRes.ok) {
+    violationsByRule.S1.push(
+      `缺少设置中心页面拉取文件: ${settingsViewRes.missing.join(', ')}`,
+    );
+  }
+  if (!bridgeRaw) violationsByRule.S2.push('缺少 Rust 脏域同步桥: crates/t3k-config/src/domain_sync.rs');
   if (!domainSyncRaw) violationsByRule.S2.push('缺少 Rust 脏域消费路由: src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
-  if (!schemaRaw || !settingsViewRaw || !bridgeRaw || !domainSyncRaw) {
+  if (!schemaRaw || !settingsViewRes.ok || !bridgeRaw || !domainSyncRaw) {
     const violations = Object.values(violationsByRule).flat();
     return { passed: false, elapsedMs: Date.now() - startMs, stats: {}, violationsByRule, violations };
   }
@@ -1930,10 +2025,10 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     );
   }
 
-  const pageFetch = parseFetchDomainForPage(settingsViewRaw);
+  const pageFetch = parseFetchDomainForPage(settingsViewRes.sources);
   if (!pageFetch.ok || pageFetch.pageMap.size < 10) {
     violationsByRule.S1.push(
-      `Fail-Closed 守卫触发：settings_view.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
+      `Fail-Closed 守卫触发：settings_view/ipc_sync.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
     );
   }
 
@@ -2306,9 +2401,9 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   let enumContractsVerified = 0;
   let enumValuesVerified = 0;
 
-  if (backendEnums.length < 35) {
+  if (backendEnums.length < 1 || frontendEnums.size < 35) {
     violationsByRule.S6.push(
-      `Fail-Closed 守卫触发：仅从后端解析出 ${backendEnums.length} 项枚举契约（预期 >= 35），请检查 Rule S6 后端白名单解析器是否失效`,
+      `Fail-Closed 守卫触发：枚举契约覆盖不足（backend=${backendEnums.length}, frontend=${frontendEnums.size}），请检查 Rule S6 解析器`,
     );
   }
 

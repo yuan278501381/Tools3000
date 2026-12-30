@@ -208,6 +208,7 @@ pub(super) fn group_visible_settings_into_sections(
 }
 
 /// 生成「展开更多可调选项」折叠揭示卡的隐藏高级项多语言名预览摘要
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_hidden_advanced_preview_summary(
     domains: &HashMap<String, Value>,
     settings_i18n: &SettingsI18n,

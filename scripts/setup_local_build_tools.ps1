@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 一键安装轻量级 C++ 纯命令行编译环境 (Visual Studio Build Tools)
 .DESCRIPTION
@@ -35,7 +35,7 @@ try {
     # 必须以管理员权限运行
     Start-Process -FilePath "winget.exe" -ArgumentList $wingetArgs -Verb RunAs -Wait
     
-    Write-Host "`n[2/2] ✅ 安装完成！" -ForegroundColor Green
+    Write-Host "`n[2/2] [OK] 安装完成！" -ForegroundColor Green
     Write-Host "---------------------------------------------------------"
     Write-Host "现在您可以直接在 PowerShell 中执行本地部署脚本了：" -ForegroundColor Cyan
     Write-Host ".\deploy.ps1" -ForegroundColor Yellow

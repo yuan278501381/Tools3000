@@ -827,41 +827,35 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
   try {
     // 1. 构造合规最小仓库骨架 -> 4 重红线应全部绿灯通过
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureState.h'),
+      path.join(tmp, 'crates', 't3k-capture-grab', 'src', 'dirty_bounds.rs'),
       `
-        class CaptureState {
-          template <typename Fn>
-          void forEachActivePopupRect(Fn&& fn) const { fn(D2D1_RECT_F{}); }
-          template <typename Fn>
-          void forEachActiveOverlayRect(Fn&& fn) const { forEachActivePopupRect(fn); }
-          bool isPointBlockedByCapturePopup(POINT pt) const noexcept {
-            bool b = false;
-            forEachActivePopupRect([&](const D2D1_RECT_F&) { b = true; });
-            return b;
+        pub struct ActivePopupOverlayState;
+        pub struct CaptureState;
+        pub struct CaptureFrameVisualBounds;
+        impl ActivePopupOverlayState {
+          pub fn for_each_active_popup_rect<F: FnMut(RectF)>(&self, mut emit: F) {
+            let _ = &mut emit;
           }
-        };
-      `
-    );
-    writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
-      `
-        inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState& state) {
-          CaptureFrameVisualBounds b{};
-          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
-          return b;
+          pub fn for_each_active_overlay_rect<F: FnMut(RectF)>(&self, _dpi_scale: f32, _history_mode: bool, mut emit: F) {
+            self.for_each_active_popup_rect(&mut emit);
+          }
+        }
+        pub fn is_point_blocked_by_capture_popup(popups: &ActivePopupOverlayState, _pt: PointF) -> bool {
+          let mut b = false;
+          popups.for_each_active_popup_rect(|_| { b = true; });
+          b
+        }
+        pub fn collect_dynamic_hud_bounds(popups: &ActivePopupOverlayState) -> CaptureFrameVisualBounds {
+          popups.for_each_active_overlay_rect(1.0, false, |_| {});
+          CaptureFrameVisualBounds
         }
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
+      path.join(tmp, 'crates', 't3k-capture-markup', 'src', 'expand_canvas.rs'),
       `
-        inline RECT computeLayeredDirtyRect(const CaptureState& state) noexcept {
-          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
-          return RECT{};
-        }
-        inline std::vector<RECT> collectModelessInteractiveRects(const CaptureState& state) {
-          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
-          return {};
+        pub fn collect_modeless_interactive_rects() -> Vec<RectF> {
+          Vec::new()
         }
       `
     );
@@ -893,18 +887,17 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'ui', 'LegacyProbe.cpp'),
+      path.join(tmp, 'crates', 't3k-overlays', 'src', 'legacy_probe.rs'),
       `
         // 注释里的 GetFileAttributesW(p) 与字符串 "SHGetFileInfoW(p)" 不得误报
-        void legacyFn(const wchar_t* p) {
-          const char* s = "GetFileAttributesW(fake)";
-          DWORD a = GetFileAttributesW(p);
-          (void)s; (void)a;
+        fn legacy_fn(p: *const u16) {
+          let _s = "GetFileAttributesW(fake)";
+          unsafe { GetFileAttributesW(p); }
         }
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'ui', 'SafePathProbe.h'),
+      path.join(tmp, 'crates', 't3k-overlays', 'src', 'SafePathProbe.h'),
       'inline DWORD probePathSafe(const wchar_t* p) { return GetFileAttributesW(p); }\n'
     );
     writeFile(
@@ -923,24 +916,29 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     const okAudit = runCompatInvariantsAudit(tmp, {
       gpuiShrinkNowrapCeilings: {},
-      rawSyncFileProbeCeilings: { 'src/ui/LegacyProbe.cpp': 2 },
+      rawSyncFileProbeCeilings: { 'crates/t3k-overlays/src/legacy_probe.rs': 2 },
       localeFloatToStringCeilings: {},
     });
     assert.equal(okAudit.passed, true, `合规骨架必须通过，实际违规=${okAudit.violations.join('\n')}`);
     assert.equal(okAudit.stats.gate3RawProbeTotal, 1, '注释/字符串/SafePathProbe.h 不得误计');
     assert.ok(
-      okAudit.infos.some((l) => l.includes('[Ratchet-Tighten]') && l.includes('src/ui/LegacyProbe.cpp')),
+      okAudit.infos.some((l) => l.includes('[Ratchet-Tighten]') && l.includes('crates/t3k-overlays/src/legacy_probe.rs')),
       '低于棘轮上限时应输出收紧提示'
     );
 
-    // 2. Gate 1 负用例：绕过 forEachActiveOverlayRect / forEachActivePopupRect 必须精准拦截
+    // 2. Gate 1 负用例：绕过 for_each_active_overlay_rect / for_each_active_popup_rect 必须精准拦截
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
-      'inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState&) { return {}; }\n'
+      path.join(tmp, 'crates', 't3k-capture-grab', 'src', 'dirty_bounds.rs'),
+      `
+        pub fn for_each_active_popup_rect() {}
+        pub fn for_each_active_overlay_rect() {}
+        pub fn is_point_blocked_by_capture_popup() -> bool { false }
+        pub fn collect_dynamic_hud_bounds() {}
+      `
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
-      'inline RECT computeLayeredDirtyRect(const CaptureState&) noexcept { return RECT{}; }\n'
+      path.join(tmp, 'crates', 't3k-capture-markup', 'src', 'expand_canvas.rs'),
+      'pub fn helper_only() {}\n'
     );
 
     // 3. Gate 2 负用例：whats_new.rs #547 回归 + 新 view 文件无护栏挤压必须拦截
@@ -963,8 +961,8 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     // 4. Gate 3 负用例：新文件裸调用 GetFileAttributesW / SHGetFileInfoW 必须 0 容忍拦截
     writeFile(
-      path.join(tmp, 'src', 'dialog', 'NewRawProbe.cpp'),
-      'void f(const wchar_t* p) { GetFileAttributesW(p); SHGetFileInfoW(p, 0, nullptr, 0, 0); }\n'
+      path.join(tmp, 'crates', 't3k-dialog', 'src', 'new_raw_probe.rs'),
+      'unsafe fn f(p: *const u16) { GetFileAttributesW(p); SHGetFileInfoW(p, 0, core::ptr::null_mut(), 0, 0); }\n'
     );
 
     // 5. Gate 4 负用例：浮点字面量/强转/局部 float/纯浮点成员 std::to_string 必须拦截
@@ -985,17 +983,17 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     const badAudit = runCompatInvariantsAudit(tmp, {
       gpuiShrinkNowrapCeilings: {},
-      rawSyncFileProbeCeilings: { 'src/ui/LegacyProbe.cpp': 1 },
+      rawSyncFileProbeCeilings: { 'crates/t3k-overlays/src/legacy_probe.rs': 1 },
       localeFloatToStringCeilings: {},
     });
     assert.equal(badAudit.passed, false, '4 重负用例必须全部触发拦截');
     const joined = badAudit.violations.join('\n');
-    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collectDynamicHudBounds/);
-    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*computeLayeredDirtyRect/);
+    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collect_dynamic_hud_bounds/);
+    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collect_modeless_interactive_rects/);
     assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*choose_attribution_layout/);
     assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*inline_attr_el/);
     assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*new_crushing_view\.rs/);
-    assert.match(joined, /\[Rule-C3-RawSyncFileProbe\].*NewRawProbe\.cpp/);
+    assert.match(joined, /\[Rule-C3-RawSyncFileProbe\].*new_raw_probe\.rs/);
     assert.match(joined, /\[Rule-C4-LocaleFloatToString\].*BadFloatJson\.cpp/);
 
     // 精确校验单文件扫描器命中数（5 处浮点 std::to_string 全部命中）

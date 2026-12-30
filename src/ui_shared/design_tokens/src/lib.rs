@@ -12,6 +12,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
+pub mod responsive;
+pub use responsive::{
+    resolve_split_pane_layout, ContainerMetrics, ContainerSizeClass, SplitPaneLayout,
+};
+
 /// 引擎无关的 8-bit RGBA 色彩原语
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgba8 {
@@ -142,7 +147,7 @@ pub mod ui_scale {
             const HKEY_CURRENT_USER_RAW: isize = -2147483647_isize; // 0x80000001
             const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
             #[link(name = "advapi32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn RegGetValueW(
                     hkey: isize,
                     sub_key: *const u16,
@@ -210,8 +215,7 @@ pub mod ui_scale {
                 AUTO_LOGICAL_MID_FACTOR
             } else if long_edge >= AUTO_HIDPI_MIN_LONG_EDGE_PX
                 && short_edge >= AUTO_HIDPI_MIN_SHORT_EDGE_PX
-                && safe_dpi >= AUTO_HIDPI_MIN_DPI_SCALE
-                && safe_dpi < AUTO_HIDPI_MAX_DPI_SCALE
+                && (AUTO_HIDPI_MIN_DPI_SCALE..AUTO_HIDPI_MAX_DPI_SCALE).contains(&safe_dpi)
             {
                 AUTO_HIDPI_LAPTOP_FACTOR
             } else {
@@ -235,8 +239,11 @@ pub mod ui_scale {
         )
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct InvalidUiScalePrefError;
+
     /// 解析 `/general/uiScale` 配置项：`None` 表示 `"auto"`，`Some(factor)` 表示用户固定倍率
-    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, ()> {
+    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, InvalidUiScalePrefError> {
         let trimmed = raw.trim().trim_end_matches('%').trim();
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case("auto")
@@ -245,13 +252,13 @@ pub mod ui_scale {
         {
             return Ok(None);
         }
-        let val: f32 = trimmed.parse().map_err(|_| ())?;
+        let val: f32 = trimmed.parse().map_err(|_| InvalidUiScalePrefError)?;
         if !val.is_finite() || val <= 0.0 {
-            return Err(());
+            return Err(InvalidUiScalePrefError);
         }
         let ratio = if val > 3.0 { val / 100.0 } else { val };
         if ratio < MIN_USER_SCALE - 0.001 || ratio > MAX_USER_SCALE + 0.001 {
-            return Err(());
+            return Err(InvalidUiScalePrefError);
         }
         Ok(Some(clamp_user_scale(ratio)))
     }
@@ -440,7 +447,7 @@ pub fn resolve_theme_palette(dark: bool, accent_id: &str) -> ThemePalette {
 #[cfg(windows)]
 pub fn detect_windows_ui_locale() -> &'static str {
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
     let lang_id = unsafe { GetUserDefaultUILanguage() };
@@ -762,8 +769,8 @@ mod tests {
         assert!(dark.dark);
         assert_eq!(light.accent.id, "violet");
         assert_ne!(light.window_bg, dark.window_bg);
-        assert_eq!(typography::MIN_FONT_WEIGHT, 500);
-        assert!(typography::MIN_FONT_SIZE_PX >= 12.0);
+        const { assert!(typography::MIN_FONT_WEIGHT == 500) };
+        const { assert!(typography::MIN_FONT_SIZE_PX >= 12.0) };
     }
 
     #[test]

@@ -3743,7 +3743,15 @@
     "animOptSlide": "Deslizar",
     "animOptPop": "Saltar",
     "animOptFade": "Esmaecer",
-    "animOptNone": "Nenhum"
+    "animOptNone": "Nenhum",
+    "showMouse": "Exibir entrada do mouse (mouse vetorial)",
+    "showMouseDesc": "Exibe cliques esquerdo, direito e central e rolagem para cima/baixo com um mouse vetorial.",
+    "bothMutedShort": "Ambos silenciados",
+    "bothChannelsMutedTip": "A exibição de teclado e de mouse está desativada. A sobreposição fica silenciosa enquanto o módulo segue ativo; ative qualquer opção para retomar.",
+    "testBothMutedToast": "Teclado e mouse estão desativados. Ative ao menos um canal antes de testar.",
+    "channelSummaryBoth": "Canais: Teclado + Mouse",
+    "channelSummaryKeyboardOnly": "Canal: Somente teclado",
+    "channelSummaryMouseOnly": "Canal: Somente mouse"
   },
   "quicklook": {
     "emptyTitle": "Selecione um arquivo no Explorador de Arquivos e pressione Espaço",

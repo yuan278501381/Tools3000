@@ -43,27 +43,19 @@ const IGNORED_DIRS = new Set([
 // Rule-H1: 进程内 Shell 扩展与对话框加载器单向棘轮（只允许减少，绝不允许增加）
 // 已将 4 处裸文件对话框全部迁至 OutOfProcessFileDialog 并收紧棘轮至 4（仅剩 Worker 内部回退保护点位）。
 // ============================================================================
-export const RATCHET_MAX_VIOLATIONS = 4;
+export const RATCHET_MAX_VIOLATIONS = 0;
 
 export const WORKER_EXEMPT_FILES = new Set([
-  'src/core/utils/OutOfProcessFileDialog.cpp',
-  'src/core/utils/OutOfProcessShellWorker.cpp',
-  'src/ui/QuickLookPreviewHost.cpp',
+  'crates/t3k-media-worker/src/watchdog.rs',
 ]);
 
-export const WORKER_EXEMPT_FUNCTIONS = Object.freeze({
-  'src/main.cpp': ['runMultiImageDialogWorkerFromJobFile'],
-});
+export const WORKER_EXEMPT_FUNCTIONS = Object.freeze({});
 
-export const LEGACY_INPROC_SHELL_CEILINGS = Object.freeze({
-  'src/core/utils/DesignAndCadPreview.cpp': 1,  // SHCreateItemFromParsingName 仅在 !isWorkerBinaryAvailable() 退化路径执行
-  'src/core/utils/WinUtilsShell.cpp': 3,        // 仅在 isRunningInsideShellWorker() 隔离 Worker 子进程内执行
-});
+export const LEGACY_INPROC_SHELL_CEILINGS = Object.freeze({});
 
 // 独立伴生 Rust 进程（不运行在 Tools3000.exe 主进程内）单独记账，同样执行只降不升棘轮
+// 已退役 src/window_kit/src/core/{app_icon.rs, win_utils.rs} 4 处历史豁免，伴生棘轮收紧至 2
 export const COMPANION_PROCESS_SHELL_CEILINGS = Object.freeze({
-  'src/window_kit/src/core/app_icon.rs': 2,
-  'src/window_kit/src/core/win_utils.rs': 2,
   'src/viewer/src/integration.rs': 1,
   'src/ui_gpui/gpui_host/src/views/search/recycle.rs': 1,
 });
@@ -951,7 +943,6 @@ export function runResourceHygieneAudit(repoRoot, options = {}) {
     // ── Rule-H1: 进程内 Shell 扩展加载器 ────────────────────────────────────
     const h1 = scanFileH1InprocShell(rel, rawSrc, options);
     const isCompanion = Object.prototype.hasOwnProperty.call(companionShellCeilings, rel) ||
-      rel.startsWith('src/window_kit/') ||
       rel.startsWith('src/viewer/') ||
       rel.startsWith('src/ui_gpui/');
 

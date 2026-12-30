@@ -66,12 +66,17 @@ if ($RootVerMatch.Groups[1].Value -ne $Version) {
     throw "根目录 Cargo.toml [workspace.package] 版本号 ($($RootVerMatch.Groups[1].Value)) 与根目录 VERSION ($Version) 不一致"
 }
 
-# 2. 校验各应用/共享成员 Cargo.toml 继承自根 Workspace 或与 VERSION 严格一致
+# 2. 校验各应用/共享成员及全部 crates/* 成员 Cargo.toml 继承自根 Workspace 或与 VERSION 严格一致
 Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\viewer\Cargo.toml") -DisplayRelPath "src/viewer/Cargo.toml" -ExpectedVersion $Version
-Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\window_kit\Cargo.toml") -DisplayRelPath "src/window_kit/Cargo.toml" -ExpectedVersion $Version
-Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\clipboard_ui\Cargo.toml") -DisplayRelPath "src/clipboard_ui/Cargo.toml" -ExpectedVersion $Version
 Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\ui_gpui\gpui_host\Cargo.toml") -DisplayRelPath "src/ui_gpui/gpui_host/Cargo.toml" -ExpectedVersion $Version
 Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\cli\Cargo.toml") -DisplayRelPath "src/cli/Cargo.toml" -ExpectedVersion $Version
+$CratesDir = Join-Path $ProjectRoot "crates"
+if (Test-Path -LiteralPath $CratesDir) {
+    foreach ($CrateCargo in (Get-ChildItem -Path $CratesDir -Recurse -Depth 2 -Filter "Cargo.toml" | Sort-Object FullName)) {
+        $RelDisplay = $CrateCargo.FullName.Substring($ProjectRoot.Length + 1).Replace('\', '/')
+        Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath $CrateCargo.FullName -DisplayRelPath $RelDisplay -ExpectedVersion $Version
+    }
+}
 
 # 3. 校验 Rust Picasa 看图器 Windows 资源文件 viewer.rc
 $ViewerRc = Join-Path $ProjectRoot "src\viewer\viewer.rc"
@@ -140,45 +145,34 @@ if (Test-Path -LiteralPath $ViewerExePath) {
     Write-Output "[INFO] 未检测到预构建二进制 ($ViewerExePath)，已完成全部源码版本单一事实源校验。"
 }
 
-# 7. 校验 Rust WindowKit 产物版本一致性
-$WindowKitExePath = Join-Path $ResolvedBinaryDir "Tools3000_WindowKit.exe"
-if (Test-Path -LiteralPath $WindowKitExePath) {
-    $WkVerInfo = (Get-Item -LiteralPath $WindowKitExePath).VersionInfo
-    $WkProdVer = [string]$WkVerInfo.ProductVersion
-    $WkSemVer = "$($WkVerInfo.ProductMajorPart).$($WkVerInfo.ProductMinorPart).$($WkVerInfo.ProductBuildPart)"
-    if ($WkProdVer -ne $Version -and ($IsPreRelease -or $WkSemVer -ne $Version)) {
-        throw "$WindowKitExePath 的 ProductVersion ($WkProdVer / $WkSemVer) 与根目录 VERSION ($Version) 不一致"
+# 7. 校验 P3 统一视觉合成器 Tools3000_Overlay.exe（已合并原 WindowKit 5 窗）产物版本与终局 7 大可执行文件
+$OverlayHostExePath = Join-Path $ResolvedBinaryDir "Tools3000_Overlay.exe"
+if (Test-Path -LiteralPath $OverlayHostExePath) {
+    $OvVerInfo = (Get-Item -LiteralPath $OverlayHostExePath).VersionInfo
+    $OvProdVer = [string]$OvVerInfo.ProductVersion
+    $OvSemVer = "$($OvVerInfo.ProductMajorPart).$($OvVerInfo.ProductMinorPart).$($OvVerInfo.ProductBuildPart)"
+    if ([string]::IsNullOrWhiteSpace($OvProdVer) -or ($OvProdVer -ne $Version -and ($IsPreRelease -or $OvSemVer -ne $Version))) {
+        throw "$OverlayHostExePath 的 ProductVersion ($OvProdVer / $OvSemVer) 为空或与根目录 VERSION ($Version) 不一致"
     }
-    Write-Output "[OK] Tools3000_WindowKit.exe ProductVersion verified: $WkProdVer"
+    Write-Output "[OK] Tools3000_Overlay.exe ProductVersion verified: $OvProdVer"
 } elseif ($RequireBinary) {
-    throw "已启用 -RequireBinary，但找不到待校验二进制: $WindowKitExePath"
+    throw "已启用 -RequireBinary，但找不到待校验二进制: $OverlayHostExePath"
 }
 
-# 8. 校验 Rust/Slint 剪贴板 UI 动态库资源与产物版本一致性
-$ClipboardUiRc = Join-Path $ProjectRoot "src\clipboard_ui\clipboard_ui.rc"
-if (Test-Path -LiteralPath $ClipboardUiRc) {
-    $ClipRcRaw = [System.IO.File]::ReadAllText($ClipboardUiRc, [System.Text.Encoding]::UTF8)
-    foreach ($Chk in $RcChecks) {
-        $m = [regex]::Match($ClipRcRaw, $Chk.Pattern)
-        if (-not $m.Success) {
-            throw "无法从 src/clipboard_ui/clipboard_ui.rc 解析 $($Chk.Name) 字段"
+# 8. 校验核心纯 Rust 主宿主、隔离工作进程与控制薄端二进制存在性及 ProductVersion（已退役旧 WindowKit 与 Slint DLL）
+foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Worker.exe", "tools3000-cli.exe")) {
+    $BinPath = Join-Path $ResolvedBinaryDir $CoreBin
+    if (Test-Path -LiteralPath $BinPath) {
+        $BinVerInfo = (Get-Item -LiteralPath $BinPath).VersionInfo
+        $BinProdVer = [string]$BinVerInfo.ProductVersion
+        $BinSemVer = "$($BinVerInfo.ProductMajorPart).$($BinVerInfo.ProductMinorPart).$($BinVerInfo.ProductBuildPart)"
+        if ([string]::IsNullOrWhiteSpace($BinProdVer) -or ($BinProdVer -ne $Version -and ($IsPreRelease -or $BinSemVer -ne $Version))) {
+            throw "$BinPath 的 ProductVersion ($BinProdVer / $BinSemVer) 为空或与根目录 VERSION ($Version) 不一致"
         }
-        if ($m.Groups[1].Value -ne $Chk.Expected) {
-            throw "src/clipboard_ui/clipboard_ui.rc $($Chk.Name) ($($m.Groups[1].Value)) 与根目录 VERSION ($($Chk.Expected)) 不一致"
-        }
+        Write-Output "[OK] $CoreBin ProductVersion verified: $BinProdVer"
+    } elseif ($RequireBinary) {
+        throw "已启用 -RequireBinary，但找不到待校验二进制: $BinPath"
     }
-}
-$ClipboardUiDllPath = Join-Path $ResolvedBinaryDir "Tools3000_ClipboardUi.dll"
-if (Test-Path -LiteralPath $ClipboardUiDllPath) {
-    $ClipVerInfo = (Get-Item -LiteralPath $ClipboardUiDllPath).VersionInfo
-    $ClipProdVer = [string]$ClipVerInfo.ProductVersion
-    $ClipSemVer = "$($ClipVerInfo.ProductMajorPart).$($ClipVerInfo.ProductMinorPart).$($ClipVerInfo.ProductBuildPart)"
-    if ($ClipProdVer -ne $Version -and ($IsPreRelease -or $ClipSemVer -ne $Version)) {
-        throw "$ClipboardUiDllPath 的 ProductVersion ($ClipProdVer / $ClipSemVer) 与根目录 VERSION ($Version) 不一致"
-    }
-    Write-Output "[OK] Tools3000_ClipboardUi.dll ProductVersion verified: $ClipProdVer"
-} elseif ($RequireBinary) {
-    throw "已启用 -RequireBinary，但找不到待校验二进制: $ClipboardUiDllPath"
 }
 
 # 9. 校验 Rust GPUI 原生桌面宿主资源与产物版本一致性

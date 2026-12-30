@@ -4,8 +4,8 @@
 # @t3k-e2e-id: search-content
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 50
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Search, ui
-# @t3k-e2e-paths: src/search, src/service, scripts/test_search_content_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-service, t3k-search, tools3000_gpui_host
+# @t3k-e2e-paths: crates/t3k-search, crates/t3k-service, crates/t3k-app, scripts/test_search_content_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 文件名、拼音与文档内容全文搜索跨进程端到端门禁
@@ -15,11 +15,12 @@
 # Named Pipe (4 字节小端帧头协议) 跨进程执行端到端断言：
 # [1/4] DEMAND_START 契约校验：主程序启动期间搜索服务绝不自启；显式唤起搜索后启动且 getDbStats <500ms 就绪
 # [2/4] 文件名搜索 E2E：多关键词中文检索 ("星云科技 阶梯价") 与拼音首字母检索 ("xykj cgjtj") 精准命中目标文件
-# [3/4] 文档内容全文搜索 E2E (content:)：跨进程驱动 Rust SIMD + C++ 提取器精准命中 .ch 与 .md 正文并返回高亮 snippets
+# [3/4] 文档内容全文搜索 E2E (content:)：跨进程驱动 Rust SIMD 全文检索精准命中 .ch 与 .md 正文并返回高亮 snippets
 # [4/4] 会话常驻与干净收割：主进程退出后搜索服务保持会话常驻且管道继续可用，随后安全清理沙箱
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -33,13 +34,13 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $candidate1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $candidate2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $candidate2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $candidate1) {
         $ExePath = $candidate1
     } elseif (Test-Path -LiteralPath $candidate2) {
         $ExePath = $candidate2
     } else {
-        Write-Host "[ERROR] 未找到 Tools3000.exe，请先编译或部署！" -ForegroundColor Red
+        Write-Host "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译或部署！" -ForegroundColor Red
         exit 1
     }
 }
@@ -212,9 +213,14 @@ function Invoke-SearchPipeRpc([string]$PipeName, [hashtable]$PayloadObj, [int]$C
 }
 
 function Get-LogTextSafe([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "" }
+    $resolved = $Path
+    if (-not (Test-Path -LiteralPath $resolved) -and (Test-Path -LiteralPath $HarnessLogsDir)) {
+        $fallback = Get-ChildItem -LiteralPath $HarnessLogsDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($fallback) { $resolved = $fallback.FullName }
+    }
+    if (-not (Test-Path -LiteralPath $resolved)) { return "" }
     try {
-        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.FileStream]::new($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
         $txt = $sr.ReadToEnd()
         $sr.Dispose()
@@ -225,7 +231,7 @@ function Get-LogTextSafe([string]$Path) {
     }
 }
 
-$HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
+$HarnessLogFile = Join-Path $HarnessLogsDir ("{0}_host.log" -f $Namespace)
 $proc = $null
 
 try {
@@ -241,10 +247,14 @@ try {
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = $BinDir
     $psi.UseShellExecute = $false
-    $psi.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["TOOLS3000_TEST_ONLY_DRIVE"] = $CorpusDrive
     $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
@@ -278,14 +288,21 @@ try {
     $msgWnd = [SearchE2EHarness]::FindMessageWindowForProcess([uint32]$proc.Id)
     [void][SearchE2EHarness]::PostMessageW($msgWnd, 0x0312, [IntPtr]$searchHkId, [IntPtr]::Zero)
 
-    # 等待隔离搜索服务进程启动并完成卷 MFT 索引构建
+    # 等待隔离搜索服务进程启动并解析其实际 --pipe-token（由 P1 动态生成或配置指定）
+    $activePipeName = $PipeShortName
     $indexReady = $false
     $readySw = [System.Diagnostics.Stopwatch]::StartNew()
     $totalIndexedFiles = 0
     $lastProbeErr = ""
     while ($readySw.Elapsed.TotalSeconds -lt 90) {
         try {
-            $probeRes = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{
+            $svcCim = Get-CimInstance Win32_Process -Filter "Name = 'Tools3000_Service.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -and ([System.IO.Path]::GetFullPath([string]$_.ExecutablePath)).Equals($ServiceExePath, [System.StringComparison]::OrdinalIgnoreCase) } |
+                Select-Object -First 1
+            if ($svcCim -and $svcCim.CommandLine -match '--pipe-token=([0-9a-fA-F]{32})') {
+                $activePipeName = "Tools3000SearchPipe-$($Matches[1].ToLowerInvariant())"
+            }
+            $probeRes = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{
                 query      = $UniqueTag
                 searchMode = "name"
                 drives     = @($CorpusDrive)
@@ -310,12 +327,12 @@ try {
             Write-Host "=== LOG: $($_.Name) ===" -ForegroundColor Yellow
             Get-Content -LiteralPath $_.FullName -Tail 35 -Encoding UTF8 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkYellow }
         }
-        throw "[1/4] 唤起搜索后 Tools3000_Service 未在 90 秒内完成索引就绪！(svcCount=$svcCount, lastErr=$lastProbeErr)"
+        throw "[1/4] 唤起搜索后 Tools3000_Service 未在 90 秒内完成索引就绪！(pipe=$activePipeName, svcCount=$svcCount, lastErr=$lastProbeErr)"
     }
 
     # 验证 getDbStats 非阻塞纳秒锁分离后的毫秒级响应 (< 500ms)
     $statsSw = [System.Diagnostics.Stopwatch]::StartNew()
-    $statsRes = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{ action = "getDbStats" } -ConnectTimeoutMs 1500
+    $statsRes = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{ action = "getDbStats" } -ConnectTimeoutMs 1500
     $statsSw.Stop()
     if ($statsSw.ElapsedMilliseconds -gt 500) {
         throw "[1/4] getDbStats 响应过慢 ($($statsSw.ElapsedMilliseconds) ms > 500ms)，疑似存在锁竞争！"
@@ -324,17 +341,17 @@ try {
     if ($totalIndexedFiles -lt 100) {
         throw "[1/4] 索引总文件数异常偏低: $totalIndexedFiles"
     }
-    Write-Host ("  [OK] 搜索服务按需唤醒并完成索引 ({0:N0} 个文件, getDbStats 耗时 {1} ms)！" -f $totalIndexedFiles, $statsSw.ElapsedMilliseconds) -ForegroundColor Green
+    Write-Host ("  [OK] 搜索服务按需唤醒并完成索引 ({0:N0} 个文件, pipe={1}, getDbStats 耗时 {2} ms)！" -f $totalIndexedFiles, $activePipeName, $statsSw.ElapsedMilliseconds) -ForegroundColor Green
 
     # 触发一次轻量增量追赶确保刚创建的语料文件已 100% 汇入内存索引
-    [void](Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{ action = "catchup" } -ConnectTimeoutMs 3000)
+    [void](Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{ action = "catchup" } -ConnectTimeoutMs 3000)
 
     # -------------------------------------------------------------------------
     # [2/4] 多关键词中文文件名检索 + 拼音首字母检索端到端验证
     # -------------------------------------------------------------------------
     Write-Host "`n── [2/4] E2E 多关键词中文文件名搜索与拼音首字母搜索断言 ──" -ForegroundColor Cyan
     $zhNameQuery = "星云科技 阶梯价 $UniqueTag"
-    $zhNameRes = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{
+    $zhNameRes = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{
         query         = $zhNameQuery
         searchMode    = "name"
         pinyinEnabled = $true
@@ -348,7 +365,7 @@ try {
     Write-Host "  [OK] 多关键词中文搜索精准命中: $($matchedChByZh[0].path) (耗时 $($zhNameRes.elapsedMs) ms)" -ForegroundColor Green
 
     $pyNameQuery = "xykj cgjtj $UniqueTag"
-    $pyNameRes = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{
+    $pyNameRes = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{
         query         = $pyNameQuery
         searchMode    = "name"
         pinyinEnabled = $true
@@ -366,7 +383,7 @@ try {
     # -------------------------------------------------------------------------
     Write-Host "`n── [3/4] E2E 文档内容全文搜索 (content: 跨 .ch 与 .md + snippets 摘要) ──" -ForegroundColor Cyan
     $chContentQuery = "`"$CorpusDir`" content:$ChSentinel"
-    $chContentRes = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{
+    $chContentRes = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{
         query             = $chContentQuery
         searchMode        = "content"
         drives            = @($CorpusDrive)
@@ -384,7 +401,7 @@ try {
     Write-Host "  [OK] .ch 自定义格式正文全文检索命中并返回精确代码行 snippets！" -ForegroundColor Green
 
     $mdContentQuery = "`"$CorpusDir`" content:$MdSentinel"
-    $mdContentRes = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{
+    $mdContentRes = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{
         query      = $mdContentQuery
         searchMode = "content"
         drives     = @($CorpusDrive)
@@ -412,7 +429,7 @@ try {
     if ($survivingSvc.Count -eq 0) {
         throw "[4/4] 主程序退出时误杀了本会话已按需唤醒的 Tools3000_Service.exe！"
     }
-    $postExitProbe = Invoke-SearchPipeRpc -PipeName $PipeShortName -PayloadObj @{ action = "getDbStats" } -ConnectTimeoutMs 1500
+    $postExitProbe = Invoke-SearchPipeRpc -PipeName $activePipeName -PayloadObj @{ action = "getDbStats" } -ConnectTimeoutMs 1500
     if ([int64]$postExitProbe.totalRecords -lt 100) {
         throw "[4/4] 主程序退出后常驻搜索服务管道未能正常响应请求！"
     }

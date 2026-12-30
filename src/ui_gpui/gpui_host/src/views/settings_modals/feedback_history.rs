@@ -85,9 +85,9 @@ pub(super) fn feedback_history_digest(items: &[TrackedFeedbackRecord]) -> String
     let mut out = String::new();
     for item in items {
         use std::fmt::Write;
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "{}|{}|{}|{}|{}|{}\n",
+            "{}|{}|{}|{}|{}|{}",
             item.issue_number,
             item.state,
             item.state_reason,

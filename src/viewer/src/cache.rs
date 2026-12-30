@@ -332,7 +332,7 @@ fn post_ui_signal(hwnd_raw: isize, msg: u32) {
         return;
     }
     unsafe {
-        let _ = PostMessageW(HWND(hwnd_raw as *mut _), msg, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), msg, WPARAM(0), LPARAM(0));
     }
 }
 

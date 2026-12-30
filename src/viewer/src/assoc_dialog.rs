@@ -16,15 +16,21 @@ use crate::integration::{
     open_windows_default_apps_settings, query_extension_assoc_status, query_registered_extensions,
     register_selected_file_associations, unregister_user_file_associations, ExtAssocStatus,
 };
+use crate::theme::{
+    apply_universal_rounded_corners, apply_window_dwm_theme, contrasting_ink,
+    effective_ui_font_size, DwmBackdropKind, SurfaceMaterial, ViewerThemeTracker,
+    ViewerVisualTheme,
+};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::Once;
 use windows::core::PCWSTR;
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory1, ID2D1HwndRenderTarget, ID2D1RenderTarget,
@@ -44,10 +50,6 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
-};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -83,9 +85,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HCURSOR, HICON,
     ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTCOLOR, MSG, SWP_NOACTIVATE,
     SWP_NOZORDER, SW_RESTORE, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_SETCURSOR, WM_SETICON, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_OVERLAPPED, WS_SYSMENU,
+    WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_SETCURSOR,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSEXW, WS_CAPTION, WS_EX_DLGMODALFRAME,
+    WS_EX_TOPMOST, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 const DLG_W_DIP: f32 = 824.0;
@@ -241,6 +244,110 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     }
 }
 
+fn d2d_from_arr(c: [f32; 4]) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: c[0],
+        g: c[1],
+        b: c[2],
+        a: c[3],
+    }
+}
+
+fn palette_for_visual(visual: &ViewerVisualTheme) -> Palette {
+    let mut p = palette_for(visual.is_dark);
+    let ac = d2d_from_arr(visual.accent);
+    p.accent = ac;
+    p.on_accent = d2d_from_arr(contrasting_ink(visual.accent));
+    p.accent_hover = D2D1_COLOR_F {
+        r: (ac.r * 1.12).min(1.0),
+        g: (ac.g * 1.12).min(1.0),
+        b: (ac.b * 1.12).min(1.0),
+        a: 1.0,
+    };
+    p.accent_pressed = D2D1_COLOR_F {
+        r: ac.r * 0.85,
+        g: ac.g * 0.85,
+        b: ac.b * 0.85,
+        a: 1.0,
+    };
+    p.accent_soft_bg = D2D1_COLOR_F {
+        r: ac.r,
+        g: ac.g,
+        b: ac.b,
+        a: if visual.is_dark { 0.16 } else { 0.10 },
+    };
+    p.accent_soft_border = D2D1_COLOR_F {
+        r: ac.r,
+        g: ac.g,
+        b: ac.b,
+        a: 0.36,
+    };
+    p.row_checked = D2D1_COLOR_F {
+        r: ac.r,
+        g: ac.g,
+        b: ac.b,
+        a: if visual.is_dark { 0.14 } else { 0.08 },
+    };
+    p.focus_ring = D2D1_COLOR_F {
+        r: ac.r,
+        g: ac.g,
+        b: ac.b,
+        a: 0.96,
+    };
+
+    if visual.high_contrast {
+        p.canvas = d2d_from_arr(visual.windowed_bg);
+        p.card = d2d_from_arr(visual.panel_bg);
+        p.well = d2d_from_arr(visual.panel_bg);
+        p.border = d2d_from_arr(visual.panel_border);
+        p.border_strong = d2d_from_arr(visual.panel_border);
+        p.text_primary = d2d_from_arr(visual.text_primary);
+        p.text_secondary = d2d_from_arr(visual.text_secondary);
+        p.text_muted = d2d_from_arr(visual.text_secondary);
+        p.on_accent = if visual.is_dark {
+            rgba(0, 0, 0, 1.0)
+        } else {
+            rgba(255, 255, 255, 1.0)
+        };
+        return p;
+    }
+
+    match visual.surface_material {
+        SurfaceMaterial::WarmPaper => {
+            p.canvas = d2d_from_arr(visual.windowed_bg);
+            p.card = if visual.is_dark {
+                rgba(44, 38, 35, 1.0)
+            } else {
+                rgba(255, 254, 251, 1.0)
+            };
+            p.well = if visual.is_dark {
+                rgba(54, 47, 43, 1.0)
+            } else {
+                rgba(249, 245, 238, 1.0)
+            };
+        }
+        SurfaceMaterial::Mica | SurfaceMaterial::MicaAlt | SurfaceMaterial::Acrylic
+            if !visual.is_opaque_surface && visual.dwm_backdrop != DwmBackdropKind::None =>
+        {
+            p.canvas = d2d_from_arr(visual.windowed_bg);
+            p.card = if visual.is_dark {
+                rgba(32, 35, 44, 0.78)
+            } else {
+                rgba(255, 255, 255, 0.78)
+            };
+            p.well = if visual.is_dark {
+                rgba(42, 46, 58, 0.76)
+            } else {
+                rgba(244, 247, 252, 0.80)
+            };
+        }
+        _ => {
+            p.canvas = d2d_from_arr(visual.windowed_bg);
+        }
+    }
+    p
+}
+
 fn palette_for(dark: bool) -> Palette {
     if dark {
         Palette {
@@ -343,7 +450,7 @@ struct AssocDialogState {
     has_parent: bool,
     lang: ViewerLanguage,
     dpi: u32,
-    dark: bool,
+    theme: ViewerThemeTracker,
     checked: [bool; 8],
     group_badges: [GroupBadge; 8],
     locked_group_count: usize,
@@ -388,6 +495,7 @@ fn pt_in_rect(x: f32, y: f32, r: D2D_RECT_F) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
+#[allow(dead_code)]
 pub(crate) fn detect_system_dark_theme() -> bool {
     unsafe {
         let sub = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -395,7 +503,7 @@ pub(crate) fn detect_system_dark_theme() -> bool {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(sub.as_ptr()),
-            0,
+            None,
             KEY_READ,
             &mut hkey,
         )
@@ -424,12 +532,12 @@ pub(crate) fn detect_system_dark_theme() -> bool {
 fn resolve_font_chain<'a>(dw: &IDWriteFactory, candidates: &[&'a str]) -> &'a str {
     unsafe {
         let mut collection = None;
-        if dw.GetSystemFontCollection(&mut collection, false).is_ok() {
-            if let Some(col) = collection {
+        if dw.GetSystemFontCollection(&mut collection, false).is_ok()
+            && let Some(col) = collection {
                 for &fam in candidates {
                     let w = to_wide(fam);
                     let mut idx = 0u32;
-                    let mut exists = windows::Win32::Foundation::BOOL(0);
+                    let mut exists = windows::core::BOOL(0);
                     if col
                         .FindFamilyName(PCWSTR(w.as_ptr()), &mut idx, &mut exists)
                         .is_ok()
@@ -439,7 +547,6 @@ fn resolve_font_chain<'a>(dw: &IDWriteFactory, candidates: &[&'a str]) -> &'a st
                     }
                 }
             }
-        }
     }
     candidates.last().copied().unwrap_or("Segoe UI")
 }
@@ -532,7 +639,16 @@ fn make_text_format(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextFormats, String> {
+    build_text_formats_scaled(dw, lang, 1.0)
+}
+
+fn build_text_formats_scaled(
+    dw: &IDWriteFactory,
+    lang: ViewerLanguage,
+    text_scale: f32,
+) -> Result<TextFormats, String> {
     let font_face = resolve_font_chain(
         dw,
         &[lang.preferred_cjk_fallback_font(), "Segoe UI Variable Text", "Segoe UI"],
@@ -540,7 +656,8 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
     let mono_face = resolve_font_chain(dw, &["Cascadia Code", "Consolas", "Segoe UI"]);
     let locale = lang.tag();
     let is_rtl = lang.is_rtl();
-    // 严格遵守排版红线：全部字号 >= 12.0 DIP，全部字重 >= 500 Medium；
+    let s = |base: f32| effective_ui_font_size(base, text_scale);
+    // 严格遵守排版红线：全部字号 >= 11.8 DIP，全部字重 >= 500 Medium；
     // RTL 语种对本地化文案启用 DWRITE_READING_DIRECTION_RIGHT_TO_LEFT，
     // 品牌名/扩展名/纯数值计数保持 LTR 确保标点与扩展名绝不倒置。
     Ok(TextFormats {
@@ -548,7 +665,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             "en-US",
-            16.5,
+            s(16.5),
             DWRITE_FONT_WEIGHT_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -559,7 +676,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.4,
+            s(12.4),
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
@@ -570,7 +687,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.0,
+            s(12.0),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -581,7 +698,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             "en-US",
-            12.0,
+            s(12.0),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -592,7 +709,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.8,
+            s(12.8),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -603,7 +720,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             mono_face,
             "en-US",
-            12.0,
+            s(12.0),
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -614,7 +731,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.6,
+            s(12.6),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -625,7 +742,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.2,
+            s(12.2),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -636,7 +753,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.5,
+            s(12.5),
             DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -647,7 +764,7 @@ fn build_text_formats(dw: &IDWriteFactory, lang: ViewerLanguage) -> Result<TextF
             dw,
             font_face,
             locale,
-            12.5,
+            s(12.5),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -802,7 +919,7 @@ unsafe fn draw_text_with(
     fmt: &IDWriteTextFormat,
     bounds: D2D_RECT_F,
     color: D2D1_COLOR_F,
-) {
+) { unsafe {
     brush.SetColor(&color);
     let wide: Vec<u16> = text.encode_utf16().collect();
     rt.DrawText(
@@ -813,7 +930,7 @@ unsafe fn draw_text_with(
         D2D1_DRAW_TEXT_OPTIONS_CLIP,
         DWRITE_MEASURING_MODE_NATURAL,
     );
-}
+}}
 
 unsafe fn draw_focus_ring(
     rt: &ID2D1RenderTarget,
@@ -821,7 +938,7 @@ unsafe fn draw_focus_ring(
     rect: D2D_RECT_F,
     radius: f32,
     color: D2D1_COLOR_F,
-) {
+) { unsafe {
     let ring_rc = rect_f(
         rect.left - 2.0,
         rect.top - 2.0,
@@ -835,7 +952,7 @@ unsafe fn draw_focus_ring(
     };
     brush.SetColor(&color);
     rt.DrawRoundedRectangle(&rr, brush, 2.0, None);
-}
+}}
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_button_with(
@@ -850,7 +967,7 @@ unsafe fn draw_button_with(
     radius: f32,
     focused: bool,
     focus_color: D2D1_COLOR_F,
-) {
+) { unsafe {
     let rr = D2D1_ROUNDED_RECT {
         rect,
         radiusX: radius,
@@ -867,7 +984,7 @@ unsafe fn draw_button_with(
     }
     let text_rect = rect_f(rect.left + 8.0, rect.top, rect.right - 8.0, rect.bottom);
     draw_text_with(rt, brush, label, fmt, text_rect, text_color);
-}
+}}
 
 struct PaintAssocArgs<'a> {
     rt: &'a ID2D1RenderTarget,
@@ -877,7 +994,7 @@ struct PaintAssocArgs<'a> {
     check_stroke: Option<&'a ID2D1StrokeStyle>,
     layout: &'a DialogLayout,
     lang: ViewerLanguage,
-    dark: bool,
+    visual: &'a ViewerVisualTheme,
     checked: &'a [bool; 8],
     group_badges: &'a [GroupBadge; 8],
     locked_group_count: usize,
@@ -896,7 +1013,7 @@ fn paint_assoc_ui(a: &PaintAssocArgs<'_>) {
     let dw = a.dw;
     let formats = a.formats;
     let layout = a.layout;
-    let pal = palette_for(a.dark);
+    let pal = palette_for_visual(a.visual);
     let s = a.lang.strings();
 
     let mut selected_ext_count = 0usize;
@@ -1406,26 +1523,12 @@ fn ensure_class_registered() {
 
 fn load_embedded_icons(hinst: HINSTANCE) -> (HICON, HICON) {
     unsafe {
-        let doc_icon = LoadImageW(
-            hinst,
-            PCWSTR(2usize as *const u16),
-            IMAGE_ICON,
-            256,
-            256,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|h| HICON(h.0))
-        .unwrap_or_default();
-        let app_icon = LoadImageW(
-            hinst,
-            PCWSTR(1usize as *const u16),
-            IMAGE_ICON,
-            128,
-            128,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|h| HICON(h.0))
-        .unwrap_or_default();
+        let doc_icon = LoadImageW(Some(hinst), crate::constants::resource_int_pcwstr(crate::constants::RES_ID_DOC_ICON), IMAGE_ICON, 256, 256, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
+        let app_icon = LoadImageW(Some(hinst), crate::constants::resource_int_pcwstr(crate::constants::RES_ID_APP_ICON), IMAGE_ICON, 128, 128, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
         (doc_icon, app_icon)
     }
 }
@@ -1454,7 +1557,7 @@ pub fn dump_assoc_dialog_preview(
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("WIC factory failed: {e}"))?;
 
-        let formats = build_text_formats(&dw, lang)?;
+        let formats = build_text_formats_scaled(&dw, lang, 1.0)?;
         let layout = compute_layout(&dw, &formats, lang);
 
         let wic_bmp = wic
@@ -1500,16 +1603,23 @@ pub fn dump_assoc_dialog_preview(
         let (group_badges, locked_group_count) = refresh_group_assoc_badges();
 
         let checked = [true, true, true, true, true, true, true, true];
+        let preview_vis = ViewerVisualTheme {
+            is_dark: dark,
+            windowed_bg: SurfaceMaterial::PurePorcelain.surface_tint(dark),
+            is_opaque_surface: true,
+            dwm_backdrop: DwmBackdropKind::None,
+            ..Default::default()
+        };
         rt.BeginDraw();
         paint_assoc_ui(&PaintAssocArgs {
             rt: &rt,
             brush: &brush,
             dw: &dw,
             formats: &formats,
-            check_stroke: check_stroke.as_ref().map(|v| &**v),
+            check_stroke: check_stroke.as_deref(),
             layout: &layout,
             lang,
-            dark,
+            visual: &preview_vis,
             checked: &checked,
             group_badges: &group_badges,
             locked_group_count,
@@ -1596,13 +1706,12 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
 
         // 单实例复用：若已存在打开的文件关联配置窗，直接激活置前，绝不叠开多窗
         let cls_w = to_wide(ASSOC_WINDOW_CLASS);
-        if let Ok(existing) = FindWindowW(PCWSTR(cls_w.as_ptr()), PCWSTR::null()) {
-            if !existing.0.is_null() && IsWindow(existing).as_bool() {
+        if let Ok(existing) = FindWindowW(PCWSTR(cls_w.as_ptr()), PCWSTR::null())
+            && !existing.0.is_null() && IsWindow(Some(existing)).as_bool() {
                 let _ = ShowWindow(existing, SW_RESTORE);
                 let _ = SetForegroundWindow(existing);
                 return AssocDialogOutcome::Closed;
             }
-        }
 
         let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         ensure_class_registered();
@@ -1614,7 +1723,7 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             return AssocDialogOutcome::Closed;
         };
         let hinst: HINSTANCE = hmod.into();
-        let has_parent = !parent.0.is_null() && IsWindow(parent).as_bool();
+        let has_parent = !parent.0.is_null() && IsWindow(Some(parent)).as_bool();
 
         let Ok(d2d_factory) = D2D1CreateFactory::<ID2D1Factory1>(
             D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -1632,7 +1741,8 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             }
             return AssocDialogOutcome::Closed;
         };
-        let Ok(formats) = build_text_formats(&dwrite_factory, lang) else {
+        let theme = ViewerThemeTracker::init(false);
+        let Ok(formats) = build_text_formats_scaled(&dwrite_factory, lang, theme.visual.text_scale_factor) else {
             if com_ok {
                 CoUninitialize();
             }
@@ -1685,7 +1795,6 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
         let y = work_rc.top + ((work_rc.bottom - work_rc.top) - dlg_h) / 2;
 
         let (doc_icon, app_icon) = load_embedded_icons(hinst);
-        let dark = detect_system_dark_theme();
         let layout = compute_layout(&dwrite_factory, &formats, lang);
 
         let existing = query_registered_extensions();
@@ -1712,7 +1821,7 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             has_parent,
             lang,
             dpi,
-            dark,
+            theme,
             checked,
             group_badges,
             locked_group_count,
@@ -1752,9 +1861,9 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             y,
             dlg_w,
             dlg_h,
-            parent,
+            (!parent.0.is_null()).then_some(parent),
             None,
-            hinst,
+            Some(hinst),
             None,
         ) else {
             if !state.doc_icon.is_invalid() {
@@ -1769,20 +1878,8 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             return AssocDialogOutcome::Closed;
         };
 
-        let dark_val: i32 = if dark { 1 } else { 0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_val as *const i32 as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let corner_pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner_pref as *const _ as *const _,
-            std::mem::size_of_val(&corner_pref) as u32,
-        );
+        apply_window_dwm_theme(hwnd, &state.theme.visual, true);
+        let _ = apply_universal_rounded_corners(hwnd, dlg_w, dlg_h, 8, &state.theme.caps);
 
         let actual_dpi = GetDpiForWindow(hwnd).max(96);
         state.dpi = actual_dpi;
@@ -1796,14 +1893,14 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_SMALL as usize),
-                LPARAM(state.app_icon.0 as isize),
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(state.app_icon.0 as isize)),
             );
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_BIG as usize),
-                LPARAM(state.app_icon.0 as isize),
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(state.app_icon.0 as isize)),
             );
         }
 
@@ -1812,10 +1909,10 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
-        let _ = InvalidateRect(hwnd, None, false);
+        let _ = InvalidateRect(Some(hwnd), None, false);
 
         let mut msg = MSG::default();
-        while !state.done && IsWindow(hwnd).as_bool() {
+        while !state.done && IsWindow(Some(hwnd)).as_bool() {
             let ret = GetMessageW(&mut msg, None, 0, 0);
             if ret.0 <= 0 {
                 break;
@@ -1828,7 +1925,7 @@ pub fn show_file_association_dialog(parent: HWND, lang: ViewerLanguage) -> Assoc
             let _ = EnableWindow(parent, true);
             let _ = SetForegroundWindow(parent);
         }
-        if IsWindow(hwnd).as_bool() {
+        if IsWindow(Some(hwnd)).as_bool() {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(hwnd);
         }
@@ -1867,7 +1964,7 @@ impl AssocDialogState {
         self.locked_group_count = locked;
     }
 
-    unsafe fn ensure_render_target(&mut self, hwnd: HWND) -> bool {
+    unsafe fn ensure_render_target(&mut self, hwnd: HWND) -> bool { unsafe {
         if self.rt.is_some() && self.solid_brush.is_some() {
             return true;
         }
@@ -1875,11 +1972,18 @@ impl AssocDialogState {
         let _ = GetClientRect(hwnd, &mut cli);
         let pw = (cli.right - cli.left).max(1) as u32;
         let ph = (cli.bottom - cli.top).max(1) as u32;
+        let alpha_mode = if !self.theme.visual.is_opaque_surface
+            && self.theme.visual.dwm_backdrop != DwmBackdropKind::None
+        {
+            D2D1_ALPHA_MODE_PREMULTIPLIED
+        } else {
+            D2D1_ALPHA_MODE_IGNORE
+        };
         let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                alphaMode: alpha_mode,
             },
             dpiX: self.dpi as f32,
             dpiY: self.dpi as f32,
@@ -1897,7 +2001,11 @@ impl AssocDialogState {
             return false;
         };
         rt.SetDpi(self.dpi as f32, self.dpi as f32);
-        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        rt.SetTextAntialiasMode(if alpha_mode == D2D1_ALPHA_MODE_IGNORE {
+            D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+        } else {
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        });
 
         let base_rt: ID2D1RenderTarget = rt.clone().into();
         let Ok(brush) = base_rt.CreateSolidColorBrush(&rgba(255, 255, 255, 1.0), None) else {
@@ -1910,27 +2018,27 @@ impl AssocDialogState {
         self.solid_brush = Some(brush);
         self.rt = Some(rt);
         true
-    }
+    }}
 
-    unsafe fn activate_item(&mut self, hwnd: HWND, item: HitItem) {
+    unsafe fn activate_item(&mut self, hwnd: HWND, item: HitItem) { unsafe {
         let s = self.lang.strings();
         match item {
             HitItem::Row(i) => {
                 self.checked[i] = !self.checked[i];
                 self.focused_item = HitItem::Row(i);
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             HitItem::BtnSelectAll => {
                 self.checked = [true; 8];
                 self.focused_item = item;
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             HitItem::BtnCommon => {
                 for (i, grp) in FORMAT_GROUPS.iter().enumerate() {
                     self.checked[i] = grp.common_default;
                 }
                 self.focused_item = item;
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             HitItem::BtnUnregister => {
                 match unregister_user_file_associations() {
@@ -1948,9 +2056,9 @@ impl AssocDialogState {
                 }
                 if self.has_parent {
                     self.done = true;
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 } else {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
             HitItem::BtnApplyOnly | HitItem::BtnApplyDefault => {
@@ -1994,17 +2102,17 @@ impl AssocDialogState {
                 }
                 if self.has_parent {
                     self.done = true;
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 } else {
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
             HitItem::BtnClose => {
                 self.done = true;
-                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-    }
+    }}
 }
 
 unsafe extern "system" fn assoc_wnd_proc(
@@ -2012,12 +2120,14 @@ unsafe extern "system" fn assoc_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AssocDialogState;
     if !ptr.is_null() {
         let st = &mut *ptr;
         match msg {
             WM_ERASEBKGND => return LRESULT(1),
+            windows::Win32::UI::WindowsAndMessaging::WM_HELP => return LRESULT(0),
+            windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND if matches!((wparam.0 as u32) & 0xFFF0, windows::Win32::UI::WindowsAndMessaging::SC_KEYMENU | windows::Win32::UI::WindowsAndMessaging::SC_CONTEXTHELP) => return LRESULT(0),
             WM_DPICHANGED => {
                 let new_dpi = (((wparam.0 >> 16) & 0xFFFF) as u32).clamp(96, 384);
                 st.dpi = new_dpi;
@@ -2033,6 +2143,24 @@ unsafe extern "system" fn assoc_wnd_proc(
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
+                let mut wnd_rc = RECT::default();
+                if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wnd_rc).is_ok()
+                {
+                    let radius = if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd)
+                        .as_bool()
+                    {
+                        0
+                    } else {
+                        8
+                    };
+                    let _ = apply_universal_rounded_corners(
+                        hwnd,
+                        wnd_rc.right - wnd_rc.left,
+                        wnd_rc.bottom - wnd_rc.top,
+                        radius,
+                        &st.theme.caps,
+                    );
+                }
                 if let Some(rt) = st.rt.as_ref() {
                     rt.SetDpi(new_dpi as f32, new_dpi as f32);
                     let mut cli = RECT::default();
@@ -2044,20 +2172,39 @@ unsafe extern "system" fn assoc_wnd_proc(
                         height: ph,
                     });
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
             WM_SIZE => {
                 let pw = (lparam.0 & 0xFFFF) as u32;
                 let ph = ((lparam.0 >> 16) & 0xFFFF) as u32;
                 if pw > 0 && ph > 0 {
+                    let mut wnd_rc = RECT::default();
+                    if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wnd_rc)
+                        .is_ok()
+                    {
+                        let radius = if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd)
+                            .as_bool()
+                        {
+                            0
+                        } else {
+                            8
+                        };
+                        let _ = apply_universal_rounded_corners(
+                            hwnd,
+                            wnd_rc.right - wnd_rc.left,
+                            wnd_rc.bottom - wnd_rc.top,
+                            radius,
+                            &st.theme.caps,
+                        );
+                    }
                     if let Some(rt) = st.rt.as_ref() {
                         let _ = rt.Resize(&D2D_SIZE_U {
                             width: pw,
                             height: ph,
                         });
                     }
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -2069,7 +2216,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                         st.cursor_arrow
                     };
                     if !cur.is_invalid() {
-                        SetCursor(cur);
+                        SetCursor(Some(cur));
                         return LRESULT(1);
                     }
                 }
@@ -2091,7 +2238,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let hit = hit_test(&st.layout, px * dip_scale, py * dip_scale);
                 if hit != st.hovered {
                     st.hovered = hit;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -2100,14 +2247,14 @@ unsafe extern "system" fn assoc_wnd_proc(
                 if st.hovered.is_some() || st.pressed.is_some() {
                     st.hovered = None;
                     st.pressed = None;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED | WM_KILLFOCUS => {
                 if st.pressed.is_some() {
                     st.pressed = None;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 return LRESULT(0);
             }
@@ -2122,7 +2269,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                     st.focused_item = h;
                     SetCapture(hwnd);
                 }
-                let _ = InvalidateRect(hwnd, None, false);
+                let _ = InvalidateRect(Some(hwnd), None, false);
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
@@ -2133,12 +2280,11 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let hit = hit_test(&st.layout, px * dip_scale, py * dip_scale);
                 let prev_pressed = st.pressed.take();
                 st.hovered = hit;
-                let _ = InvalidateRect(hwnd, None, false);
-                if let (Some(p), Some(h)) = (prev_pressed, hit) {
-                    if p == h {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                if let (Some(p), Some(h)) = (prev_pressed, hit)
+                    && p == h {
                         st.activate_item(hwnd, h);
                     }
-                }
                 return LRESULT(0);
             }
             WM_KEYDOWN => {
@@ -2146,13 +2292,13 @@ unsafe extern "system" fn assoc_wnd_proc(
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 if vk == VK_ESCAPE.0 {
                     st.done = true;
-                    let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     return LRESULT(0);
                 }
                 if vk == VK_TAB.0 {
                     st.focused_item = cycle_focus(st.focused_item, shift);
                     st.focus_visible = true;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 if vk == VK_UP.0 {
@@ -2162,7 +2308,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                     };
                     st.focused_item = HitItem::Row(next_row);
                     st.focus_visible = true;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 if vk == VK_DOWN.0 {
@@ -2172,7 +2318,7 @@ unsafe extern "system" fn assoc_wnd_proc(
                     };
                     st.focused_item = HitItem::Row(next_row);
                     st.focus_visible = true;
-                    let _ = InvalidateRect(hwnd, None, false);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     return LRESULT(0);
                 }
                 if vk == VK_SPACE.0 {
@@ -2190,11 +2336,40 @@ unsafe extern "system" fn assoc_wnd_proc(
                     return LRESULT(0);
                 }
             }
+            WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => {
+                if st.theme.refresh(true, false) {
+                    apply_window_dwm_theme(hwnd, &st.theme.visual, true);
+                    let mut wnd_rc = RECT::default();
+                    if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wnd_rc)
+                        .is_ok()
+                    {
+                        let _ = apply_universal_rounded_corners(
+                            hwnd,
+                            wnd_rc.right - wnd_rc.left,
+                            wnd_rc.bottom - wnd_rc.top,
+                            8,
+                            &st.theme.caps,
+                        );
+                    }
+                    if let Ok(new_fmts) = build_text_formats_scaled(
+                        &st.dwrite_factory,
+                        st.lang,
+                        st.theme.visual.text_scale_factor,
+                    ) {
+                        st.formats = new_fmts;
+                        st.layout = compute_layout(&st.dwrite_factory, &st.formats, st.lang);
+                    }
+                    st.solid_brush = None;
+                    st.rt = None;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                return LRESULT(0);
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let _ = BeginPaint(hwnd, &mut ps);
-                if st.ensure_render_target(hwnd) {
-                    if let (Some(rt), Some(brush)) = (st.rt.clone(), st.solid_brush.clone()) {
+                if st.ensure_render_target(hwnd)
+                    && let (Some(rt), Some(brush)) = (st.rt.clone(), st.solid_brush.clone()) {
                         let base_rt: ID2D1RenderTarget = rt.into();
                         base_rt.BeginDraw();
                         paint_assoc_ui(&PaintAssocArgs {
@@ -2202,10 +2377,10 @@ unsafe extern "system" fn assoc_wnd_proc(
                             brush: &brush,
                             dw: &st.dwrite_factory,
                             formats: &st.formats,
-                            check_stroke: st.check_stroke.as_ref().map(|v| &**v),
+                            check_stroke: st.check_stroke.as_deref(),
                             layout: &st.layout,
                             lang: st.lang,
-                            dark: st.dark,
+                            visual: &st.theme.visual,
                             checked: &st.checked,
                             group_badges: &st.group_badges,
                             locked_group_count: st.locked_group_count,
@@ -2227,7 +2402,6 @@ unsafe extern "system" fn assoc_wnd_proc(
                             st.rt = None;
                         }
                     }
-                }
                 let _ = EndPaint(hwnd, &ps);
                 return LRESULT(0);
             }
@@ -2246,105 +2420,8 @@ unsafe extern "system" fn assoc_wnd_proc(
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+}}
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tab_focus_cycles_forward_and_backward_across_all_controls() {
-        let mut cur = HitItem::Row(0);
-        for _ in 0..FOCUS_ORDER.len() {
-            cur = cycle_focus(cur, false);
-        }
-        assert_eq!(cur, HitItem::Row(0));
-        assert_eq!(cycle_focus(HitItem::Row(0), true), HitItem::BtnClose);
-        assert_eq!(cycle_focus(HitItem::BtnClose, false), HitItem::Row(0));
-    }
-
-    #[test]
-    fn assoc_dialog_layout_fits_without_clipping_across_all_16_languages() {
-        unsafe {
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
-                .expect("DirectWrite factory should initialize");
-            for lang in ViewerLanguage::ALL {
-                let formats = build_text_formats(&dw, lang)
-                    .unwrap_or_else(|e| panic!("build_text_formats failed for {}: {e}", lang.tag()));
-                let layout = compute_layout(&dw, &formats, lang);
-                let s = lang.strings();
-
-                // 底栏三个主按钮不得重叠、不得越过左右安全边距
-                assert!(
-                    layout.btn_apply_only.left >= 23.5,
-                    "Locale {} btn_apply_only overflowed left edge: {}",
-                    lang.tag(),
-                    layout.btn_apply_only.left
-                );
-                assert!(layout.btn_apply_only.right < layout.btn_apply_default.left);
-                assert!(layout.btn_apply_default.right < layout.btn_close.left);
-                assert!(layout.btn_close.right <= DLG_W_DIP - 23.5);
-
-                // 左侧快捷按钮文本实测宽度不得超过按钮净宽
-                let side_inner_w = (layout.btn_all.right - layout.btn_all.left) - 16.0;
-                for (name, text) in [
-                    ("select_all", s.assoc_btn_select_all),
-                    ("common", s.assoc_btn_common),
-                    ("remove_all", s.assoc_btn_remove_all),
-                ] {
-                    let tw = measure_text_width(&dw, &formats.btn, text);
-                    assert!(
-                        tw <= side_inner_w + 1.0,
-                        "Locale {} side button {name} ({text:?}) width {tw:.1} exceeds inner {side_inner_w:.1}",
-                        lang.tag()
-                    );
-                }
-
-                // 底栏按钮文本实测宽度不得超出按钮净宽
-                for (name, text, rect, fmt) in [
-                    ("apply_only", s.assoc_btn_apply_only, layout.btn_apply_only, &formats.btn),
-                    (
-                        "apply_default",
-                        s.assoc_btn_apply_default,
-                        layout.btn_apply_default,
-                        &formats.btn_bold,
-                    ),
-                    ("close", s.assoc_btn_close, layout.btn_close, &formats.btn),
-                ] {
-                    let tw = measure_text_width(&dw, fmt, text);
-                    let inner_w = (rect.right - rect.left) - 16.0;
-                    assert!(
-                        tw <= inner_w + 1.0,
-                        "Locale {} footer button {name} ({text:?}) width {tw:.1} exceeds inner {inner_w:.1}",
-                        lang.tag()
-                    );
-                }
-
-                // 8 组格式标题实测宽度不得超出 196 DIP 行标题上限
-                for title in s.assoc_grp_titles {
-                    let tw = measure_text_width(&dw, &formats.row_title, title);
-                    assert!(
-                        tw <= 196.0,
-                        "Locale {} assoc_grp_titles ({title:?}) width {tw:.1} exceeds 196 DIP",
-                        lang.tag()
-                    );
-                }
-
-                // 验证 RTL 语种本地化文本启用右向左阅读方向，而品牌名/扩展名/计数值保持 LTR
-                if lang.is_rtl() {
-                    use windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
-                    assert_eq!(formats.subtitle.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.badge.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.row_title.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.card_caption.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.status.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.btn.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.btn_bold.GetReadingDirection(), DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
-                    assert_eq!(formats.title.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
-                    assert_eq!(formats.row_ext.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
-                    assert_eq!(formats.count_badge.GetReadingDirection(), DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
-                }
-            }
-        }
-    }
-}
+#[path = "assoc_dialog_tests.rs"]
+mod tests;

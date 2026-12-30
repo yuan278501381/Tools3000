@@ -204,11 +204,10 @@ impl SettingsAppView {
             let sandbox_profiles: Vec<String> = {
                 let mut names: Vec<String> = vec!["default".to_string()];
                 for p in &self.gesture_profiles {
-                    if let Some(n) = p.get("name").and_then(Value::as_str) {
-                        if !n.is_empty() && !names.iter().any(|x| x == n) {
+                    if let Some(n) = p.get("name").and_then(Value::as_str)
+                        && !n.is_empty() && !names.iter().any(|x| x == n) {
                             names.push(n.to_string());
                         }
-                    }
                 }
                 names
             };
@@ -1043,7 +1042,7 @@ impl SettingsAppView {
                                     } else {
                                         i18n::tr_zh_fmt_str(
                                             "自定义 {{raw_color}}",
-                                            &[("raw_color", &format!("{}", raw_color))],
+                                            &[("raw_color", raw_color)],
                                         )
                                     },
                                     true,

@@ -324,13 +324,12 @@ impl SearchAppView {
                                                 el.cursor_pointer()
                                                     .hover(|s| s.bg(pal.wash_strong))
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(ref mut m) = this.column_manager_modal {
-                                                            if m.selected_idx > 0 && m.selected_idx < m.draft.len() {
+                                                        if let Some(ref mut m) = this.column_manager_modal
+                                                            && m.selected_idx > 0 && m.selected_idx < m.draft.len() {
                                                                 m.draft.swap(m.selected_idx, m.selected_idx - 1);
                                                                 m.selected_idx -= 1;
                                                                 cx.notify();
                                                             }
-                                                        }
                                                     }))
                                             })
                                             .when(!can_up, |el| el.opacity(0.42))
@@ -362,13 +361,12 @@ impl SearchAppView {
                                                 el.cursor_pointer()
                                                     .hover(|s| s.bg(pal.wash_strong))
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(ref mut m) = this.column_manager_modal {
-                                                            if m.selected_idx + 1 < m.draft.len() {
+                                                        if let Some(ref mut m) = this.column_manager_modal
+                                                            && m.selected_idx + 1 < m.draft.len() {
                                                                 m.draft.swap(m.selected_idx, m.selected_idx + 1);
                                                                 m.selected_idx += 1;
                                                                 cx.notify();
                                                             }
-                                                        }
                                                     }))
                                             })
                                             .when(!can_down, |el| el.opacity(0.42))
@@ -400,15 +398,14 @@ impl SearchAppView {
                                                 el.cursor_pointer()
                                                     .hover(|s| s.bg(pal.wash_strong))
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        if let Some(ref mut m) = this.column_manager_modal {
-                                                            if m.selected_idx < m.draft.len() && !m.draft[m.selected_idx].is_required() {
+                                                        if let Some(ref mut m) = this.column_manager_modal
+                                                            && m.selected_idx < m.draft.len() && !m.draft[m.selected_idx].is_required() {
                                                                 m.draft.remove(m.selected_idx);
                                                                 if m.selected_idx >= m.draft.len() && !m.draft.is_empty() {
                                                                     m.selected_idx = m.draft.len() - 1;
                                                                 }
                                                                 cx.notify();
                                                             }
-                                                        }
                                                     }))
                                             })
                                             .when(!can_remove, |el| el.opacity(0.42))

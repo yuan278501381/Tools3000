@@ -263,7 +263,7 @@ pub fn build_service_query_expression(
 
     let cleaned_exts: Vec<String> = extensions
         .iter()
-        .flat_map(|e| e.split(|c| c == ',' || c == ';' || c == ' '))
+        .flat_map(|e| e.split([',', ';', ' ']))
         .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
         .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .collect();
@@ -323,7 +323,7 @@ pub fn truncate_snippet_utf8(text: &str, match_char_offset: usize, max_chars: us
 /// 将逗号/分号/换行分隔的文本配置项拆分为去重列表
 pub fn split_config_list(raw: &str) -> Vec<String> {
     let mut list = Vec::new();
-    for piece in raw.split(|c| c == '\n' || c == '\r' || c == ';' || c == ',') {
+    for piece in raw.split(['\n', '\r', ';', ',']) {
         let trimmed = piece.trim();
         if !trimmed.is_empty() && !list.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
             list.push(trimmed.to_string());

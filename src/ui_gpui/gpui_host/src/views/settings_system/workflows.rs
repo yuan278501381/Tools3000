@@ -231,15 +231,14 @@ fn wf_offline_dry_run_preview(steps: &[String], input: &str) -> Result<String, S
                             out.push_str("\n\n");
                         } else if out.ends_with('-') {
                             out.pop();
-                        } else if let (Some(prev), Some(&next)) = (out.as_bytes().last().copied(), bytes.get(i)) {
-                            if prev < 0x80
+                        } else if let (Some(prev), Some(&next)) = (out.as_bytes().last().copied(), bytes.get(i))
+                            && prev < 0x80
                                 && next < 0x80
                                 && !prev.is_ascii_whitespace()
                                 && !next.is_ascii_whitespace()
                             {
                                 out.push(' ');
                             }
-                        }
                     } else {
                         let ch = norm[i..].chars().next().unwrap_or(' ');
                         out.push(ch);
@@ -2009,11 +2008,9 @@ impl SettingsAppView {
                                                         for it in &mut this.workflows_catalog {
                                                             if it.get("id").and_then(Value::as_str)
                                                                 == Some(id_clr_hk.as_str())
-                                                            {
-                                                                if let Some(obj) = it.as_object_mut() {
+                                                                && let Some(obj) = it.as_object_mut() {
                                                                     obj.insert("hotkey".into(), json!(""));
                                                                 }
-                                                            }
                                                         }
                                                         let cleared_msg = wf_tf(
                                                             "workflows.cleared_workflow_hotkey_toast",

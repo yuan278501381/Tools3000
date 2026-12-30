@@ -3743,7 +3743,15 @@
     "animOptSlide": "Geser",
     "animOptPop": "Muncul",
     "animOptFade": "Pudar",
-    "animOptNone": "Tanpa"
+    "animOptNone": "Tanpa",
+    "showMouse": "Tampilkan input mouse (mouse vektor)",
+    "showMouseDesc": "Menampilkan klik kiri, kanan, tengah serta gulir atas/bawah dengan indikator mouse vektor.",
+    "bothMutedShort": "Keduanya nonaktif",
+    "bothChannelsMutedTip": "Tampilan keyboard dan mouse sama-sama nonaktif. Overlay tetap senyap selama modul aktif; nyalakan salah satunya untuk melanjutkan.",
+    "testBothMutedToast": "Tampilan keyboard dan mouse keduanya nonaktif. Aktifkan minimal satu sebelum menguji.",
+    "channelSummaryBoth": "Saluran: Keyboard + Mouse",
+    "channelSummaryKeyboardOnly": "Saluran: Hanya keyboard",
+    "channelSummaryMouseOnly": "Saluran: Hanya mouse"
   },
   "quicklook": {
     "emptyTitle": "Pilih berkas di File Explorer lalu tekan Spasi",

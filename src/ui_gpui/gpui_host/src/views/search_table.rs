@@ -69,7 +69,7 @@ pub const VSCROLL_TRACK_EDGE_PAD: f32 = 2.0;
 
 #[cfg(windows)]
 #[link(name = "user32")]
-extern "system" {
+unsafe extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
     fn GetSystemMetrics(index: i32) -> i32;
 }
@@ -851,11 +851,10 @@ impl SearchColumnsConfig {
     pub fn active_backend_property_ids(&self) -> Vec<String> {
         let mut out = Vec::new();
         for c in &self.visible {
-            if let Some(pid) = c.requires_backend_prop() {
-                if !out.iter().any(|x| x == pid) {
+            if let Some(pid) = c.requires_backend_prop()
+                && !out.iter().any(|x| x == pid) {
                     out.push(pid.to_string());
                 }
-            }
         }
         out
     }
@@ -1353,11 +1352,10 @@ pub fn canonical_sort_field(raw: &str) -> String {
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("relevance") {
         return "relevance".to_string();
     }
-    if let Some(cid) = TableColId::from_raw_id(trimmed) {
-        if let Some(sf) = cid.sort_field_id() {
+    if let Some(cid) = TableColId::from_raw_id(trimmed)
+        && let Some(sf) = cid.sort_field_id() {
             return sf;
         }
-    }
     "relevance".to_string()
 }
 
@@ -1523,7 +1521,7 @@ pub fn sort_hits_by_field(
             }
         }
         body.sort_by(cmp_item);
-        for (slot, item) in hits.iter_mut().zip(pinned.into_iter().chain(body.into_iter())) {
+        for (slot, item) in hits.iter_mut().zip(pinned.into_iter().chain(body)) {
             *slot = item;
         }
     } else {
@@ -2598,11 +2596,10 @@ impl SearchAppView {
                                                 this.context_menu = None;
                                                 this.column_menu = None;
                                                 this.cat_context_menu = None;
-                                                if let Some(h) = this.hit_cloned(idx) {
-                                                    if can_reveal_hit_in_folder(&h) {
+                                                if let Some(h) = this.hit_cloned(idx)
+                                                    && can_reveal_hit_in_folder(&h) {
                                                         this.open_hit(h, true, window, cx);
                                                     }
-                                                }
                                                 cx.notify();
                                             }
                                         }),
@@ -3069,11 +3066,10 @@ impl SearchAppView {
                             this.context_menu = None;
                             this.column_menu = None;
                             this.cat_context_menu = None;
-                            if ev.click_count >= 2 && !ev.modifiers.control && !ev.modifiers.shift {
-                                if let Some(h) = this.hit_cloned(idx) {
+                            if ev.click_count >= 2 && !ev.modifiers.control && !ev.modifiers.shift
+                                && let Some(h) = this.hit_cloned(idx) {
                                     this.open_hit(h, false, window, cx);
                                 }
-                            }
                             cx.notify();
                         }),
                     )
@@ -4622,6 +4618,7 @@ mod tests {
     use crate::views::search_view::ContentSnippet;
     use std::time::{Duration, Instant};
 
+    #[allow(clippy::too_many_arguments)]
     fn mock_hit(
         name: &str,
         parent_dir: &str,

@@ -74,11 +74,10 @@ fn picasa_mouse_action_pill(icon: &'static str, label_zh: &str, pal: GpuiPalette
 /// 将 Picasa 快捷键表项精准拆分为独立 3D PBT 键帽与鼠标微晶胶囊（彻底杜绝整句塞进超长单键帽）
 fn render_picasa_shortcut_visual(keys: &str, pal: GpuiPalette) -> AnyElement {
     let groups = parse_picasa_shortcut_groups(keys);
-    if let [single_group] = groups.as_slice() {
-        if let [PicasaShortcutToken::MouseWheel] = single_group.as_slice() {
+    if let [single_group] = groups.as_slice()
+        && let [PicasaShortcutToken::MouseWheel] = single_group.as_slice() {
             return picasa_mouse_action_pill("mouse", "鼠标滚轮", pal).into_any_element();
         }
-    }
     let mut row = h_flex().gap(px(4.5)).items_center().flex_wrap();
     for (g_idx, group) in groups.into_iter().enumerate() {
         if g_idx > 0 {
@@ -245,7 +244,7 @@ impl SettingsAppView {
                                                 .child(
                                                     truncated_text_with_tooltip(
                                                         "pic-exe-path",
-                                                        i18n::tr_zh_fmt_str("组件路径：{{exe_path}}", &[("exe_path", &format!("{}", exe_path))]),
+                                                        i18n::tr_zh_fmt_str("组件路径：{{exe_path}}", &[("exe_path", &exe_path.to_string())]),
                                                         11.8,
                                                         FontWeight::MEDIUM,
                                                         pal.text_muted,
@@ -489,7 +488,7 @@ impl SettingsAppView {
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_muted)
-                                            .child(i18n::tr_zh(*grp)),
+                                            .child(i18n::tr_zh(grp)),
                                     )
                                     .child(
                                         h_dir().gap(px(5.0)).flex_wrap().children(exts.iter().map(
@@ -583,7 +582,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
-                                            .child(i18n::tr_zh(*desc)),
+                                            .child(i18n::tr_zh(desc)),
                                     )
                             })),
                     ),

@@ -3,6 +3,7 @@ pub mod chrome;
 pub mod hardware_probe;
 pub mod maximize_guard;
 pub mod portable_paths;
+pub mod resize;
 pub mod virtual_desktop;
 
 pub use capabilities::{
@@ -50,6 +51,12 @@ pub use maximize_guard::{
 pub use portable_paths::{
     is_portable_mode, migrate_legacy_dir_if_portable, migrate_legacy_file_if_portable,
     resolve_tools3000_data_dir,
+};
+pub use resize::{
+    ensure_resizable_frameless_style_bits, ensure_resizable_frameless_style_in_place,
+    hit_test_8way_with_corner, is_resize_hit_test, sc_size_wparam_for_hit_test,
+    strip_frameless_caption_style_bits, strip_no_activate_style_in_place,
+    DEFAULT_RESIZE_CORNER_DIP, DEFAULT_RESIZE_EDGE_DIP,
 };
 pub use virtual_desktop::{
     ensure_window_on_current_virtual_desktop, is_window_cloaked,

@@ -7,6 +7,8 @@
 mod cli;
 mod config;
 mod constants;
+mod control_policy;
+mod control_transport;
 mod json;
 mod mcp;
 mod pipe_client;

@@ -90,26 +90,24 @@ impl TodoLedgerUiState {
             &self.compose_input,
             window,
             |this, _state, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    if let Some(tid) = this.selected_task_id.clone() {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && let Some(tid) = this.selected_task_id.clone() {
                         this.submit_manual_ledger_entry(&tid, window, cx);
                     }
-                }
             },
         ));
         subs.push(cx.subscribe_in(
             &self.resolve_input,
             window,
             |this, _state, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    if let (Some(tid), Some(eid)) = (
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && let (Some(tid), Some(eid)) = (
                         this.selected_task_id.clone(),
                         this.ledger_state.resolving_entry_id.clone(),
                     ) {
                         let note = this.ledger_state.resolve_input.read(cx).value().to_string();
                         this.resolve_alert_with_note(&tid, &eid, Some(note), window, cx);
                     }
-                }
             },
         ));
     }

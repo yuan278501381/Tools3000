@@ -447,9 +447,11 @@ mod tests {
             );
             prev_sz = sz;
         }
-        assert!(WEIGHT_BODY.0 >= 500.0);
-        assert!(WEIGHT_STRONG.0 >= 600.0);
-        assert!(WEIGHT_DISPLAY.0 >= 700.0);
+        const {
+            assert!(WEIGHT_BODY.0 >= 500.0);
+            assert!(WEIGHT_STRONG.0 >= 600.0);
+            assert!(WEIGHT_DISPLAY.0 >= 700.0);
+        }
     }
 
     #[test]
@@ -520,8 +522,8 @@ mod tests {
                     }
                     if let Some(idx) = line.find(".text_size(px(") {
                         let rest = &line[idx + ".text_size(px(".len()..];
-                        if let Some(first) = rest.chars().next() {
-                            if first.is_ascii_digit() {
+                        if let Some(first) = rest.chars().next()
+                            && first.is_ascii_digit() {
                                 raw_px_hits.push(format!(
                                     "{}:{} -> {}",
                                     path.display(),
@@ -529,7 +531,6 @@ mod tests {
                                     line.trim()
                                 ));
                             }
-                        }
                     }
                 }
             }
@@ -851,8 +852,7 @@ mod tests {
                     if line.contains("Input::new(") {
                         raw_input_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
                     }
-                    // 仅允许 settings_view.rs 中的通用无文字 icon_button 原语直接封装 Button::new
-                    if line.contains("Button::new(") && rel != "settings_view.rs" {
+                    if line.contains("Button::new(") {
                         raw_button_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
                     }
                 }

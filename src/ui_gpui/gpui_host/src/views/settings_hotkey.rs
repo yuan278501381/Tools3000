@@ -492,14 +492,13 @@ pub(super) fn advance_double_modifier_tap(
     mod_name: &'static str,
     now: std::time::Instant,
 ) -> (Option<String>, Option<(&'static str, std::time::Instant)>) {
-    if let Some((prev_mod, prev_at)) = prev {
-        if prev_mod == mod_name
+    if let Some((prev_mod, prev_at)) = prev
+        && prev_mod == mod_name
             && now.duration_since(prev_at)
                 <= std::time::Duration::from_millis(DOUBLE_MODIFIER_TAP_WINDOW_MS)
         {
             return (Some(format!("Double+{mod_name}")), None);
         }
-    }
     (None, Some((mod_name, now)))
 }
 

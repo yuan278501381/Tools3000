@@ -35,11 +35,10 @@ pub(super) fn profile_process_names(profile: &Value) -> Vec<String> {
             }
         }
     }
-    if out.is_empty() {
-        if let Some(single) = profile.get("processName").and_then(Value::as_str) {
+    if out.is_empty()
+        && let Some(single) = profile.get("processName").and_then(Value::as_str) {
             push_unique_proc(&mut out, single);
         }
-    }
     out
 }
 
@@ -463,6 +462,7 @@ impl SettingsAppView {
     }
 
     /// 选中具体方案后的「已绑定应用管理栏」：原地重命名 + 启停/删除 + 应用胶囊流 + 随时追加应用
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_rm_active_profile_panel(
         &mut self,
         scope_idx: usize,
@@ -841,8 +841,8 @@ impl SettingsAppView {
                                     }
                                     let chosen_copy = this.ui_strings.get(UI_STR_CREATE_COPY_SRC).cloned().unwrap_or_default();
                                     let mut next = profs_add.clone();
-                                    if procs.len() == 1 && chosen_copy.is_empty() {
-                                        if let Some(existing_idx) = next.iter().position(|p| {
+                                    if procs.len() == 1 && chosen_copy.is_empty()
+                                        && let Some(existing_idx) = next.iter().position(|p| {
                                             let ep = profile_process_names(p);
                                             ep.len() == 1 && ep[0].eq_ignore_ascii_case(&procs[0])
                                         }) {
@@ -853,7 +853,6 @@ impl SettingsAppView {
                                             cx.notify();
                                             return;
                                         }
-                                    }
 
                                     let raw_name = prof_name_save.read(cx).value().trim().to_string();
                                     let disp_name = if !raw_name.is_empty() {

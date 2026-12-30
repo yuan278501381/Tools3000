@@ -173,7 +173,7 @@ struct SystemTimeWin {
 }
 
 #[cfg(windows)]
-extern "system" {
+unsafe extern "system" {
     fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
 }
 
@@ -242,12 +242,11 @@ pub fn parse_due_expr(raw: &str, today: SimpleDate) -> Result<String, TodoStoreE
     }
     if let Some(rest) = lower.strip_prefix('+') {
         let digits = rest.strip_suffix('d').unwrap_or(rest);
-        if !digits.is_empty() {
-            if let Ok(days) = digits.parse::<i64>() {
-                if (0..=36500).contains(&days) {
-                    return Ok(today.add_days(days).format_ymd());
-                }
-            }
+        if !digits.is_empty()
+            && let Ok(days) = digits.parse::<i64>()
+            && (0..=36500).contains(&days)
+        {
+            return Ok(today.add_days(days).format_ymd());
         }
         return Err(TodoStoreError::InvalidInput(format!(
             "invalid relative due date '{}' (expected +Nd such as +3d)",
@@ -362,7 +361,7 @@ pub fn parse_repeat_days(raw: &str) -> Result<Vec<u8>, TodoStoreError> {
         ));
     }
     let mut days = Vec::new();
-    for token in trimmed.split(|c| c == ',' || c == ';' || c == ' ') {
+    for token in trimmed.split([',', ';', ' ']) {
         let t = token.trim();
         if t.is_empty() {
             continue;
@@ -460,14 +459,12 @@ pub fn truncate_single_line(raw: &str, max_chars: usize) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let mut out = String::new();
-    let mut count = 0usize;
-    for ch in collapsed.chars() {
+    for (count, ch) in collapsed.chars().enumerate() {
         if count >= max_chars {
             out.push_str("...");
             return out;
         }
         out.push(ch);
-        count += 1;
     }
     out
 }

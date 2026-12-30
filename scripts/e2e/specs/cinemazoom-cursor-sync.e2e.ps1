@@ -6,8 +6,8 @@
 # @t3k-e2e-profile: input-control
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 26
-# @t3k-e2e-depends: Tools3000, Tools3000Core
-# @t3k-e2e-paths: src/ui/CinemaZoomEngine.h, src/ui/CinemaZoomEngine.cpp, src/ui/CinemaZoomInputPolicy.h, src/ui/SpotlightOverlay.h, src/ui/SpotlightOverlay.cpp, src/ui/SpotlightOverlayInputController.cpp, src/ui/SpotlightOverlayRenderer.cpp, scripts/e2e/specs/cinemazoom-cursor-sync.e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-overlays
+# @t3k-e2e-paths: crates/t3k-overlays, crates/t3k-overlay-host, crates/t3k-app, scripts/e2e/specs/cinemazoom-cursor-sync.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: #494 CinemaZoom (cinema_zoom_ring) 经 Toggle Spotlight 热键激活、SpotlightOverlay 显现与 Esc 退出 100% 恢复 CURSOR_SHOWING 硬件光标实机 E2E
 # -----------------------------------------------------------------------------

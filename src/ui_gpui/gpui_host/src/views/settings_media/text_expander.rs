@@ -527,8 +527,8 @@ pub(super) fn expand_text_expander_preview_with_args(
     let mut i = 0;
 
     while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
-            if let Some(rel_end) = template[i + 2..].find("}}") {
+        if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{'
+            && let Some(rel_end) = template[i + 2..].find("}}") {
                 let token = &template[i + 2..i + 2 + rel_end];
                 if token.chars().count() <= 64 {
                     let target = if has_cursor { &mut after } else { &mut before };
@@ -629,7 +629,6 @@ pub(super) fn expand_text_expander_preview_with_args(
                     }
                 }
             }
-        }
         let ch = template[i..].chars().next().unwrap_or(' ');
         if has_cursor {
             after.push(ch);
@@ -687,9 +686,9 @@ impl SettingsAppView {
                     "textExpander.updateSettings",
                     json!({ "excludedProcesses": cur }),
                     if added {
-                        i18n::tr_zh_fmt_str("已将 {{norm}} 加入快捷短语排除应用名单", &[("norm", &format!("{}", norm))])
+                        i18n::tr_zh_fmt_str("已将 {{norm}} 加入快捷短语排除应用名单", &[("norm", &norm.to_string())])
                     } else {
-                        i18n::tr_zh_fmt_str("{{norm}} 已在快捷短语排除名单中", &[("norm", &format!("{}", norm))])
+                        i18n::tr_zh_fmt_str("{{norm}} 已在快捷短语排除名单中", &[("norm", &norm.to_string())])
                     },
                     "text_expander",
                     cx,
@@ -1193,7 +1192,7 @@ impl SettingsAppView {
                                             std_button(
                                                 SharedString::from(format!("te-sb-chip-{si}")),
                                                 if is_delim {
-                                                    i18n::tr_zh_fmt_str("{{trig}} + 空格", &[("trig", &format!("{}", trig))])
+                                                    i18n::tr_zh_fmt_str("{{trig}} + 空格", &[("trig", &trig.to_string())])
                                                 } else {
                                                     trig.clone()
                                                 },
@@ -1550,12 +1549,12 @@ impl SettingsAppView {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_confirm_modal(
                                                     i18n::tr_zh_str("确认删除快捷短语规则？"),
-                                                    i18n::tr_zh_fmt_str("即将永久删除触发缩写「{{trig_del}}」及其展开内容，此操作不可撤销。", &[("trig_del", &format!("{}", trig_del))]),
+                                                    i18n::tr_zh_fmt_str("即将永久删除触发缩写「{{trig_del}}」及其展开内容，此操作不可撤销。", &[("trig_del", &trig_del.to_string())]),
                                                     i18n::tr_zh_str("确认删除"),
                                                     true,
                                                     "textExpander.deleteRule",
                                                     json!({ "id": id_d }),
-                                                    i18n::tr_zh_fmt_str("已删除快捷短语「{{trig_del}}」", &[("trig_del", &format!("{}", trig_del))]),
+                                                    i18n::tr_zh_fmt_str("已删除快捷短语「{{trig_del}}」", &[("trig_del", &trig_del.to_string())]),
                                                     "text_expander",
                                                     cx,
                                                 );
@@ -1689,7 +1688,7 @@ impl SettingsAppView {
                                                         json!({ "excludedProcesses": next }),
                                                         i18n::tr_zh_fmt_str(
                                                             "已将 {{rem_name}} 移出排除名单",
-                                                            &[("rem_name", &format!("{}", rem_name))],
+                                                            &[("rem_name", &rem_name.to_string())],
                                                         ),
                                                         "text_expander",
                                                         cx,

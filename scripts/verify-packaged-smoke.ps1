@@ -16,6 +16,7 @@
 #>
 param(
     [string]$BinDirectory = "",
+    [string]$Namespace = "Tools3000RustE2E",
     [int]$MinBootGraceMs = 700,
     [int]$ColdBootReadyTimeoutMs = 2500,
     [int]$SteadyWatchMs = 1800,
@@ -30,12 +31,32 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($BinDirectory)) {
-    $BinDirectory = Join-Path $ProjectRoot "deploy_dist"
+    $c1 = Join-Path $ProjectRoot "deploy_dist"
+    $c2 = Join-Path $ProjectRoot "target\release"
+    if (Test-Path -LiteralPath (Join-Path $c1 "Tools3000.exe")) { $BinDirectory = $c1 }
+    elseif (Test-Path -LiteralPath (Join-Path $c2 "Tools3000.exe")) { $BinDirectory = $c2 }
+    else { $BinDirectory = $c1 }
 }
 $BinDirectory = (Resolve-Path -LiteralPath $BinDirectory).Path
 $MainExe = Join-Path $BinDirectory "Tools3000.exe"
 if (-not (Test-Path -LiteralPath $MainExe -PathType Leaf)) {
     throw "[SMOKE] 未找到待测最终成品主程序: $MainExe"
+}
+
+function Get-ScopedRepoProcesses {
+    param([string]$RootPrefix)
+    $normPrefix = $RootPrefix.Replace('/', '\').TrimEnd('\') + '\'
+    return @(Get-CimInstance Win32_Process -Filter "Name LIKE 'Tools3000%' OR Name = 'tools3000-cli.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $ep = [string]$_.ExecutablePath
+        (-not [string]::IsNullOrWhiteSpace($ep)) -and $ep.Replace('/', '\').StartsWith($normPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+    })
+}
+
+function Get-SmokeLogPath {
+    param([string]$LogsDir, [string]$NsPrefix)
+    $nsLog = Join-Path $LogsDir ("{0}_host.log" -f $NsPrefix)
+    if (Test-Path -LiteralPath $nsLog -PathType Leaf) { return $nsLog }
+    return (Join-Path $LogsDir "tools3000.log")
 }
 
 if (-not ("Tools3000SmokeWatchdog" -as [type])) {
@@ -150,20 +171,55 @@ $cfgJson = @{
 } | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText((Join-Path $cfgDir "config.json"), $cfgJson, [System.Text.UTF8Encoding]::new($false))
 
-$preExistingServices = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-$preExistingToolsPids = @(Get-Process -Name "Tools3000*" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$preExistingServices = @(Get-ScopedRepoProcesses -RootPrefix $BinDirectory | Where-Object { $_.Name -ieq "Tools3000_Service.exe" } | ForEach-Object { [int]$_.ProcessId })
+$preExistingToolsPids = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'Tools3000%' OR Name = 'tools3000-cli.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.ProcessId })
 $HygieneAuditScript = Join-Path $PSScriptRoot "gates\Invoke-KernelResourceHygieneAudit.ps1"
 
 $proc = $null
 try {
+    # 阶段 0：先执行零副作用 --probe-startup 验证 PE 静态/延迟导入表 0 重型 DLL 预载
+    $probeArgs = @("--probe-startup", "--namespace", $Namespace, "--data-dir", $dataRoot, "--no-elevate")
+    $probePsi = [System.Diagnostics.ProcessStartInfo]::new()
+    $probePsi.FileName = $MainExe
+    $probePsi.Arguments = ($probeArgs -join ' ')
+    $probePsi.WorkingDirectory = $BinDirectory
+    $probePsi.UseShellExecute = $false
+    $probePsi.RedirectStandardOutput = $true
+    $probePsi.RedirectStandardError = $true
+    $probePsi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $probePsi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $dataRoot
+    $probePsi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $dataRoot
+    $probePsi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $probePsi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
+    $probeProc = [System.Diagnostics.Process]::Start($probePsi)
+    $probeStdoutTask = $probeProc.StandardOutput.ReadToEndAsync()
+    $probeStderrTask = $probeProc.StandardError.ReadToEndAsync()
+    if (-not $probeProc.WaitForExit(10000)) {
+        try { $probeProc.Kill($true) } catch {}
+        throw "[SMOKE] --probe-startup 自检超时 (>10s)"
+    }
+    $probeStdout = $probeStdoutTask.GetAwaiter().GetResult()
+    $probeStderr = $probeStderrTask.GetAwaiter().GetResult()
+    if ($probeProc.ExitCode -ne 0) {
+        throw "[SMOKE] --probe-startup 自检失败 (exit=$($probeProc.ExitCode)): $probeStderr`n$probeStdout"
+    }
+    $probeJson = $probeStdout | ConvertFrom-Json
+    if (-not $probeJson.ok -or -not $probeJson.heavyDllAudit.zeroHeavyDllPassed -or $probeJson.activeDomains -ne 0) {
+        throw "[SMOKE] --probe-startup PE 0-GPU/重型DLL 门禁或 0-ActiveDomains 断言未通过: $probeStdout"
+    }
+
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $MainExe
-    $psi.Arguments = "--lifecycle-test-instance --no-elevate"
+    $psi.Arguments = "--lifecycle-test-instance --no-elevate --namespace $Namespace"
     $psi.WorkingDirectory = $BinDirectory
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $localAppData
     $psi.EnvironmentVariables["APPDATA"] = $roamingAppData
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $dataRoot
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $dataRoot
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
     Write-Host "[SMOKE] 启动最终打包成品实机冒烟 + 心跳防阻塞看门狗: $MainExe" -ForegroundColor Cyan
@@ -185,7 +241,7 @@ try {
     # 阶段 1：冷启动就绪探测（避开首次签发 DLL 的 Defender 实时校验与 LoadLibrary 初始化窗，超 2000ms 未进消息泵即判冷启假死）
     while ([DateTime]::UtcNow -lt $readyDeadline) {
         if ($proc.HasExited) {
-            $logPath = Join-Path $logsDir "tools3000.log"
+            $logPath = Get-SmokeLogPath -LogsDir $logsDir -NsPrefix $Namespace
             $tail = if (Test-Path -LiteralPath $logPath) { (Get-Content -LiteralPath $logPath -Tail 20) -join "`n" } else { "(无日志)" }
             throw "[SMOKE] 最终成品主程序在启动阶段异常退出 (exit=$($proc.ExitCode))！日志尾部:`n$tail"
         }
@@ -208,7 +264,7 @@ try {
     $steadyDeadline = ([DateTime]::UtcNow).AddMilliseconds($SteadyWatchMs)
     while ([DateTime]::UtcNow -lt $steadyDeadline) {
         if ($proc.HasExited) {
-            $logPath = Join-Path $logsDir "tools3000.log"
+            $logPath = Get-SmokeLogPath -LogsDir $logsDir -NsPrefix $Namespace
             $tail = if (Test-Path -LiteralPath $logPath) { (Get-Content -LiteralPath $logPath -Tail 20) -join "`n" } else { "(无日志)" }
             throw "[SMOKE] 最终成品主程序在稳态巡检期间异常退出 (exit=$($proc.ExitCode))！日志尾部:`n$tail"
         }
@@ -246,14 +302,14 @@ try {
     }
 
     # 校验 3：DEMAND_START 契约（冷启动期间绝不得产生新的 Tools3000_Service 进程）
-    $nowServices = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $preExistingServices })
+    $nowServices = @(Get-ScopedRepoProcesses -RootPrefix $BinDirectory | Where-Object { $_.Name -ieq "Tools3000_Service.exe" -and ([int]$_.ProcessId -notin $preExistingServices) })
     if ($nowServices.Count -gt 0) {
-        $nowServices | ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {} }
-        throw "[SMOKE] 违反 DEMAND_START 契约：冷启动期间自行拉起了 Tools3000_Service.exe (PIDs: $($nowServices.Id -join ','))！"
+        $nowServices | ForEach-Object { try { Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue } catch {} }
+        throw "[SMOKE] 违反 DEMAND_START 契约：冷启动期间自行拉起了 Tools3000_Service.exe (PIDs: $(($nowServices | ForEach-Object { $_.ProcessId }) -join ','))！"
     }
 
     # 校验 4：日志落盘且无 CRITICAL/FATAL 级异常
-    $logFile = Join-Path $logsDir "tools3000.log"
+    $logFile = Get-SmokeLogPath -LogsDir $logsDir -NsPrefix $Namespace
     if (Test-Path -LiteralPath $logFile -PathType Leaf) {
         $fs = [System.IO.FileStream]::new($logFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         try {

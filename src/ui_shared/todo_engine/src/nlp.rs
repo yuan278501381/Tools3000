@@ -145,19 +145,18 @@ pub fn parse_natural_todo_at(
     }
 
     // 7. 提取日期（YYYY-MM-DD / M月D日 / 今天 / 明天 / 后天 / 大后天 / N天后 / 本周X / 下周X / today / tomorrow / next mon）
-    if parsed_date.is_none() {
-        if let Some((d, is_today_word, updated)) = extract_date(&work, today) {
+    if parsed_date.is_none()
+        && let Some((d, is_today_word, updated)) = extract_date(&work, today) {
             parsed_date = Some(d);
             if is_today_word {
                 res.in_my_day = true;
             }
             work = updated;
         }
-    }
 
     // 8. 提取时刻（下午3点半 / 晚上8点 / 今晚9点 / 15:30 / 3pm / 9:30am）
-    if parsed_time.is_none() {
-        if let Some((hm, implied_today, updated)) = extract_time_of_day(&work) {
+    if parsed_time.is_none()
+        && let Some((hm, implied_today, updated)) = extract_time_of_day(&work) {
             parsed_time = Some(hm);
             if implied_today && parsed_date.is_none() {
                 parsed_date = Some(today);
@@ -165,7 +164,6 @@ pub fn parse_natural_todo_at(
             }
             work = updated;
         }
-    }
 
     // 9. 组装日期与提醒字段
     if let Some(dt) = explicit_reminder_dt {
@@ -178,13 +176,11 @@ pub fn parse_natural_todo_at(
         if let Some((h, m)) = parsed_time {
             let target_day = parsed_date.unwrap_or_else(|| {
                 let candidate = today.and_hms_opt(h, m, 0);
-                if let Some(ndt) = candidate {
-                    if let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
-                        if dt <= now {
+                if let Some(ndt) = candidate
+                    && let Some(dt) = Local.from_local_datetime(&ndt).earliest()
+                        && dt <= now {
                             return today + Duration::days(1);
                         }
-                    }
-                }
                 today
             });
             parsed_date = Some(target_day);
@@ -405,11 +401,10 @@ fn extract_importance(input: &str) -> Option<String> {
             return Some(rebuilt.join(" "));
         }
     }
-    if let Some(stripped) = input.trim_end().strip_suffix('!').or_else(|| input.trim_end().strip_suffix('！')) {
-        if !stripped.trim().is_empty() {
+    if let Some(stripped) = input.trim_end().strip_suffix('!').or_else(|| input.trim_end().strip_suffix('！'))
+        && !stripped.trim().is_empty() {
             return Some(stripped.to_string());
         }
-    }
     None
 }
 
@@ -430,16 +425,14 @@ fn extract_relative_countdown(input: &str, now: DateTime<Local>) -> Option<(Date
                 .take_while(|&(_, c)| c.is_ascii_digit())
                 .last()
                 .map(|(i, _)| i);
-            if let Some(ds) = digit_start {
-                if let Ok(n) = before[ds..].parse::<i64>() {
-                    if n > 0 && n <= 720 {
+            if let Some(ds) = digit_start
+                && let Ok(n) = before[ds..].parse::<i64>()
+                    && n > 0 && n <= 720 {
                         return Some((
                             now + Duration::minutes(n * mult_mins),
                             strip_span(input, ds, u_pos + unit.len()),
                         ));
                     }
-                }
-            }
         }
     }
     // 英文 "in 30m" / "in 30 min" / "in 2h" / "in 2 hours"
@@ -450,8 +443,8 @@ fn extract_relative_countdown(input: &str, now: DateTime<Local>) -> Option<(Date
         let num_start = in_pos + 2 + trimmed_ws;
         let num_slice = &lower[num_start..];
         let num_len = num_slice.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if num_len > 0 {
-            if let Ok(n) = num_slice[..num_len].parse::<i64>() {
+        if num_len > 0
+            && let Ok(n) = num_slice[..num_len].parse::<i64>() {
                 let after_num = &num_slice[num_len..];
                 let ws2 = after_num.len() - after_num.trim_start().len();
                 let unit_slice = &after_num[ws2..];
@@ -480,7 +473,6 @@ fn extract_relative_countdown(input: &str, now: DateTime<Local>) -> Option<(Date
                     }
                 }
             }
-        }
     }
     None
 }
@@ -595,14 +587,11 @@ fn extract_date(input: &str, today: NaiveDate) -> Option<(NaiveDate, bool, Strin
             .take_while(|&(_, c)| c.is_ascii_digit())
             .last()
             .map(|(i, _)| i)
-        {
-            if let Ok(n) = before[ds..].parse::<i64>() {
-                if (1..=3650).contains(&n) {
+            && let Ok(n) = before[ds..].parse::<i64>()
+                && (1..=3650).contains(&n) {
                     let d = today + Duration::days(n);
                     return Some((d, false, strip_span(input, ds, u_pos + "天后".len())));
                 }
-            }
-        }
     }
 
     // 4. 中文下周X / 本周X / 周X / 星期X
@@ -635,13 +624,12 @@ fn extract_date(input: &str, today: NaiveDate) -> Option<(NaiveDate, bool, Strin
             .take_while(|&(_, c)| c.is_ascii_digit())
             .last()
             .map(|(i, _)| i)
-        {
-            if let Ok(month) = before[ms..].parse::<u32>() {
-                if (1..=12).contains(&month) {
+            && let Ok(month) = before[ms..].parse::<u32>()
+                && (1..=12).contains(&month) {
                     let after_m = &input[m_pos + '月'.len_utf8()..];
                     let d_len = after_m.bytes().take_while(|b| b.is_ascii_digit()).count();
-                    if d_len > 0 {
-                        if let Ok(day) = after_m[..d_len].parse::<u32>() {
+                    if d_len > 0
+                        && let Ok(day) = after_m[..d_len].parse::<u32>() {
                             let tail = &after_m[d_len..];
                             let suffix_len = if tail.starts_with('日') {
                                 '日'.len_utf8()
@@ -666,10 +654,7 @@ fn extract_date(input: &str, today: NaiveDate) -> Option<(NaiveDate, bool, Strin
                                 }
                             }
                         }
-                    }
                 }
-            }
-        }
     }
 
     // 6. 英文 today / tomorrow / next mon..sun
@@ -735,13 +720,10 @@ fn extract_time_of_day(input: &str) -> Option<((u32, u32), bool, String)> {
             .take_while(|&(_, c)| c.is_ascii_digit())
             .last()
             .map(|(i, _)| i)
-        {
-            if let Some((h, m, consumed)) = parse_clock_prefix(&input[hs..]) {
-                if h <= 23 && m <= 59 {
+            && let Some((h, m, consumed)) = parse_clock_prefix(&input[hs..])
+                && h <= 23 && m <= 59 {
                     return Some(((h, m), false, strip_span(input, hs, hs + consumed)));
                 }
-            }
-        }
     }
 
     // 3. 独立 HH:MM (带可选 am/pm) 或 3pm / 9am
@@ -756,13 +738,11 @@ fn extract_time_of_day(input: &str) -> Option<((u32, u32), bool, String)> {
         if let Some(hs) = h_start {
             let before_ok = hs == 0
                 || !input[..hs].chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
-            if before_ok {
-                if let Some((h, m, consumed)) = parse_clock_prefix(&input[hs..]) {
-                    if h <= 23 && m <= 59 {
+            if before_ok
+                && let Some((h, m, consumed)) = parse_clock_prefix(&input[hs..])
+                    && h <= 23 && m <= 59 {
                         return Some(((h, m), false, strip_span(input, hs, hs + consumed)));
                     }
-                }
-            }
         }
     }
 
@@ -786,9 +766,9 @@ fn extract_time_of_day(input: &str) -> Option<((u32, u32), bool, String)> {
                 {
                     let before_ok = hs == 0
                         || !lower[..hs].chars().last().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
-                    if before_ok {
-                        if let Ok(mut h) = before[hs..].parse::<u32>() {
-                            if (1..=12).contains(&h) {
+                    if before_ok
+                        && let Ok(mut h) = before[hs..].parse::<u32>()
+                            && (1..=12).contains(&h) {
                                 if suffix == "pm" && h < 12 {
                                     h += 12;
                                 } else if suffix == "am" && h == 12 {
@@ -796,8 +776,6 @@ fn extract_time_of_day(input: &str) -> Option<((u32, u32), bool, String)> {
                                 }
                                 return Some(((h, 0), false, strip_span(input, hs, end)));
                             }
-                        }
-                    }
                 }
             }
             from = end;
@@ -822,7 +800,7 @@ fn parse_clock_prefix(s: &str) -> Option<(u32, u32, usize)> {
         if m_len == 2 {
             let m: u32 = after_colon[..2].parse().ok()?;
             let mut consumed = h_len + 1 + 2;
-            let tail_bytes = after_colon[2..].as_bytes();
+            let tail_bytes = &after_colon.as_bytes()[2..];
             if tail_bytes.len() >= 2 && tail_bytes[..2].eq_ignore_ascii_case(b"pm") {
                 if (1..=11).contains(&h) {
                     h += 12;

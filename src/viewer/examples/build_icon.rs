@@ -16,7 +16,7 @@ fn render_svg_rgba(tree: &resvg::usvg::Tree, size: u32) -> Vec<u8> {
     );
     // tiny-skia 输出预乘 RGBA，反预乘回标准直通 RGBA 写入 PNG
     let mut out = pixmap.take();
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             let a32 = a as u32;
@@ -77,6 +77,7 @@ fn write_ico(path: &Path, entries: &[(u32, Vec<u8>)]) {
     std::fs::write(path, out).expect("write ico");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn blit_alpha(
     canvas: &mut [u8],
     cw: u32,
