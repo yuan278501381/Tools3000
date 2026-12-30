@@ -27,6 +27,7 @@ use t3k_clipboard_ui_core::protocol::ClipboardItemDto;
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
+use crate::responsive_primitives::ContainerMetrics;
 use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
     fpx, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY, WEIGHT_STRONG,
@@ -168,7 +169,8 @@ pub fn render_detail_pane(
     };
 
     let detail_w = (view.window_width * (1.0 - view.split_ratio)).max(200.0);
-    let compact_footer = detail_w < view.sc(340.0);
+    let detail_metrics = ContainerMetrics::from_logical(detail_w, view.effective_ui_scale);
+    let compact_footer = detail_metrics.is_ultra_compact();
     let flex_text_body =
         item.kind == "text" || (item.kind == "color" && view.detail_is_editing);
 

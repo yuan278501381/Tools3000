@@ -12,6 +12,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
+pub mod responsive;
+pub use responsive::{
+    resolve_split_pane_layout, ContainerMetrics, ContainerSizeClass, SplitPaneLayout,
+};
+
 /// 引擎无关的 8-bit RGBA 色彩原语
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgba8 {

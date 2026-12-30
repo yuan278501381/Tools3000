@@ -9,8 +9,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 use windows::Win32::UI::WindowsAndMessaging::{
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE,
-    WS_SYSMENU,
+    WS_MAXIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
 pub const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
@@ -18,7 +19,12 @@ pub const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 pub const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
 
 pub const MIN_WINDOW_WIDTH_DIP: i32 = 380;
+pub const MIN_SPLIT_PANE_WIDTH_DIP: i32 = 560;
 pub const MIN_WINDOW_HEIGHT_DIP: i32 = 360;
+/// 原生 Win32 非客户区 8 向缩放热区基准厚度（逻辑 DIP）：
+/// 6 DIP 边宽与 10 DIP 角宽在 150% DPI 下为 9px/15px，兼顾顺手抓取且零侵入顶栏 pad_x=10px 右上关闭按钮。
+pub const RESIZE_EDGE_DIP: f32 = 6.0;
+pub const RESIZE_CORNER_DIP: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateWindowHints {
@@ -313,11 +319,101 @@ pub const fn theme_background_colorref_for_contrast(dark: bool, high_contrast: b
     }
 }
 
-/// 纯函数：剥离无边框顶层窗多余标题栏/经典边框位（WS_CAPTION | WS_DLGFRAME | WS_BORDER | WS_SYSMENU），
-/// 同时完整保留 WS_THICKFRAME / WS_MAXIMIZEBOX / WS_MINIMIZEBOX。
+/// 纯函数：剥离无边框顶层窗多余标题栏/经典边框位（WS_CAPTION | WS_DLGFRAME | WS_BORDER），
+/// 同时完整保留 WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX：
+/// Windows 内核 `DefWindowProcW` 依赖 `WS_SYSMENU | WS_THICKFRAME` 驱动原生 8 向 `SC_SIZE`、
+/// `SC_MOVE`、Aero Snap、双击边沿垂直拉伸与 `Win+方向键` 分屏，严禁剥除 `WS_SYSMENU`。
 #[inline]
 pub const fn strip_frameless_caption_style(style: u32) -> u32 {
-    style & !(WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0 | WS_SYSMENU.0)
+    style & !(WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0)
+}
+
+/// 纯函数：确保可调无边框剪贴板应用窗具备完整原生缩放/系统菜单样式位（防外部框架剥离）。
+#[inline]
+pub const fn ensure_resizable_frameless_style(style: u32) -> u32 {
+    strip_frameless_caption_style(style) | WS_SYSMENU.0 | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0
+}
+
+/// 纯函数：按当前分栏模式求解历史剪贴板动态最小逻辑宽度（单栏 380 DIP / 双栏预览 560 DIP）。
+#[inline]
+pub const fn resolve_clipboard_min_width_dip(show_preview_pane: bool, minimal_mode: bool) -> i32 {
+    if !show_preview_pane || minimal_mode {
+        MIN_WINDOW_WIDTH_DIP
+    } else {
+        MIN_SPLIT_PANE_WIDTH_DIP
+    }
+}
+
+/// 纯函数：判定 Win32 `WM_NCHITTEST` 返回码是否属于 8 向缩放边/角热区。
+#[inline]
+pub const fn is_clipboard_resize_hit_test(ht: u32) -> bool {
+    matches!(
+        ht,
+        HTLEFT
+            | HTRIGHT
+            | HTTOP
+            | HTTOPLEFT
+            | HTTOPRIGHT
+            | HTBOTTOM
+            | HTBOTTOMLEFT
+            | HTBOTTOMRIGHT
+    )
+}
+
+/// 纯函数：原生 Win32 8 向缩放热区命中计算（支持负坐标副屏与边/角独立抓手厚度）。
+#[inline]
+pub const fn hit_test_clipboard_resize_8way(
+    cursor_x: i32,
+    cursor_y: i32,
+    rect: &RECT,
+    edge_px: i32,
+    corner_px: i32,
+) -> u32 {
+    if edge_px <= 0 || rect.right <= rect.left || rect.bottom <= rect.top {
+        return HTCLIENT;
+    }
+    if cursor_x < rect.left
+        || cursor_x >= rect.right
+        || cursor_y < rect.top
+        || cursor_y >= rect.bottom
+    {
+        return HTCLIENT;
+    }
+    let eff_corner = if corner_px > edge_px { corner_px } else { edge_px };
+    let dx_l = cursor_x - rect.left;
+    let dx_r = rect.right - 1 - cursor_x;
+    let dy_t = cursor_y - rect.top;
+    let dy_b = rect.bottom - 1 - cursor_y;
+
+    let on_left_edge = dx_l < edge_px;
+    let on_right_edge = dx_r < edge_px;
+    let on_top_edge = dy_t < edge_px;
+    let on_bottom_edge = dy_b < edge_px;
+
+    let in_left_corner = dx_l < eff_corner;
+    let in_right_corner = dx_r < eff_corner;
+    let in_top_corner = dy_t < eff_corner;
+    let in_bottom_corner = dy_b < eff_corner;
+
+    if (on_left_edge && in_top_corner) || (on_top_edge && in_left_corner) {
+        HTTOPLEFT
+    } else if (on_right_edge && in_top_corner) || (on_top_edge && in_right_corner) {
+        HTTOPRIGHT
+    } else if (on_left_edge && in_bottom_corner) || (on_bottom_edge && in_left_corner) {
+        HTBOTTOMLEFT
+    } else if (on_right_edge && in_bottom_corner) || (on_bottom_edge && in_right_corner) {
+        HTBOTTOMRIGHT
+    } else if on_left_edge {
+        HTLEFT
+    } else if on_right_edge {
+        HTRIGHT
+    } else if on_top_edge {
+        HTTOP
+    } else if on_bottom_edge {
+        HTBOTTOM
+    } else {
+        HTCLIENT
+    }
 }
 
 /// 纯函数：剥离经典 3D 边框扩展样式位（WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE）
@@ -394,12 +490,19 @@ mod tests {
         assert_eq!(clean & WS_CAPTION.0, 0);
         assert_eq!(clean & WS_BORDER.0, 0);
         assert_eq!(clean & WS_DLGFRAME.0, 0);
-        assert_eq!(clean & WS_SYSMENU.0, 0);
+        // 必须保留 WS_SYSMENU | WS_SIZEBOX | WS_MAXIMIZEBOX 保障原生 8 向缩放与 Aero Snap
+        assert_ne!(clean & WS_SYSMENU.0, 0);
         assert_ne!(clean & WS_SIZEBOX.0, 0);
         assert_ne!(clean & WS_MAXIMIZEBOX.0, 0);
         assert_ne!(clean & WS_MINIMIZEBOX.0, 0);
         assert_ne!(clean & WS_CLIPSIBLINGS.0, 0);
         assert_ne!(clean & WS_VISIBLE.0, 0);
+
+        let ensured = ensure_resizable_frameless_style(WS_VISIBLE.0 | WS_CAPTION.0);
+        assert_eq!(ensured & WS_CAPTION.0, 0);
+        assert_ne!(ensured & WS_SYSMENU.0, 0);
+        assert_ne!(ensured & WS_THICKFRAME.0, 0);
+        assert_ne!(ensured & WS_MAXIMIZEBOX.0, 0);
 
         let winit_ex = WS_EX_WINDOWEDGE.0
             | WS_EX_DLGMODALFRAME.0
@@ -736,5 +839,51 @@ mod tests {
             resolve_win32_shortcut_command(0x24, false, false, false, false),
             None
         );
+    }
+
+    #[test]
+    fn native_8way_resize_hit_test_covers_all_edges_corners_and_negative_monitors() {
+        let rc = RECT {
+            left: -1200,
+            top: 100,
+            right: -400,
+            bottom: 700,
+        };
+        let edge = 9;
+        let corner = 15;
+        // 4 个角点（四角优先扩展至 corner，且支持负坐标副屏）
+        assert_eq!(hit_test_clipboard_resize_8way(-1199, 102, &rc, edge, corner), HTTOPLEFT);
+        assert_eq!(hit_test_clipboard_resize_8way(-1188, 104, &rc, edge, corner), HTTOPLEFT);
+        assert_eq!(hit_test_clipboard_resize_8way(-402, 103, &rc, edge, corner), HTTOPRIGHT);
+        assert_eq!(hit_test_clipboard_resize_8way(-1196, 698, &rc, edge, corner), HTBOTTOMLEFT);
+        assert_eq!(hit_test_clipboard_resize_8way(-404, 696, &rc, edge, corner), HTBOTTOMRIGHT);
+        // 4 条边
+        assert_eq!(hit_test_clipboard_resize_8way(-1196, 400, &rc, edge, corner), HTLEFT);
+        assert_eq!(hit_test_clipboard_resize_8way(-404, 400, &rc, edge, corner), HTRIGHT);
+        assert_eq!(hit_test_clipboard_resize_8way(-800, 104, &rc, edge, corner), HTTOP);
+        assert_eq!(hit_test_clipboard_resize_8way(-800, 695, &rc, edge, corner), HTBOTTOM);
+        // 客户区内部及右上角关闭按钮中心（距右边 24px、距顶 22px）严禁误判为缩放
+        assert_eq!(hit_test_clipboard_resize_8way(-800, 400, &rc, edge, corner), HTCLIENT);
+        assert_eq!(hit_test_clipboard_resize_8way(-424, 122, &rc, edge, corner), HTCLIENT);
+        // 窗口外部严格回退 HTCLIENT
+        assert_eq!(hit_test_clipboard_resize_8way(-1201, 400, &rc, edge, corner), HTCLIENT);
+        assert_eq!(hit_test_clipboard_resize_8way(-400, 400, &rc, edge, corner), HTCLIENT);
+        // 命中判定辅助与单双栏动态最小宽度
+        for ht in [
+            HTLEFT,
+            HTRIGHT,
+            HTTOP,
+            HTTOPLEFT,
+            HTTOPRIGHT,
+            HTBOTTOM,
+            HTBOTTOMLEFT,
+            HTBOTTOMRIGHT,
+        ] {
+            assert!(is_clipboard_resize_hit_test(ht));
+        }
+        assert!(!is_clipboard_resize_hit_test(HTCLIENT));
+        assert_eq!(resolve_clipboard_min_width_dip(false, false), MIN_WINDOW_WIDTH_DIP);
+        assert_eq!(resolve_clipboard_min_width_dip(true, true), MIN_WINDOW_WIDTH_DIP);
+        assert_eq!(resolve_clipboard_min_width_dip(true, false), MIN_SPLIT_PANE_WIDTH_DIP);
     }
 }

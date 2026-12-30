@@ -7,7 +7,7 @@
 //   2. 备注编辑弹窗（严格走 `ui_primitives::t3k_input`，标题图标 `"file-pen-line"`）；
 //   3. 5 秒即时撤销条（回收站软删撤销 + Ctrl+Z）；
 //   4. 瞬态微晶 Toast 与悬浮 Tooltip；
-//   5. 8 向无边框缩放边缘热区（N/S/W/E/NW/NE/SW/SE）。
+//   5. 8 向无边框缩放已彻底下沉至 Win32 原生非客户区 WM_NCHITTEST / WM_NCLBUTTONDOWN（win32_bridge.rs）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use gpui_kit::component::v_flex;
@@ -28,7 +28,7 @@ use crate::ui_primitives::{
     floating_shadows, t3k_input, BTN_H_STANDARD, R_CARD, R_CONTROL, R_OVERLAY,
 };
 
-use super::{win32_bridge, ClipPalette, ClipboardAppView};
+use super::{ClipPalette, ClipboardAppView};
 
 pub fn render_all_overlays(
     view: &ClipboardAppView,
@@ -37,10 +37,6 @@ pub fn render_all_overlays(
     cx: &mut Context<ClipboardAppView>,
 ) -> Vec<AnyElement> {
     let mut layers: Vec<AnyElement> = Vec::new();
-
-    if !view.maximized && !view.size_locked && !view.bounds_locked {
-        layers.extend(render_resize_edge_hotzones(cx));
-    }
 
     if view.ctx_menu.open {
         layers.push(render_context_menu(view, pal, cx));
@@ -732,99 +728,6 @@ fn render_hover_tooltip(
         .truncate()
         .child(text.to_string())
         .into_any_element()
-}
-
-/// 8 向无边框缩放边缘热区（SC_SIZE 1=W, 2=E, 3=N, 4=NW, 5=NE, 6=S, 7=SW, 8=SE）
-fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyElement> {
-    let edge = px(5.0);
-    let corner = px(10.0);
-    let bind = |dir: i32| {
-        cx.listener(move |this, _, _, cx| {
-            if !this.maximized && !this.size_locked && !this.bounds_locked {
-                cx.stop_propagation();
-                win32_bridge::begin_window_drag_resize(win32_bridge::active_hwnd(), dir);
-            }
-        })
-    };
-
-    vec![
-        div()
-            .id("clip-rz-w")
-            .absolute()
-            .left(px(0.0))
-            .top(corner)
-            .bottom(corner)
-            .w(edge)
-            .cursor_ew_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_W))
-            .into_any_element(),
-        div()
-            .id("clip-rz-e")
-            .absolute()
-            .right(px(0.0))
-            .top(corner)
-            .bottom(corner)
-            .w(edge)
-            .cursor_ew_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_E))
-            .into_any_element(),
-        div()
-            .id("clip-rz-n")
-            .absolute()
-            .top(px(0.0))
-            .left(corner)
-            .right(corner)
-            .h(edge)
-            .cursor_ns_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_N))
-            .into_any_element(),
-        div()
-            .id("clip-rz-s")
-            .absolute()
-            .bottom(px(0.0))
-            .left(corner)
-            .right(corner)
-            .h(edge)
-            .cursor_ns_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_S))
-            .into_any_element(),
-        div()
-            .id("clip-rz-nw")
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .size(corner)
-            .cursor_nwse_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_NW))
-            .into_any_element(),
-        div()
-            .id("clip-rz-ne")
-            .absolute()
-            .top(px(0.0))
-            .right(px(0.0))
-            .size(corner)
-            .cursor_nesw_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_NE))
-            .into_any_element(),
-        div()
-            .id("clip-rz-sw")
-            .absolute()
-            .bottom(px(0.0))
-            .left(px(0.0))
-            .size(corner)
-            .cursor_nesw_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_SW))
-            .into_any_element(),
-        div()
-            .id("clip-rz-se")
-            .absolute()
-            .bottom(px(0.0))
-            .right(px(0.0))
-            .size(corner)
-            .cursor_nwse_resize()
-            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_SE))
-            .into_any_element(),
-    ]
 }
 
 #[cfg(test)]

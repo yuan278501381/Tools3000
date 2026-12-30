@@ -515,7 +515,7 @@ fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
         focus: show.map(|s| !s.preserve_focus).unwrap_or(true),
         show: false, // 始终先隐藏创建，待子类挂载、样式剥离、脱锁两阶段落位后原子揭幕，0 闪跳
         kind: WindowKind::Normal,
-        is_movable: false,
+        is_movable: true,
         is_resizable: true,
         is_minimizable: false,
         window_decorations: Some(WindowDecorations::Client),

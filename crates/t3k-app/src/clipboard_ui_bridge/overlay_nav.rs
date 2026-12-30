@@ -122,10 +122,12 @@ pub fn resolve_effective_width_dip(cfg: &ClipboardSettings) -> i32 {
     clamped_w
 }
 
-/// #553 策略 1：仅在 `remember_last` 且未锁定尺寸时持久化交互拖拽缩放宽高。
+/// 交互拖拽缩放尺寸持久化策略（选项 A：位置与尺寸正交解耦）：
+/// 只要未勾选「锁定窗口位置与尺寸 (`lock_window_bounds`)」，无论弹出位置模式是
+/// `follow_mouse` / `center` / `remember_last` / `fixed`，均自动记住用户亲手拉出的单/双栏宽高。
 #[inline]
-pub fn should_persist_interactive_resize(window_position_mode: &str, lock_window_bounds: bool) -> bool {
-    !lock_window_bounds && window_position_mode == "remember_last"
+pub fn should_persist_interactive_resize(_window_position_mode: &str, lock_window_bounds: bool) -> bool {
+    !lock_window_bounds
 }
 
 #[derive(Debug, Clone)]
@@ -1954,11 +1956,15 @@ mod tests {
         assert!(!should_hide_clipboard_after_pin(false, false, false, false));
         assert!(should_hide_clipboard_after_pin(true, false, false, false));
 
-        // 缩放持久化策略 (#553)
+        // 缩放持久化策略（选项 A：只要未锁定窗口尺寸，各位置模式均自动记住手动拉出的宽高）
         assert!(should_persist_interactive_resize("remember_last", false));
         assert!(!should_persist_interactive_resize("remember_last", true));
-        assert!(!should_persist_interactive_resize("follow_mouse", false));
-        assert!(!should_persist_interactive_resize("fixed", false));
+        assert!(should_persist_interactive_resize("follow_mouse", false));
+        assert!(!should_persist_interactive_resize("follow_mouse", true));
+        assert!(should_persist_interactive_resize("center", false));
+        assert!(!should_persist_interactive_resize("center", true));
+        assert!(should_persist_interactive_resize("fixed", false));
+        assert!(!should_persist_interactive_resize("fixed", true));
     }
 
     #[test]

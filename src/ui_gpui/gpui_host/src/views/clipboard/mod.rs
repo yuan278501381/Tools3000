@@ -62,6 +62,7 @@ use t3k_clipboard_ui_core::trash_ops::{
 use t3k_clipboard_ui_core::win32_policy::LocalWin32Event;
 
 use crate::i18n::h_dir;
+use crate::responsive_primitives::{resolve_split_pane_layout, ContainerMetrics};
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance, normalize_accent_id, GpuiPalette,
     SurfaceMaterial,
@@ -1005,6 +1006,7 @@ impl Render for ClipboardAppView {
         );
         self.window_width = w;
         self.window_height = h;
+        self.sync_win32_resize_policy();
 
         // 第二道防线：若 GPUI 内部 viewport_size 与真实 Win32 客户区出现 >2px 漂移，
         // 幂等异步补发 WM_SIZE 脱离 AppCell 自愈 SwapChain 与视口尺寸
@@ -1105,12 +1107,18 @@ impl Render for ClipboardAppView {
         }
 
         let pal = self.palette();
-        let show_preview = self.show_preview_pane_effective();
-        let split_w = if show_preview {
-            (w * self.split_ratio.clamp(0.34, 0.72)).round()
-        } else {
-            w
-        };
+        let split_layout = resolve_split_pane_layout(
+            w,
+            self.effective_ui_scale,
+            self.split_ratio.clamp(0.34, 0.72),
+            self.show_preview_pane_effective(),
+            220.0,
+            220.0,
+            5.0,
+        );
+        let show_preview = split_layout.show_secondary;
+        let split_w = split_layout.primary_width;
+        let _container_metrics = ContainerMetrics::from_logical(w, self.effective_ui_scale);
         self.list_viewport_w = (split_w - 14.0).max(160.0);
         let top_chrome = self.compute_top_chrome_height_px();
         let footer_h = self.compute_footer_height_px();
@@ -1466,6 +1474,14 @@ mod tests {
         assert!(win32_src.contains("should_activate_on_mouse_activate"));
         assert!(win32_src.contains("promote_clipboard_foreground_and_keyboard_focus"));
         assert!(header_src.contains("focus_search_input_on_pointer_down"));
+        // 10. 原生 Win32 非客户区 8 向缩放防回归：严禁复燃前端假热区 div，必须复用通用层缩放壳并零 SWP_FRAMECHANGED 摘除无焦态
+        assert!(!overlays_src.contains("clip-rz-"));
+        assert!(win32_src.contains("WM_NCHITTEST"));
+        assert!(win32_src.contains("WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK"));
+        assert!(win32_src.contains("hit_test_8way_with_corner"));
+        assert!(win32_src.contains("strip_no_activate_style_in_place"));
+        assert!(win32_src.contains("emit_host(\"sizeMoveEnd\""));
+        assert!(include_str!("mod.rs").contains("resolve_split_pane_layout"));
     }
 
     #[test]

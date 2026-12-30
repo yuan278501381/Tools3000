@@ -23,6 +23,7 @@ mod i18n;
 mod ipc_errors;
 mod memory_governor;
 mod power_monitor;
+mod responsive_primitives;
 mod theme_bridge;
 mod typography;
 mod ui_primitives;

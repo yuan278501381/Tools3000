@@ -681,21 +681,18 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                     g.last_window_dpi = dpi;
                 }
                 let mut s = coord.clipboard_mgr().get_settings();
-                // #553 策略 1：仅在 remember_last 模式下自动回写位置（及未锁定时宽高），绝不污染 follow_mouse/center/fixed
-                if s.window_position_mode == "remember_last" {
+                let persist_size = overlay_nav::should_persist_interactive_resize(
+                    &s.window_position_mode,
+                    s.lock_window_bounds,
+                );
+                let persist_anchor = s.window_position_mode == "remember_last";
+                if persist_size || persist_anchor {
                     let scale = (dpi as f32) / 96.0;
-                    let w_dip = (((right - left) as f32) / scale).round().clamp(380.0, 2400.0) as i32;
-                    let h_dip = (((bottom - top) as f32) / scale).round().clamp(360.0, 1600.0) as i32;
-                    let (dev, work, _) =
-                        resolve_monitor_device_for_point((left + right) / 2, (top + bottom) / 2);
-                    let avail_w = (work.2 - work.0 - (right - left)).max(1) as f64;
-                    let avail_h = (work.3 - work.1 - (bottom - top)).max(1) as f64;
-                    let rel_x = (((left - work.0) as f64) / avail_w).clamp(0.0, 1.0);
-                    let rel_y = (((top - work.1) as f64) / avail_h).clamp(0.0, 1.0);
-                    if overlay_nav::should_persist_interactive_resize(
-                        &s.window_position_mode,
-                        s.lock_window_bounds,
-                    ) {
+                    let w_dip =
+                        (((right - left) as f32) / scale).round().clamp(380.0, 2400.0) as i32;
+                    let h_dip =
+                        (((bottom - top) as f32) / scale).round().clamp(360.0, 1600.0) as i32;
+                    if persist_size {
                         s.window_width_dip = w_dip;
                         s.window_height_dip = h_dip;
                         if overlay_nav::is_effective_single_pane_mode(
@@ -707,17 +704,34 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                             s.split_pane_width_dip = w_dip.clamp(560, 2400);
                         }
                     }
-                    s.has_last_anchor = true;
-                    s.last_x = left;
-                    s.last_y = top;
-                    s.last_monitor_device = dev;
+                    let mut rel_anchor: Option<(f64, f64)> = None;
+                    if persist_anchor {
+                        let (dev, work, _) = resolve_monitor_device_for_point(
+                            (left + right) / 2,
+                            (top + bottom) / 2,
+                        );
+                        let avail_w = (work.2 - work.0 - (right - left)).max(1) as f64;
+                        let avail_h = (work.3 - work.1 - (bottom - top)).max(1) as f64;
+                        let rel_x = (((left - work.0) as f64) / avail_w).clamp(0.0, 1.0);
+                        let rel_y = (((top - work.1) as f64) / avail_h).clamp(0.0, 1.0);
+                        s.has_last_anchor = true;
+                        s.last_x = left;
+                        s.last_y = top;
+                        s.last_monitor_device = dev;
+                        rel_anchor = Some((rel_x, rel_y));
+                    }
                     let updated = coord.clipboard_mgr().update_settings(s);
                     if let Ok(mut val) = serde_json::to_value(&updated) {
-                        if let Some(obj) = val.as_object_mut() {
+                        if let (Some(obj), Some((rel_x, rel_y))) =
+                            (val.as_object_mut(), rel_anchor)
+                        {
                             obj.insert("lastRelX".to_string(), json!(rel_x));
                             obj.insert("lastRelY".to_string(), json!(rel_y));
                         }
                         let _ = coord.config_store().set_value("/clipboard", val);
+                    }
+                    if persist_size {
+                        push_clipboard_settings_to_gpui(coord);
                     }
                 }
             }

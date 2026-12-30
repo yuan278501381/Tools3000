@@ -22,14 +22,17 @@ use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 use t3k_clipboard_ui_core::win32_policy::{
-    resolve_win32_enter_fallback_key, resolve_win32_shortcut_command,
-    should_emit_window_activated, should_emit_window_deactivated,
+    ensure_resizable_frameless_style, resolve_win32_enter_fallback_key,
+    resolve_win32_shortcut_command, should_emit_window_activated, should_emit_window_deactivated,
     should_notify_capabilities_refresh, strip_frameless_caption_style, strip_frameless_ex_style,
     theme_background_colorref_for_contrast, LocalWin32Event, MIN_WINDOW_HEIGHT_DIP,
     MIN_WINDOW_WIDTH_DIP,
 };
 use tools3000_win32_shell::{
-    apply_dwm_surface_backdrop, cleanup_dwm_backdrop_cache, DwmBackdropMode,
+    apply_dwm_surface_backdrop, cleanup_dwm_backdrop_cache,
+    ensure_resizable_frameless_style_in_place, hit_test_8way_with_corner, is_resize_hit_test,
+    strip_no_activate_style_in_place, DwmBackdropMode, DEFAULT_RESIZE_CORNER_DIP,
+    DEFAULT_RESIZE_EDGE_DIP,
 };
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -54,21 +57,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, LockSetForegroundWindow, PostMessageW,
-    SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    ShowWindowAsync, SwitchToThisWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST,
-    HWND_TOPMOST, LSFW_UNLOCK, MA_ACTIVATE, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE,
-    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
-    SMTO_ABORTIFHUNG, SM_REMOTESESSION, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
-    SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED,
-    WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
-    WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    AllowSetForegroundWindow, BringWindowToTop, DefWindowProcW, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsChild, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    LockSetForegroundWindow, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, ASFW_ANY,
+    GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, LSFW_UNLOCK, MA_ACTIVATE,
+    MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU,
+    SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SMTO_ABORTIFHUNG, SM_REMOTESESSION,
+    SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
+    WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONDOWN, WM_NCPAINT, WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_4743; // "T3GC"
@@ -111,6 +116,8 @@ static CLIP_MODAL_TYPING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_TYPING_ZONES_HASH: AtomicU64 = AtomicU64::new(0);
 static CLIP_LAST_REQUEST_FOCUS_MS: AtomicU64 = AtomicU64::new(0);
 static CLIP_LAST_RESYNC_SIZE_PACKED: AtomicU64 = AtomicU64::new(0);
+static CLIP_RESIZE_ENABLED: AtomicBool = AtomicBool::new(true);
+static CLIP_MIN_WIDTH_DIP: AtomicI32 = AtomicI32::new(MIN_WINDOW_WIDTH_DIP);
 
 const REQUEST_FOCUS_COALESCE_MS: u64 = 24;
 
@@ -243,6 +250,13 @@ pub fn current_show_epoch() -> u64 {
 #[inline]
 pub fn set_undo_toast_active(active: bool) {
     UNDO_TOAST_ACTIVE.store(active, Ordering::Release);
+}
+
+/// 同步剪贴板原生 Win32 非客户区 8 向缩放开关与动态最小逻辑宽度（单栏 380 / 双栏 560 DIP）。
+#[inline]
+pub fn set_resize_policy(enabled: bool, min_width_dip: i32) {
+    CLIP_RESIZE_ENABLED.store(enabled, Ordering::Release);
+    CLIP_MIN_WIDTH_DIP.store(min_width_dip.max(MIN_WINDOW_WIDTH_DIP), Ordering::Release);
 }
 
 /// 同步顶栏搜索框的客户区物理矩形与模态打字状态（供 `WM_MOUSEACTIVATE` 精准放行打字区激活）
@@ -1045,7 +1059,7 @@ fn pack_lparam(x: i32, y: i32) -> LPARAM {
     LPARAM((ly << 16) | lx)
 }
 
-/// 异步触发原生 `SC_MOVE` 拖移窗口（先摘除 WS_EX_NOACTIVATE 并获焦防静默失败）
+/// 异步触发原生 `SC_MOVE` 拖移窗口（摘除 WS_EX_NOACTIVATE + 非阻塞提焦 + 保全可调样式防静默失败）
 pub fn begin_window_drag_move(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } || is_window_maximized(hwnd) {
         return;
@@ -1053,10 +1067,11 @@ pub fn begin_window_drag_move(hwnd: HWND) {
     if !is_primary_mouse_button_down() {
         return;
     }
+    sanitize_frameless_window_styles(hwnd);
     set_no_activate_mode(hwnd, false);
-    emit_host("requestFocus", json!({}));
+    emit_request_focus_coalesced(hwnd, "dragMove", true);
+    let _ = activate_window_for_typing_fast(hwnd);
     unsafe {
-        let _ = SetForegroundWindow(hwnd);
         let _ = ReleaseCapture();
         let mut pt = POINT::default();
         let lp = if GetCursorPos(&mut pt).is_ok() {
@@ -1094,7 +1109,8 @@ pub const fn sc_size_wparam_for_resize_dir(dir_code: i32) -> Option<usize> {
     }
 }
 
-/// 异步触发 8 向原生 `SC_SIZE` 拖拽缩放（1=W,2=E,3=N,4=NW,5=NE,6=S,7=SW,8=SE）
+/// 异步触发 8 向原生 `SC_SIZE` 拖拽缩放（兼容入口；主路径已升级为原生 `WM_NCHITTEST` + `WM_NCLBUTTONDOWN` 直通内核）
+#[allow(dead_code)]
 pub fn begin_window_drag_resize(hwnd: HWND, dir_code: i32) {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } || is_window_maximized(hwnd) {
         return;
@@ -1105,10 +1121,11 @@ pub fn begin_window_drag_resize(hwnd: HWND, dir_code: i32) {
     let Some(sc_size) = sc_size_wparam_for_resize_dir(dir_code) else {
         return;
     };
+    sanitize_frameless_window_styles(hwnd);
     set_no_activate_mode(hwnd, false);
-    emit_host("requestFocus", json!({}));
+    emit_request_focus_coalesced(hwnd, "resizeEdge", true);
+    let _ = activate_window_for_typing_fast(hwnd);
     unsafe {
-        let _ = SetForegroundWindow(hwnd);
         let _ = ReleaseCapture();
         let mut pt = POINT::default();
         let lp = if GetCursorPos(&mut pt).is_ok() {
@@ -1287,7 +1304,7 @@ pub fn sanitize_frameless_window_styles(hwnd: HWND) {
     }
     unsafe {
         let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        let clean_style = strip_frameless_caption_style(cur_style);
+        let clean_style = ensure_resizable_frameless_style(cur_style);
         let style_changed = clean_style != cur_style;
         if style_changed {
             SetWindowLongPtrW(hwnd, GWL_STYLE, clean_style as isize);
@@ -1640,13 +1657,58 @@ unsafe fn clip_gpui_subclass_proc_inner(
                 let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
                 let dpi = GetDpiForWindow(hwnd).max(96) as f32;
                 let scale = dpi / 96.0;
-                mmi.ptMinTrackSize.x = (MIN_WINDOW_WIDTH_DIP as f32 * scale).round() as i32;
+                let min_w_dip = CLIP_MIN_WIDTH_DIP
+                    .load(Ordering::Acquire)
+                    .max(MIN_WINDOW_WIDTH_DIP);
+                mmi.ptMinTrackSize.x = (min_w_dip as f32 * scale).round() as i32;
                 mmi.ptMinTrackSize.y = (MIN_WINDOW_HEIGHT_DIP as f32 * scale).round() as i32;
                 if let Some(mi) = query_monitor_info(hwnd) {
                     mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
                     mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
                     mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
                     mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_NCHITTEST => {
+            let can_resize =
+                CLIP_RESIZE_ENABLED.load(Ordering::Acquire) && !IsZoomed(hwnd).as_bool();
+            if can_resize {
+                let mut rc = RECT::default();
+                if GetWindowRect(hwnd, &mut rc).is_ok() {
+                    let x = ((lparam.0 & 0xFFFF) as u16 as i16) as i32;
+                    let y = (((lparam.0 >> 16) & 0xFFFF) as u16 as i16) as i32;
+                    let scale = (GetDpiForWindow(hwnd).max(96) as f32) / 96.0;
+                    let edge_px = (DEFAULT_RESIZE_EDGE_DIP * scale).round().max(6.0) as i32;
+                    let corner_px = (DEFAULT_RESIZE_CORNER_DIP * scale).round().max(10.0) as i32;
+                    let hit = hit_test_8way_with_corner(
+                        x, y, rc.left, rc.top, rc.right, rc.bottom, edge_px, corner_px,
+                    );
+                    if is_resize_hit_test(hit) {
+                        return LRESULT(hit as isize);
+                    }
+                }
+            }
+            // 未命中缩放区（含锁定尺寸/最大化态）时显式返回 HTCLIENT，防止 GPUI 顶边命中越权缩放
+            return LRESULT(HTCLIENT as isize);
+        }
+        WM_SETCURSOR => {
+            let ht = (lparam.0 & 0xFFFF) as u32;
+            if is_resize_hit_test(ht) {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            let ht = wparam.0 as u32;
+            if is_resize_hit_test(ht) {
+                if CLIP_RESIZE_ENABLED.load(Ordering::Acquire) && !IsZoomed(hwnd).as_bool() {
+                    // 临界区严禁调 SetWindowPos(..., SWP_FRAMECHANGED)：就地确保可调样式并摘除
+                    // WS_EX_NOACTIVATE，避免同步非客户区重算打断无焦态首次原生 SC_SIZE 启动。
+                    let _ = ensure_resizable_frameless_style_in_place(hwnd);
+                    CLIP_NO_ACTIVATE_MODE.store(false, Ordering::Release);
+                    let _ = strip_no_activate_style_in_place(hwnd);
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
                 return LRESULT(0);
             }
@@ -1759,7 +1821,19 @@ unsafe fn clip_gpui_subclass_proc_inner(
                 (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0) != 0;
             let no_activate = cached_no_activate || hw_has_no_activate;
             if no_activate {
+                let ht = (lparam.0 & 0xFFFF) as u32;
                 let mouse_msg = ((lparam.0 as usize >> 16) & 0xFFFF) as u32;
+                if is_resize_hit_test(ht)
+                    && matches!(mouse_msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+                {
+                    // 仅就地摘除 WS_EX_NOACTIVATE（零 SWP_FRAMECHANGED），放行 MA_ACTIVATE 给内核原生激活，
+                    // 确保紧随其后的 WM_NCLBUTTONDOWN -> SC_SIZE 首次即 1px 不差生效。
+                    CLIP_NO_ACTIVATE_MODE.store(false, Ordering::Release);
+                    let _ = strip_no_activate_style_in_place(hwnd);
+                    emit_request_focus_coalesced(hwnd, "resizeEdge", true);
+                    emit_local(LocalWin32Event::FocusChanged(true));
+                    return LRESULT(MA_ACTIVATE as isize);
+                }
                 let modal_typing = CLIP_MODAL_TYPING_ACTIVE.load(Ordering::Acquire);
                 let mut search_rect = (
                     CLIP_SEARCH_RECT_LEFT.load(Ordering::Acquire),
@@ -1871,6 +1945,7 @@ unsafe fn clip_gpui_subclass_proc_inner(
         }
         WM_EXITSIZEMOVE => {
             CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+            emit_host("sizeMoveEnd", json!({}));
             let mut rc = RECT::default();
             if GetWindowRect(hwnd, &mut rc).is_ok() {
                 let dpi = GetDpiForWindow(hwnd).max(96);

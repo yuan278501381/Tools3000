@@ -290,15 +290,21 @@ pub fn render_batch_selection_bar(
         )
 }
 
-/// 底栏（还原 `main:clipboard.slint` 全 6 组快捷键提示 + 右侧持久保留徽章 + 空白区拖窗）
+/// 底栏（还原 `main:clipboard.slint` 全 6 组快捷键提示 + 右侧持久保留徽章 + 空白区拖窗；
+/// 基于通用层 `ContainerMetrics` 按等效逻辑宽动态分级显示，杜绝临界宽度半字截断）
 pub fn render_footer_hints(
     view: &ClipboardAppView,
     pal: ClipPalette,
     cx: &mut Context<ClipboardAppView>,
 ) -> impl IntoElement {
-    let wide = view.window_width >= 660.0;
-    let medium_narrow = view.window_width >= 520.0;
-    let show_multi_hint = view.window_width >= 900.0;
+    let metrics = crate::responsive_primitives::ContainerMetrics::from_logical(
+        view.window_width,
+        view.effective_ui_scale,
+    );
+    let wide = metrics.effective_width >= 660.0;
+    let show_plain_hint = metrics.is_at_least(crate::responsive_primitives::ContainerSizeClass::Medium);
+    let show_drag_hint = metrics.effective_width >= 680.0;
+    let show_multi_hint = metrics.is_at_least(crate::responsive_primitives::ContainerSizeClass::Wide);
     let footer_h = view.compute_footer_height_px();
     let mono = cached_mono_font_family();
 
@@ -306,13 +312,13 @@ pub fn render_footer_hints(
         ("Alt+1..9".to_string(), view.tr("hintQuickPaste")),
         ("Enter".to_string(), view.tr("hintPaste")),
     ];
-    if wide || medium_narrow {
+    if show_plain_hint {
         hints.push(("Shift+Enter".to_string(), view.tr("hintPlainText")));
     }
     if show_multi_hint {
         hints.push(("Ctrl/Shift+Click".to_string(), view.tr("hintMultiSelect")));
     }
-    if wide {
+    if show_drag_hint {
         hints.push((view.tr("hintDragKey"), view.tr("hintDragPaste")));
     }
     hints.push(("Esc".to_string(), view.tr("hintClose")));
@@ -345,7 +351,7 @@ pub fn render_footer_hints(
             .child(tok.to_string())
     };
     let build_hint_pairs = |items: Vec<(String, String)>| {
-        let split_multi_caps = view.window_width >= 820.0;
+        let split_multi_caps = metrics.effective_width >= 820.0;
         h_dir()
             .gap(spx(if wide { 8.0 } else { 6.0 }))
             .items_center()

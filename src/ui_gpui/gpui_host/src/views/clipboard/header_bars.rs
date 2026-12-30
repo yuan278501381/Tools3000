@@ -23,6 +23,7 @@ use serde_json::json;
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
+use crate::responsive_primitives::ContainerMetrics;
 use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
     fpx, spx, TypographyExt, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY, WEIGHT_STRONG,
@@ -209,8 +210,9 @@ pub(crate) fn resolve_top_bar_layout_plan(
     size_locked: bool,
 ) -> TopBarLayoutPlan {
     let scale = effective_scale.max(1.0);
-    let eff_logical_w = window_width / scale;
-    let ultra_compact = eff_logical_w < 360.0;
+    let metrics = ContainerMetrics::from_logical(window_width, scale);
+    let eff_logical_w = metrics.effective_width;
+    let ultra_compact = metrics.is_ultra_compact();
 
     let pad_x = if eff_logical_w < 460.0 {
         if ultra_compact { 5.0 } else { 8.0 }

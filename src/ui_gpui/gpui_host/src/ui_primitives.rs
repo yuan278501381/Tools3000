@@ -41,6 +41,11 @@ use crate::theme_bridge::{
     MaterialSwatchKind,
 };
 #[allow(unused_imports)]
+pub use crate::responsive_primitives::{
+    readable_content_frame, resolve_split_pane_layout, responsive_row, ContainerMetrics,
+    ContainerSizeClass, SplitPaneLayout,
+};
+#[allow(unused_imports)]
 pub use crate::typography::{
     fpx, lh_body_px, lh_caption_px, lh_display_px, lh_subhead_px, lh_title_px, quantize_type_size,
     scale_dim, scale_font, spx, tabular_num_features, type_caption_px, TypographyExt, LH_CAPTION,

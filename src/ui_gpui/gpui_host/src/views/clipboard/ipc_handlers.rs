@@ -20,6 +20,7 @@ use t3k_clipboard_ui_core::protocol::{
 use t3k_clipboard_ui_core::scroll_pool::prefetch_thumbs_around;
 use t3k_clipboard_ui_core::selection::SelectionState;
 use t3k_clipboard_ui_core::state_helpers::plan_items_snapshot_update;
+use t3k_clipboard_ui_core::win32_policy::resolve_clipboard_min_width_dip;
 use tools3000_win32_shell::DwmBackdropMode;
 
 use crate::theme_bridge::{
@@ -73,6 +74,16 @@ impl ClipboardAppView {
         );
     }
 
+    /// 同步 Win32 原生 8 向非客户区缩放许可与分栏动态最小宽度（单栏 380 / 双栏 560 DIP）
+    pub fn sync_win32_resize_policy(&self) {
+        let resizable = !self.maximized && !self.size_locked && !self.bounds_locked;
+        let min_w = resolve_clipboard_min_width_dip(
+            self.settings.show_preview_pane,
+            self.settings.minimal_mode,
+        );
+        win32_bridge::set_resize_policy(resizable, min_w);
+    }
+
     /// 阶段 1（持有 `AppCell` 期间）：纯 Rust 状态准备并产出脱锁 Win32 落位计划（0 `SetWindowPos` / 0 `ShowWindow`）
     pub fn prepare_show_payload_state(
         &mut self,
@@ -87,6 +98,7 @@ impl ClipboardAppView {
         self.fixed_locked = payload.fixed_locked;
         self.bounds_locked = payload.lock_bounds;
         self.size_locked = payload.size_locked;
+        self.sync_win32_resize_policy();
         self.surface_material = current_surface_material();
         if payload.split_ratio.is_finite() && (0.30..=0.75).contains(&payload.split_ratio) {
             self.split_ratio = payload.split_ratio;
@@ -251,6 +263,7 @@ impl ClipboardAppView {
             self.cancel_hover_preview_now();
         }
         self.settings = s;
+        self.sync_win32_resize_policy();
         cx.notify();
     }
 
@@ -269,6 +282,7 @@ impl ClipboardAppView {
         self.fixed_locked = ws.fixed_locked;
         self.bounds_locked = ws.lock_bounds;
         self.size_locked = ws.size_locked;
+        self.sync_win32_resize_policy();
         let hwnd = win32_bridge::active_hwnd();
         win32_bridge::set_window_maximized(hwnd, self.maximized);
         cx.notify();
