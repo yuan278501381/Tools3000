@@ -4,6 +4,81 @@
 
 use super::*;
 
+/// 冷启动索引唤醒重试状态机（消除 `schedule_cold_start_retry` 每次重入重置 `Instant::now()` 导致的无限死循环）：
+/// - 首次收到 `initializing / busy` 时锁定真实起点 `started_at`，后续每次重试沿用同一起点；
+/// - 一旦超过 `max_duration`（生产默认 25s），确定性返回 `TimedOut`，强制退出转圈态并提示用户；
+/// - 任何新输入、取消、或收到非 `initializing` 正式结果时必须调用 `reset()` 清零。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColdStartRetryDecision {
+    Retry { started_at: Instant, attempt: u32 },
+    TimedOut { elapsed: Duration, attempts: u32 },
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct ColdStartRetryTracker {
+    started_at: Option<Instant>,
+    attempts: u32,
+}
+
+impl ColdStartRetryTracker {
+    pub(super) fn begin_or_continue(
+        &mut self,
+        now: Instant,
+        max_duration: Duration,
+    ) -> ColdStartRetryDecision {
+        let started_at = *self.started_at.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(started_at);
+        if elapsed >= max_duration {
+            let attempts = self.attempts;
+            self.reset();
+            return ColdStartRetryDecision::TimedOut { elapsed, attempts };
+        }
+        self.attempts = self.attempts.saturating_add(1);
+        ColdStartRetryDecision::Retry {
+            started_at,
+            attempt: self.attempts,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.started_at = None;
+        self.attempts = 0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_active(&self) -> bool {
+        self.started_at.is_some()
+    }
+}
+
+/// 解析 `search.openViewport` 回包中的真实错误文本：
+/// - 常规错误直接读取 `error`；
+/// - 若后端因搜索服务唤醒失败而优雅降级至 `local_offline` (`available == false` 且附带 `serviceError`)，
+///   提取 `serviceError` 供界面以非阻断横幅提示用户（同时正常展示本地应用/设置/书签结果，绝不永久转圈）。
+pub(super) fn extract_viewport_open_raw_error(val: &Value) -> Option<String> {
+    if let Some(err) = val
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(err.to_string());
+    }
+    let available = val.get("available").and_then(Value::as_bool).unwrap_or(true);
+    let status = val.get("status").and_then(Value::as_str).unwrap_or("");
+    if !available
+        && status.eq_ignore_ascii_case("local_offline")
+        && let Some(svc_err) = val
+            .get("serviceError")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(svc_err.to_string());
+    }
+    None
+}
+
 /// `search.getSettings` 轻量 Singleflight 合并器（Issue #326 补强 B）：
 /// 在途仅保留 1 次远端配置请求，在途期间并发触发的多次请求折叠为结束后最多尾随 1 次补拉，
 /// 彻底消除 `search.saveSettings` 后的 8 连发 RPC 风暴。
@@ -865,5 +940,76 @@ mod lazy_service_tests {
         guard.begin_viewport_open(99, t0 + Duration::from_secs(22));
         assert!(!guard.has_viewport_open_in_flight(t0 + Duration::from_secs(22) + LiveWatchRefreshGuard::VIEWPORT_OPEN_STALE_TIMEOUT));
         assert!(guard.begin_generation_poll(t0 + Duration::from_secs(22) + LiveWatchRefreshGuard::VIEWPORT_OPEN_STALE_TIMEOUT));
+    }
+
+    #[test]
+    fn cold_start_retry_tracker_preserves_initial_timestamp_and_terminates_after_deadline() {
+        let mut tracker = ColdStartRetryTracker::default();
+        let max_dur = Duration::from_secs(25);
+        let t0 = Instant::now();
+
+        // 第 1 次重试锁定 t0
+        match tracker.begin_or_continue(t0, max_dur) {
+            ColdStartRetryDecision::Retry { started_at, attempt } => {
+                assert_eq!(started_at, t0);
+                assert_eq!(attempt, 1);
+            }
+            other => panic!("expected Retry, got {other:?}"),
+        }
+        assert!(tracker.is_active());
+
+        // 连续多次重试必须沿用原始 t0，绝不可重置起点
+        match tracker.begin_or_continue(t0 + Duration::from_secs(10), max_dur) {
+            ColdStartRetryDecision::Retry { started_at, attempt } => {
+                assert_eq!(started_at, t0);
+                assert_eq!(attempt, 2);
+            }
+            other => panic!("expected Retry, got {other:?}"),
+        }
+
+        // 到达 25s 硬超时上限必须确定性退出转圈并自动 reset
+        match tracker.begin_or_continue(t0 + Duration::from_secs(25), max_dur) {
+            ColdStartRetryDecision::TimedOut { elapsed, attempts } => {
+                assert!(elapsed >= max_dur);
+                assert_eq!(attempts, 2);
+            }
+            other => panic!("expected TimedOut, got {other:?}"),
+        }
+        assert!(!tracker.is_active());
+
+        // 正常结果到达或用户输入新词后 reset() 立即清零
+        let _ = tracker.begin_or_continue(t0 + Duration::from_secs(30), max_dur);
+        assert!(tracker.is_active());
+        tracker.reset();
+        assert!(!tracker.is_active());
+    }
+
+    #[test]
+    fn extract_viewport_open_raw_error_surfaces_service_error_only_on_degraded_local_offline() {
+        // 正常纯离线前缀（app:/b:）无 serviceError -> None
+        assert_eq!(
+            extract_viewport_open_raw_error(&json!({
+                "success": true,
+                "available": true,
+                "status": "ready",
+                "sessionMode": "local_offline",
+                "results": []
+            })),
+            None
+        );
+
+        // 服务唤醒失败降级 local_offline -> 必须透出 serviceError 防止静默失败
+        assert_eq!(
+            extract_viewport_open_raw_error(&json!({
+                "success": true,
+                "available": false,
+                "status": "local_offline",
+                "sessionMode": "local_offline",
+                "serviceError": "failed to start search service on demand",
+                "results": []
+            }))
+            .as_deref(),
+            Some("failed to start search service on demand")
+        );
     }
 }

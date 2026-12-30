@@ -987,11 +987,12 @@ impl SearchAppView {
                         }
                         continue;
                     }
-                    self.main_query_arrived_for_seq = seq;
                     if total_indexed > 0 {
                         self.total_indexed = total_indexed;
                     }
                     if initializing || busy {
+                        // 铁律：initializing/busy 尚未产出真实文件结果，绝不可提前置 main_query_arrived_for_seq，
+                        // 否则随后到达的 0ms LocalInstantResults（应用/系统设置/书签）会被误吞！
                         self.service_initializing = initializing;
                         self.searching = true;
                         self.error_banner = None;
@@ -1003,6 +1004,8 @@ impl SearchAppView {
                         need_cold_retry_seq = Some(seq);
                         continue;
                     }
+                    self.main_query_arrived_for_seq = seq;
+                    self.cold_start_retry.reset();
                     self.service_initializing = false;
                     self.searching = false;
                     self.scan_progress = None;
@@ -1149,7 +1152,6 @@ impl SearchAppView {
                         self.close_active_viewport_session();
                         continue;
                     }
-                    self.main_query_arrived_for_seq = seq;
                     if total_indexed > 0 {
                         self.total_indexed = total_indexed;
                     }
@@ -1166,6 +1168,8 @@ impl SearchAppView {
                         continue;
                     }
 
+                    self.main_query_arrived_for_seq = seq;
+                    self.cold_start_retry.reset();
                     self.service_initializing = false;
                     let had_error = error.is_some();
                     self.error_banner = error;
@@ -1299,6 +1303,7 @@ impl SearchAppView {
                     if seq == self.query_seq && (self.searching || self.progressive_scan.is_some()) {
                         self.searching = false;
                         self.service_initializing = false;
+                        self.cold_start_retry.reset();
                         self.progressive_scan = None;
                         self.scan_progress = None;
                         let has_active_intent = !self.query.trim().is_empty()
@@ -2337,6 +2342,7 @@ impl SearchAppView {
         self.query_seq = self.query_seq.wrapping_add(1);
         self.searching = false;
         self.service_initializing = false;
+        self.cold_start_retry.reset();
         self.progressive_scan = None;
         self.content_scan_paused = None;
         self.scan_progress = None;
@@ -2460,8 +2466,11 @@ impl SearchAppView {
         };
         self.query_seq = self.query_seq.wrapping_add(1);
         let my_seq = self.query_seq;
-        if retry_started.is_none() && !silent {
-            self.action_notice = None;
+        if retry_started.is_none() {
+            self.cold_start_retry.reset();
+            if !silent {
+                self.action_notice = None;
+            }
         }
 
         let mut backend_q = compose_backend_query(
@@ -2668,12 +2677,7 @@ impl SearchAppView {
             Self::push_async(queue, AsyncUiUpdate::QueryCancelled { seq });
             return;
         }
-        let raw_err = val
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
+        let raw_err = extract_viewport_open_raw_error(&val);
         let status_str = val.get("status").and_then(Value::as_str).unwrap_or("");
         let busy = status_str.eq_ignore_ascii_case("busy")
             || val.get("busy").and_then(Value::as_bool).unwrap_or(false);
@@ -2774,12 +2778,7 @@ impl SearchAppView {
             Self::push_async(queue, AsyncUiUpdate::QueryCancelled { seq });
             return;
         }
-        let raw_err = val
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
+        let raw_err = extract_viewport_open_raw_error(&val);
         let status_str = val.get("status").and_then(Value::as_str).unwrap_or("");
         let busy = status_str.eq_ignore_ascii_case("busy")
             || val.get("busy").and_then(Value::as_bool).unwrap_or(false);
@@ -2840,7 +2839,18 @@ impl SearchAppView {
     }
 
     pub(super) fn schedule_cold_start_retry(&mut self, retry_seq: u64, cx: &mut Context<Self>) {
-        let started = Instant::now();
+        let max_dur = Duration::from_secs(COLD_START_RETRY_MAX_SECS);
+        let started = match self.cold_start_retry.begin_or_continue(Instant::now(), max_dur) {
+            ColdStartRetryDecision::Retry { started_at, .. } => started_at,
+            ColdStartRetryDecision::TimedOut { .. } => {
+                self.service_initializing = false;
+                self.searching = false;
+                self.error_banner =
+                    Some(i18n::tr_zh_str("全盘索引服务首次建库耗时较长，请稍后重试"));
+                cx.notify();
+                return;
+            }
+        };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(COLD_START_RETRY_INTERVAL_MS))
@@ -2849,9 +2859,10 @@ impl SearchAppView {
                 if view.query_seq != retry_seq {
                     return;
                 }
-                if started.elapsed() < Duration::from_secs(COLD_START_RETRY_MAX_SECS) {
+                if started.elapsed() < max_dur {
                     view.trigger_search_internal(Some(started), false, cx);
                 } else {
+                    view.cold_start_retry.reset();
                     view.service_initializing = false;
                     view.searching = false;
                     view.error_banner =

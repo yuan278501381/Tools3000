@@ -894,4 +894,91 @@ mod suite {
         assert!(should_warmup_service_on_window_show(&s, "*.psd", true, "image", "name"));
     }
 
+    #[test]
+    fn round2b_viewport_open_rpc_response_never_loops_initializing_on_local_offline_degradation() {
+        let q = Arc::new(Mutex::new(VecDeque::new()));
+
+        // 1. 服务唤醒失败降级 local_offline：绝不置 initializing=true，保留本地应用命中并透出友好错误提示
+        SearchAppView::handle_viewport_open_rpc_response(
+            json!({
+                "success": true,
+                "available": false,
+                "status": "local_offline",
+                "sessionId": 0,
+                "sessionMode": "local_offline",
+                "totalMatched": 1,
+                "serviceError": "failed to start search service on demand",
+                "results": [
+                    {
+                        "name": "记事本",
+                        "path": r"C:\Windows\System32\notepad.exe",
+                        "resultType": "app",
+                        "isDirectory": false
+                    }
+                ]
+            }),
+            7,
+            false,
+            &q,
+        );
+        let msg = q.lock().unwrap().pop_front().expect("ViewportOpened queued");
+        match msg {
+            AsyncUiUpdate::ViewportOpened {
+                seq,
+                initializing,
+                busy,
+                error,
+                first_page,
+                ..
+            } => {
+                assert_eq!(seq, 7);
+                assert!(!initializing, "local_offline must never leave initializing=true");
+                assert!(!busy);
+                assert!(error.is_some(), "degraded local_offline must surface friendly error banner");
+                assert_eq!(first_page.len(), 1);
+                assert_eq!(first_page[0].name, "记事本");
+            }
+            _ => panic!("expected ViewportOpened"),
+        }
+
+        // 2. 真实冷启初始化中：initializing=true 且不吞掉 pinnedResults（本地应用/设置/书签优先呈现）
+        SearchAppView::handle_viewport_open_rpc_response(
+            json!({
+                "success": true,
+                "available": false,
+                "status": "starting",
+                "initializing": true,
+                "pinnedResults": [
+                    {
+                        "name": "系统设置",
+                        "path": "cmd://windows_settings",
+                        "resultType": "command",
+                        "isDirectory": false
+                    }
+                ],
+                "results": []
+            }),
+            8,
+            false,
+            &q,
+        );
+        let msg2 = q.lock().unwrap().pop_front().expect("ViewportOpened queued");
+        match msg2 {
+            AsyncUiUpdate::ViewportOpened {
+                seq,
+                initializing,
+                error,
+                pinned_hits,
+                ..
+            } => {
+                assert_eq!(seq, 8);
+                assert!(initializing);
+                assert!(error.is_none());
+                assert_eq!(pinned_hits.len(), 1);
+                assert_eq!(pinned_hits[0].name, "系统设置");
+            }
+            _ => panic!("expected ViewportOpened"),
+        }
+    }
+
 }
