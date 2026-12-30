@@ -61,6 +61,10 @@ pub struct AudioCaptureOptions {
     pub system_volume: f32,
     pub microphone_volume: f32,
     pub target_process_id: u32,
+    /// 是否以暂停预热态启动（用于倒计时期间预热 WASAPI 驱动管道但绝不输出任何音频帧，
+    /// 直至 `reset_and_resume_for_sync_start()` 触发零点锁相）。
+    #[serde(default)]
+    pub start_paused: bool,
 }
 
 impl Default for AudioCaptureOptions {
@@ -74,6 +78,7 @@ impl Default for AudioCaptureOptions {
             system_volume: 1.0,
             microphone_volume: 1.0,
             target_process_id: 0,
+            start_paused: false,
         }
     }
 }
@@ -330,30 +335,234 @@ pub fn compute_pcm_rms(samples: &[f32]) -> f32 {
 #[cfg(windows)]
 mod win_impl {
     use std::ffi::c_void;
+    use std::mem::ManuallyDrop;
+    use std::sync::OnceLock;
 
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::{
-        CloseHandle, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK, WAIT_OBJECT_0,
+        CloseHandle, E_FAIL, E_NOINTERFACE, E_POINTER, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+        WAIT_OBJECT_0,
     };
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
         AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
-        EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
-        MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eCommunications,
-        eConsole, eRender,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+        AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+        DEVICE_STATE_ACTIVE, EDataFlow, ERole, IActivateAudioInterfaceAsyncOperation,
+        IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Vtbl,
+        IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+        PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole, eRender,
     };
     use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-    use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+    use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize, STGM_READ,
+        BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemAlloc,
+        CoTaskMemFree, CoUninitialize, IAgileObject, STGM_READ,
     };
-    use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
-    use windows::Win32::System::Variant::VT_LPWSTR;
-    use windows::core::{GUID, HRESULT, PCWSTR, PWSTR};
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        LoadLibraryW,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    };
+    use windows::Win32::System::Variant::{VT_BLOB, VT_LPWSTR};
+    use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCSTR, PCWSTR, PWSTR};
 
     use super::*;
+
+    type FnActivateAudioInterfaceAsync = unsafe extern "system" fn(
+        PCWSTR,
+        *const GUID,
+        *const PROPVARIANT,
+        *mut c_void,
+        *mut *mut c_void,
+    ) -> HRESULT;
+
+    fn load_activate_audio_interface_async_fn() -> Option<FnActivateAudioInterfaceAsync> {
+        static CACHED: OnceLock<Option<FnActivateAudioInterfaceAsync>> = OnceLock::new();
+        *CACHED.get_or_init(|| {
+            let wide: Vec<u16> = "mmdevapi.dll"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let hmod = unsafe { GetModuleHandleW(PCWSTR(wide.as_ptr())) }
+                .or_else(|_| unsafe {
+                    LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+                })
+                .or_else(|_| unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) })
+                .ok()?;
+            let proc_addr = unsafe {
+                GetProcAddress(hmod, PCSTR(c"ActivateAudioInterfaceAsync".as_ptr().cast()))
+            }?;
+            Some(unsafe {
+                std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    FnActivateAudioInterfaceAsync,
+                >(proc_addr)
+            })
+        })
+    }
+
+    pub(super) fn build_process_loopback_activation_params(
+        target_pid: u32,
+    ) -> AUDIOCLIENT_ACTIVATION_PARAMS {
+        AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: target_pid,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        }
+    }
+
+    struct ProcessLoopbackOutcome {
+        activate_hr: HRESULT,
+        client: Option<IAudioClient>,
+    }
+
+    // SAFETY: `IAudioClient` 在 MTA COM 线程间可安全移交所有权，并受 `Mutex` 严格串行访问保护。
+    unsafe impl Send for ProcessLoopbackOutcome {}
+
+    struct ProcessLoopbackHandlerState {
+        done_event: Option<SendHandle>,
+        outcome: Mutex<ProcessLoopbackOutcome>,
+    }
+
+    impl ProcessLoopbackHandlerState {
+        fn new() -> Arc<Self> {
+            // 手动复位事件，确保在 wait 之前已触发也能立即返回。
+            let done_event = unsafe { CreateEventW(None, true, false, None) }
+                .ok()
+                .map(SendHandle);
+            Arc::new(Self {
+                done_event,
+                outcome: Mutex::new(ProcessLoopbackOutcome {
+                    activate_hr: E_FAIL,
+                    client: None,
+                }),
+            })
+        }
+
+        fn wait(&self, timeout_ms: u32) -> bool {
+            let Some(ev) = self.done_event.as_ref() else {
+                return false;
+            };
+            unsafe { WaitForSingleObject(ev.0, timeout_ms) == WAIT_OBJECT_0 }
+        }
+
+        fn take_result(&self) -> (HRESULT, Option<IAudioClient>) {
+            let mut g = self.outcome.lock().unwrap_or_else(|e| e.into_inner());
+            (g.activate_hr, g.client.take())
+        }
+    }
+
+    /// 零宏黑盒的标准 COM `IActivateAudioInterfaceCompletionHandler` + `IAgileObject` 实现。
+    #[repr(C)]
+    struct ProcessLoopbackHandlerCom {
+        vtbl: *const IActivateAudioInterfaceCompletionHandler_Vtbl,
+        ref_count: AtomicU32,
+        state: Arc<ProcessLoopbackHandlerState>,
+    }
+
+    static PROCESS_LOOPBACK_HANDLER_VTBL: IActivateAudioInterfaceCompletionHandler_Vtbl =
+        IActivateAudioInterfaceCompletionHandler_Vtbl {
+            base__: IUnknown_Vtbl {
+                QueryInterface: plh_query_interface,
+                AddRef: plh_add_ref,
+                Release: plh_release,
+            },
+            ActivateCompleted: plh_activate_completed,
+        };
+
+    unsafe extern "system" fn plh_query_interface(
+        this: *mut c_void,
+        iid: *const GUID,
+        interface: *mut *mut c_void,
+    ) -> HRESULT {
+        if interface.is_null() {
+            return E_POINTER;
+        }
+        unsafe { *interface = std::ptr::null_mut() };
+        if this.is_null() || iid.is_null() {
+            return E_NOINTERFACE;
+        }
+        let requested = unsafe { *iid };
+        if requested == IUnknown::IID
+            || requested == IActivateAudioInterfaceCompletionHandler::IID
+            || requested == IAgileObject::IID
+        {
+            unsafe { plh_add_ref(this) };
+            unsafe { *interface = this };
+            S_OK
+        } else {
+            E_NOINTERFACE
+        }
+    }
+
+    unsafe extern "system" fn plh_add_ref(this: *mut c_void) -> u32 {
+        let obj = unsafe { &*(this as *const ProcessLoopbackHandlerCom) };
+        obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn plh_release(this: *mut c_void) -> u32 {
+        let obj = unsafe { &*(this as *const ProcessLoopbackHandlerCom) };
+        let prev = obj.ref_count.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1 {
+            drop(unsafe { Box::from_raw(this as *mut ProcessLoopbackHandlerCom) });
+        }
+        prev.saturating_sub(1)
+    }
+
+    unsafe extern "system" fn plh_activate_completed(
+        this: *mut c_void,
+        activate_operation: *mut c_void,
+    ) -> HRESULT {
+        if this.is_null() {
+            return S_OK;
+        }
+        let obj = unsafe { &*(this as *const ProcessLoopbackHandlerCom) };
+        if !activate_operation.is_null() {
+            // 仅借用调用方传入的 COM 指针（不消耗引用计数）。
+            let op = ManuallyDrop::new(unsafe {
+                IActivateAudioInterfaceAsyncOperation::from_raw(activate_operation)
+            });
+            let mut hr_res = E_FAIL;
+            let mut unk: Option<IUnknown> = None;
+            if unsafe { op.GetActivateResult(&mut hr_res, &mut unk) }.is_ok() {
+                let client = if hr_res.is_ok() {
+                    unk.and_then(|u| u.cast::<IAudioClient>().ok())
+                } else {
+                    None
+                };
+                let mut g = obj.state.outcome.lock().unwrap_or_else(|e| e.into_inner());
+                g.activate_hr = hr_res;
+                g.client = client;
+            }
+        }
+        signal_wake_event(&obj.state.done_event);
+        S_OK
+    }
+
+    fn create_process_loopback_handler() -> (
+        IActivateAudioInterfaceCompletionHandler,
+        Arc<ProcessLoopbackHandlerState>,
+    ) {
+        let state = ProcessLoopbackHandlerState::new();
+        let raw = Box::into_raw(Box::new(ProcessLoopbackHandlerCom {
+            vtbl: &PROCESS_LOOPBACK_HANDLER_VTBL,
+            ref_count: AtomicU32::new(1),
+            state: Arc::clone(&state),
+        }));
+        // SAFETY: `raw` 指向符合 COM 布局的堆对象，初始引用计数为 1，由 `from_raw` 托管 Drop 释放。
+        let iface = unsafe { IActivateAudioInterfaceCompletionHandler::from_raw(raw.cast()) };
+        (iface, state)
+    }
 
     const KSDATAFORMAT_SUBTYPE_PCM_GUID: GUID =
         GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
@@ -720,6 +929,153 @@ mod win_impl {
             Ok(())
         }
 
+        /// Win10 2004+ WASAPI Process Loopback：经 `ActivateAudioInterfaceAsync` +
+        /// `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK` + `AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`
+        /// 仅采集指定目标进程树音频，不混入其他应用声音。
+        fn init_process_loopback(&mut self, target_pid: u32) -> Result<(), String> {
+            self.close();
+            if target_pid == 0 {
+                return Err("invalid target process id".to_string());
+            }
+            let Some(activate_async) = load_activate_audio_interface_async_fn() else {
+                return Err("ActivateAudioInterfaceAsync unavailable".to_string());
+            };
+
+            let mut activation_params = build_process_loopback_activation_params(target_pid);
+            let mut activate_prop = ManuallyDrop::new(PROPVARIANT::default());
+            unsafe {
+                let inner = &mut *activate_prop.Anonymous.Anonymous;
+                inner.vt = VT_BLOB;
+                inner.Anonymous.blob = BLOB {
+                    cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                    pBlobData: (&mut activation_params as *mut AUDIOCLIENT_ACTIVATION_PARAMS)
+                        .cast::<u8>(),
+                };
+            }
+
+            let (handler_iface, handler_state) = create_process_loopback_handler();
+            let mut async_op_raw: *mut c_void = std::ptr::null_mut();
+
+            // SAFETY: 参数指针与 COM 接口均在本调用与等待期间保持存活有效；
+            // `activate_prop` 包裹在 `ManuallyDrop` 中，绝不对栈地址触发 `PropVariantClear`。
+            let hr = unsafe {
+                activate_async(
+                    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                    &IAudioClient::IID,
+                    &*activate_prop as *const PROPVARIANT,
+                    handler_iface.as_raw(),
+                    &mut async_op_raw,
+                )
+            };
+            let _async_op: Option<IActivateAudioInterfaceAsyncOperation> = if !async_op_raw.is_null() {
+                Some(unsafe { IActivateAudioInterfaceAsyncOperation::from_raw(async_op_raw) })
+            } else {
+                None
+            };
+            if hr.is_err() {
+                return Err(format!(
+                    "ActivateAudioInterfaceAsync(process loopback) failed ({})",
+                    hr_hex(hr)
+                ));
+            }
+            if !handler_state.wait(1500) {
+                return Err("process loopback activation timed out".to_string());
+            }
+            let (activate_hr, client_opt) = handler_state.take_result();
+            if activate_hr.is_err() {
+                return Err(format!(
+                    "process loopback result failed ({})",
+                    hr_hex(activate_hr)
+                ));
+            }
+            let Some(client) = client_opt else {
+                return Err("process loopback returned null IAudioClient".to_string());
+            };
+
+            // VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK 不支持 GetMixFormat()，
+            // 必须显式分配标准 48kHz 立体声 32-bit IEEE Float 格式并通过 AUTOCONVERTPCM 初始化。
+            let fmt_raw = unsafe { CoTaskMemAlloc(std::mem::size_of::<WAVEFORMATEX>()) }
+                .cast::<WAVEFORMATEX>();
+            if fmt_raw.is_null() {
+                return Err("failed to allocate process loopback WAVEFORMATEX".to_string());
+            }
+            let block_align = (WASAPI_OUTPUT_CHANNELS as u16) * 4;
+            unsafe {
+                std::ptr::write(
+                    fmt_raw,
+                    WAVEFORMATEX {
+                        wFormatTag: WAVE_FORMAT_IEEE_FLOAT_TAG,
+                        nChannels: WASAPI_OUTPUT_CHANNELS as u16,
+                        nSamplesPerSec: WASAPI_OUTPUT_SAMPLE_RATE,
+                        nAvgBytesPerSec: WASAPI_OUTPUT_SAMPLE_RATE * (block_align as u32),
+                        nBlockAlign: block_align,
+                        wBitsPerSample: 32,
+                        cbSize: 0,
+                    },
+                );
+            }
+            self.format = fmt_raw;
+            self.sample_kind = WasapiSampleKind::Float32;
+            self.block_align = block_align as usize;
+
+            let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+                | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            if let Err(e) = unsafe {
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, fmt_raw, None)
+            } {
+                self.close();
+                return Err(format!(
+                    "process loopback IAudioClient::Initialize failed ({})",
+                    hr_hex(e.code())
+                ));
+            }
+
+            let ev = create_wake_event().ok_or_else(|| {
+                self.close();
+                "process loopback CreateEventW failed".to_string()
+            })?;
+            if unsafe { client.SetEventHandle(ev.0) }.is_err() {
+                self.close();
+                return Err("process loopback SetEventHandle failed".to_string());
+            }
+
+            let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| {
+                self.close();
+                format!(
+                    "process loopback IAudioCaptureClient unavailable ({})",
+                    hr_hex(e.code())
+                )
+            })?;
+
+            self.resampler = Some(LinearAudioResampler::new(
+                WASAPI_OUTPUT_SAMPLE_RATE,
+                WASAPI_OUTPUT_CHANNELS as u16,
+                WasapiSampleKind::Float32,
+                WASAPI_OUTPUT_SAMPLE_RATE,
+            ));
+
+            if let Err(e) = unsafe { client.Start() } {
+                self.close();
+                return Err(format!(
+                    "process loopback stream start failed ({})",
+                    hr_hex(e.code())
+                ));
+            }
+
+            self.client = Some(client);
+            self.capture = Some(capture);
+            self.event = Some(ev);
+            self.active = true;
+            self.process_loopback = true;
+            t3k_info!(
+                "WASAPI Process Loopback 已激活，仅采集目标进程音频: target_pid={}",
+                target_pid
+            );
+            Ok(())
+        }
+
         fn drain(&mut self, discontinuities: &mut u64) -> Result<(), String> {
             if !self.active {
                 return Ok(());
@@ -961,6 +1317,21 @@ mod win_impl {
         let mut mic_err = String::new();
 
         let init_sys = |ep: &mut WasapiEndpoint, err_out: &mut String| -> bool {
+            if opts.target_process_id != 0 {
+                match ep.init_process_loopback(opts.target_process_id) {
+                    Ok(()) => {
+                        err_out.clear();
+                        return true;
+                    }
+                    Err(proc_err) => {
+                        t3k_warn!(
+                            "WASAPI Process Loopback 不可用 (target_pid={})，平滑降级为全局系统环回: {}",
+                            opts.target_process_id,
+                            proc_err
+                        );
+                    }
+                }
+            }
             let Some(enum_ref) = enumerator.as_ref() else {
                 *err_out = "audio endpoint enumerator unavailable".to_string();
                 return false;
@@ -1364,7 +1735,9 @@ impl WasapiAudioCapture {
         }
 
         *self.shared.options.lock().unwrap_or_else(|e| e.into_inner()) = options.clone();
-        self.shared.paused.store(false, Ordering::Release);
+        self.shared
+            .paused
+            .store(options.start_paused, Ordering::Release);
         self.shared.stop_requested.store(false, Ordering::Release);
         self.shared.sync_reset_epoch.store(0, Ordering::Release);
         self.shared
@@ -1534,8 +1907,26 @@ impl WasapiAudioCapture {
         }
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Acquire)
+    }
+
     pub fn status(&self) -> AudioCaptureStatus {
-        self.shared.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mut st = self
+            .shared
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        st.system_muted = self.shared.system_muted.load(Ordering::Relaxed);
+        st.microphone_muted = self.shared.microphone_muted.load(Ordering::Relaxed);
+        if st.system_muted {
+            st.system_peak = 0.0;
+        }
+        if st.microphone_muted {
+            st.microphone_peak = 0.0;
+        }
+        st
     }
 }
 
@@ -1634,5 +2025,65 @@ mod tests {
             ..AudioCaptureOptions::default()
         }));
         cap.stop();
+    }
+
+    #[test]
+    fn atomic_mute_flags_zero_out_only_muted_track_and_status_reflects_immediately() {
+        let cap = WasapiAudioCapture::new();
+        cap.set_microphone_muted(true);
+        assert!(cap.status().microphone_muted);
+        assert!(!cap.status().system_muted);
+        cap.set_system_muted(true);
+        assert!(cap.status().system_muted);
+        cap.set_microphone_muted(false);
+        assert!(!cap.status().microphone_muted);
+
+        let mut mixer = DualTrackAudioMixer::new(48_000, false);
+        let sys_tone = vec![0.4f32; 960];
+        let mic_tone = vec![0.3f32; 960];
+        let mut mixed = vec![0.0f32; 960];
+
+        // 仅静音麦克风：输出严格等于系统音轨
+        mixer.set_microphone_muted(true);
+        mixer.set_system_muted(false);
+        let snap_mic_muted = mixer.mix_interleaved_stereo(Some(&sys_tone), Some(&mic_tone), &mut mixed);
+        assert_eq!(snap_mic_muted.microphone_peak, 0.0);
+        assert!((snap_mic_muted.system_peak - 0.4).abs() < 1e-4);
+        assert!(mixed.iter().all(|&s| (s - 0.4).abs() < 1e-4));
+
+        // 仅静音系统声：输出严格等于麦克风轨
+        mixer.set_microphone_muted(false);
+        mixer.set_system_muted(true);
+        let snap_sys_muted = mixer.mix_interleaved_stereo(Some(&sys_tone), Some(&mic_tone), &mut mixed);
+        assert_eq!(snap_sys_muted.system_peak, 0.0);
+        assert!((snap_sys_muted.microphone_peak - 0.3).abs() < 1e-4);
+        assert!(mixed.iter().all(|&s| (s - 0.3).abs() < 1e-4));
+
+        // 双轨同时静音：输出全 0 静音帧
+        mixer.set_microphone_muted(true);
+        mixer.set_system_muted(true);
+        let snap_both_muted = mixer.mix_interleaved_stereo(Some(&sys_tone), Some(&mic_tone), &mut mixed);
+        assert_eq!(snap_both_muted.mixed_peak, 0.0);
+        assert!(mixed.iter().all(|&s| s == 0.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_loopback_activation_params_match_win10_2004_abi() {
+        use windows::Win32::Media::Audio::{
+            AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+        };
+        let params = win_impl::build_process_loopback_activation_params(4242);
+        assert_eq!(
+            params.ActivationType,
+            AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+        );
+        let pl = unsafe { params.Anonymous.ProcessLoopbackParams };
+        assert_eq!(pl.TargetProcessId, 4242);
+        assert_eq!(
+            pl.ProcessLoopbackMode,
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+        );
     }
 }

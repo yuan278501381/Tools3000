@@ -470,6 +470,10 @@ pub struct RecordSessionConfig {
     pub sample_rate: u32,
     pub channels: u32,
     pub chunk_frame_samples: u32,
+    /// 是否在倒计时预热期间暂停推流（为 `true` 时采集源预热但绝不向编码器发包，
+    /// 直到调用 `reset_and_resume_for_sync_start()` 才从 `pts = 0` 精确起推）。
+    #[serde(default)]
+    pub start_paused: bool,
 }
 
 impl Default for RecordSessionConfig {
@@ -480,6 +484,7 @@ impl Default for RecordSessionConfig {
             sample_rate: WASAPI_OUTPUT_SAMPLE_RATE,
             channels: WASAPI_OUTPUT_CHANNELS as u32,
             chunk_frame_samples: MF_DEFAULT_AUDIO_FRAME_SAMPLES,
+            start_paused: false,
         }
     }
 }
@@ -541,6 +546,7 @@ struct SessionRuntimeShared {
     running: AtomicBool,
     paused: AtomicBool,
     stop_requested: AtomicBool,
+    sync_reset_epoch: AtomicU64,
     audio_chunks_sent: AtomicU64,
     audio_samples_sent: AtomicU64,
     last_audio_pts_100ns: Mutex<i64>,
@@ -557,6 +563,7 @@ impl SessionRuntimeShared {
             running: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
+            sync_reset_epoch: AtomicU64::new(0),
             audio_chunks_sent: AtomicU64::new(0),
             audio_samples_sent: AtomicU64::new(0),
             last_audio_pts_100ns: Mutex::new(0),
@@ -612,12 +619,19 @@ impl RecordSessionCoordinator {
     ) -> bool {
         self.stop();
 
+        let initial_paused = cfg.start_paused || cfg.audio_options.start_paused;
         let audio_active = {
             let mut cap = self.capture.lock().unwrap_or_else(|e| e.into_inner());
             if cfg.audio_options.system_audio || cfg.audio_options.microphone {
-                let ok = cap.start_capture(cfg.audio_options.clone());
+                let mut opts = cfg.audio_options.clone();
+                opts.start_paused = initial_paused;
+                let ok = cap.start_capture(opts);
                 if ok {
-                    cap.reset_and_resume_for_sync_start();
+                    if initial_paused {
+                        cap.set_paused(true);
+                    } else {
+                        cap.reset_and_resume_for_sync_start();
+                    }
                 }
                 ok
             } else {
@@ -626,13 +640,16 @@ impl RecordSessionCoordinator {
         };
 
         let mut clock_init = ActiveClockState::default();
-        clock_init.start_now();
+        if !initial_paused {
+            clock_init.start_now();
+        }
 
         self.shared = Arc::new(SessionRuntimeShared {
             session_id: cfg.session_id.clone(),
             running: AtomicBool::new(true),
-            paused: AtomicBool::new(false),
+            paused: AtomicBool::new(initial_paused),
             stop_requested: AtomicBool::new(false),
+            sync_reset_epoch: AtomicU64::new(0),
             audio_chunks_sent: AtomicU64::new(0),
             audio_samples_sent: AtomicU64::new(0),
             last_audio_pts_100ns: Mutex::new(0),
@@ -657,9 +674,17 @@ impl RecordSessionCoordinator {
                 let mut pcm_buf = Vec::with_capacity(chunk_frames * (channels as usize));
                 let mut audio_sample_index: i64 = 0;
                 let mut accounted_dropped: u64 = 0;
+                let mut observed_sync_epoch = shared_ref.sync_reset_epoch.load(Ordering::Acquire);
                 let mut last_meter_emit = Instant::now() - Duration::from_millis(50);
 
                 while !shared_ref.stop_requested.load(Ordering::Acquire) {
+                    let cur_sync_epoch = shared_ref.sync_reset_epoch.load(Ordering::Acquire);
+                    if cur_sync_epoch != observed_sync_epoch {
+                        observed_sync_epoch = cur_sync_epoch;
+                        audio_sample_index = 0;
+                        accounted_dropped = 0;
+                    }
+
                     let is_paused = shared_ref.paused.load(Ordering::Acquire);
                     if is_paused {
                         let g = shared_ref.wake_mutex.lock().unwrap_or_else(|e| e.into_inner());
@@ -800,6 +825,33 @@ impl RecordSessionCoordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .set_paused(false);
+        self.shared.paused.store(false, Ordering::Release);
+        self.shared.wake_cv.notify_all();
+    }
+
+    /// 倒计时归零 + DWM 消隐后触发音画零点锁相：
+    /// 清空底层采集预热残留缓冲区、将音视频时间基准重置为 `pts = 0` 并恢复向编码器推流。
+    pub fn reset_and_resume_for_sync_start(&mut self) {
+        if !self.shared.running.load(Ordering::Acquire) {
+            return;
+        }
+        self.capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_and_resume_for_sync_start();
+        self.shared
+            .clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .start_now();
+        self.shared.audio_chunks_sent.store(0, Ordering::Release);
+        self.shared.audio_samples_sent.store(0, Ordering::Release);
+        *self
+            .shared
+            .last_audio_pts_100ns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = 0;
+        self.shared.sync_reset_epoch.fetch_add(1, Ordering::AcqRel);
         self.shared.paused.store(false, Ordering::Release);
         self.shared.wake_cv.notify_all();
     }
@@ -1004,5 +1056,171 @@ mod tests {
             assert_eq!(st.capture_status.microphone_peak, 0.0);
             assert!(st.elapsed_ms <= 260, "elapsed_ms 含暂停虚增: {}", st.elapsed_ms);
         }
+    }
+
+    #[test]
+    fn countdown_start_paused_emits_zero_audio_chunks_and_sync_start_begins_at_pts_zero() {
+        struct FakeSyncCaptureSource {
+            started: AtomicBool,
+            paused: AtomicBool,
+            sys_muted: AtomicBool,
+            mic_muted: AtomicBool,
+            sync_reset_calls: Arc<AtomicU64>,
+            sample_counter: Mutex<usize>,
+        }
+
+        impl AudioCaptureSource for FakeSyncCaptureSource {
+            fn start_capture(&mut self, options: AudioCaptureOptions) -> bool {
+                self.started.store(true, Ordering::Release);
+                self.paused.store(options.start_paused, Ordering::Release);
+                true
+            }
+            fn stop_capture(&mut self) {
+                self.started.store(false, Ordering::Release);
+            }
+            fn set_paused(&self, paused: bool) {
+                self.paused.store(paused, Ordering::Release);
+            }
+            fn reset_and_resume_for_sync_start(&self) {
+                self.sync_reset_calls.fetch_add(1, Ordering::AcqRel);
+                *self.sample_counter.lock().unwrap() = 0;
+                self.paused.store(false, Ordering::Release);
+            }
+            fn set_volumes(&self, _system_volume: f32, _microphone_volume: f32) {}
+            fn set_system_muted(&self, muted: bool) {
+                self.sys_muted.store(muted, Ordering::Release);
+            }
+            fn set_microphone_muted(&self, muted: bool) {
+                self.mic_muted.store(muted, Ordering::Release);
+            }
+            fn read_frames(&self, frame_count: usize, output: &mut Vec<f32>) -> bool {
+                if !self.started.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
+                    return false;
+                }
+                let mut c = self.sample_counter.lock().unwrap();
+                output.clear();
+                let sys_amp = if self.sys_muted.load(Ordering::Acquire) {
+                    0.0
+                } else {
+                    0.25
+                };
+                let mic_amp = if self.mic_muted.load(Ordering::Acquire) {
+                    0.0
+                } else {
+                    0.15
+                };
+                let val = sys_amp + mic_amp;
+                output.resize(frame_count * 2, val);
+                *c += frame_count;
+                thread::sleep(Duration::from_millis(4));
+                true
+            }
+            fn status(&self) -> AudioCaptureStatus {
+                AudioCaptureStatus {
+                    system_audio_active: self.started.load(Ordering::Acquire),
+                    microphone_active: self.started.load(Ordering::Acquire),
+                    system_muted: self.sys_muted.load(Ordering::Acquire),
+                    microphone_muted: self.mic_muted.load(Ordering::Acquire),
+                    ..AudioCaptureStatus::default()
+                }
+            }
+        }
+
+        struct RecordingSink {
+            packets: Arc<Mutex<Vec<(i64, u32, f32)>>>,
+        }
+
+        impl RecAudioChunkSink for RecordingSink {
+            fn send_audio_chunk(
+                &mut self,
+                samples_interleaved_f32: &[f32],
+                nb_samples: u32,
+                _channels: u32,
+                pts_100ns: i64,
+            ) -> Result<bool, String> {
+                let first = samples_interleaved_f32.first().copied().unwrap_or(0.0);
+                self.packets.lock().unwrap().push((pts_100ns, nb_samples, first));
+                Ok(true)
+            }
+        }
+
+        let sync_calls = Arc::new(AtomicU64::new(0));
+        let packets = Arc::new(Mutex::new(Vec::<(i64, u32, f32)>::new()));
+        let src = FakeSyncCaptureSource {
+            started: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            sys_muted: AtomicBool::new(false),
+            mic_muted: AtomicBool::new(false),
+            sync_reset_calls: Arc::clone(&sync_calls),
+            sample_counter: Mutex::new(99_999),
+        };
+        let mut session = RecordSessionCoordinator::with_capture_source(Box::new(src));
+        let cfg = RecordSessionConfig {
+            session_id: "countdown_sync_test".to_string(),
+            audio_options: AudioCaptureOptions {
+                system_audio: true,
+                microphone: true,
+                start_paused: true,
+                ..AudioCaptureOptions::default()
+            },
+            sample_rate: 48_000,
+            channels: 2,
+            chunk_frame_samples: 480,
+            start_paused: true,
+        };
+        assert!(session.start(
+            cfg,
+            Box::new(RecordingSink {
+                packets: Arc::clone(&packets),
+            }),
+            None,
+        ));
+        assert!(session.status().paused);
+
+        // 模拟倒计时预热 120ms：必须 0 包送达编码器，且活跃计时 elapsed_ms == 0
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            packets.lock().unwrap().len(),
+            0,
+            "倒计时预热期间绝不可向编码器推送任何音频包"
+        );
+        assert_eq!(session.elapsed_ms(), 0);
+        assert_eq!(sync_calls.load(Ordering::Acquire), 0);
+
+        // P3 发出 recording.syncStart -> 清空预热并零点起推
+        session.reset_and_resume_for_sync_start();
+        assert!(!session.status().paused);
+        assert_eq!(sync_calls.load(Ordering::Acquire), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while packets.lock().unwrap().len() < 3 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // 测试运行期实时静音切换
+        session.set_microphone_muted(true);
+        session.set_system_muted(true);
+        let pre_mute_count = packets.lock().unwrap().len();
+        let deadline_mute = Instant::now() + Duration::from_secs(2);
+        while packets.lock().unwrap().len() < pre_mute_count + 2 && Instant::now() < deadline_mute {
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        session.stop();
+
+        let captured = packets.lock().unwrap();
+        assert!(captured.len() >= 3);
+        assert_eq!(captured[0].0, 0, "syncStart 后首包音频 PTS 必须严格为 0");
+        assert_eq!(
+            captured[1].0,
+            samples_to_hns(480, 48_000),
+            "syncStart 后第二包 PTS 必须精确步进 10ms (100_000 HNS)"
+        );
+        assert!((captured[0].2 - 0.40).abs() < 1e-5);
+        assert_eq!(
+            captured.last().unwrap().2,
+            0.0,
+            "静音后送达编码器的 PCM 必须严格为 0.0 静音帧"
+        );
     }
 }

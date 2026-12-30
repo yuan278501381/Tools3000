@@ -70,9 +70,9 @@ impl RecordFormat {
 
     pub fn parse_str(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
-            "mp4_h264" | "h264" => Some(Self::Mp4H264),
+            "mp4" | "mp4_h264" | "h264" => Some(Self::Mp4H264),
             "mp4_h265" | "hevc" | "h265" => Some(Self::Mp4H265),
-            "webm_vp9" | "vp9" => Some(Self::WebmVp9),
+            "webm" | "webm_vp9" | "vp9" => Some(Self::WebmVp9),
             "gif" => Some(Self::Gif),
             _ => None,
         }
