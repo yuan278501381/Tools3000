@@ -1049,24 +1049,47 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     // 17-21. search.{rebuildIndex, renamePath, resetPlacement, setMaximized, setPinned}
-    let sup_reb = root.supervisor();
+    let reg_reb = root.registry();
+    let br_reb = root.bridge();
     let cfg_reb = root.config();
+    let coord_reb = root.coordinator();
     let ns_reb = root.namespace().clone();
     root.register_host_fn("search.rebuildIndex", move |_req| {
         let enabled = cfg_reb
             .get_value("/search/enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let decision = sup_reb
-            .request_search_service(
-                SearchLifecycleTrigger::ExplicitUserQuery,
-                "rebuildIndex",
-                enabled,
-                monotonic_now_ms(),
-            )
-            .map_err(|e| RpcError::new("SEARCH_REBUILD_FAILED", e))?;
+        if !enabled {
+            return Ok(json!({
+                "success": true,
+                "allowStartService": false,
+                "reason": "feature_disabled",
+                "rebuilding": false,
+                "serviceResponse": Value::Null,
+            }));
+        }
+        let wake_res = reg_reb.ensure_resident(
+            ResidentRole::SearchService,
+            Some(Arc::clone(&br_reb)),
+            Some(SearchLifecycleTrigger::ExplicitUserQuery),
+            true,
+            monotonic_now_ms(),
+        );
+        let allow_start = wake_res.is_ok();
         let mut pipe_resp = Value::Null;
-        if decision.allow_start_service {
+        if allow_start {
+            if let Some(active_tok) = reg_reb.active_search_pipe_token()
+                && !active_tok.is_empty()
+            {
+                let cur = cfg_reb
+                    .get_value("/search/pipeToken")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                if cur != active_tok {
+                    let _ = cfg_reb.set_value("/search/pipeToken", json!(active_tok));
+                    coord_reb.sync_search_pipe_token();
+                }
+            }
             let pipe_client = build_read_only_search_pipe_client(&cfg_reb, &ns_reb);
             if let Some(resp) =
                 exchange_running_service_action(&pipe_client, &json!({ "action": "rebuild" }))
@@ -1076,8 +1099,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }
         Ok(json!({
             "success": true,
-            "allowStartService": decision.allow_start_service,
-            "reason": decision.reason,
+            "allowStartService": allow_start,
+            "reason": if allow_start { "explicit_user_query" } else { "search_service_unavailable" },
+            "error": wake_res.err(),
             "rebuilding": pipe_resp.get("rebuilding").and_then(Value::as_bool).unwrap_or(false),
             "serviceResponse": pipe_resp,
         }))
@@ -1374,8 +1398,10 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
-    let sup_wu = root.supervisor();
+    let reg_wu = root.registry();
+    let br_wu = root.bridge();
     let cfg_wu = root.config();
+    let coord_wu = root.coordinator();
     root.register_host_fn("search.warmup", move |req| {
         let explicit = req
             .payload
@@ -1389,19 +1415,48 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .get_value("/search/enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let dec = sup_wu
-            .request_search_service(
-                SearchLifecycleTrigger::ExplicitUserQuery,
-                "warmup",
-                enabled,
-                monotonic_now_ms(),
-            )
-            .map_err(|e| RpcError::new("SEARCH_WARMUP_FAILED", e))?;
-        Ok(json!({
-            "success": true,
-            "allowStartService": dec.allow_start_service,
-            "reason": dec.reason,
-        }))
+        if !enabled {
+            return Ok(json!({
+                "success": true,
+                "allowStartService": false,
+                "reason": "feature_disabled",
+            }));
+        }
+        // 与 set_global_demand_start_hook 走同一 SCM 优先唤醒入口，杜绝绕过 SCM 降级成普通子进程目录遍历
+        match reg_wu.ensure_resident(
+            ResidentRole::SearchService,
+            Some(Arc::clone(&br_wu)),
+            Some(SearchLifecycleTrigger::ExplicitUserQuery),
+            true,
+            monotonic_now_ms(),
+        ) {
+            Ok(pid) => {
+                if let Some(active_tok) = reg_wu.active_search_pipe_token()
+                    && !active_tok.is_empty()
+                {
+                    let cur = cfg_wu
+                        .get_value("/search/pipeToken")
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    if cur != active_tok {
+                        let _ = cfg_wu.set_value("/search/pipeToken", json!(active_tok));
+                        coord_wu.sync_search_pipe_token();
+                    }
+                }
+                Ok(json!({
+                    "success": true,
+                    "allowStartService": true,
+                    "servicePid": pid,
+                    "reason": "explicit_user_query",
+                }))
+            }
+            Err(err) => Ok(json!({
+                "success": true,
+                "allowStartService": false,
+                "reason": "search_service_unavailable",
+                "error": err,
+            })),
+        }
     })?;
 
     Ok(())

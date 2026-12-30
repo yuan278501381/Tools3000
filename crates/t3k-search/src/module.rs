@@ -39,6 +39,14 @@ pub fn set_global_demand_start_hook(hook: SearchDemandStartHook) {
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
 }
 
+/// 清除全局按需拉起搜索服务回调（测试清理用）。
+pub fn clear_global_demand_start_hook() {
+    t3k_ipc::search_client::clear_global_search_pipe_demand_start_hook();
+    if let Some(slot) = GLOBAL_DEMAND_START_HOOK.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 fn try_invoke_demand_start_hook() -> bool {
     let Some(slot) = GLOBAL_DEMAND_START_HOOK.get() else {
         return false;
@@ -66,19 +74,60 @@ fn exchange_service_action_with_demand(
     if pipe_client.resolve_active_endpoint(40).is_some() {
         return pipe_client.exchange_json_action(payload, false);
     }
-    // 先尝试全局按需启动钩子（生产路径），若未注册全局钩子则回退至 pipe_client 自身传输层钩子（测试/自定义传输）
+    // 先尝试全局按需启动钩子（生产路径），若未注册或返回 false 则回退至 pipe_client 自身传输层钩子（测试/自定义传输）
     let triggered = if try_invoke_demand_start_hook() {
         true
     } else {
         pipe_client.trigger_on_demand_start()
     };
-    if triggered {
-        for _ in 0..10 {
-            if pipe_client.resolve_active_endpoint(40).is_some() {
-                return pipe_client.exchange_json_action(payload, false);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(35));
+    if !triggered {
+        // 铁律：按需启动确已失败或被隔离策略拦截时，绝不可伪装成 `initializing: true` 把前端锁死在永久唤醒转圈！
+        return Err("failed to start search service on demand".to_string());
+    }
+    for _ in 0..16 {
+        if pipe_client.resolve_active_endpoint(40).is_some() {
+            return pipe_client.exchange_json_action(payload, false);
         }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+    }
+    Ok(json!({
+        "success": true,
+        "available": false,
+        "status": "starting",
+        "initializing": true,
+        "results": [],
+    }))
+}
+
+/// 支持唤醒后热刷新 `pipe_client` 令牌槽的按需服务通信入口：
+/// 1. 唤醒钩子动态回写新 `pipeToken` 并调用 `configure_pipe_identity` 后，轮询循环立即消费最新 `SearchPipeClient`；
+/// 2. 若唤醒明确失败 (`triggered == false`)，立即返回 `Err(...)` 令上层安全降级 `local_offline`，绝不伪造永久 `initializing: true`！
+fn exchange_service_action_with_demand_slot(
+    pipe_slot: &Arc<Mutex<Arc<SearchPipeClient>>>,
+    payload: &Value,
+    allow_start: bool,
+) -> Result<Value, String> {
+    let initial = Arc::clone(&pipe_slot.lock().unwrap_or_else(|e| e.into_inner()));
+    if !allow_start {
+        return initial.exchange_json_action(payload, false);
+    }
+    if initial.resolve_active_endpoint(40).is_some() {
+        return initial.exchange_json_action(payload, false);
+    }
+    let triggered = if try_invoke_demand_start_hook() {
+        true
+    } else {
+        initial.trigger_on_demand_start()
+    };
+    if !triggered {
+        return Err("failed to start search service on demand".to_string());
+    }
+    for _ in 0..16 {
+        let latest = Arc::clone(&pipe_slot.lock().unwrap_or_else(|e| e.into_inner()));
+        if latest.resolve_active_endpoint(40).is_some() {
+            return latest.exchange_json_action(payload, false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
     }
     Ok(json!({
         "success": true,
@@ -1054,13 +1103,24 @@ impl FeatureModule for SearchFeatureModule {
                 let qid = qid_gen.fetch_add(1, Ordering::AcqRel);
                 let only_folders = parsed.kind == QueryPrefixKind::FolderOnly;
                 let mut pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
-                let mut allow_transport_start = guard.allow_start_service;
-                if guard.allow_start_service && pipe_snap.resolve_active_endpoint(20).is_none()
-                    && try_invoke_demand_start_hook()
-                {
-                    allow_transport_start = false;
+                if guard.allow_start_service && pipe_snap.resolve_active_endpoint(20).is_none() {
+                    let triggered = if try_invoke_demand_start_hook() {
+                        true
+                    } else {
+                        pipe_snap.trigger_on_demand_start()
+                    };
+                    if !triggered {
+                        return Ok(json!({
+                            "status": "unavailable",
+                            "available": false,
+                            "serviceTriggered": false,
+                            "queryId": qid,
+                            "serviceError": "failed to start search service on demand",
+                            "results": local_hits,
+                        }));
+                    }
                     let mut ready = false;
-                    for _ in 0..8 {
+                    for _ in 0..12 {
                         pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
                         if pipe_snap.resolve_active_endpoint(35).is_some() {
                             ready = true;
@@ -1072,6 +1132,7 @@ impl FeatureModule for SearchFeatureModule {
                         return Ok(json!({
                             "status": "starting",
                             "available": false,
+                            "initializing": true,
                             "serviceTriggered": true,
                             "queryId": qid,
                             "results": local_hits,
@@ -1085,7 +1146,7 @@ impl FeatureModule for SearchFeatureModule {
                     only_folders,
                     &[],
                     explicit_user,
-                    allow_transport_start,
+                    false,
                     None,
                 );
                 let mut combined = local_hits;
@@ -1240,7 +1301,6 @@ impl FeatureModule for SearchFeatureModule {
                     Vec::new()
                 };
 
-                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
                 let mut svc_req = req.payload.clone();
                 if let Some(obj) = svc_req.as_object_mut() {
                     obj.insert("action".to_string(), json!("openViewport"));
@@ -1289,8 +1349,8 @@ impl FeatureModule for SearchFeatureModule {
                     });
                 }
 
-                match exchange_service_action_with_demand(
-                    &pipe_snap,
+                match exchange_service_action_with_demand_slot(
+                    &pipe,
                     &svc_req,
                     guard.allow_start_service,
                 ) {

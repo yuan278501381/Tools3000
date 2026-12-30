@@ -121,8 +121,8 @@ use query_pipeline::{
     resolve_default_launch_scope,
     should_apply_default_launch_scope, should_show_prefs_first_run_hint,
     sort_hits, strip_leading_category_prefix, tokenize_quote_aware,
-    LiveWatchRefreshGuard, ResolvedDefaultLaunchScope, SettingsFetchSingleflight,
-    DEFAULT_LAUNCH_CATEGORY_IDS,
+    ColdStartRetryTracker, LiveWatchRefreshGuard,
+    ResolvedDefaultLaunchScope, SettingsFetchSingleflight, DEFAULT_LAUNCH_CATEGORY_IDS,
 };
 #[cfg(test)]
 use query_guards::resolved_pinned_search_category;
@@ -439,6 +439,7 @@ pub struct SearchAppView {
     total_indexed: u64,
     searching: bool,
     service_initializing: bool,
+    cold_start_retry: ColdStartRetryTracker,
     rebuilding_index: bool,
     query_seq: u64,
     debounce_seq: u64,
@@ -1172,6 +1173,7 @@ impl SearchAppView {
             total_indexed: 0,
             searching: false,
             service_initializing: false,
+            cold_start_retry: ColdStartRetryTracker::default(),
             rebuilding_index: false,
             query_seq: 0,
             debounce_seq: 0,

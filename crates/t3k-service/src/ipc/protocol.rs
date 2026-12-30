@@ -202,15 +202,13 @@ pub fn read_exact_pipe_overlapped(
             ..Default::default()
         };
         let mut received = 0u32;
-        let ok = unsafe {
-            ReadFile(
-                pipe,
-                Some(&mut buf[offset..offset + want]),
-                Some(&mut received),
-                Some(&mut ov),
-            )
-        };
-        if ok.is_err() {
+        // 严格遵守 Win32 FILE_FLAG_OVERLAPPED 规范：lpNumberOfBytesRead 置 None，统一经 GetOverlappedResult 权威读取字节数
+        let ok = unsafe { ReadFile(pipe, Some(&mut buf[offset..offset + want]), None, Some(&mut ov)) };
+        if ok.is_ok() {
+            if unsafe { GetOverlappedResult(pipe, &ov, &mut received, false) }.is_err() {
+                return Err("pipe overlapped ReadFile result failed".to_string());
+            }
+        } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
                 let wait = unsafe { WaitForSingleObject(event, timeout_ms) };
@@ -258,15 +256,13 @@ pub fn write_exact_pipe_overlapped(
             ..Default::default()
         };
         let mut sent = 0u32;
-        let ok = unsafe {
-            WriteFile(
-                pipe,
-                Some(&data[offset..offset + want]),
-                Some(&mut sent),
-                Some(&mut ov),
-            )
-        };
-        if ok.is_err() {
+        // 严格遵守 Win32 FILE_FLAG_OVERLAPPED 规范：lpNumberOfBytesWritten 置 None，统一经 GetOverlappedResult 权威读取字节数
+        let ok = unsafe { WriteFile(pipe, Some(&data[offset..offset + want]), None, Some(&mut ov)) };
+        if ok.is_ok() {
+            if unsafe { GetOverlappedResult(pipe, &ov, &mut sent, false) }.is_err() {
+                return Err("pipe overlapped WriteFile result failed".to_string());
+            }
+        } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
                 let wait = unsafe { WaitForSingleObject(event, timeout_ms) };
@@ -309,7 +305,7 @@ pub fn read_pipe_frame_overlapped(
     Ok(payload)
 }
 
-/// 写出一帧完整 OVERLAPPED 响应净荷。
+/// 写出一帧完整 OVERLAPPED 响应净荷（小响应合并单次 WriteFile 减半内核切换）。
 pub fn write_pipe_frame_overlapped(
     pipe: HANDLE,
     event: HANDLE,
@@ -318,7 +314,14 @@ pub fn write_pipe_frame_overlapped(
     timeout_ms: u32,
 ) -> Result<(), String> {
     let header = encode_frame_header(payload.len(), limit)?;
-    write_exact_pipe_overlapped(pipe, event, &header, timeout_ms)?;
-    write_exact_pipe_overlapped(pipe, event, payload, timeout_ms)?;
+    if payload.len() <= IO_CHUNK_BYTES - HEADER_SIZE {
+        let mut combined = Vec::with_capacity(HEADER_SIZE + payload.len());
+        combined.extend_from_slice(&header);
+        combined.extend_from_slice(payload);
+        write_exact_pipe_overlapped(pipe, event, &combined, timeout_ms)?;
+    } else {
+        write_exact_pipe_overlapped(pipe, event, &header, timeout_ms)?;
+        write_exact_pipe_overlapped(pipe, event, payload, timeout_ms)?;
+    }
     Ok(())
 }

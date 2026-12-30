@@ -68,7 +68,8 @@ pub use matcher::{
 };
 pub use module::{
     SearchDemandStartHook, SearchFeatureModule, SearchSettingsPersistHook, SearchSettingsSnapshot,
-    exchange_running_service_action, execute_everything_ipc_query, set_global_demand_start_hook,
+    clear_global_demand_start_hook, exchange_running_service_action, execute_everything_ipc_query,
+    set_global_demand_start_hook,
 };
 pub use scanner::{
     LocalCatalogScanOptions, is_noisy_start_menu_shortcut, normalize_scan_dir_list,
@@ -878,5 +879,242 @@ mod tests {
         assert_eq!(sent["matchPath"], json!(true));
         assert_eq!(sent["wholeWord"], json!(true));
         assert_eq!(sent["query"], json!("ww:report"));
+    }
+
+    #[test]
+    fn round2b_open_viewport_never_hangs_initializing_when_demand_start_fails_and_hot_rotates_token() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use t3k_extension_sdk::{FeatureModule, RpcRequest, RpcRouter};
+        use t3k_ipc::{MessageBridge, SearchPipeTransport};
+
+        struct FailingWakeTransport {
+            start_calls: AtomicUsize,
+        }
+        impl SearchPipeTransport for FailingWakeTransport {
+            fn is_pipe_available(&self, _pipe_name: &str, _wait_ms: u32) -> bool {
+                false
+            }
+            fn exchange_frame(&self, _pipe_name: &str, _req: &[u8]) -> Result<Vec<u8>, String> {
+                Err("pipe unavailable".to_string())
+            }
+            fn trigger_on_demand_start(&self) -> bool {
+                self.start_calls.fetch_add(1, Ordering::AcqRel);
+                false
+            }
+        }
+
+        // 1. 场景 A：按需启动返回 false（例如沙箱/权限失败/SCM 不可用）时，
+        //    openViewport 与 search.query 绝不可返回 initializing: true，必须立刻降级 local_offline 且返回本地应用结果！
+        let fail_transport = Arc::new(FailingWakeTransport {
+            start_calls: AtomicUsize::new(0),
+        });
+        let sid = "S-1-5-21-1-2-3-1001";
+        let tok_old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let cat = Arc::new(Mutex::new(SearchCatalog::new()));
+        cat.lock().unwrap().apps.push(InstalledAppEntry::build(
+            "建邦记账助手",
+            r"C:\Tools\JianBangApp.exe",
+            "start_menu",
+            r"C:\Tools\JianBangApp.exe",
+            vec![],
+        ));
+        let client_fail = Arc::new(SearchPipeClient::new(
+            sid,
+            tok_old,
+            true,
+            fail_transport.clone(),
+        ));
+        let mod_fail = SearchFeatureModule::with_components(
+            Arc::clone(&cat),
+            Arc::new(UserFolderIndexWorker::new()),
+            client_fail,
+        );
+        let mut router = RpcRouter::new();
+        mod_fail.register_rpc(&mut router).unwrap();
+
+        let vp_resp = router.dispatch(&RpcRequest {
+            method: constants::RPC_SEARCH_OPEN_VIEWPORT.to_string(),
+            trace_id: "r2b-fail-vp".to_string(),
+            payload: json!({
+                "query": "建邦",
+                "autoStart": true,
+                "explicitUserTyped": true,
+            }),
+        });
+        assert!(vp_resp.ok);
+        let vp_data = vp_resp.data.unwrap();
+        assert_eq!(vp_data["status"], json!("local_offline"));
+        assert_eq!(vp_data["available"], json!(false));
+        assert_ne!(
+            vp_data.get("initializing").and_then(|v| v.as_bool()),
+            Some(true),
+            "demand start failure must NEVER spoof initializing=true: {vp_data}"
+        );
+        assert!(
+            vp_data
+                .get("serviceError")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty()),
+            "must attach explicit serviceError for user banner: {vp_data}"
+        );
+        let local_rows = vp_data["results"].as_array().unwrap();
+        assert!(
+            local_rows
+                .iter()
+                .any(|r| r["name"] == json!("建邦记账助手")),
+            "local instant hits must still be served when file service fails to wake: {vp_data}"
+        );
+        assert_eq!(fail_transport.start_calls.load(Ordering::Acquire), 1);
+
+        let q_resp = router.dispatch(&RpcRequest {
+            method: constants::RPC_SEARCH_QUERY.to_string(),
+            trace_id: "r2b-fail-q".to_string(),
+            payload: json!({
+                "query": "建邦",
+                "autoStart": true,
+                "explicitUserTyped": true,
+            }),
+        });
+        assert!(q_resp.ok);
+        let q_data = q_resp.data.unwrap();
+        assert_eq!(q_data["status"], json!("unavailable"));
+        assert_ne!(q_data.get("initializing").and_then(|v| v.as_bool()), Some(true));
+
+        // 2. 场景 B：按需唤醒触发器成功启动服务并动态刷新 pipeToken（set_pipe_client）后，
+        //    openViewport 必须立刻感知新令牌并直连成功，绝不死盯旧 pipe_snap！
+        //    （不触碰进程全局钩子，确保与其他并发单测 100% 隔离）
+        type WakeAction = Box<dyn Fn() -> bool + Send + Sync>;
+        struct DynamicPipeTransport {
+            expected_pipe: String,
+            online: Arc<AtomicBool>,
+            on_wake: Mutex<Option<WakeAction>>,
+        }
+        impl SearchPipeTransport for DynamicPipeTransport {
+            fn is_pipe_available(&self, pipe_name: &str, _wait_ms: u32) -> bool {
+                self.online.load(Ordering::Acquire) && pipe_name == self.expected_pipe
+            }
+            fn exchange_frame(&self, pipe_name: &str, request_json: &[u8]) -> Result<Vec<u8>, String> {
+                assert_eq!(pipe_name, self.expected_pipe);
+                let req: serde_json::Value = serde_json::from_slice(request_json).unwrap();
+                let q = req["query"].as_str().unwrap_or("");
+                Ok(serde_json::to_vec(&json!({
+                    "success": true,
+                    "available": true,
+                    "status": "ready",
+                    "sessionId": 42,
+                    "totalMatched": 1,
+                    "totalIndexedFiles": 3559647,
+                    "elapsedMs": 12,
+                    "results": [
+                        {
+                            "name": format!("{q}_记录.xlsx"),
+                            "path": format!(r"D:\Docs\{q}_记录.xlsx"),
+                            "isDirectory": false,
+                            "size": 2048
+                        }
+                    ]
+                }))
+                .unwrap())
+            }
+            fn trigger_on_demand_start(&self) -> bool {
+                let guard = self.on_wake.lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().is_some_and(|f| f())
+            }
+        }
+
+        let tok_new = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let new_pipe = t3k_ipc::make_token_pipe_name(tok_new).unwrap();
+        let online_flag = Arc::new(AtomicBool::new(false));
+        let dyn_transport = Arc::new(DynamicPipeTransport {
+            expected_pipe: new_pipe,
+            online: Arc::clone(&online_flag),
+            on_wake: Mutex::new(None),
+        });
+        let mod_rot = Arc::new(SearchFeatureModule::with_components(
+            Arc::clone(&cat),
+            Arc::new(UserFolderIndexWorker::new()),
+            Arc::new(SearchPipeClient::new(sid, tok_old, true, dyn_transport.clone())),
+        ));
+        let mod_for_hook = Arc::clone(&mod_rot);
+        let online_for_hook = Arc::clone(&online_flag);
+        let tr_for_hook = Arc::clone(&dyn_transport);
+        *dyn_transport.on_wake.lock().unwrap() = Some(Box::new(move || {
+            // 模拟宿主按需启动便携服务 -> 生成新 pipeToken -> 热替换 SearchFeatureModule 的 pipe_client
+            mod_for_hook.set_pipe_client(Arc::new(SearchPipeClient::new(
+                sid,
+                tok_new,
+                true,
+                tr_for_hook.clone(),
+            )));
+            online_for_hook.store(true, Ordering::Release);
+            true
+        }));
+
+        // 挂载到完整异步 MessageBridge（8 常规线程 + 2 快车道线程），验证端到端异步分发与本地瞬搜并发
+        struct SharedMod(Arc<SearchFeatureModule>);
+        impl FeatureModule for SharedMod {
+            fn descriptor(&self) -> t3k_extension_sdk::ModuleDescriptor {
+                self.0.descriptor()
+            }
+            fn register_rpc(
+                &self,
+                router: &mut RpcRouter,
+            ) -> Result<(), t3k_extension_sdk::RpcRegistrationError> {
+                self.0.register_rpc(router)
+            }
+        }
+        let bridge = Arc::new(MessageBridge::new());
+        bridge.register_module(Box::new(SharedMod(Arc::clone(&mod_rot)))).unwrap();
+        bridge.mark_method_async(constants::RPC_SEARCH_OPEN_VIEWPORT);
+        bridge.mark_method_async(constants::RPC_SEARCH_QUERY_LOCAL_INSTANT);
+        bridge.mark_method_async(constants::RPC_SEARCH_CANCEL);
+
+        // 并发派发本地瞬搜 + 主视口检索（热轮换新令牌）
+        let (tx_local, rx_local) = std::sync::mpsc::channel();
+        bridge.dispatch_async(
+            RpcRequest {
+                method: constants::RPC_SEARCH_QUERY_LOCAL_INSTANT.to_string(),
+                trace_id: "r2b-local".to_string(),
+                payload: json!({ "query": "建邦" }),
+            },
+            Box::new(move |r| {
+                let _ = tx_local.send(r);
+            }),
+        );
+        let (tx_vp, rx_vp) = std::sync::mpsc::channel();
+        bridge.dispatch_async(
+            RpcRequest {
+                method: constants::RPC_SEARCH_OPEN_VIEWPORT.to_string(),
+                trace_id: "r2b-rot-vp".to_string(),
+                payload: json!({
+                    "query": "建邦 账号密码",
+                    "autoStart": true,
+                    "explicitUserTyped": true,
+                }),
+            },
+            Box::new(move |r| {
+                let _ = tx_vp.send(r);
+            }),
+        );
+
+        let local_res = rx_local.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(local_res.ok);
+        assert!(
+            local_res.data.unwrap()["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["name"] == json!("建邦记账助手"))
+        );
+
+        let rot_res = rx_vp.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(rot_res.ok);
+        let rot_data = rot_res.data.unwrap();
+        assert_eq!(rot_data["status"], json!("ready"));
+        assert_eq!(rot_data["totalIndexedFiles"], json!(3559647));
+        assert_eq!(rot_data["results"][0]["name"], json!("建邦 账号密码_记录.xlsx"));
+
+        *dyn_transport.on_wake.lock().unwrap() = None;
+        bridge.shutdown();
     }
 }

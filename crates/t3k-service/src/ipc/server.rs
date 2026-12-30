@@ -233,15 +233,20 @@ fn read_header_interruptible(
             ..Default::default()
         };
         let mut got = 0u32;
+        // 严格遵守 Win32 FILE_FLAG_OVERLAPPED 规范：lpNumberOfBytesRead 置 None，统一经 GetOverlappedResult 权威读取字节数
         let res = unsafe {
             windows::Win32::Storage::FileSystem::ReadFile(
                 pipe,
                 Some(&mut header[offset..]),
-                Some(&mut got),
+                None,
                 Some(&mut ov),
             )
         };
-        if res.is_err() {
+        if res.is_ok() {
+            if unsafe { GetOverlappedResult(pipe, &ov, &mut got, false) }.is_err() {
+                return Err("pipe header overlapped result failed".to_string());
+            }
+        } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
                 loop {

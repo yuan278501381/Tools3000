@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_INVALID_HANDLE, ERROR_IO_PENDING,
+    ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_LISTENING,
+    ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
@@ -393,6 +394,50 @@ pub fn clear_pooled_search_pipes() {
     }
 }
 
+/// 清理连接池中指向指定管道的全部陈旧句柄（服务停机或重启断连后立即止损，避免后续连续踩雷）。
+fn clear_pooled_pipes_for(pipe_name: &str) {
+    if let Some(pool) = SEARCH_PIPE_POOL.get() {
+        let mut evicted = Vec::new();
+        {
+            let mut g = pool.lock().unwrap_or_else(|e| e.into_inner());
+            let mut i = 0usize;
+            while i < g.len() {
+                if g[i].pipe_name == pipe_name {
+                    evicted.push(g.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for conn in &mut evicted {
+            conn.close();
+        }
+    }
+}
+
+/// 遇 `ERROR_PIPE_BUSY` 时主动驱逐 1 条空闲池连接释放服务端 worker 槽位，杜绝连接池自饥饿死锁。
+fn evict_one_pooled_pipe_for(pipe_name: &str) -> bool {
+    let Some(pool) = SEARCH_PIPE_POOL.get() else {
+        return false;
+    };
+    let victim = {
+        let mut g = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = g.iter().position(|c| c.pipe_name == pipe_name) {
+            Some(g.remove(pos))
+        } else if !g.is_empty() {
+            Some(g.remove(0))
+        } else {
+            None
+        }
+    };
+    if let Some(mut conn) = victim {
+        conn.close();
+        true
+    } else {
+        false
+    }
+}
+
 fn checkout_pooled_pipe(pipe_name: &str) -> Option<PooledPipeConnection> {
     let now = Instant::now();
     let mut expired = Vec::new();
@@ -458,6 +503,9 @@ fn is_reconnectable_win32_err(code: u32) -> bool {
         || code == ERROR_PIPE_NOT_CONNECTED.0
         || code == ERROR_NO_DATA.0
         || code == ERROR_BAD_PIPE.0
+        || code == ERROR_OPERATION_ABORTED.0
+        || code == ERROR_PIPE_LISTENING.0
+        || code == ERROR_INVALID_HANDLE.0
 }
 
 fn resolve_read_timeout_ms_for_request(request_json: &[u8]) -> u32 {
@@ -498,15 +546,19 @@ fn write_exact_overlapped(
             ..Default::default()
         };
         let mut written: u32 = 0;
-        let res = unsafe {
-            WriteFile(
-                conn.handle,
-                Some(&data[..chunk]),
-                Some(&mut written),
-                Some(&mut ov),
-            )
-        };
-        if res.is_err() {
+        // 严格遵守 Win32 FILE_FLAG_OVERLAPPED 规范：lpNumberOfBytesWritten 置 None，统一经 GetOverlappedResult 权威读取字节数
+        let res = unsafe { WriteFile(conn.handle, Some(&data[..chunk]), None, Some(&mut ov)) };
+        if res.is_ok() {
+            if unsafe { GetOverlappedResult(conn.handle, &ov, &mut written, false) }.is_err() {
+                let gerr = unsafe { GetLastError().0 };
+                let msg = format!("write search request result failed (win32={gerr})");
+                return if is_reconnectable_win32_err(gerr) {
+                    Err(OverlappedPipeError::Reconnectable(msg))
+                } else {
+                    Err(OverlappedPipeError::Fatal(msg))
+                };
+            }
+        } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
                 let wait = unsafe { WaitForSingleObject(conn.event, timeout_ms) };
@@ -563,15 +615,19 @@ fn read_exact_overlapped(
             ..Default::default()
         };
         let mut got: u32 = 0;
-        let res = unsafe {
-            ReadFile(
-                conn.handle,
-                Some(&mut buf[..chunk]),
-                Some(&mut got),
-                Some(&mut ov),
-            )
-        };
-        if res.is_err() {
+        // 严格遵守 Win32 FILE_FLAG_OVERLAPPED 规范：lpNumberOfBytesRead 置 None，统一经 GetOverlappedResult 权威读取字节数
+        let res = unsafe { ReadFile(conn.handle, Some(&mut buf[..chunk]), None, Some(&mut ov)) };
+        if res.is_ok() {
+            if unsafe { GetOverlappedResult(conn.handle, &ov, &mut got, false) }.is_err() {
+                let gerr = unsafe { GetLastError().0 };
+                let msg = format!("read search response result failed (win32={gerr})");
+                return if is_reconnectable_win32_err(gerr) {
+                    Err(OverlappedPipeError::Reconnectable(msg))
+                } else {
+                    Err(OverlappedPipeError::Fatal(msg))
+                };
+            }
+        } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_IO_PENDING {
                 let wait = unsafe { WaitForSingleObject(conn.event, timeout_ms) };
@@ -624,8 +680,16 @@ fn exchange_overlapped_on_conn(
         ));
     }
     let header = encode_frame_header(request_json.len() as u32);
-    write_exact_overlapped(conn, &header, PIPE_WRITE_TIMEOUT_MS)?;
-    write_exact_overlapped(conn, request_json, PIPE_WRITE_TIMEOUT_MS)?;
+    // 常规请求（<= 64KiB - 4B）合并单次 WriteFile 原子发出，减半内核切换并确保首帧完整到达服务端鉴权前
+    if request_json.len() <= PIPE_IO_CHUNK_BYTES - FRAME_HEADER_SIZE {
+        let mut combined = Vec::with_capacity(FRAME_HEADER_SIZE + request_json.len());
+        combined.extend_from_slice(&header);
+        combined.extend_from_slice(request_json);
+        write_exact_overlapped(conn, &combined, PIPE_WRITE_TIMEOUT_MS)?;
+    } else {
+        write_exact_overlapped(conn, &header, PIPE_WRITE_TIMEOUT_MS)?;
+        write_exact_overlapped(conn, request_json, PIPE_WRITE_TIMEOUT_MS)?;
+    }
 
     let mut resp_header = [0u8; FRAME_HEADER_SIZE];
     read_exact_overlapped(conn, &mut resp_header, read_timeout_ms)?;
@@ -686,6 +750,8 @@ fn open_fresh_overlapped_pipe(pipe_name: &str) -> Result<PooledPipeConnection, S
         last_err = err.0;
         if (err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT) && attempt + 1 < MAX_PIPE_OPEN_RETRIES
         {
+            // 若全部服务端实例均被占用，先驱逐 1 条本端空闲池连接释放 worker 槽位，杜绝自饥饿死锁
+            let _ = evict_one_pooled_pipe_for(pipe_name);
             // 指数退避等待管道空闲（15ms -> 30ms -> 60ms -> 120ms -> 240ms），杜绝瞬时高并发假离线
             let wait_ms = (15u32 << attempt.min(4)).min(300);
             unsafe {
@@ -724,7 +790,7 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
                     return Ok(resp);
                 }
                 Err(OverlappedPipeError::Reconnectable(_)) => {
-                    // 服务端空闲超时关闭旧连接：静默丢弃并透明新建一条连接重试
+                    // 服务端空闲超时/重启或兼容旧版单帧服务端断开连接：静默丢弃并透明新建连接重试
                     pooled.close();
                 }
                 Err(err) => {
@@ -735,7 +801,13 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
         }
 
         // 2. 建立新鲜连接并执行带超时控制的 OVERLAPPED 帧交换，成功后归还连接池
-        let mut fresh = open_fresh_overlapped_pipe(pipe_name)?;
+        let mut fresh = match open_fresh_overlapped_pipe(pipe_name) {
+            Ok(conn) => conn,
+            Err(err) => {
+                clear_pooled_pipes_for(pipe_name);
+                return Err(err);
+            }
+        };
         match exchange_overlapped_on_conn(&fresh, request_json, read_timeout_ms) {
             Ok(resp) => {
                 checkin_pooled_pipe(fresh);
@@ -743,6 +815,9 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
             }
             Err(err) => {
                 fresh.close();
+                if matches!(err, OverlappedPipeError::Reconnectable(_)) {
+                    clear_pooled_pipes_for(pipe_name);
+                }
                 Err(err.into_message())
             }
         }
@@ -1217,6 +1292,79 @@ mod tests {
         }
         assert_eq!(accept_count.load(Ordering::Acquire), 1);
         assert_eq!(frame_count.load(Ordering::Acquire), 10);
+
+        clear_pooled_search_pipes();
+        let _ = srv_handle.join();
+    }
+
+    #[test]
+    fn win32_pooled_search_pipe_recovers_transparently_from_single_frame_legacy_server_and_disconnects() {
+        use std::sync::atomic::AtomicUsize;
+        use windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
+        use windows::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
+        use windows::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+        use crate::framing::{read_frame_handle, write_frame_handle};
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pipe_name = format!(r"\\.\pipe\t3k_legacy_1frame_test_{}_{ts}", std::process::id());
+        let wide_srv = to_wide_null(&pipe_name);
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_srv = Arc::clone(&served);
+
+        // 模拟旧版单帧服务端：每处理完 1 帧就立即 DisconnectNamedPipe + CloseHandle
+        let srv_handle = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let h = unsafe {
+                    CreateNamedPipeW(
+                        PCWSTR(wide_srv.as_ptr()),
+                        PIPE_ACCESS_DUPLEX,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                        4,
+                        65_536,
+                        65_536,
+                        5_000,
+                        None,
+                    )
+                };
+                assert!(h != INVALID_HANDLE_VALUE && !h.0.is_null());
+                let ok = unsafe {
+                    ConnectNamedPipe(h, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED
+                };
+                assert!(ok);
+                if let Ok(req) = read_frame_handle(h, FrameLimit::Request1MiB) {
+                    served_srv.fetch_add(1, Ordering::AcqRel);
+                    let _ = write_frame_handle(h, &req, FrameLimit::SearchResponse64MiB);
+                }
+                unsafe {
+                    let _ = FlushFileBuffers(h);
+                    let _ = DisconnectNamedPipe(h);
+                    let _ = CloseHandle(h);
+                }
+            }
+        });
+
+        for _ in 0..30 {
+            if Win32SearchPipeTransport.is_pipe_available(&pipe_name, 20) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 客户端连接池复用到旧连接后遇服务端断开，必须自动透明重建连接并 5/5 全部成功！
+        for i in 0..5 {
+            let payload = format!(r#"{{"action":"getDbStats","legacySeq":{i}}}"#);
+            let resp = Win32SearchPipeTransport
+                .exchange_frame(&pipe_name, payload.as_bytes())
+                .expect("client must transparently reconnect against single-frame legacy server");
+            assert_eq!(resp, payload.as_bytes());
+        }
+        assert_eq!(served.load(Ordering::Acquire), 5);
 
         clear_pooled_search_pipes();
         let _ = srv_handle.join();
