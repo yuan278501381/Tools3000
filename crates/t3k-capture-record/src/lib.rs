@@ -18,6 +18,7 @@ pub mod mf_d3d11;
 pub mod module;
 pub mod record_session;
 pub mod studio_audio_player;
+pub mod studio_backdrop_catalog;
 pub mod studio_recovery;
 pub mod studio_session;
 pub mod studio_timeline;
@@ -77,6 +78,12 @@ pub use record_session::{
 pub use studio_audio_player::{
     PcmStreamBuffer, StudioAudioPlayer, SyncDecision, evaluate_sync_transition,
 };
+pub use studio_backdrop_catalog::{
+    BACKDROP_CAT_DARK, BACKDROP_CAT_LIGHT, BACKDROP_CAT_MESH, BACKDROP_CAT_NONE,
+    BACKDROP_CAT_SCENE, STUDIO_BACKDROP_PRESETS, StudioBackdropPreset, StudioMeshBackdropSpec,
+    StudioMeshLightOrb, find_studio_backdrop_preset, normalize_studio_backdrop_key,
+    render_studio_mesh_backdrop_bgra, resolve_studio_backdrop_preset, studio_backdrop_matches_tab,
+};
 pub use wasapi_capture::{
     AudioCaptureOptions, AudioCaptureStatus, AudioDeviceInfo, LinearAudioResampler,
     WASAPI_MIX_BLOCK_FRAMES, WASAPI_OUTPUT_CHANNELS, WASAPI_OUTPUT_SAMPLE_RATE, WasapiAudioCapture,
@@ -102,9 +109,9 @@ pub use studio_timeline::{
     StudioFocusEvent, StudioFrameShellLayout, StudioRenderConfig, StudioTimelineAnalyzer,
     StudioTimelineData, StudioVideoClip, StudioWatermarkConfig, StudioWindowChangeEvent,
     StudioZoomMode, StudioZoomPreset, StudioZoomSegment, compose_studio_frame_safe,
-    resolve_export_dimensions, resolve_output_canvas_size, resolve_safe_annotation_pixel_rect,
-    resolve_safe_frame_shell_layout, resolve_safe_studio_crop_rect, safe_clamp_f32,
-    safe_clamp_f64, safe_clamp_i32,
+    estimate_export_size_bytes, resolve_export_dimensions, resolve_output_canvas_size,
+    resolve_safe_annotation_pixel_rect, resolve_safe_frame_shell_layout,
+    resolve_safe_studio_crop_rect, safe_clamp_f32, safe_clamp_f64, safe_clamp_i32,
 };
 pub use worker_protocol::{
     ExportProgressPacket, ExportProgressState, MediaProbeRequest, MediaProbeResult,

@@ -361,6 +361,12 @@ pub struct StudioRenderConfig {
     pub shadow_intensity: f32,
     pub auto_captions_enabled: bool,
     pub export_srt_sidecar: bool,
+    #[serde(default = "default_one_f32")]
+    pub audio_volume: f32,
+    #[serde(default = "default_one_f32")]
+    pub mic_volume: f32,
+    #[serde(default)]
+    pub audio_muted: bool,
     #[serde(default)]
     pub watermark: StudioWatermarkConfig,
 }
@@ -394,6 +400,9 @@ impl Default for StudioRenderConfig {
             shadow_intensity: 0.72,
             auto_captions_enabled: false,
             export_srt_sidecar: true,
+            audio_volume: 1.0,
+            mic_volume: 1.0,
+            audio_muted: false,
             watermark: StudioWatermarkConfig::default(),
         }
     }
@@ -939,6 +948,75 @@ impl StudioTimelineAnalyzer {
         clips.last().map_or(0, |c| c.src_end_ms)
     }
 
+    /// 将原始源视频时间戳 `src_ms` 映射至成片有效时间戳 `kept_ms`（若落在已删除片段返回 `None`）。
+    pub fn map_source_to_kept_ms(clips: &[StudioVideoClip], src_ms: i64) -> Option<i64> {
+        if clips.is_empty() {
+            return Some(src_ms.max(0));
+        }
+        let mut acc_kept = 0_i64;
+        for clip in clips {
+            if src_ms >= clip.src_start_ms && src_ms <= clip.src_end_ms {
+                let speed = safe_clamp_f32(clip.speed, 0.25, 8.0) as f64;
+                let local = (((src_ms - clip.src_start_ms) as f64) / speed).round() as i64;
+                return Some(acc_kept + local.clamp(0, clip.kept_duration_ms()));
+            }
+            acc_kept += clip.kept_duration_ms();
+        }
+        None
+    }
+
+    /// 查询指定成片有效时间戳 `kept_ms` 所在片段的倍速因子（用于音频播放速率同步）。
+    pub fn active_clip_speed_at_kept_ms(clips: &[StudioVideoClip], kept_ms: i64) -> f32 {
+        if clips.is_empty() {
+            return 1.0;
+        }
+        let mut remaining = kept_ms.max(0);
+        for clip in clips {
+            let dur = clip.kept_duration_ms();
+            if remaining <= dur {
+                return safe_clamp_f32(clip.speed, 0.25, 8.0);
+            }
+            remaining -= dur;
+        }
+        clips
+            .last()
+            .map_or(1.0, |c| safe_clamp_f32(c.speed, 0.25, 8.0))
+    }
+
+    /// 多目标磁性吸附（与 `main:StudioPreviewWindowInput.cpp` 等价）：
+    /// 在 `anchors` 中寻找距 `target_ms` 最近且 `<= threshold_ms` 的吸附锚点。
+    pub fn snap_kept_time_ms(
+        target_ms: i64,
+        anchors: &[i64],
+        threshold_ms: i64,
+    ) -> Option<i64> {
+        let th = threshold_ms.max(0);
+        let mut best: Option<(i64, i64)> = None;
+        for &anchor in anchors {
+            let d = (target_ms - anchor).abs();
+            if d <= th && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, anchor));
+            }
+        }
+        best.map(|(_, a)| a)
+    }
+
+    /// 动态按出场时间重排自动步骤徽章 (`1, 2, 3...`)，跳过用户自定义文案的步骤标注。
+    pub fn resequence_auto_step_badges(annotations: &mut [StudioAnnotationItem]) {
+        let mut indices: Vec<usize> = annotations
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                a.enabled && a.kind == StudioAnnotationKind::StepBadge && !a.custom_step_text
+            })
+            .map(|(i, _)| i)
+            .collect();
+        indices.sort_by_key(|&i| (annotations[i].start_ms, i));
+        for (seq, idx) in indices.into_iter().enumerate() {
+            annotations[idx].text = (seq + 1).to_string();
+        }
+    }
+
     /// 基于点击事件聚类自动生成平滑缩放关键帧段（支持敏感度控制，保留极扁分辨率边界）。
     pub fn build_auto_zoom_segments(
         timeline: &StudioTimelineData,
@@ -1229,5 +1307,108 @@ fn draw_rect_outline_bgra(
         let off1 = (rx1 as usize) * 4;
         row[off0..off0 + 4].copy_from_slice(&bgra);
         row[off1..off1 + 4].copy_from_slice(&bgra);
+    }
+}
+
+/// 演播室导出预估成片体积（字节）：综合输出宽高、裁剪后有效时长 (`kept_duration_sec`)、
+/// 帧率、3 档画质与全部 6 种导出格式（含 `GifWeChat <= 4.8MB` 微信硬预算护栏）。
+pub fn estimate_export_size_bytes(
+    out_w: u32,
+    out_h: u32,
+    kept_duration_sec: f64,
+    opts: &StudioExportOptions,
+) -> u64 {
+    let dur = if kept_duration_sec.is_finite() {
+        kept_duration_sec.max(0.1)
+    } else {
+        0.1
+    };
+    let pixels = (out_w.max(2) as f64) * (out_h.max(2) as f64);
+    let res_scale = (pixels / (1920.0 * 1080.0)).clamp(0.10, 4.5);
+    let fps = opts.fps.clamp(1, 60) as f64;
+    let fps_scale = (fps / 30.0).clamp(0.25, 2.2);
+    let quality_mult = match opts.quality {
+        StudioExportQuality::High => 1.45,
+        StudioExportQuality::Recommended => 1.0,
+        StudioExportQuality::Compact => 0.62,
+    };
+
+    match opts.format {
+        StudioExportFormat::Mp4H264 => {
+            let base_mbps = (opts.base_bitrate_mbps.clamp(2, 60) as f64) * 0.65;
+            let video_bps = base_mbps * 1_000_000.0 * res_scale.powf(0.72) * fps_scale.powf(0.55) * quality_mult;
+            let audio_bps = 192_000.0;
+            (((video_bps + audio_bps) / 8.0) * dur).round().max(32_768.0) as u64
+        }
+        StudioExportFormat::Mp4Hevc => {
+            let base_mbps = (opts.base_bitrate_mbps.clamp(2, 60) as f64) * 0.48;
+            let video_bps = base_mbps * 1_000_000.0 * res_scale.powf(0.72) * fps_scale.powf(0.55) * quality_mult;
+            let audio_bps = 192_000.0;
+            (((video_bps + audio_bps) / 8.0) * dur).round().max(24_576.0) as u64
+        }
+        StudioExportFormat::WebmVp9 => {
+            let base_mbps = (opts.base_bitrate_mbps.clamp(2, 60) as f64) * 0.44;
+            let video_bps = base_mbps * 1_000_000.0 * res_scale.powf(0.72) * fps_scale.powf(0.55) * quality_mult;
+            let audio_bps = 128_000.0;
+            (((video_bps + audio_bps) / 8.0) * dur).round().max(24_576.0) as u64
+        }
+        StudioExportFormat::GifWeChat => {
+            // 微信聊天动图自动压缩至 <= 4.8 MiB 护栏内
+            let bytes_per_frame = pixels * 0.14 * quality_mult;
+            let raw = (bytes_per_frame * fps.min(18.0) * dur).round().max(16_384.0) as u64;
+            raw.min(4_800_000)
+        }
+        StudioExportFormat::GifHd => {
+            let bytes_per_frame = pixels * 0.24 * quality_mult;
+            (bytes_per_frame * fps.min(24.0) * dur).round().max(32_768.0) as u64
+        }
+        StudioExportFormat::WebpAnimated => {
+            let bytes_per_frame = pixels * 0.085 * quality_mult;
+            (bytes_per_frame * fps.min(30.0) * dur).round().max(16_384.0) as u64
+        }
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn kept_time_bidirectional_mapping_and_magnetic_snap_work() {
+        let clips = vec![
+            StudioVideoClip { src_start_ms: 0, src_end_ms: 2000, speed: 1.0 },
+            StudioVideoClip { src_start_ms: 4000, src_end_ms: 8000, speed: 2.0 },
+        ];
+        assert_eq!(StudioTimelineAnalyzer::total_kept_duration_ms(&clips), 4000);
+        assert_eq!(StudioTimelineAnalyzer::map_source_to_kept_ms(&clips, 1000), Some(1000));
+        assert_eq!(StudioTimelineAnalyzer::map_source_to_kept_ms(&clips, 3000), None);
+        assert_eq!(StudioTimelineAnalyzer::map_source_to_kept_ms(&clips, 6000), Some(3000));
+        assert!((StudioTimelineAnalyzer::active_clip_speed_at_kept_ms(&clips, 2500) - 2.0).abs() < 0.01);
+        assert_eq!(StudioTimelineAnalyzer::snap_kept_time_ms(1985, &[0, 2000, 4000], 80), Some(2000));
+        assert_eq!(StudioTimelineAnalyzer::snap_kept_time_ms(1500, &[0, 2000, 4000], 80), None);
+    }
+
+    #[test]
+    fn resequence_step_badges_and_export_size_estimator_react_to_all_params() {
+        let mut anns = vec![
+            StudioAnnotationItem { kind: StudioAnnotationKind::StepBadge, start_ms: 3000, end_ms: 4000, text: "9".into(), ..Default::default() },
+            StudioAnnotationItem { kind: StudioAnnotationKind::StepBadge, start_ms: 1000, end_ms: 2000, text: "7".into(), ..Default::default() },
+            StudioAnnotationItem { kind: StudioAnnotationKind::StepBadge, start_ms: 2000, end_ms: 3000, text: "A".into(), custom_step_text: true, ..Default::default() },
+        ];
+        StudioTimelineAnalyzer::resequence_auto_step_badges(&mut anns);
+        assert_eq!(anns[1].text, "1");
+        assert_eq!(anns[0].text, "2");
+        assert_eq!(anns[2].text, "A");
+
+        let opts_1080 = StudioExportOptions { format: StudioExportFormat::Mp4H264, fps: 30, quality: StudioExportQuality::Recommended, ..Default::default() };
+        let opts_4k_60 = StudioExportOptions { format: StudioExportFormat::Mp4H264, fps: 60, quality: StudioExportQuality::High, ..Default::default() };
+        let opts_wx = StudioExportOptions { format: StudioExportFormat::GifWeChat, fps: 18, quality: StudioExportQuality::High, ..Default::default() };
+        let s1 = estimate_export_size_bytes(1920, 1080, 10.0, &opts_1080);
+        let s2 = estimate_export_size_bytes(3840, 2160, 10.0, &opts_4k_60);
+        let s_short = estimate_export_size_bytes(1920, 1080, 5.0, &opts_1080);
+        let s_wx = estimate_export_size_bytes(800, 600, 60.0, &opts_wx);
+        assert!(s2 > s1);
+        assert!(s1 > s_short);
+        assert!(s_wx <= 4_800_000);
     }
 }
