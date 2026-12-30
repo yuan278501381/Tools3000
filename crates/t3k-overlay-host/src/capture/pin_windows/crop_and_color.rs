@@ -14,8 +14,7 @@ use super::actions::{show_pin_hud, show_pin_toast};
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
 use super::{PinHideBatch, PinHostInstance, pin_registry, query_work_area_for_rect};
 use crate::capture::pin_window_native::{
-    sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_main_window,
-    sync_pin_note_caption_window, sync_pin_note_caption_window_fast, sync_pin_translate_bar_window,
+    sync_pin_border_chrome, sync_pin_main_window, sync_pin_note_caption_window,
     write_unicode_text_to_clipboard,
 };
 use crate::native_win::crop_image_buf;
@@ -86,6 +85,7 @@ pub fn client_crop_rect_to_image_rect(
 
 /// 进入/切换贴图局部裁剪模式 (`K`)。
 pub fn start_pin_crop_mode(pin_id: u64) {
+    super::wheel_zoom::stop_pin_zoom_session(pin_id, true, false);
     let need_unfold = {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances.get(&pin_id).is_some_and(|i| i.collapsed)
@@ -415,46 +415,12 @@ pub fn pick_pin_color_at_client_point(
     Some(picked)
 }
 
-/// 执行 8 向边缘/角点等比缩放（围绕反向锚点零抖动更新窗口矩形、边框、悬浮条与翻译条）。
+/// 执行 8 向边缘/角点等比缩放（拖动期间走零重复分配快路径，松手 `commit == true` 立即高清精绘并同步附属窗）。
 pub fn apply_pin_resize_drag_scale(
     pin_id: u64,
     drag: PinResizeDrag,
     new_scale: f32,
     commit: bool,
 ) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let Some(inst) = reg.instances.get_mut(&pin_id) else {
-        return;
-    };
-    if inst.locked || inst.collapsed {
-        return;
-    }
-    inst.ensure_hot_image_materialized();
-    let clamped_scale = new_scale.clamp(0.1, 5.0);
-    inst.zoom_scale = clamped_scale;
-    inst.rect = drag.compute_resized_rect(clamped_scale, inst.base_width, inst.base_height);
-
-    let pct = (clamped_scale * 100.0).round() as i32;
-    let hud_txt = format!(
-        "{pct}%  {}x{}",
-        inst.rect.width().max(1),
-        inst.rect.height().max(1)
-    );
-    inst.color_pick_swatch = None;
-    show_pin_hud(inst, hud_txt, 900);
-
-    let _ = sync_pin_main_window(inst, true);
-    if inst.border_chrome.visible {
-        let _ = sync_pin_border_chrome(inst);
-    }
-    if inst.floating_bar.visible && !inst.note_popup.open {
-        let _ = sync_pin_floating_bar(inst);
-    }
-    if inst.translate_bar.visible {
-        let _ = sync_pin_translate_bar_window(inst);
-    }
-    if inst.note_caption.visible && !inst.note_caption.caption.trim().is_empty() {
-        let _ = sync_pin_note_caption_window_fast(inst);
-    }
-    sync_pin_metadata_throttled(inst, commit);
+    super::wheel_zoom::apply_pin_resize_fast_or_commit(pin_id, drag, new_scale, commit);
 }

@@ -1089,3 +1089,245 @@ fn pin_focused_wm_killfocus_reentry_prepare_reedit_and_hide_zero_deadlock() {
         assert!(!reg.instances.get(&pin_id).unwrap().all_hidden);
     }
 }
+
+#[test]
+fn benchmark_1080p_pin_30_wheel_zoom_steps_zero_redundant_alloc_and_anchor_precision() {
+    use crate::capture::pin_window_native::wheel_zoom_fast::{
+        reset_pin_fast_zoom_counters_for_test, reset_pin_fast_zoom_pool_for_test,
+        set_pin_layered_alpha_only, snapshot_pin_fast_zoom_metrics,
+    };
+    use t3k_graphics::{PixelFormat, resize_area};
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    reset_pin_fast_zoom_pool_for_test();
+
+    struct CleanupAll;
+    impl Drop for CleanupAll {
+        fn drop(&mut self) {
+            close_all_pins();
+            reset_pin_fast_zoom_pool_for_test();
+        }
+    }
+    let _cleanup = CleanupAll;
+
+    // 1) 构造真实 1920x1080 Bgra8Straight 大贴图（故意非预乘以检验源图预乘缓存 100% 命中）
+    let mut big = ImageBuf::new_zeroed(1920, 1080, PixelFormat::Bgra8Straight).unwrap();
+    for y in 0..1080u32 {
+        let row = big.row_mut(y);
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (x & 0xFF) as u8;
+            px[1] = (y & 0xFF) as u8;
+            px[2] = ((x + y as usize) & 0xFF) as u8;
+            px[3] = 255;
+        }
+    }
+
+    // 测量旧管线单帧 CPU resize_area 基线耗时（用于量化对比）
+    let legacy_t0 = std::time::Instant::now();
+    let _legacy_res = resize_area(&big, 1536, 864).expect("legacy resize_area");
+    let legacy_single_ms = legacy_t0.elapsed().as_secs_f64() * 1000.0;
+
+    let pin_id = create_pin_from_image(
+        None,
+        big,
+        RectI::from_xywh(120, 80, 1920, 1080),
+        "1080p 滚轮性能基线".to_string(),
+        String::new(),
+        false,
+    )
+    .expect("create 1080p pin");
+
+    let (init_rect, pin_hwnd) = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get_mut(&pin_id).expect("pin exists");
+        inst.border_chrome.visible = true;
+        inst.floating_bar.visible = true;
+        inst.note_caption.visible = true;
+        let _ = sync_pin_border_chrome(inst);
+        let _ = sync_pin_floating_bar(inst);
+        let _ = sync_pin_note_caption_window(inst);
+        (inst.rect, HWND(inst.hwnd_raw as *mut std::ffi::c_void))
+    };
+
+    // 验证 O(1) 零失焦分层透明度切换在真实 Win32 PinWindow HWND 上成功生效
+    assert!(
+        set_pin_layered_alpha_only(pin_hwnd, 0),
+        "UpdateLayeredWindow 仅改 SourceConstantAlpha=0 必须成功"
+    );
+    assert!(
+        set_pin_layered_alpha_only(pin_hwnd, 255),
+        "UpdateLayeredWindow 仅改 SourceConstantAlpha=255 必须成功"
+    );
+
+    // 锚点取贴图内 (35%, 40%) 处光标
+    let cursor_x = init_rect.left as f64 + (init_rect.width() as f64) * 0.35;
+    let cursor_y = init_rect.top as f64 + (init_rect.height() as f64) * 0.40;
+    let init_rel_x = (cursor_x - init_rect.left as f64) / (init_rect.width() as f64);
+    let init_rel_y = (cursor_y - init_rect.top as f64) / (init_rect.height() as f64);
+
+    reset_pin_fast_zoom_counters_for_test();
+
+    // 2) 连续 30 次滚轮缩放（前 10 格放大 + 后 20 格缩小）
+    let mut step_times_ms = Vec::with_capacity(30);
+    let mut allocs_after_grow = 0u64;
+    for step in 0..30usize {
+        let delta: i16 = if step < 10 { 120 } else { -120 };
+        let t0 = std::time::Instant::now();
+        handle_pin_zoom_wheel_at(pin_id, delta, false, Some((cursor_x, cursor_y)));
+        step_times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+        if step == 9 {
+            allocs_after_grow = snapshot_pin_fast_zoom_metrics().dib_alloc_count;
+        }
+
+        // 每步都校验光标锚点精度（浮点会话锁定，整型取整误差严格 <= 1.5px）
+        let cur_rc = {
+            pin_registry()
+                .lock()
+                .unwrap()
+                .instances
+                .get(&pin_id)
+                .unwrap()
+                .rect
+        };
+        let mapped_x = cur_rc.left as f64 + (cur_rc.width() as f64) * init_rel_x;
+        let mapped_y = cur_rc.top as f64 + (cur_rc.height() as f64) * init_rel_y;
+        assert!(
+            (mapped_x - cursor_x).abs() <= 1.5 && (mapped_y - cursor_y).abs() <= 1.5,
+            "step={step} 光标锚点发生漂移: mapped=({mapped_x:.2}, {mapped_y:.2}) vs cursor=({cursor_x:.2}, {cursor_y:.2})"
+        );
+    }
+
+    let metrics = snapshot_pin_fast_zoom_metrics();
+    let total_ms: f64 = step_times_ms.iter().sum();
+    let avg_ms = total_ms / (step_times_ms.len() as f64);
+    let steady_avg_ms: f64 =
+        step_times_ms[1..].iter().sum::<f64>() / ((step_times_ms.len() - 1) as f64);
+    println!(
+        "[BENCH] 1080p pin 30 wheel steps: legacy_resize_area={legacy_single_ms:.2}ms/frame | fast_avg={avg_ms:.2}ms/step (steady={steady_avg_ms:.2}ms/step) | dib_allocs={} (shrink_phase_new_allocs={}) | premul_builds={} | frames={}",
+        metrics.dib_alloc_count,
+        metrics.dib_alloc_count.saturating_sub(allocs_after_grow),
+        metrics.source_premul_builds,
+        metrics.fast_frames_rendered,
+    );
+
+    // 核心零重复分配硬指标断言
+    assert_eq!(
+        metrics.fast_frames_rendered, 30,
+        "连续 30 格滚轮必须全部命中交互快路径"
+    );
+    assert_eq!(
+        metrics.source_premul_builds, 1,
+        "连续 30 格同图滚轮只允许执行 1 次预乘源图构建，其余 29 次必须 100% 缓存命中"
+    );
+    assert!(
+        metrics.dib_alloc_count <= 4,
+        "1.5x 几何可增长 DIB 复用在 30 格大跨度缩放中分配次数过多: {}",
+        metrics.dib_alloc_count
+    );
+    assert_eq!(
+        metrics.dib_alloc_count, allocs_after_grow,
+        "后 20 格缩小阶段必须 0 次新建/销毁 DIBSection！"
+    );
+    // 显著优于旧 CPU resize_area 路径
+    assert!(
+        steady_avg_ms < legacy_single_ms,
+        "新快路径稳态单帧耗时 ({steady_avg_ms:.2}ms) 必须显著低于旧 CPU resize_area 单帧耗时 ({legacy_single_ms:.2}ms)"
+    );
+
+    // 3) 停滚防抖清晰精绘状态机校验：连滚后 refine_pending == true，触发精绘后恢复附属窗对齐并清零标志
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(inst.zoom_anim.refine_pending, "连续滚轮结束后必须挂起停滚清晰精绘");
+        assert!(inst.zoom_anim.aux_hidden_for_zoom, "交互缩放期间附属子窗必须暂隐避免同步阻塞");
+    }
+    assert!(commit_pin_zoom_refine_if_due(pin_id), "停滚防抖定时器必须执行一次高清精绘");
+    assert!(
+        !commit_pin_zoom_refine_if_due(pin_id),
+        "重复触发精绘必须幂等返回 false"
+    );
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.zoom_anim.refine_pending);
+        assert!(!inst.zoom_anim.aux_hidden_for_zoom);
+        assert!(inst.border_chrome.visible);
+        // 边框矩形必须已精确包覆精绘后的最新贴图矩形
+        assert!(inst.border_chrome.rect.left < inst.rect.left);
+        assert!(inst.border_chrome.rect.right > inst.rect.right);
+        assert!(inst.border_chrome.rect.top < inst.rect.top);
+        assert!(inst.border_chrome.rect.bottom > inst.rect.bottom);
+    }
+
+    // 4) 8 向边缘拖拽缩放一致性（拖动期走快路径零重复预乘，松手 commit=true 立刻高清精绘）
+    let rect_before_resize = {
+        pin_registry()
+            .lock()
+            .unwrap()
+            .instances
+            .get(&pin_id)
+            .unwrap()
+            .rect
+    };
+    let cur_sc = {
+        pin_registry()
+            .lock()
+            .unwrap()
+            .instances
+            .get(&pin_id)
+            .unwrap()
+            .zoom_scale
+    };
+    let drag = t3k_capture_pin::hit_test_pin_resize(
+        rect_before_resize,
+        PointI::new(rect_before_resize.right - 2, rect_before_resize.bottom - 2),
+        1.0,
+        cur_sc,
+    );
+    assert!(drag.is_active());
+    reset_pin_fast_zoom_counters_for_test();
+    for i in 1..=10 {
+        let sc = (cur_sc + (i as f32) * 0.03).min(2.0);
+        apply_pin_resize_drag_scale(pin_id, drag, sc, false);
+    }
+    let resize_metrics = snapshot_pin_fast_zoom_metrics();
+    assert_eq!(resize_metrics.fast_frames_rendered, 10);
+    assert_eq!(
+        resize_metrics.source_premul_builds, 0,
+        "8 向缩放必须直接复用已有预乘源图缓存"
+    );
+    let target_sc = (cur_sc + 0.30).min(2.0);
+    apply_pin_resize_drag_scale(pin_id, drag, target_sc, true);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.zoom_anim.refine_pending, "8 向缩放松手 commit=true 必须立即完成精绘");
+        assert!((inst.zoom_scale - target_sc).abs() < 0.01);
+        assert_eq!(inst.rect.left, rect_before_resize.left, "右下角缩放必须锚定左上角不漂移");
+        assert_eq!(inst.rect.top, rect_before_resize.top, "右下角缩放必须锚定左上角不漂移");
+    }
+
+    // 5) 旋转变换后代际号必须递增且触发缓存刷新，杜绝旧图残影
+    let gen_before = {
+        pin_registry()
+            .lock()
+            .unwrap()
+            .instances
+            .get(&pin_id)
+            .unwrap()
+            .display_image_generation
+    };
+    rotate_pin_cw(pin_id);
+    let gen_after = {
+        pin_registry()
+            .lock()
+            .unwrap()
+            .instances
+            .get(&pin_id)
+            .unwrap()
+            .display_image_generation
+    };
+    assert!(gen_after > gen_before, "旋转变换必须递增 display_image_generation");
+}
