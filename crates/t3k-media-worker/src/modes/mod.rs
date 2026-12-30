@@ -12,12 +12,16 @@ pub mod ocr_worker;
 pub mod office_pdf;
 pub mod ole_drag;
 pub mod record_encode;
+pub(crate) mod record_encode_gif;
 pub mod rich_preview;
 pub mod shell_dialog;
 pub mod shell_menu;
+pub(crate) mod studio_annotations_draw;
+pub(crate) mod studio_audio_mux;
 pub(crate) mod studio_compositor;
 pub mod studio_export;
 pub(crate) mod studio_media_io;
+pub(crate) mod studio_webm_mux;
 
 pub use extension_slots::{
     InpaintJobContract, InpaintWorkerSlot, OcrJobContract, OcrWorkerSlot,

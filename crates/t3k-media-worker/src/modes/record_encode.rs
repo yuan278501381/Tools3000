@@ -8,7 +8,6 @@
 
 use std::ffi::{CString, c_int, c_void};
 use std::io::{Read, Write};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,20 +21,21 @@ use t3k_capture_record::ffmpeg_ffi::{
     AvStreamPrefix,
 };
 use t3k_capture_record::{
-    FfmpegDynamicApi, GifPaletteOptimizer, LightweightGifEncoder, MfD3d11Encoder,
-    MfD3d11EncoderConfig, MfPixelFormat, MfVideoCodec, REC_AUDIO_PTS_UNIT_100NS, RecAckWire,
-    RecAudioChunkWire, RecCmdHeader, RecCommand, RecInitReplyWire, RecInitWire, RecVideoFrameWire,
-    RecWirePixelFormat, RecordEncoderMode, RecordFormat, StagedShmVideoFrame,
-    build_dual_track_encoder_candidate_plan, convert_bgr_to_nv12_bt709, detect_primary_gpu_identity,
-    hns_to_samples, is_native_d3d11_mf_codec, probe_mf_d3d11_hardware_encoders, read_ipc_string,
-    resolve_actual_hardware_encoder_flag, split_csv_tokens, stage_packed_source_into_aligned,
-    write_ipc_string,
+    FfmpegDynamicApi, MfD3d11Encoder, MfD3d11EncoderConfig, MfPixelFormat, MfVideoCodec,
+    REC_AUDIO_PTS_UNIT_100NS, RecAckWire, RecAudioChunkWire, RecCmdHeader, RecCommand,
+    RecInitReplyWire, RecInitWire, RecVideoFrameWire, RecWirePixelFormat, RecordEncoderMode,
+    RecordFormat, StagedShmVideoFrame, build_dual_track_encoder_candidate_plan,
+    convert_bgr_to_nv12_bt709, detect_primary_gpu_identity, hns_to_samples,
+    is_native_d3d11_mf_codec, probe_mf_d3d11_hardware_encoders, read_ipc_string,
+    resolve_actual_hardware_encoder_flag, split_csv_tokens, write_ipc_string,
 };
-use t3k_graphics::{AlignedSwsBuffer, ImageBuf, PixelFormat};
 use t3k_logging::{TraceScope, t3k_info, t3k_warn};
 
 use crate::cli::WorkerMode;
 use crate::handler::{WorkerContext, WorkerError, WorkerHandler};
+use crate::modes::record_encode_gif::{
+    InProcGifEncoderBackend, convert_bgr_to_yuv420p_bt709_direct, validate_shm_frame_bounds,
+};
 use crate::watchdog::{IsolatedPipeStream, SharedFrameRegion};
 
 /// 解包后的 `Init` 参数。
@@ -201,7 +201,6 @@ impl RecordEncoderFactory for DualTrackRecordEncoderFactory {
                     return Ok((
                         Box::new(MfD3d11BackendAdapter {
                             inner: enc,
-                            sws_scratch: AlignedSwsBuffer::new(),
                             audio_sample_rate: params.audio_sample_rate,
                         }),
                         RecordInitOutcome {
@@ -258,7 +257,6 @@ pub fn normalize_audio_chunk_sample_pts(chunk: &RecAudioChunkWire, sample_rate: 
 
 struct MfD3d11BackendAdapter {
     inner: MfD3d11Encoder,
-    sws_scratch: AlignedSwsBuffer,
     audio_sample_rate: u32,
 }
 
@@ -274,14 +272,7 @@ impl RecordEncoderBackend for MfD3d11BackendAdapter {
         let h = u32::try_from(frame.height).map_err(|_| "invalid_height".to_string())?;
         let stride = usize::try_from(frame.stride).map_err(|_| "invalid_stride".to_string())?;
 
-        // 经过 AlignedSwsBuffer 校验行步长与像素边界，杜绝任何非对齐越界读取
-        let gfx_fmt = match fmt {
-            RecWirePixelFormat::Bgra32 => PixelFormat::Bgra8Straight,
-            RecWirePixelFormat::Bgr24 => PixelFormat::Bgr8,
-        };
-        let _aligned_check =
-            stage_packed_source_into_aligned(&mut self.sws_scratch, shm_pixels, stride, w, h, gfx_fmt)
-                .ok_or_else(|| "shm_frame_bounds_invalid".to_string())?;
+        validate_shm_frame_bounds(shm_pixels, stride, w, h, fmt.bytes_per_pixel())?;
 
         let mf_fmt = match fmt {
             RecWirePixelFormat::Bgra32 => MfPixelFormat::Bgra32,
@@ -358,9 +349,6 @@ struct FfmpegMuxEncoderBackend {
     width: u32,
     height: u32,
     header_written: bool,
-    sws_scratch: AlignedSwsBuffer,
-    nv12_y_scratch: Vec<u8>,
-    nv12_uv_scratch: Vec<u8>,
 }
 
 // SAFETY: FfmpegMuxEncoderBackend 单会话独占 FFmpeg 上下文指针，不跨线程并发访问。
@@ -610,9 +598,6 @@ impl FfmpegMuxEncoderBackend {
             width: params.width,
             height: params.height,
             header_written: false,
-            sws_scratch: AlignedSwsBuffer::new(),
-            nv12_y_scratch: Vec::new(),
-            nv12_uv_scratch: Vec::new(),
         };
 
         let mut audio_enabled = false;
@@ -778,13 +763,9 @@ impl FfmpegMuxEncoderBackend {
 
         let mut mux_opts: *mut c_void = std::ptr::null_mut();
         if container_name == "mp4" {
+            // 优先写标准可拖拽 faststart MP4（封尾将完整 moov 前置，兼容全部播放器/剪辑软件/IM）
             unsafe {
-                let _ = api.av_dict_set(
-                    &mut mux_opts,
-                    c"movflags".as_ptr(),
-                    c"+frag_keyframe+empty_moov+default_base_moof".as_ptr(),
-                    0,
-                );
+                let _ = api.av_dict_set(&mut mux_opts, c"movflags".as_ptr(), c"+faststart".as_ptr(), 0);
             }
         }
         let hdr_ret = unsafe { api.avformat_write_header(fmt_ctx, &mut mux_opts) };
@@ -949,13 +930,8 @@ impl RecordEncoderBackend for FfmpegMuxEncoderBackend {
         if w != self.width || h != self.height {
             return Err("ffmpeg_frame_dimensions_mismatch".to_string());
         }
-        let gfx_fmt = match fmt {
-            RecWirePixelFormat::Bgra32 => PixelFormat::Bgra8Straight,
-            RecWirePixelFormat::Bgr24 => PixelFormat::Bgr8,
-        };
-        let _aligned =
-            stage_packed_source_into_aligned(&mut self.sws_scratch, shm_pixels, stride, w, h, gfx_fmt)
-                .ok_or_else(|| "shm_frame_bounds_invalid".to_string())?;
+        let bpp = fmt.bytes_per_pixel();
+        validate_shm_frame_bounds(shm_pixels, stride, w, h, bpp)?;
 
         if unsafe { self.api.av_frame_make_writable(self.video_frame) } < 0 {
             return Err("av_frame_make_writable_video_failed".to_string());
@@ -963,67 +939,61 @@ impl RecordEncoderBackend for FfmpegMuxEncoderBackend {
 
         let wu = w as usize;
         let hu = h as usize;
-        self.nv12_y_scratch.resize(wu * hu, 0);
-        self.nv12_uv_scratch.resize(wu * (hu / 2), 0);
-        if !convert_bgr_to_nv12_bt709(
-            shm_pixels,
-            w,
-            h,
-            stride,
-            fmt.bytes_per_pixel(),
-            &mut self.nv12_y_scratch,
-            wu,
-            &mut self.nv12_uv_scratch,
-            wu,
-        ) {
-            return Err("bt709_csc_failed".to_string());
-        }
-
         unsafe {
             let vf = &mut *(self.video_frame.cast::<AvFramePrefix>());
             let y_ptr = vf.data[0];
-            let y_ls = vf.linesize[0] as usize;
+            let y_ls = usize::try_from(vf.linesize[0]).unwrap_or(0);
             if y_ptr.is_null() || y_ls < wu {
                 return Err("ffmpeg_video_frame_y_plane_invalid".to_string());
             }
-            for row in 0..hu {
-                std::ptr::copy_nonoverlapping(
-                    self.nv12_y_scratch[row * wu..].as_ptr(),
-                    y_ptr.add(row * y_ls),
-                    wu,
-                );
-            }
+            let y_slice = std::slice::from_raw_parts_mut(y_ptr, y_ls * hu);
+
             if self.video_pix_fmt == AvPixelFormat::Nv12 {
                 let uv_ptr = vf.data[1];
-                let uv_ls = vf.linesize[1] as usize;
+                let uv_ls = usize::try_from(vf.linesize[1]).unwrap_or(0);
                 if uv_ptr.is_null() || uv_ls < wu {
                     return Err("ffmpeg_video_frame_uv_plane_invalid".to_string());
                 }
-                for row in 0..(hu / 2) {
-                    std::ptr::copy_nonoverlapping(
-                        self.nv12_uv_scratch[row * wu..].as_ptr(),
-                        uv_ptr.add(row * uv_ls),
-                        wu,
-                    );
+                let uv_slice = std::slice::from_raw_parts_mut(uv_ptr, uv_ls * (hu / 2));
+                if !convert_bgr_to_nv12_bt709(
+                    shm_pixels,
+                    w,
+                    h,
+                    stride,
+                    bpp,
+                    y_slice,
+                    y_ls,
+                    uv_slice,
+                    uv_ls,
+                ) {
+                    return Err("bt709_csc_failed".to_string());
                 }
             } else {
-                // YUV420P: 将半交错 NV12 UV 拆分至平面 U/V
                 let u_ptr = vf.data[1];
                 let v_ptr = vf.data[2];
-                let u_ls = vf.linesize[1] as usize;
-                let v_ls = vf.linesize[2] as usize;
+                let u_ls = usize::try_from(vf.linesize[1]).unwrap_or(0);
+                let v_ls = usize::try_from(vf.linesize[2]).unwrap_or(0);
                 let cw = wu / 2;
+                let ch = hu / 2;
                 if u_ptr.is_null() || v_ptr.is_null() || u_ls < cw || v_ls < cw {
                     return Err("ffmpeg_video_frame_yuv420_plane_invalid".to_string());
                 }
-                for row in 0..(hu / 2) {
-                    let src_uv = &self.nv12_uv_scratch[row * wu..row * wu + wu];
-                    let dst_u = std::slice::from_raw_parts_mut(u_ptr.add(row * u_ls), cw);
-                    let dst_v = std::slice::from_raw_parts_mut(v_ptr.add(row * v_ls), cw);
-                    for x in 0..cw {
-                        dst_u[x] = src_uv[x * 2];
-                        dst_v[x] = src_uv[x * 2 + 1];
-                    }
+                let u_slice = std::slice::from_raw_parts_mut(u_ptr, u_ls * ch);
+                let v_slice = std::slice::from_raw_parts_mut(v_ptr, v_ls * ch);
+                if !convert_bgr_to_yuv420p_bt709_direct(
+                    shm_pixels,
+                    w,
+                    h,
+                    stride,
+                    bpp,
+                    y_slice,
+                    y_ls,
+                    u_slice,
+                    u_ls,
+                    v_slice,
+                    v_ls,
+                ) {
+                    return Err("bt709_yuv420p_csc_failed".to_string());
                 }
             }
             vf.pts = frame.pts;
@@ -1114,97 +1084,6 @@ impl RecordEncoderBackend for FfmpegMuxEncoderBackend {
 impl Drop for FfmpegMuxEncoderBackend {
     fn drop(&mut self) {
         let _ = self.cleanup();
-    }
-}
-
-struct InProcGifEncoderBackend {
-    width: u32,
-    height: u32,
-    delay_cs: u16,
-    output_path: String,
-    optimizer: GifPaletteOptimizer,
-    encoder: Option<LightweightGifEncoder>,
-}
-
-impl InProcGifEncoderBackend {
-    fn new(width: u32, height: u32, fps: u32, output_path: &str) -> Result<Self, String> {
-        let w16 = u16::try_from(width).map_err(|_| "gif_width_overflow".to_string())?;
-        let h16 = u16::try_from(height).map_err(|_| "gif_height_overflow".to_string())?;
-        let enc = LightweightGifEncoder::new(w16, h16, 0)
-            .ok_or_else(|| "gif_encoder_init_failed".to_string())?;
-        let delay_cs = (100 / fps.clamp(1, 50)) as u16;
-        Ok(Self {
-            width,
-            height,
-            delay_cs: delay_cs.max(2),
-            output_path: output_path.to_string(),
-            optimizer: GifPaletteOptimizer::new(false, true, false),
-            encoder: Some(enc),
-        })
-    }
-}
-
-impl RecordEncoderBackend for InProcGifEncoderBackend {
-    fn encode_video_frame(
-        &mut self,
-        shm_pixels: &[u8],
-        frame: &RecVideoFrameWire,
-    ) -> Result<(), String> {
-        let fmt = RecWirePixelFormat::from_i32(frame.pixel_format)
-            .ok_or_else(|| "invalid_pixel_format".to_string())?;
-        let stride = usize::try_from(frame.stride).map_err(|_| "invalid_stride".to_string())?;
-        let gfx_fmt = match fmt {
-            RecWirePixelFormat::Bgra32 => PixelFormat::Bgra8Straight,
-            RecWirePixelFormat::Bgr24 => PixelFormat::Bgr8,
-        };
-        let total = stride
-            .checked_mul(self.height as usize)
-            .ok_or_else(|| "frame_size_overflow".to_string())?;
-        if shm_pixels.len() < total {
-            return Err("shm_slice_too_small".to_string());
-        }
-        let buf = ImageBuf::from_vec(
-            self.width,
-            self.height,
-            stride,
-            gfx_fmt,
-            shm_pixels[..total].to_vec(),
-        )
-        .ok_or_else(|| "image_buf_construct_failed".to_string())?;
-        let q = self
-            .optimizer
-            .quantize_frame(&buf)
-            .ok_or_else(|| "gif_quantize_failed".to_string())?;
-        let Some(enc) = self.encoder.as_mut() else {
-            return Err("gif_encoder_already_closed".to_string());
-        };
-        if enc.add_quantized_frame(&self.optimizer, &q, self.delay_cs) {
-            Ok(())
-        } else {
-            Err("gif_add_frame_failed".to_string())
-        }
-    }
-
-    fn encode_audio_chunk(
-        &mut self,
-        _interleaved_f32_pcm: &[f32],
-        _chunk: &RecAudioChunkWire,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn finalize(&mut self) -> Result<bool, String> {
-        let Some(enc) = self.encoder.take() else {
-            return Ok(true);
-        };
-        let bytes = enc.finish();
-        t3k_system::atomic_write_bytes(Path::new(&self.output_path), &bytes, true)
-            .map_err(|e| format!("gif_write_failed:{e}"))?;
-        Ok(true)
-    }
-
-    fn abort(&mut self) {
-        self.encoder.take();
     }
 }
 
@@ -1633,6 +1512,7 @@ impl RecordEncodeHostClient {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Mutex;
 
     use t3k_capture_record::{

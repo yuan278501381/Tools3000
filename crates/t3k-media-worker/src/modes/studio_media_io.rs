@@ -1,43 +1,50 @@
-//! 演播室导出真实媒体编解码管线（GIF / WebP / PNG / Media Foundation `IMFSourceReader` & `IMFSinkWriter`）。
+//! 演播室导出真实媒体编解码管线（GIF / WebP / PNG / Media Foundation MP4+AAC / 动态 FFmpeg WebM VP9+Opus）。
 //!
 //! 架构红线：
 //! - 严禁静态链接 FFmpeg 或冷启静态导入 `mfplat.dll` / `mfreadwrite.dll`；
 //! - 所有 Media Foundation API 经 `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 按需惰性解析；
-//! - MP4/HEVC 优先走 `MfD3d11Encoder` 硬件通道，缺失硬件 MFT 时无缝降级至原生 `IMFSinkWriter`；
-//! - 严禁直接拷贝原片字节跳过时间轴合成与编码。
+//! - MP4/HEVC 优先走 `MfD3d11Encoder` 硬件通道（含原生 AAC 48kHz 立体声音轨），缺失硬件 MFT 或硬件不支持音频时
+//!   无缝降级至支持 AAC 音轨的原生 `IMFSinkWriter`；
+//! - `WebmVp9` 经 `FfmpegDynamicApi` 动态加载导出 `VP9 CQ + Opus`（缺失 DLL 返回明确可诊断错误，绝不崩溃）；
+//! - 全格式先写同目录 `.tmp` 临时文件，封尾完成后原子重命名落盘；若目标被占用则自动追加 `_1`/`_2` 序号救援落盘。
 
 use std::ffi::{CStr, c_void};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, BufWriter, Write};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use gif::{ColorOutput, DecodeOptions, DisposalMethod};
+use gif::{ColorOutput, DecodeOptions, DisposalMethod, Encoder as GifCrateEncoder, Frame as GifCrateFrame, Repeat as GifRepeat};
 use image_webp::{ColorType as WebpColorType, WebPDecoder, WebPEncoder};
 use t3k_capture_markup::decode_png_bytes_to_bgra;
 use t3k_capture_record::constants::{
-    MF_HNS_PER_SECOND, MF_STARTUP_FULL, MF_STARTUP_LITE, MF_VERSION_WIN7_PLUS,
+    MF_AAC_BITRATE_BYTES_PER_SEC, MF_HNS_PER_SECOND, MF_STARTUP_FULL, MF_STARTUP_LITE,
+    MF_VERSION_WIN7_PLUS,
 };
 use t3k_capture_record::{
-    GifPaletteOptimizer, LightweightGifEncoder, MfD3d11Encoder, MfD3d11EncoderConfig,
-    MfPixelFormat, MfVideoCodec, StudioExportFormat, StudioExportOptions, StudioExportQuality,
-    convert_bgr_to_nv12_bt709,
+    GifPaletteOptimizer, MfD3d11Encoder, MfD3d11EncoderConfig, MfPixelFormat, MfVideoCodec,
+    StudioExportFormat, StudioExportOptions, StudioExportQuality, convert_bgr_to_nv12_bt709,
 };
 use t3k_graphics::{ImageBuf, PixelFormat};
-use t3k_system::atomic_write_bytes;
+
+use crate::modes::studio_webm_mux::FfmpegWebmWriter;
 use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFAttributes, IMFByteStream, IMFMediaBuffer, IMFMediaType, IMFSample,
-    IMFSinkWriter, IMFSourceReader, MF_ACCESSMODE_WRITE, MF_FILEFLAGS_NONE, MF_MT_AVG_BITRATE,
+    IMFSinkWriter, IMFSourceReader, MF_ACCESSMODE_WRITE, MF_FILEFLAGS_NONE,
+    MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, MF_MT_AAC_PAYLOAD_TYPE,
+    MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
     MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_OPENMODE_DELETE_IF_EXIST,
     MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM, MF_TRANSCODE_CONTAINERTYPE,
-    MFMediaType_Video, MFSampleExtension_CleanPoint, MFTranscodeContainerType_MPEG4,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_RGB32,
-    MFVideoInterlace_Progressive,
+    MFAudioFormat_AAC, MFAudioFormat_PCM, MFMediaType_Audio, MFMediaType_Video,
+    MFSampleExtension_CleanPoint, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear,
@@ -50,6 +57,99 @@ use windows::Win32::System::Variant::{VT_I8, VT_UI8};
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR};
 
 const MAX_IN_MEMORY_DECODED_FRAMES: usize = 1800;
+const STUDIO_AUDIO_SAMPLE_RATE: u32 = 48_000;
+const STUDIO_AUDIO_CHANNELS: u32 = 2;
+static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+// ── 原子临时文件构建与目标占用自动序号救援落盘 ────────────────────────────────
+
+/// 在目标同目录构造唯一 `.tmp` 临时文件路径（确保与目标同卷，支持原子重命名）。
+pub(crate) fn make_sibling_temp_path(final_path: &Path, tag: &str) -> PathBuf {
+    let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let stem = final_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("studio");
+    let ext = final_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bin");
+    final_path.with_file_name(format!(".{stem}.{tag}_{}_{seq}.tmp.{ext}", std::process::id()))
+}
+
+/// 将已完整封尾的同目录 `.tmp` 文件原子重命名至 `final_path`；
+/// 若目标文件被播放器/外部进程占用导致替换失败，自动尝试追加 `_1`/`_2`...`_99` 序号救援落盘，绝不白费渲染！
+pub(crate) fn commit_temp_output_atomically_or_rescue(
+    temp_path: &Path,
+    final_path: &Path,
+) -> Result<PathBuf, String> {
+    if let Some(parent) = final_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    if try_atomic_replace(temp_path, final_path).is_ok() {
+        return Ok(final_path.to_path_buf());
+    }
+
+    // 目标文件被占用：顺序尝试 `<stem>_1.<ext>`, `<stem>_2.<ext>` ... 救援落盘
+    let stem = final_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("studio_export");
+    let ext = final_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty());
+
+    let mut last_err = String::new();
+    for idx in 1..=99u32 {
+        let rescue_name = match ext {
+            Some(e) => format!("{stem}_{idx}.{e}"),
+            None => format!("{stem}_{idx}"),
+        };
+        let rescue_path = final_path.with_file_name(rescue_name);
+        if rescue_path.exists() {
+            continue;
+        }
+        match try_atomic_replace(temp_path, &rescue_path) {
+            Ok(()) => return Ok(rescue_path),
+            Err(e) => last_err = e,
+        }
+    }
+
+    let _ = std::fs::remove_file(temp_path);
+    Err(format!(
+        "atomic_commit_and_rescue_failed(target={}): {last_err}",
+        final_path.display()
+    ))
+}
+
+#[cfg(windows)]
+fn try_atomic_replace(temp_path: &Path, dest_path: &Path) -> Result<(), String> {
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let w_src = wide_null(&temp_path.to_string_lossy());
+    let w_dst = wide_null(&dest_path.to_string_lossy());
+    unsafe {
+        MoveFileExW(
+            PCWSTR(w_src.as_ptr()),
+            PCWSTR(w_dst.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|e| format!("MoveFileExW failed: {e}"))
+}
+
+#[cfg(not(windows))]
+fn try_atomic_replace(temp_path: &Path, dest_path: &Path) -> Result<(), String> {
+    std::fs::rename(temp_path, dest_path).map_err(|e| e.to_string())
+}
 
 // ── 动态 Media Foundation API 表（零静态 DLL 导入） ───────────────────────────
 
@@ -71,17 +171,17 @@ type FnMfCreateSourceReaderFromUrl =
 type FnMfCreateSinkWriterFromUrl =
     unsafe extern "system" fn(PCWSTR, *mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
 
-struct DynamicMfApi {
-    loaded: bool,
-    mf_startup: Option<FnMfStartup>,
-    mf_shutdown: Option<FnMfShutdown>,
-    mf_create_attributes: Option<FnMfCreateAttributes>,
-    mf_create_media_type: Option<FnMfCreateMediaType>,
-    mf_create_sample: Option<FnMfCreateSample>,
-    mf_create_memory_buffer: Option<FnMfCreateMemoryBuffer>,
-    mf_create_file: Option<FnMfCreateFile>,
-    mf_create_source_reader_from_url: Option<FnMfCreateSourceReaderFromUrl>,
-    mf_create_sink_writer_from_url: Option<FnMfCreateSinkWriterFromUrl>,
+pub(crate) struct DynamicMfApi {
+    pub(crate) loaded: bool,
+    pub(crate) mf_startup: Option<FnMfStartup>,
+    pub(crate) mf_shutdown: Option<FnMfShutdown>,
+    pub(crate) mf_create_attributes: Option<FnMfCreateAttributes>,
+    pub(crate) mf_create_media_type: Option<FnMfCreateMediaType>,
+    pub(crate) mf_create_sample: Option<FnMfCreateSample>,
+    pub(crate) mf_create_memory_buffer: Option<FnMfCreateMemoryBuffer>,
+    pub(crate) mf_create_file: Option<FnMfCreateFile>,
+    pub(crate) mf_create_source_reader_from_url: Option<FnMfCreateSourceReaderFromUrl>,
+    pub(crate) mf_create_sink_writer_from_url: Option<FnMfCreateSinkWriterFromUrl>,
 }
 
 unsafe impl Send for DynamicMfApi {}
@@ -103,7 +203,7 @@ unsafe fn resolve_proc<T>(module: HMODULE, sym: &CStr) -> Option<T> {
 }
 
 impl DynamicMfApi {
-    fn get() -> &'static Self {
+    pub(crate) fn get() -> &'static Self {
         static INST: OnceLock<DynamicMfApi> = OnceLock::new();
         INST.get_or_init(|| {
             let mfplat = load_system32_dll("mfplat.dll");
@@ -151,13 +251,13 @@ impl DynamicMfApi {
     }
 }
 
-struct ScopedMfSession {
+pub(crate) struct ScopedMfSession {
     com_owned: bool,
     mf_owned: bool,
 }
 
 impl ScopedMfSession {
-    fn start() -> Result<Self, String> {
+    pub(crate) fn start() -> Result<Self, String> {
         let api = DynamicMfApi::get();
         if !api.loaded {
             return Err("mf_runtime_dll_unavailable".to_string());
@@ -207,7 +307,7 @@ impl Drop for ScopedMfSession {
     }
 }
 
-struct OwnedPropVar(PROPVARIANT);
+pub(crate) struct OwnedPropVar(pub(crate) PROPVARIANT);
 impl Drop for OwnedPropVar {
     fn drop(&mut self) {
         unsafe {
@@ -216,17 +316,17 @@ impl Drop for OwnedPropVar {
     }
 }
 
-fn wide_null(s: &str) -> Vec<u16> {
+pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[inline]
-fn pack_u32_pair(hi: u32, lo: u32) -> u64 {
+pub(crate) fn pack_u32_pair(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | (lo as u64)
 }
 
 #[inline]
-fn unpack_u32_pair(v: u64) -> (u32, u32) {
+pub(crate) fn unpack_u32_pair(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, (v & 0xFFFF_FFFF) as u32)
 }
 
@@ -279,7 +379,6 @@ impl MfVideoReader {
         }
         let reader: IMFSourceReader = unsafe { IMFSourceReader::from_raw(raw_reader) };
 
-        // 配置输出为 RGB32 (BGRA/BGRX 32bpp)
         let mut raw_type: *mut c_void = std::ptr::null_mut();
         if unsafe { create_type(&mut raw_type) }.is_err() || raw_type.is_null() {
             return Err("mf_create_reader_type_failed".to_string());
@@ -399,7 +498,6 @@ impl MfVideoReader {
                         if pitch >= 0 {
                             scan0.add((y as usize) * src_pitch_abs)
                         } else {
-                            // 负 pitch 时 scan0 指向顶行但按负步长回退，或从首行逆序拷贝
                             scan0.offset((y as isize) * (pitch as isize))
                         }
                     };
@@ -504,23 +602,17 @@ impl StudioVideoDecoder {
         if !path.is_file() {
             return Err(format!("missing_raw_input_media_file:{}", path.display()));
         }
-        let header = std::fs::read(path)
-            .map_err(|e| format!("read_raw_input_failed:{e}"))?;
+        let header = std::fs::read(path).map_err(|e| format!("read_raw_input_failed:{e}"))?;
         if header.len() < 8 {
             return Err("raw_input_file_too_small".to_string());
         }
 
-        // 1. GIF89a / GIF87a
         if header.starts_with(b"GIF89a") || header.starts_with(b"GIF87a") {
             return Self::decode_gif_file(path);
         }
-
-        // 2. WebP (RIFF....WEBP)
         if header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP" {
             return Self::decode_webp_file(path);
         }
-
-        // 3. PNG
         if header.starts_with(b"\x89PNG\r\n\x1a\n") {
             let img = decode_png_bytes_to_bgra(&header)
                 .map_err(|e| format!("decode_png_input_failed:{e}"))?;
@@ -537,7 +629,6 @@ impl StudioVideoDecoder {
             });
         }
 
-        // 4. MP4 / MOV / WMV / AVI / ASF -> Windows Media Foundation IMFSourceReader
         let reader = MfVideoReader::open(path)?;
         Ok(Self::MediaFoundation(Box::new(reader)))
     }
@@ -591,7 +682,6 @@ impl StudioVideoDecoder {
                     let a = buf[si + 3];
                     if a > 0 {
                         let di = ((cy as usize) * (cw as usize) + (cx as usize)) * 4;
-                        // RGBA -> BGRA
                         canvas[di] = buf[si + 2];
                         canvas[di + 1] = buf[si + 1];
                         canvas[di + 2] = buf[si];
@@ -735,7 +825,7 @@ impl StudioVideoDecoder {
     }
 }
 
-// ── 真实视频/动图编码器（GIF89a / Animated WebP / MP4 H.264/HEVC） ────────────
+// ── 真实有声视频/动图编码器（GIF89a / Animated WebP / MP4+AAC / WebM VP9+Opus）──
 
 pub(crate) struct MfHybridMp4Writer {
     width: u32,
@@ -746,20 +836,24 @@ pub(crate) struct MfHybridMp4Writer {
     byte_stream: Option<IMFByteStream>,
     sink_writer: Option<IMFSinkWriter>,
     video_stream_index: u32,
+    audio_stream_index: Option<u32>,
     last_pts: i64,
+    last_audio_pts: i64,
     y_buf: Vec<u8>,
     uv_buf: Vec<u8>,
+    pcm_scratch: Vec<i16>,
     // 必须放在最后字段，确保先释放 sink_writer / byte_stream 再执行 MFShutdown / CoUninitialize
     _session: ScopedMfSession,
 }
 
 impl MfHybridMp4Writer {
-    fn open(
+    pub(crate) fn open(
         codec: MfVideoCodec,
         width: u32,
         height: u32,
         fps: u32,
         bitrate_bps: u64,
+        enable_audio: bool,
         final_path: &Path,
     ) -> Result<Self, String> {
         let session = ScopedMfSession::start()?;
@@ -776,14 +870,7 @@ impl MfHybridMp4Writer {
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        let temp_path = final_path.with_file_name(format!(
-            ".{}.tmp_{}.mp4",
-            final_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("studio"),
-            std::process::id()
-        ));
+        let temp_path = make_sibling_temp_path(final_path, "mf_mp4");
 
         let w_temp = wide_null(&temp_path.to_string_lossy());
         let mut raw_bs: *mut c_void = std::ptr::null_mut();
@@ -827,6 +914,7 @@ impl MfHybridMp4Writer {
         }
         let sink_writer: IMFSinkWriter = unsafe { IMFSinkWriter::from_raw(raw_writer) };
 
+        // 1. 视频输出流 (H.264 / HEVC)
         let mut raw_out_type: *mut c_void = std::ptr::null_mut();
         if unsafe { create_type(&mut raw_out_type) }.is_err() || raw_out_type.is_null() {
             return Err("mf_out_type_failed".to_string());
@@ -867,6 +955,56 @@ impl MfHybridMp4Writer {
         }
         unsafe { sink_writer.SetInputMediaType(video_stream_index, &in_type, None) }
             .map_err(|e| format!("mf_set_input_type_failed:0x{:08X}", e.code().0 as u32))?;
+
+        // 2. 可选原生 AAC 48kHz 立体声音轨
+        let mut audio_stream_index = None;
+        if enable_audio {
+            let mut raw_out_audio: *mut c_void = std::ptr::null_mut();
+            let mut raw_in_audio: *mut c_void = std::ptr::null_mut();
+            if unsafe { create_type(&mut raw_out_audio) }.is_ok()
+                && !raw_out_audio.is_null()
+                && unsafe { create_type(&mut raw_in_audio) }.is_ok()
+                && !raw_in_audio.is_null()
+            {
+                let out_audio: IMFMediaType = unsafe { IMFMediaType::from_raw(raw_out_audio) };
+                let in_audio: IMFMediaType = unsafe { IMFMediaType::from_raw(raw_in_audio) };
+                let block_align = STUDIO_AUDIO_CHANNELS * 2;
+                unsafe {
+                    let _ = out_audio.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                    let _ = out_audio.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC);
+                    let _ = out_audio.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                    let _ = out_audio
+                        .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, STUDIO_AUDIO_SAMPLE_RATE);
+                    let _ = out_audio.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, STUDIO_AUDIO_CHANNELS);
+                    let _ = out_audio.SetUINT32(
+                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                        MF_AAC_BITRATE_BYTES_PER_SEC,
+                    );
+                    let _ = out_audio.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0);
+                    let _ = out_audio.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29);
+
+                    let _ = in_audio.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                    let _ = in_audio.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+                    let _ = in_audio.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                    let _ = in_audio
+                        .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, STUDIO_AUDIO_SAMPLE_RATE);
+                    let _ = in_audio.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, STUDIO_AUDIO_CHANNELS);
+                    let _ = in_audio.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+                    let _ = in_audio.SetUINT32(
+                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                        STUDIO_AUDIO_SAMPLE_RATE * block_align,
+                    );
+                }
+                let a_idx = unsafe { sink_writer.AddStream(&out_audio) }.map_err(|e| {
+                    format!("mf_add_audio_stream_failed:0x{:08X}", e.code().0 as u32)
+                })?;
+                unsafe { sink_writer.SetInputMediaType(a_idx, &in_audio, None) }.map_err(|e| {
+                    format!("mf_set_audio_input_type_failed:0x{:08X}", e.code().0 as u32)
+                })?;
+                audio_stream_index = Some(a_idx);
+            }
+        }
+
         unsafe { sink_writer.BeginWriting() }
             .map_err(|e| format!("mf_begin_writing_failed:0x{:08X}", e.code().0 as u32))?;
 
@@ -880,13 +1018,16 @@ impl MfHybridMp4Writer {
             byte_stream: Some(byte_stream),
             sink_writer: Some(sink_writer),
             video_stream_index,
+            audio_stream_index,
             last_pts: -1,
+            last_audio_pts: -1,
             y_buf: vec![0u8; (width as usize) * (height as usize)],
             uv_buf: vec![0u8; (width as usize) * ((height as usize) / 2)],
+            pcm_scratch: Vec::new(),
         })
     }
 
-    fn write_frame(&mut self, frame: &ImageBuf, frame_idx: i64) -> Result<(), String> {
+    pub(crate) fn write_frame(&mut self, frame: &ImageBuf, frame_idx: i64) -> Result<(), String> {
         let sink_writer = self
             .sink_writer
             .as_ref()
@@ -970,9 +1111,96 @@ impl MfHybridMp4Writer {
         Ok(())
     }
 
-    fn finalize(mut self) -> Result<(), String> {
+    pub(crate) fn write_audio_samples(
+        &mut self,
+        interleaved_f32: &[f32],
+        nb_samples: u32,
+        channels: u32,
+        pts_samples: i64,
+    ) -> Result<(), String> {
+        let Some(audio_idx) = self.audio_stream_index else {
+            return Ok(());
+        };
+        let sink_writer = self
+            .sink_writer
+            .as_ref()
+            .ok_or_else(|| "mf_sink_writer_closed".to_string())?;
+        if nb_samples == 0 || channels != STUDIO_AUDIO_CHANNELS {
+            return Ok(());
+        }
+        let total = (nb_samples as usize) * (channels as usize);
+        if interleaved_f32.len() < total {
+            return Err("mf_audio_pcm_truncated".to_string());
+        }
+
+        let safe_pts = if self.last_audio_pts >= 0 && pts_samples < self.last_audio_pts {
+            self.last_audio_pts
+        } else {
+            pts_samples
+        };
+        self.last_audio_pts = safe_pts + (nb_samples as i64);
+
+        self.pcm_scratch.resize(total, 0);
+        for (dst, &src) in self.pcm_scratch.iter_mut().zip(interleaved_f32.iter().take(total)) {
+            let c = if src.is_finite() { src.clamp(-1.0, 1.0) } else { 0.0 };
+            *dst = (c * 32767.0).round() as i16;
+        }
+
+        let byte_count = (total * std::mem::size_of::<i16>()) as u32;
+        let api = DynamicMfApi::get();
+        let create_buf = api.mf_create_memory_buffer.ok_or("mf_create_buf_missing")?;
+        let create_sample = api.mf_create_sample.ok_or("mf_create_sample_missing")?;
+
+        let mut raw_buf: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { create_buf(byte_count, &mut raw_buf) };
+        if hr.is_err() || raw_buf.is_null() {
+            return Err(format!("mf_alloc_audio_buf_failed:0x{:08X}", hr.0 as u32));
+        }
+        let mb: IMFMediaBuffer = unsafe { IMFMediaBuffer::from_raw(raw_buf) };
+        let mut dst_ptr: *mut u8 = std::ptr::null_mut();
+        let mut max_len = 0u32;
+        unsafe { mb.Lock(&mut dst_ptr, Some(&mut max_len), None) }
+            .map_err(|e| format!("mf_lock_audio_buf_failed:0x{:08X}", e.code().0 as u32))?;
+        if dst_ptr.is_null() || max_len < byte_count {
+            let _ = unsafe { mb.Unlock() };
+            return Err("mf_audio_buf_too_small".to_string());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.pcm_scratch.as_ptr().cast::<u8>(),
+                dst_ptr,
+                byte_count as usize,
+            );
+            let _ = mb.Unlock();
+            let _ = mb.SetCurrentLength(byte_count);
+        }
+
+        let mut raw_sample: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { create_sample(&mut raw_sample) };
+        if hr.is_err() || raw_sample.is_null() {
+            return Err(format!("mf_create_audio_sample_failed:0x{:08X}", hr.0 as u32));
+        }
+        let sample: IMFSample = unsafe { IMFSample::from_raw(raw_sample) };
+        let sample_time = (safe_pts * MF_HNS_PER_SECOND) / (STUDIO_AUDIO_SAMPLE_RATE as i64);
+        let sample_dur =
+            ((nb_samples as i64) * MF_HNS_PER_SECOND) / (STUDIO_AUDIO_SAMPLE_RATE as i64);
+        unsafe {
+            sample
+                .AddBuffer(&mb)
+                .map_err(|e| format!("mf_audio_add_buf_failed:0x{:08X}", e.code().0 as u32))?;
+            let _ = sample.SetSampleTime(sample_time);
+            let _ = sample.SetSampleDuration(sample_dur.max(1));
+            sink_writer
+                .WriteSample(audio_idx, &sample)
+                .map_err(|e| format!("mf_write_audio_sample_failed:0x{:08X}", e.code().0 as u32))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finalize(mut self) -> Result<PathBuf, String> {
         let fin_res = if let Some(sw) = self.sink_writer.as_ref() {
-            unsafe { sw.Finalize() }.map_err(|e| format!("mf_finalize_failed:0x{:08X}", e.code().0 as u32))
+            unsafe { sw.Finalize() }
+                .map_err(|e| format!("mf_finalize_failed:0x{:08X}", e.code().0 as u32))
         } else {
             Err("mf_sink_writer_missing".to_string())
         };
@@ -987,12 +1215,7 @@ impl MfHybridMp4Writer {
         }
         self.byte_stream.take();
         fin_res?;
-        if self.final_path.exists() {
-            let _ = std::fs::remove_file(&self.final_path);
-        }
-        std::fs::rename(&self.temp_path, &self.final_path)
-            .map_err(|e| format!("atomic_rename_mp4_failed:{e}"))?;
-        Ok(())
+        commit_temp_output_atomically_or_rescue(&self.temp_path, &self.final_path)
     }
 }
 
@@ -1010,21 +1233,211 @@ impl Drop for MfHybridMp4Writer {
     }
 }
 
+/// 写带合法 GCE 透明帧间差分与脏矩形裁剪的高效 GIF89a 文件到 `dest_path`。
+pub(crate) fn write_gif_with_2pass_delta(
+    frames: &[ImageBuf],
+    width: u32,
+    height: u32,
+    delay_cs: u16,
+    loop_count: i32,
+    enable_dithering: bool,
+    dest_path: &Path,
+) -> Result<u64, String> {
+    if frames.is_empty() {
+        return Err("gif_no_frames_to_encode".to_string());
+    }
+    let w16 = u16::try_from(width).map_err(|_| "gif_width_overflow".to_string())?;
+    let h16 = u16::try_from(height).map_err(|_| "gif_height_overflow".to_string())?;
+
+    // 2-pass 多帧均匀采样直方图（最多采样 48 帧兼顾色彩全面性与速度）
+    let mut opt = GifPaletteOptimizer::new(true, enable_dithering, true);
+    opt.reset_histogram();
+    let stride = (frames.len() / 48).max(1);
+    for (idx, f) in frames.iter().enumerate() {
+        if idx == 0 || idx + 1 == frames.len() || idx.is_multiple_of(stride) {
+            opt.accumulate_histogram(f);
+        }
+    }
+    opt.finalize_palette_from_histogram();
+
+    let mut gct = Vec::with_capacity(256 * 3);
+    for i in 0..256 {
+        gct.push(opt.palette_r[i]);
+        gct.push(opt.palette_g[i]);
+        gct.push(opt.palette_b[i]);
+    }
+
+    if let Some(parent) = dest_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let mut encoded = Vec::with_capacity(frames.len() * 1024 + 1024);
+    {
+        let mut enc = GifCrateEncoder::new(&mut encoded, w16, h16, &gct)
+            .map_err(|e| format!("gif_encoder_init_failed:{e}"))?;
+        if loop_count == 0 {
+            let _ = enc.set_repeat(GifRepeat::Infinite);
+        } else if loop_count > 0 {
+            let _ = enc.set_repeat(GifRepeat::Finite((loop_count as u32).min(u16::MAX as u32) as u16));
+        }
+
+        for (idx, f) in frames.iter().enumerate() {
+            let q = opt
+                .quantize_frame(f)
+                .ok_or_else(|| "gif_quantize_failed".to_string())?;
+            let (left, top, fw, fh, sub_buf) = if idx == 0 {
+                (0u16, 0u16, w16, h16, q.indices)
+            } else {
+                let dl = q.dirty_left.min(width.saturating_sub(1));
+                let dt = q.dirty_top.min(height.saturating_sub(1));
+                let dr = q.dirty_right.clamp(dl + 1, width);
+                let db = q.dirty_bottom.clamp(dt + 1, height);
+                let sub_w = (dr - dl) as usize;
+                let sub_h = (db - dt) as usize;
+                let mut cropped = Vec::with_capacity(sub_w * sub_h);
+                for y in dt..db {
+                    let row_start = (y as usize) * (width as usize) + (dl as usize);
+                    cropped.extend_from_slice(&q.indices[row_start..row_start + sub_w]);
+                }
+                (dl as u16, dt as u16, sub_w as u16, sub_h as u16, cropped)
+            };
+
+            let mut gf = GifCrateFrame::from_indexed_pixels(fw, fh, sub_buf, if idx == 0 { None } else { Some(255) });
+            gf.left = left;
+            gf.top = top;
+            gf.delay = delay_cs;
+            gf.dispose = DisposalMethod::Keep;
+            enc.write_frame(&gf)
+                .map_err(|e| format!("gif_write_frame_failed:{e}"))?;
+        }
+    }
+
+    std::fs::write(dest_path, &encoded).map_err(|e| format!("write_gif_temp_failed:{e}"))?;
+    Ok(encoded.len() as u64)
+}
+
+pub(crate) struct StreamingGifState {
+    optimizer: GifPaletteOptimizer,
+    encoder: GifCrateEncoder<BufWriter<File>>,
+    frames_written: u64,
+}
+
+impl StreamingGifState {
+    fn open(
+        width: u32,
+        height: u32,
+        loop_count: i32,
+        enable_dithering: bool,
+        warmup_frames: &[ImageBuf],
+        dest_path: &Path,
+    ) -> Result<Self, String> {
+        let w16 = u16::try_from(width).map_err(|_| "gif_width_overflow".to_string())?;
+        let h16 = u16::try_from(height).map_err(|_| "gif_height_overflow".to_string())?;
+        let mut optimizer = GifPaletteOptimizer::new(true, enable_dithering, true);
+        optimizer.reset_histogram();
+        let stride = (warmup_frames.len() / 48).max(1);
+        for (idx, f) in warmup_frames.iter().enumerate() {
+            if idx == 0 || idx + 1 == warmup_frames.len() || idx.is_multiple_of(stride) {
+                optimizer.accumulate_histogram(f);
+            }
+        }
+        optimizer.finalize_palette_from_histogram();
+
+        let mut gct = Vec::with_capacity(256 * 3);
+        for i in 0..256 {
+            gct.push(optimizer.palette_r[i]);
+            gct.push(optimizer.palette_g[i]);
+            gct.push(optimizer.palette_b[i]);
+        }
+        if let Some(parent) = dest_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = File::create(dest_path).map_err(|e| format!("gif_temp_create_failed:{e}"))?;
+        let mut encoder = GifCrateEncoder::new(BufWriter::new(file), w16, h16, &gct)
+            .map_err(|e| format!("gif_encoder_init_failed:{e}"))?;
+        if loop_count == 0 {
+            let _ = encoder.set_repeat(GifRepeat::Infinite);
+        } else if loop_count > 0 {
+            let _ = encoder
+                .set_repeat(GifRepeat::Finite((loop_count as u32).min(u16::MAX as u32) as u16));
+        }
+        Ok(Self {
+            optimizer,
+            encoder,
+            frames_written: 0,
+        })
+    }
+
+    fn push_frame(&mut self, frame: &ImageBuf, width: u32, height: u32, delay_cs: u16) -> Result<(), String> {
+        let q = self
+            .optimizer
+            .quantize_frame(frame)
+            .ok_or_else(|| "gif_quantize_failed".to_string())?;
+        let is_first = self.frames_written == 0;
+        let (left, top, fw, fh, sub_buf) = if is_first {
+            (0u16, 0u16, width as u16, height as u16, q.indices)
+        } else {
+            let dl = q.dirty_left.min(width.saturating_sub(1));
+            let dt = q.dirty_top.min(height.saturating_sub(1));
+            let dr = q.dirty_right.clamp(dl + 1, width);
+            let db = q.dirty_bottom.clamp(dt + 1, height);
+            let sub_w = (dr - dl) as usize;
+            let sub_h = (db - dt) as usize;
+            let mut cropped = Vec::with_capacity(sub_w * sub_h);
+            for y in dt..db {
+                let row_start = (y as usize) * (width as usize) + (dl as usize);
+                cropped.extend_from_slice(&q.indices[row_start..row_start + sub_w]);
+            }
+            (dl as u16, dt as u16, sub_w as u16, sub_h as u16, cropped)
+        };
+        let mut gf = GifCrateFrame::from_indexed_pixels(
+            fw,
+            fh,
+            sub_buf,
+            if is_first { None } else { Some(255) },
+        );
+        gf.left = left;
+        gf.top = top;
+        gf.delay = delay_cs;
+        gf.dispose = DisposalMethod::Keep;
+        self.encoder
+            .write_frame(&gf)
+            .map_err(|e| format!("gif_write_frame_failed:{e}"))?;
+        self.frames_written += 1;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<(), String> {
+        let mut bw = self
+            .encoder
+            .into_inner()
+            .map_err(|e| format!("gif_finalize_flush_failed:{e}"))?;
+        bw.flush().map_err(|e| format!("gif_bufwriter_flush_failed:{e}"))
+    }
+}
+
 pub(crate) enum StudioVideoEncoder {
     Gif {
         width: u32,
         height: u32,
         delay_cs: u16,
         loop_count: i32,
-        output_path: PathBuf,
+        enable_dithering: bool,
+        temp_path: PathBuf,
+        final_path: PathBuf,
         frames: Vec<ImageBuf>,
-        streaming: Option<Box<(GifPaletteOptimizer, LightweightGifEncoder)>>,
+        streaming: Option<Box<StreamingGifState>>,
     },
     AnimatedWebp {
         width: u32,
         height: u32,
         frame_delay_ms: u32,
-        output_path: PathBuf,
+        temp_path: PathBuf,
+        final_path: PathBuf,
         vp8l_chunks: Vec<Vec<u8>>,
     },
     MfHardwareMp4 {
@@ -1032,12 +1445,14 @@ pub(crate) enum StudioVideoEncoder {
         codec: MfVideoCodec,
         fps: u32,
         bitrate_bps: u64,
+        enable_audio: bool,
         temp_path: PathBuf,
         final_path: PathBuf,
         width: u32,
         height: u32,
     },
     MfHybridMp4(Box<MfHybridMp4Writer>),
+    FfmpegWebm(Box<FfmpegWebmWriter>),
 }
 
 impl StudioVideoEncoder {
@@ -1046,17 +1461,21 @@ impl StudioVideoEncoder {
         height: u32,
         opts: &StudioExportOptions,
         output_path: &Path,
+        enable_audio: bool,
     ) -> Result<Self, String> {
         let fps = opts.fps.clamp(1, 60);
         match opts.format {
             StudioExportFormat::GifWeChat | StudioExportFormat::GifHd => {
                 let delay_cs = (100 / fps.clamp(1, 50)).max(2) as u16;
+                let enable_dithering = opts.quality != StudioExportQuality::Compact;
                 Ok(Self::Gif {
                     width,
                     height,
                     delay_cs,
                     loop_count: opts.gif_loop_count,
-                    output_path: output_path.to_path_buf(),
+                    enable_dithering,
+                    temp_path: make_sibling_temp_path(output_path, "gif"),
+                    final_path: output_path.to_path_buf(),
                     frames: Vec::new(),
                     streaming: None,
                 })
@@ -1065,7 +1484,8 @@ impl StudioVideoEncoder {
                 width,
                 height,
                 frame_delay_ms: (1000 / fps).max(16),
-                output_path: output_path.to_path_buf(),
+                temp_path: make_sibling_temp_path(output_path, "webp"),
+                final_path: output_path.to_path_buf(),
                 vp8l_chunks: Vec::new(),
             }),
             StudioExportFormat::Mp4H264 | StudioExportFormat::Mp4Hevc => {
@@ -1086,22 +1506,15 @@ impl StudioVideoEncoder {
                     MfVideoCodec::H264
                 };
 
-                // 优先尝试硬件 D3D11 + MF 编码器（规避 NVENC/QSV/AMF 对 <160x120 极小分辨率的硬限）；
-                // 无硬件 MFT 或极小分辨率时无缝切换原生 MF SinkWriter
+                // 优先尝试硬件 D3D11 + MF 编码器（启用原生 AAC 音轨）；
+                // 若硬件编码器不可用、分辨率过小或硬件初始化静默关闭了音频，无缝切换支持 AAC 的原生 MF SinkWriter！
                 if even_w >= 160 && even_h >= 120 {
                     if let Some(parent) = output_path.parent()
                         && !parent.as_os_str().is_empty()
                     {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    let hw_temp = output_path.with_file_name(format!(
-                        ".{}.hw_tmp_{}.mp4",
-                        output_path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("studio"),
-                        std::process::id()
-                    ));
+                    let hw_temp = make_sibling_temp_path(output_path, "hw_mp4");
                     let mut hw = Box::new(MfD3d11Encoder::new());
                     let cfg = MfD3d11EncoderConfig {
                         codec,
@@ -1109,23 +1522,25 @@ impl StudioVideoEncoder {
                         height: even_h,
                         fps,
                         bitrate_bps,
-                        enable_audio: false,
-                        audio_sample_rate: 48_000,
-                        audio_channels: 2,
+                        enable_audio,
+                        audio_sample_rate: STUDIO_AUDIO_SAMPLE_RATE,
+                        audio_channels: STUDIO_AUDIO_CHANNELS,
                         output_path_utf8: hw_temp.to_string_lossy().into_owned(),
                     };
-                    if hw.initialize(cfg).is_ok() {
+                    if hw.initialize(cfg).is_ok() && (!enable_audio || hw.is_audio_enabled()) {
                         return Ok(Self::MfHardwareMp4 {
                             inner: hw,
                             codec,
                             fps,
                             bitrate_bps,
+                            enable_audio,
                             temp_path: hw_temp,
                             final_path: output_path.to_path_buf(),
                             width: even_w,
                             height: even_h,
                         });
                     }
+                    hw.abort_and_close();
                     let _ = std::fs::remove_file(&hw_temp);
                 }
 
@@ -1135,11 +1550,24 @@ impl StudioVideoEncoder {
                     even_h,
                     fps,
                     bitrate_bps,
+                    enable_audio,
                     output_path,
                 )?;
                 Ok(Self::MfHybridMp4(Box::new(writer)))
             }
-            StudioExportFormat::WebmVp9 => Err("webm_vp9_encoder_unavailable".to_string()),
+            StudioExportFormat::WebmVp9 => {
+                let even_w = (width & !1).max(16);
+                let even_h = (height & !1).max(16);
+                let writer = FfmpegWebmWriter::open(
+                    even_w,
+                    even_h,
+                    fps,
+                    opts.quality,
+                    enable_audio,
+                    output_path,
+                )?;
+                Ok(Self::FfmpegWebm(Box::new(writer)))
+            }
         }
     }
 
@@ -1150,42 +1578,30 @@ impl StudioVideoEncoder {
                 height,
                 delay_cs,
                 loop_count,
+                enable_dithering,
+                temp_path,
                 frames,
                 streaming,
                 ..
             } => {
-                if let Some(boxed) = streaming.as_deref_mut() {
-                    let (opt, enc) = boxed;
-                    let q = opt
-                        .quantize_frame(&frame)
-                        .ok_or_else(|| "gif_quantize_failed".to_string())?;
-                    if !enc.add_quantized_frame(opt, &q, *delay_cs) {
-                        return Err("gif_add_frame_failed".to_string());
-                    }
-                    return Ok(());
+                if let Some(st) = streaming.as_deref_mut() {
+                    return st.push_frame(&frame, *width, *height, *delay_cs);
                 }
                 frames.push(frame);
-                // 超过 90 帧自动锁定全局调色板并切换流式 LZW 写入，防止长视频爆内存
+                // 超过 90 帧自动锁定 2-pass 全局 255 色调色板并切换流式脏矩形写盘，防长视频 OOM
                 if frames.len() >= 90 {
-                    let w16 = u16::try_from(*width).map_err(|_| "gif_width_overflow".to_string())?;
-                    let h16 = u16::try_from(*height).map_err(|_| "gif_height_overflow".to_string())?;
-                    let mut opt = GifPaletteOptimizer::new(false, true, false);
-                    opt.reset_histogram();
-                    for f in frames.iter() {
-                        opt.accumulate_histogram(f);
-                    }
-                    opt.finalize_palette_from_histogram();
-                    let mut enc = LightweightGifEncoder::new(w16, h16, *loop_count)
-                        .ok_or_else(|| "gif_encoder_init_failed".to_string())?;
+                    let mut st = StreamingGifState::open(
+                        *width,
+                        *height,
+                        *loop_count,
+                        *enable_dithering,
+                        frames,
+                        temp_path,
+                    )?;
                     for f in frames.drain(..) {
-                        let q = opt
-                            .quantize_frame(&f)
-                            .ok_or_else(|| "gif_quantize_failed".to_string())?;
-                        if !enc.add_quantized_frame(&opt, &q, *delay_cs) {
-                            return Err("gif_add_frame_failed".to_string());
-                        }
+                        st.push_frame(&f, *width, *height, *delay_cs)?;
                     }
-                    *streaming = Some(Box::new((opt, enc)));
+                    *streaming = Some(Box::new(st));
                 }
                 Ok(())
             }
@@ -1203,7 +1619,6 @@ impl StudioVideoEncoder {
                 WebPEncoder::new(&mut single)
                     .encode(&rgba, *width, *height, WebpColorType::Rgba8)
                     .map_err(|e| format!("webp_encode_frame_failed:{e}"))?;
-                // RIFF(4) + size(4) + WEBP(4) = 12 bytes header before VP8L/VP8 chunk
                 if single.len() <= 20 {
                     return Err("webp_encoded_chunk_too_small".to_string());
                 }
@@ -1215,6 +1630,7 @@ impl StudioVideoEncoder {
                 codec,
                 fps,
                 bitrate_bps,
+                enable_audio,
                 temp_path,
                 final_path,
                 width,
@@ -1232,17 +1648,18 @@ impl StudioVideoEncoder {
                 ) {
                     Ok(())
                 } else if frame_idx == 0 {
-                    // 首帧硬编被驱动拒绝（如特殊长宽比/分辨率），安全回退至原生 MF SinkWriter
                     let codec = *codec;
                     let w = *width;
                     let h = *height;
                     let fps = *fps;
                     let bps = *bitrate_bps;
+                    let audio = *enable_audio;
                     let fin = final_path.clone();
                     let tmp = temp_path.clone();
                     inner.abort_and_close();
                     let _ = std::fs::remove_file(&tmp);
-                    let mut fallback = MfHybridMp4Writer::open(codec, w, h, fps, bps, &fin)?;
+                    let mut fallback =
+                        MfHybridMp4Writer::open(codec, w, h, fps, bps, audio, &fin)?;
                     fallback.write_frame(&cropped, frame_idx)?;
                     *self = Self::MfHybridMp4(Box::new(fallback));
                     Ok(())
@@ -1254,51 +1671,81 @@ impl StudioVideoEncoder {
                 let cropped = crop_or_pad_even_frame(&frame, writer.width, writer.height);
                 writer.write_frame(&cropped, frame_idx)
             }
+            Self::FfmpegWebm(writer) => writer.write_frame(&frame, frame_idx),
         }
     }
 
-    pub(crate) fn finalize(self) -> Result<(), String> {
+    /// 向支持音轨的封装编码器推送交错 48kHz 立体声 f32 PCM 块（自动按 1024 帧分片喂送）。
+    pub(crate) fn push_audio_chunk(
+        &mut self,
+        interleaved_f32: &[f32],
+        pts_samples: i64,
+    ) -> Result<(), String> {
+        let ch = STUDIO_AUDIO_CHANNELS as usize;
+        let total_frames = interleaved_f32.len() / ch;
+        if total_frames == 0 {
+            return Ok(());
+        }
+        const CHUNK_FRAMES: usize = 1024;
+        let mut cursor = 0usize;
+        while cursor < total_frames {
+            let n = (total_frames - cursor).min(CHUNK_FRAMES);
+            let slice = &interleaved_f32[cursor * ch..(cursor + n) * ch];
+            let chunk_pts = pts_samples + (cursor as i64);
+            match self {
+                Self::MfHardwareMp4 { inner, .. } => {
+                    if !inner.write_audio_samples(slice, n as u32, STUDIO_AUDIO_CHANNELS, chunk_pts)
+                    {
+                        return Err("mf_hw_write_audio_samples_failed".to_string());
+                    }
+                }
+                Self::MfHybridMp4(writer) => {
+                    writer.write_audio_samples(slice, n as u32, STUDIO_AUDIO_CHANNELS, chunk_pts)?;
+                }
+                Self::FfmpegWebm(writer) => {
+                    writer.write_audio_samples(slice, n as u32, STUDIO_AUDIO_CHANNELS, chunk_pts)?;
+                }
+                Self::Gif { .. } | Self::AnimatedWebp { .. } => {}
+            }
+            cursor += n;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finalize(self) -> Result<PathBuf, String> {
         match self {
             Self::Gif {
                 width,
                 height,
                 delay_cs,
                 loop_count,
-                output_path,
+                enable_dithering,
+                temp_path,
+                final_path,
                 frames,
                 streaming,
             } => {
-                let bytes = if let Some(boxed) = streaming {
-                    boxed.1.finish()
+                if let Some(st) = streaming {
+                    st.finish()?;
                 } else {
-                    let w16 = u16::try_from(width).map_err(|_| "gif_width_overflow".to_string())?;
-                    let h16 = u16::try_from(height).map_err(|_| "gif_height_overflow".to_string())?;
-                    let mut opt = GifPaletteOptimizer::new(false, true, false);
-                    opt.reset_histogram();
-                    for f in &frames {
-                        opt.accumulate_histogram(f);
-                    }
-                    opt.finalize_palette_from_histogram();
-                    let mut enc = LightweightGifEncoder::new(w16, h16, loop_count)
-                        .ok_or_else(|| "gif_encoder_init_failed".to_string())?;
-                    for f in &frames {
-                        let q = opt
-                            .quantize_frame(f)
-                            .ok_or_else(|| "gif_quantize_failed".to_string())?;
-                        if !enc.add_quantized_frame(&opt, &q, delay_cs) {
-                            return Err("gif_add_frame_failed".to_string());
-                        }
-                    }
-                    enc.finish()
-                };
-                atomic_write_bytes(&output_path, &bytes, true)
-                    .map_err(|e| format!("write_gif_failed:{e}"))
+                    write_gif_with_2pass_delta(
+                        &frames,
+                        width,
+                        height,
+                        delay_cs,
+                        loop_count,
+                        enable_dithering,
+                        &temp_path,
+                    )?;
+                }
+                commit_temp_output_atomically_or_rescue(&temp_path, &final_path)
             }
             Self::AnimatedWebp {
                 width,
                 height,
                 frame_delay_ms,
-                output_path,
+                temp_path,
+                final_path,
                 vp8l_chunks,
             } => {
                 if vp8l_chunks.is_empty() {
@@ -1309,8 +1756,14 @@ impl StudioVideoEncoder {
                 } else {
                     mux_animated_webp(width, height, frame_delay_ms, &vp8l_chunks)
                 };
-                atomic_write_bytes(&output_path, &out_bytes, true)
-                    .map_err(|e| format!("write_webp_failed:{e}"))
+                if let Some(parent) = temp_path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&temp_path, &out_bytes)
+                    .map_err(|e| format!("write_webp_temp_failed:{e}"))?;
+                commit_temp_output_atomically_or_rescue(&temp_path, &final_path)
             }
             Self::MfHardwareMp4 {
                 mut inner,
@@ -1324,13 +1777,10 @@ impl StudioVideoEncoder {
                     let _ = std::fs::remove_file(&temp_path);
                     return Err("mf_hw_finalize_failed".to_string());
                 }
-                if final_path.exists() {
-                    let _ = std::fs::remove_file(&final_path);
-                }
-                std::fs::rename(&temp_path, &final_path)
-                    .map_err(|e| format!("atomic_rename_hw_mp4_failed:{e}"))
+                commit_temp_output_atomically_or_rescue(&temp_path, &final_path)
             }
             Self::MfHybridMp4(writer) => writer.finalize(),
+            Self::FfmpegWebm(writer) => writer.finalize(),
         }
     }
 }
@@ -1355,12 +1805,11 @@ fn bgra_to_tight_rgba(frame: &ImageBuf) -> Vec<u8> {
     out
 }
 
-fn crop_or_pad_even_frame(frame: &ImageBuf, target_w: u32, target_h: u32) -> ImageBuf {
+pub(crate) fn crop_or_pad_even_frame(frame: &ImageBuf, target_w: u32, target_h: u32) -> ImageBuf {
     if frame.width() == target_w && frame.height() == target_h {
         return frame.clone();
     }
-    let mut out =
-        ImageBuf::new_zeroed(target_w, target_h, PixelFormat::Bgra8Straight).unwrap();
+    let mut out = ImageBuf::new_zeroed(target_w, target_h, PixelFormat::Bgra8Straight).unwrap();
     let copy_w = frame.width().min(target_w) as usize;
     let copy_h = frame.height().min(target_h);
     let bpp = frame.format().bytes_per_pixel();
@@ -1388,7 +1837,6 @@ fn mux_animated_webp(
     let mut body = Vec::new();
     body.extend_from_slice(b"WEBP");
 
-    // VP8X chunk (10 bytes): flags (animation 0x02 | alpha 0x10), reserved(3), canvas_w-1(3), canvas_h-1(3)
     body.extend_from_slice(b"VP8X");
     body.extend_from_slice(&10u32.to_le_bytes());
     body.extend_from_slice(&[0x12, 0x00, 0x00, 0x00]);
@@ -1405,19 +1853,16 @@ fn mux_animated_webp(
         ((h_m1 >> 16) & 0xFF) as u8,
     ]);
 
-    // ANIM chunk (6 bytes): bg color BGRA(4) + loop count(2, 0 = infinite)
     body.extend_from_slice(b"ANIM");
     body.extend_from_slice(&6u32.to_le_bytes());
     body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
 
     let dur24 = delay_ms.clamp(1, 0x00FF_FFFF);
     for single in single_riff_frames {
-        // single[12..] 是完整的 `VP8L <len> <payload> [pad]` 子块
         let frame_subchunk = &single[12..];
         let anmf_payload_len = 16 + frame_subchunk.len();
         body.extend_from_slice(b"ANMF");
         body.extend_from_slice(&(anmf_payload_len as u32).to_le_bytes());
-        // x_offset/2 (3B), y_offset/2 (3B), w-1 (3B), h-1 (3B), duration (3B), flags (1B: 0x02 dispose=bg, no-blend)
         body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
         body.extend_from_slice(&[
             (w_m1 & 0xFF) as u8,
