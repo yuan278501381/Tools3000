@@ -466,15 +466,30 @@ fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_overlay_startup_args(raw_args.iter().map(String::as_str));
 
-    let runtime_ns = t3k_isolation::RuntimeNamespace::from_env();
+    let mut runtime_ns = t3k_isolation::RuntimeNamespace::from_env();
+    if let Some(clean_ns) = parsed
+        .namespace
+        .as_deref()
+        .and_then(t3k_isolation::sanitize_namespace_prefix)
+    {
+        let is_prod = clean_ns == t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        runtime_ns.prefix = clean_ns.clone();
+        if !is_prod {
+            runtime_ns.allow_scm_service = false;
+        }
+        // SAFETY: 此时处于进程入口单线程初始化阶段（尚未创建任何后台线程），同步显式 CLI --namespace
+        // 至进程环境变量，保证启用 prod-namespace 编译的产物在传入 --namespace 时子模块与主入口 100% 物理隔离。
+        unsafe {
+            std::env::set_var(t3k_isolation::constants::ENV_RUNTIME_NS, &clean_ns);
+            if !is_prod {
+                std::env::set_var(t3k_isolation::constants::ENV_ALLOW_SCM_SERVICE, "0");
+            }
+        }
+    }
     let log_dir = t3k_system::resolve_app_data_directory(&runtime_ns)
         .path
         .join("logs");
-    let ns_stem = parsed
-        .namespace
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(runtime_ns.prefix.as_str());
+    let ns_stem = runtime_ns.prefix.as_str();
     let mut sink_cfg = RotatingSinkConfig::new(log_dir);
     sink_cfg.log_file_stem = format!("{ns_stem}_overlay");
     sink_cfg.min_level = LogLevel::from_env_or_default();

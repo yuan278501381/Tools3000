@@ -11,6 +11,11 @@ description = "Tools3000 P3 统一原生视觉合成器（23 类原生桌面窗 
 name = "Tools3000_Overlay"
 path = "src/main.rs"
 
+[features]
+default = []
+# 仅正式生产发布构建启用，与 t3k-isolation 保持命名空间语义一致
+prod-namespace = ["t3k-isolation/prod-namespace"]
+
 [dependencies]
 t3k-isolation = { path = "../t3k-isolation" }
 t3k-logging = { path = "../t3k-logging" }

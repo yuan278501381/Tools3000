@@ -392,7 +392,7 @@ jobs:
           $Targets = @(
             @{ Package = "t3k-app";                 Bin = "Tools3000.exe";               AllowNoDefaultArm64 = $true;  SupportsProdNs = $true  },
             @{ Package = "tools3000_gpui_host";     Bin = "Tools3000_GpuiHost.exe";      AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
-            @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
+            @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
             @{ Package = "t3k-media-worker";        Bin = "Tools3000_Worker.exe";        AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
             @{ Package = "t3k-service";             Bin = "Tools3000_Service.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
             @{ Package = "tools3000_picasa_viewer"; Bin = "Tools3000_Picasa_Viewer.exe"; AllowNoDefaultArm64 = $false; SupportsProdNs = $false },

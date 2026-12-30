@@ -23,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:ProdNamespaceExplicitlyBound = $PSBoundParameters.ContainsKey("ProdNamespace")
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -104,7 +105,7 @@ function Remove-PackageDirectorySafely {
 $BuildTargets = @(
     @{ Package = "t3k-app";                 Bin = "Tools3000.exe";               AllowNoDefaultArm64 = $true;  SupportsProdNs = $true  },
     @{ Package = "tools3000_gpui_host";     Bin = "Tools3000_GpuiHost.exe";      AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
-    @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
+    @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
     @{ Package = "t3k-media-worker";        Bin = "Tools3000_Worker.exe";        AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
     @{ Package = "t3k-service";             Bin = "Tools3000_Service.exe";       AllowNoDefaultArm64 = $false; SupportsProdNs = $true  },
     @{ Package = "tools3000_picasa_viewer"; Bin = "Tools3000_Picasa_Viewer.exe"; AllowNoDefaultArm64 = $false; SupportsProdNs = $false },
@@ -121,6 +122,10 @@ function Invoke-BuildArch {
     $IsCrossCompile = ($TargetArch -ne $HostArch)
     $TargetTriple = if ($TargetArch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
     $IsRelease = ($BuildConfig -ne "Debug")
+    $EffectiveProdNamespace = [bool]$ProdNamespace
+    if (-not $script:ProdNamespaceExplicitlyBound -and $Package -and $IsRelease) {
+        $EffectiveProdNamespace = $true
+    }
     $ProfileDir = if ($IsRelease) { "release" } else { "debug" }
     $TargetOutDir = if ($IsCrossCompile) {
         Join-Path $ProjectRoot "target\$TargetTriple\$ProfileDir"
@@ -153,11 +158,11 @@ function Invoke-BuildArch {
         if ($TargetArch -eq "arm64" -and $t.AllowNoDefaultArm64) {
             $cargoArgs.Add("--no-default-features")
         }
-        if ($ProdNamespace -and $t.SupportsProdNs) {
+        if ($EffectiveProdNamespace -and $t.SupportsProdNs) {
             $cargoArgs.Add("--features")
             $cargoArgs.Add("prod-namespace")
         }
-        Write-Host "  [CARGO] $($t.Bin) (package=$($t.Package))..." -ForegroundColor Cyan
+        Write-Host "  [CARGO] $($t.Bin) (package=$($t.Package), prodNamespace=$($EffectiveProdNamespace -and $t.SupportsProdNs))..." -ForegroundColor Cyan
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) {
             Write-Error-Exit "Cargo 编译失败: $($t.Package)"

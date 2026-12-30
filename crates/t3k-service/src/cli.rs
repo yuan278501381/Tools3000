@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use t3k_isolation::{RuntimeNamespace, is_valid_windows_sid};
+use t3k_isolation::{RuntimeNamespace, is_valid_windows_sid, sanitize_namespace_prefix};
 
 use crate::ipc::protocol::{
     KERNEL_AUTH_PIPE_NAME, is_valid_pipe_token, make_token_pipe_name, make_user_sid_pipe_name,
@@ -36,6 +36,7 @@ pub struct ParsedCliArgs {
     pub has_client_sid_arg: bool,
     pub custom_db_dir: Option<PathBuf>,
     pub test_only_drive: Option<char>,
+    pub namespace: Option<String>,
 }
 
 /// 校验与端点裁决后的运行配置。
@@ -71,8 +72,10 @@ where
     F: FnMut(&str) -> Option<String>,
 {
     let mut parsed = ParsedCliArgs::default();
-    for raw in args.into_iter().skip(1) {
-        let arg = raw.as_ref();
+    let raw_list: Vec<String> = args.into_iter().skip(1).map(|a| a.as_ref().to_string()).collect();
+    let mut i = 0usize;
+    while i < raw_list.len() {
+        let arg = raw_list[i].as_str();
         if arg == CLI_FLAG_IFILTER_WORKER {
             parsed.ifilter_worker = true;
         } else if arg == CLI_FLAG_DEBUG {
@@ -90,7 +93,17 @@ where
             if !unquoted.is_empty() {
                 parsed.custom_db_dir = Some(PathBuf::from(unquoted));
             }
+        } else if let Some(val) = arg.strip_prefix("--namespace=") {
+            if let Some(clean) = sanitize_namespace_prefix(strip_matching_quotes(val)) {
+                parsed.namespace = Some(clean);
+            }
+        } else if arg == "--namespace" && i + 1 < raw_list.len() {
+            i += 1;
+            if let Some(clean) = sanitize_namespace_prefix(strip_matching_quotes(&raw_list[i])) {
+                parsed.namespace = Some(clean);
+            }
         }
+        i += 1;
     }
 
     if let Some(e2e_env) = env_lookup(ENV_TOOLS3000_E2E) {
@@ -127,6 +140,30 @@ fn strip_matching_quotes(mut s: &str) -> &str {
         s = &s[1..s.len() - 1];
     }
     s
+}
+
+/// 将 CLI 显式 `--namespace` 覆盖融合进环境变量基线，返回 `(生效命名空间, 是否激活自定义隔离命名空间)`。
+///
+/// 关键保证：
+/// - 启用 `prod-namespace` 编译的二进制在命令行显式传入 `--namespace <CustomNS>` 时，强制覆写前缀、
+///   关闭 `allow_scm_service` 并标记自定义隔离，100% 与宿主生产服务物理隔离；
+/// - 命令行传入 `--namespace Tools3000`（如 SCM `binPath` 注册参数）时保留生产态 `allow_scm_service`。
+pub fn resolve_service_runtime_namespace(
+    parsed: &ParsedCliArgs,
+    mut base_ns: RuntimeNamespace,
+    env_has_runtime_ns: bool,
+) -> (RuntimeNamespace, bool) {
+    if let Some(ref cli_ns) = parsed.namespace {
+        let is_custom = cli_ns != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        base_ns.prefix = cli_ns.clone();
+        if is_custom {
+            base_ns.allow_scm_service = false;
+        }
+        return (base_ns, is_custom);
+    }
+    let is_custom =
+        env_has_runtime_ns && base_ns.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+    (base_ns, is_custom)
 }
 
 /// 根据命令行、进程身份与隔离命名空间裁决最终命名管道端点与单实例配置。
@@ -297,5 +334,35 @@ mod tests {
             ep_e2e.compat_pipe_name.as_deref(),
             Some(r"\\.\pipe\Tools3000SearchPipe-0123456789abcdef0123456789abcdef")
         );
+    }
+
+    #[test]
+    fn cli_namespace_overrides_prod_base_while_preserving_prod_scm_flag() {
+        let prod_base = RuntimeNamespace {
+            prefix: t3k_isolation::constants::PROD_NAMESPACE_PREFIX.to_string(),
+            data_dir_override: None,
+            allow_scm_service: true,
+            repo_isolation_root: None,
+        };
+
+        let custom_cli = parse_cli_args(
+            ["Tools3000_Service.exe", "--namespace", "Tools3000RustSmoke"],
+            |_| None,
+        );
+        let (custom_ns, custom_active) =
+            resolve_service_runtime_namespace(&custom_cli, prod_base.clone(), false);
+        assert_eq!(custom_ns.prefix, "Tools3000RustSmoke");
+        assert!(!custom_ns.allow_scm_service);
+        assert!(custom_active);
+
+        let eq_cli = parse_cli_args(
+            ["Tools3000_Service.exe", "--namespace=Tools3000"],
+            |_| None,
+        );
+        let (prod_ns, prod_custom_active) =
+            resolve_service_runtime_namespace(&eq_cli, prod_base, false);
+        assert_eq!(prod_ns.prefix, "Tools3000");
+        assert!(prod_ns.allow_scm_service);
+        assert!(!prod_custom_active);
     }
 }
