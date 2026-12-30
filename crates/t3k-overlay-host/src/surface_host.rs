@@ -273,7 +273,21 @@ pub fn should_purge_idle_and_exit(now_ms: u64, idle_grace_ms: u64, has_live_pins
     g.can_purge_idle(now_ms, idle_grace_ms, has_live_pins)
 }
 
-/// 冷路径内存回收与空闲工作集修剪（受 `QuietIdleWatermarkGuard` 与 HDD 零换页保护约束）。
+/// L1 轻冷回收（窗体关闭/隐藏瞬间调用）：立刻释放大块单窗显存/位图/渲染缓存并执行 `dxgi3.Trim()`，
+/// **保活** `SharedGpuContext` 核心 D3D11/D2D1/DComp 设备壳（仅约 3~5MB），确保下次 F1 截图与手势
+/// 无需重新创建整套 GPU 设备（省去 30~90ms 重建与缺页延迟）。
+pub fn on_window_hidden_l1_surface_trim() {
+    crate::capture::markup_d2d::clear_roi_bitmap_cache();
+    crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+    crate::render::d2d::clear_render_caches();
+    SharedGpuContext::global().trim_cold_path();
+    t3k_logging::t3k_info!(
+        "[INFO] surface_host L1 surface trim: gpu_devices_kept_warm={}",
+        SharedGpuContext::global().has_live_devices()
+    );
+}
+
+/// L2 深度冷路径内存回收与空闲工作集修剪（仅在低内存告警、主动清理或超长闲置时触发；受 `QuietIdleWatermarkGuard` 与 HDD 零换页保护约束）。
 pub fn on_all_windows_closed_cold_path() {
     on_all_windows_closed_cold_path_inner(false);
 }

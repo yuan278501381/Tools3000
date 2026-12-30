@@ -236,9 +236,14 @@ fn rgb_to_cmyk(r: u8, g: u8, b: u8) -> (i32, i32, i32, i32) {
     (c.clamp(0, 100), m.clamp(0, 100), y.clamp(0, 100), (k * 100.0).round() as i32)
 }
 
-/// 从冻屏底图采样物理像素坐标处的 BGRA8 像素值（严格 clamp 至 `[0, w-1] x [0, h-1]`，杜绝最右/最底 1px 假色 `#2C2420`）。
+/// 从冻屏底图采样物理像素坐标处的 BGRA8 像素值（支持纯 GPU 零拷贝首帧 0.03ms 微型采样，严格 clamp 杜绝假色）。
 pub fn sample_frozen_pixel_bgra(frozen: Option<&ImageBuf>, bounds: RectI, pt: (i32, i32)) -> [u8; 4] {
     let Some(img) = frozen else {
+        if let Some(gpu_px) =
+            crate::capture::live_window::gpu_freeze::sample_pixel_from_gpu(bounds, pt)
+        {
+            return gpu_px;
+        }
         return [32, 36, 44, 255];
     };
     let w = img.width() as i32;
@@ -1536,7 +1541,14 @@ fn build_loupe_patch_bgra(
     bounds: RectI,
     cursor: (i32, i32),
 ) -> Option<ImageBuf> {
-    let src = frozen?;
+    let Some(src) = frozen else {
+        return crate::capture::live_window::gpu_freeze::sample_loupe_patch_from_gpu(
+            bounds,
+            cursor,
+            LOUPE_GRID_X,
+            LOUPE_GRID_Y,
+        );
+    };
     let mut patch = ImageBuf::new_zeroed(LOUPE_GRID_X as u32, LOUPE_GRID_Y as u32, PixelFormat::Bgra8Straight)?;
     let half_x = LOUPE_GRID_X / 2;
     let half_y = LOUPE_GRID_Y / 2;

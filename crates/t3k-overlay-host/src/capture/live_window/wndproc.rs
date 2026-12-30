@@ -968,6 +968,20 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                 }
                 return LRESULT(0);
             }
+            if wparam.0 == crate::capture::live_window::gpu_freeze::GPU_MATERIALIZE_TIMER_ID {
+                unsafe {
+                    let _ = KillTimer(
+                        Some(hwnd),
+                        crate::capture::live_window::gpu_freeze::GPU_MATERIALIZE_TIMER_ID,
+                    );
+                }
+                if is_capture_overlay_active()
+                    && let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock()
+                {
+                    let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
+                }
+                return LRESULT(0);
+            }
             if wparam.0 == PACING_TAIL_TIMER_ID {
                 PACING_TAIL_TIMER_ACTIVE.store(false, Ordering::Release);
                 unsafe {
@@ -1617,5 +1631,90 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// 探测指定前台窗口是否处于全屏独占态（用于 `/capture/autoBypassFullscreen` 免打扰守卫，[2.12]）。
+pub(super) fn is_foreground_fullscreen_app(fg: HWND, self_hwnd: HWND) -> bool {
+    if fg.0.is_null() || fg == self_hwnd {
+        return false;
+    }
+    unsafe {
+        if !IsWindow(Some(fg)).as_bool() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool()
+        {
+            return false;
+        }
+        let mut cls_buf = [0u16; 96];
+        let len = GetClassNameW(fg, &mut cls_buf) as usize;
+        let cls = String::from_utf16_lossy(&cls_buf[..len]);
+        if matches!(
+            cls.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Tools3000_CaptureOverlay"
+        ) {
+            return false;
+        }
+        let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+        let borderless = (style & WS_POPUP.0) != 0 || (style & WS_CAPTION.0) != WS_CAPTION.0;
+        if !borderless {
+            return false;
+        }
+        let mut wrc = windows::Win32::Foundation::RECT::default();
+        let mon = windows::Win32::Graphics::Gdi::MonitorFromWindow(
+            fg,
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+        );
+        let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO {
+            cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetWindowRect(fg, &mut wrc).is_ok()
+            && !mon.is_invalid()
+            && windows::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi).as_bool()
+            && wrc.left <= mi.rcMonitor.left + 1
+            && wrc.top <= mi.rcMonitor.top + 1
+            && wrc.right >= mi.rcMonitor.right - 1
+            && wrc.bottom >= mi.rcMonitor.bottom - 1
+    }
+}
+
+/// 记录当前可安全还焦的原前台窗口句柄（过滤本进程窗口、不可见/最小化窗口，[2.12]）。
+pub(super) fn capture_safe_previous_foreground(self_hwnd_raw: usize) -> usize {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() || fg.0 as usize == self_hwnd_raw {
+        return 0;
+    }
+    unsafe {
+        if !IsWindow(Some(fg)).as_bool()
+            || !IsWindowVisible(fg).as_bool()
+            || IsIconic(fg).as_bool()
+        {
+            return 0;
+        }
+        let mut fg_pid = 0u32;
+        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == std::process::id() {
+            return 0;
+        }
+    }
+    fg.0 as usize
+}
+
+/// 退出截图后安全还焦至启动前的原前台窗口（[2.12]）。
+pub(super) fn restore_previous_foreground(prev_raw: usize) {
+    if prev_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(prev_raw as *mut _);
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool()
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+        {
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
 }

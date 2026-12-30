@@ -11,6 +11,8 @@
 //!    无 Shift `/` 进历史活画布 & `,`/`.` 翻页、`Shift+/` (`?`) 展开快捷键表、方向键/WASD 分流）。
 
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use t3k_capture_grab::{AspectRatioPreset, HitArea, OverlayLifecycleState, OverlayModeKind};
@@ -194,11 +196,52 @@ pub fn resolve_sandbox_config_path() -> PathBuf {
     }
 }
 
-/// 读取当前沙箱 JSON 配置根节点。
+#[derive(Default)]
+struct CachedCaptureConfigRoot {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    value: Option<Value>,
+}
+
+fn capture_config_cache() -> &'static Mutex<CachedCaptureConfigRoot> {
+    static CACHE: OnceLock<Mutex<CachedCaptureConfigRoot>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(CachedCaptureConfigRoot::default()))
+}
+
+/// 主动失效截图配置内存快照缓存（写入磁盘或外部热同步配置后调用）。
+pub fn invalidate_capture_config_cache() {
+    if let Ok(mut g) = capture_config_cache().lock() {
+        g.value = None;
+    }
+}
+
+/// 读取当前沙箱 JSON 配置根节点（带文件 `(path, len, mtime)` 内存快照缓存，热路径 0 磁盘读取与 JSON 反序列化）。
 pub fn load_capture_config_root() -> Value {
+    let cfg_path = resolve_sandbox_config_path();
+    let meta = std::fs::metadata(&cfg_path).ok();
+    let cur_len = meta.as_ref().map_or(0, |m| m.len());
+    let cur_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+
+    if let Ok(g) = capture_config_cache().lock()
+        && let Some(ref cached) = g.value
+        && g.path == cfg_path
+        && g.len == cur_len
+        && g.modified == cur_mtime
+    {
+        return cached.clone();
+    }
+
     let ns = t3k_isolation::RuntimeNamespace::from_env();
     let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
-    load_sandbox_config_from_dir(&app_dir)
+    let fresh = load_sandbox_config_from_dir(&app_dir);
+    if let Ok(mut g) = capture_config_cache().lock() {
+        g.path = cfg_path;
+        g.len = cur_len;
+        g.modified = cur_mtime;
+        g.value = Some(fresh.clone());
+    }
+    fresh
 }
 
 fn beauty_style_from_str(raw: &str) -> BeautyShellStyle {
@@ -576,7 +619,11 @@ pub fn persist_recording_config_patch_to_path(
         let _ = std::fs::create_dir_all(parent);
     }
     let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
-    atomic_write_bytes(cfg_path, &bytes, false).map_err(|e| e.to_string())
+    let res = atomic_write_bytes(cfg_path, &bytes, false);
+    if res.is_ok() {
+        invalidate_capture_config_cache();
+    }
+    res.map_err(|e| e.to_string())
 }
 
 /// 将准备栏非单次录屏配置变更即时原子落盘并通知 P1 同步。
@@ -687,6 +734,7 @@ impl CapturePrefsFlushSnapshot {
         }
         let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
         atomic_write_bytes(&cfg_path, &bytes, false).map_err(|e| e.to_string())?;
+        invalidate_capture_config_cache();
 
         if OverlayIpcClient::global().has_pipe_session() {
             let _ = OverlayIpcClient::global().notify_host(

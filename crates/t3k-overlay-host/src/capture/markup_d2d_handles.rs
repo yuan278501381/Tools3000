@@ -1289,6 +1289,28 @@ pub(crate) fn draw_magnifier_d2d(
         }
     }
 
+    // 正在拖拽拉放大镜实时预览 (`id == u64::MAX`)：仅在镜面中心叠加极克制双层细十字准星（松手落盘后消失，不污染导出）
+    if elem.id == u64::MAX {
+        let arm = (7.0 * sqrt_s).min(rx.min(ry) * 0.28).max(4.5 * sqrt_s);
+        let gap = 1.8 * sqrt_s;
+        let segs = [
+            (pt2f(dst_cx - arm, dst_cy), pt2f(dst_cx - gap, dst_cy)),
+            (pt2f(dst_cx + gap, dst_cy), pt2f(dst_cx + arm, dst_cy)),
+            (pt2f(dst_cx, dst_cy - arm), pt2f(dst_cx, dst_cy - gap)),
+            (pt2f(dst_cx, dst_cy + gap), pt2f(dst_cx, dst_cy + arm)),
+        ];
+        unsafe {
+            brush.SetColor(&dark_halo);
+            for &(a, b) in &segs {
+                rt.DrawLine(a, b, brush, 2.2 * sqrt_s, rs.as_ref());
+            }
+            brush.SetColor(&rgba(1.0, 1.0, 1.0, 0.88));
+            for &(a, b) in &segs {
+                rt.DrawLine(a, b, brush, 1.1 * sqrt_s, rs.as_ref());
+            }
+        }
+    }
+
     // 4. 三明治金属镜圈 + 透镜端宝石锚点 + SSOT 避让倍率角标（严格位于镜面内部底缘上方，绝不被 Bottom 圆柄压字）
     let (in_rx, in_ry) = ((rx - rim_w * 0.52).max(4.0), (ry - rim_w * 0.52).max(4.0));
     unsafe {

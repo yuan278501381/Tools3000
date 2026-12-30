@@ -1591,6 +1591,8 @@ pub struct CaptureTransientHudInput<'a> {
     pub modeless: bool,
     pub dragging_sel: bool,
     pub resizing_sel: bool,
+    /// 正在拉放大镜/拖动已有图元/悬停已有图元或打开弹层时抑制多余悬停瞄准框（1:1 对齐 `9eec225`）。
+    pub suppress_magnifier_reticle: bool,
     pub active_tool: Option<MarkupTool>,
     pub prefs: &'a MarkupPreferences,
     pub ctrl_held: bool,
@@ -1695,7 +1697,7 @@ pub fn draw_capture_transient_huds_d2d(
             input.sel_mon.dpi_scale,
             &blocked,
         );
-        if tool == MarkupTool::Magnifier {
+        if tool == MarkupTool::Magnifier && !input.suppress_magnifier_reticle {
             draw_dynamic_magnifier_reticle_d2d(
                 gfx,
                 rt,

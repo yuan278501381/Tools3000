@@ -36,8 +36,8 @@ use windows_numerics::Vector2;
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 use crate::capture::live_window::hud_renderer::CaptureSceneRenderInput;
 use crate::capture::live_window::popover_widgets::{
-    draw_cached_dimmed_backdrop_with_hole_d2d, draw_cached_frozen_canvas_d2d,
-    draw_cached_frozen_subrect_d2d, draw_capture_first_run_guide_d2d,
+    draw_cached_dimmed_backdrop_with_hole_opt_d2d, draw_cached_frozen_canvas_opt_d2d,
+    draw_cached_frozen_subrect_opt_d2d, draw_capture_first_run_guide_d2d,
 };
 use crate::capture::live_window::toolbar_layout::{
     CaptureToolbarLayoutResult, RecordToolbarExtras, ToolbarAvoidanceExtras, ToolbarExtraContext,
@@ -352,7 +352,9 @@ pub fn draw_capture_scene_full_d2d(
 ) {
     let w = input.bounds.width().max(1) as f32;
     let h = input.bounds.height().max(1) as f32;
-    let opaque_frozen_fast = !input.modeless && !input.is_rec && input.frozen.is_some();
+    let has_frozen_source = input.frozen.is_some()
+        || crate::capture::live_window::gpu_freeze::has_active_gpu_frozen();
+    let opaque_frozen_fast = !input.modeless && !input.is_rec && has_frozen_source;
     if !opaque_frozen_fast {
         unsafe {
             rt.Clear(Some(&D2D1_COLOR_F {
@@ -403,23 +405,22 @@ pub fn draw_capture_scene_full_d2d(
             (None, 0.0)
         };
 
-        let drew_prebaked = input.frozen.is_some_and(|img| {
-            draw_cached_dimmed_backdrop_with_hole_d2d(
+        let drew_prebaked = has_frozen_source
+            && draw_cached_dimmed_backdrop_with_hole_opt_d2d(
                 gfx,
                 rt,
-                img,
+                input.frozen,
                 w,
                 h,
                 hole_opt,
                 hole_rad,
                 dim_a,
                 extras.clip_rect_local,
-            )
-        });
+            );
 
         if !drew_prebaked {
-            if let Some(img) = input.frozen {
-                draw_cached_frozen_canvas_d2d(rt, img, RectF::new(0.0, 0.0, w, h));
+            if has_frozen_source {
+                draw_cached_frozen_canvas_opt_d2d(rt, input.frozen, RectF::new(0.0, 0.0, w, h));
             }
             if let Ok(dim_br) = unsafe {
                 rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, dim_a)), None)
@@ -556,10 +557,18 @@ pub fn draw_capture_scene_full_d2d(
                 {
                     draw_image_buf_d2d(target_rt, bg, sel_local_f, 1.0);
                 }
-            } else if input.beauty_shell.enabled && !input.is_rec
-                && let Some(img) = input.frozen
+            } else if input.beauty_shell.enabled
+                && !input.is_rec
+                && (input.frozen.is_some()
+                    || crate::capture::live_window::gpu_freeze::has_active_gpu_frozen())
             {
-                draw_cached_frozen_subrect_d2d(target_rt, img, sel_local_f, sel_local_f, true);
+                draw_cached_frozen_subrect_opt_d2d(
+                    target_rt,
+                    input.frozen,
+                    sel_local_f,
+                    sel_local_f,
+                    true,
+                );
             }
             let overlay_img = input.translate_session.and_then(|tr_state| match tr_state.mode {
                 InPlaceTranslateMode::Source => None,

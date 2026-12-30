@@ -557,7 +557,8 @@ pub fn execute_collage_outcome(
         CaptureOverlayMultiMonitor::global()
             .lock()
             .ok()
-            .map(|g| {
+            .map(|mut g| {
+                let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
                 let img = g
                     .frozen_canvas
                     .as_deref()
@@ -673,7 +674,8 @@ pub fn execute_collage_outcome(
             let (img, pin_rc) = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
-                .map(|g| {
+                .map(|mut g| {
+                    let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
                     let img = g
                         .frozen_canvas
                         .as_deref()
@@ -709,7 +711,8 @@ pub fn execute_collage_outcome(
             let (crops, mode) = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
-                .map(|g| {
+                .map(|mut g| {
+                    let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
                     let imgs = g
                         .frozen_canvas
                         .as_deref()
@@ -761,12 +764,10 @@ pub fn draw_collage_capture_d2d(
     };
     let surface_rc = RectF::from_xywh(0.0, 0.0, bounds.width() as f32, bounds.height() as f32);
 
-    // 1. 整屏冻屏底图 + 暗场遮罩
-    if let Some(img) = frozen {
-        crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_d2d(
-            rt, img, surface_rc,
-        );
-    }
+    // 1. 整屏冻屏底图 + 暗场遮罩（支持纯 GPU 零拷贝冻屏与常规 CPU 底图双轨）
+    crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
+        rt, frozen, surface_rc,
+    );
     if let Ok(dim) = unsafe {
         rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.50)), None)
     } {
@@ -787,15 +788,15 @@ pub fn draw_collage_capture_d2d(
             (clipped.right - bounds.left) as f32,
             (clipped.bottom - bounds.top) as f32,
         );
-        if let Some(img) = frozen {
+        if frozen.is_some() || crate::capture::live_window::gpu_freeze::has_active_gpu_frozen() {
             unsafe {
                 rt.PushAxisAlignedClip(
                     &rect_f_to_d2d(local_rc),
                     windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
                 );
             }
-            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_d2d(
-                rt, img, surface_rc,
+            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
+                rt, frozen, surface_rc,
             );
             unsafe {
                 rt.PopAxisAlignedClip();

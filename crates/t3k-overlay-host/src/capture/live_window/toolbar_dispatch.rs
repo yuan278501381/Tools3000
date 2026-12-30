@@ -74,6 +74,7 @@ fn extract_regular_capture_bundle()
                 return None;
             }
             super::text_ime::commit_inline_text_edit(&mut ov);
+            let _ = super::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut ov);
             let sel = current_selection_rect(&ov)?;
             let rel = RectI::new(
                 sel.left - ov.virtual_bounds.left,

@@ -128,6 +128,8 @@ pub(crate) fn toggle_or_step_history_recall(
     };
 
     if !ov.history_recall_active {
+        let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(ov);
+        crate::capture::live_window::gpu_freeze::clear_active_gpu_frozen();
         ov.live_frozen_backup = ov.frozen_canvas.clone();
         ov.live_selection_backup = current_selection_rect(ov);
     }
@@ -345,6 +347,7 @@ pub fn handle_key_down_ex(
                     .collect(),
                 detected_lang: box_item.detected_lang.clone(),
             };
+            let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(ov);
             if let Some(canvas) = ov.frozen_canvas.clone() {
                 match run_text_replace_apply(
                     canvas.as_ref(),

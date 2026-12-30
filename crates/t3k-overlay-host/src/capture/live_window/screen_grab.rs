@@ -18,14 +18,16 @@ use std::time::{Duration, Instant};
 
 use t3k_capture_grab::backend::{
     DisplayRotation, HdrDisplayInfo, blit_hdr_slice_clipped_into_virtual_canvas,
-    compose_per_monitor_slices, orient_dxgi_surface_to_desktop_rect, resolve_hdr_slice_for_rect,
-    tone_map_hdr_fp16_surface_strided, tone_map_hdr_pq10_surface_strided,
+    compose_per_monitor_slices, orient_dxgi_surface_to_desktop_rect,
+    resolve_hdr_slice_for_rect, tone_map_hdr_fp16_surface_strided,
+    tone_map_hdr_pq10_surface_strided,
 };
 use t3k_capture_grab::cursor_composite::composite_live_cursor_onto_bgra;
 use t3k_capture_grab::multi_monitor::{
     CaptureMultiMonitorPlan, PhysicalMonitorArea, build_capture_monitor_viewports,
-    resolve_monitor_work_for_point_with_rects, resolve_monitor_work_for_rect_with_rects,
-    select_monitor_for_point_physical, select_monitor_for_rect_physical,
+    build_freeze_capture_slices, resolve_monitor_work_for_point_with_rects,
+    resolve_monitor_work_for_rect_with_rects, select_monitor_for_point_physical,
+    select_monitor_for_rect_physical,
 };
 use t3k_graphics::color_pipeline::DEFAULT_SDR_WHITE_NITS;
 use t3k_graphics::glass_bar::capture_screen_rect_bgra;
@@ -64,8 +66,10 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIOutput6, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MONITORINFOEXW, MonitorFromPoint,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
+    CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush,
+    GetDC, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW,
+    MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -80,7 +84,7 @@ use std::sync::OnceLock;
 use crate::native_win::{
     apply_display_affinity, capture_virtual_screen_bgra, compute_effective_ui_scale_for_monitor,
     compute_effective_ui_scale_for_point, compute_monitor_scale_pair,
-    compute_physical_dpi_scale_for_point, load_sandbox_config, to_wide_null,
+    compute_physical_dpi_scale_for_point, to_wide_null,
 };
 
 const DEFAULT_HDR_ACQUIRE_TIMEOUT_MS: u32 = 220;
@@ -261,13 +265,150 @@ impl Default for ScreenFreezeOptions {
     }
 }
 
-/// 从隔离沙箱配置读取 `/capture/includeCursor`（默认 `false`）。
+/// 从内存缓存配置读取 `/capture/includeCursor`（默认 `false`，0 重复读盘）。
 pub fn resolve_include_cursor_config() -> bool {
-    let cfg = load_sandbox_config();
+    let cfg = crate::capture::live_window::prefs_io::load_capture_config_root();
     cfg.get("capture")
         .and_then(|c| c.get("includeCursor"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
+}
+
+/// 单 DIBSection 零多余拷贝 GDI 冻屏快路径（1:1 对齐 `9eec225:CaptureOverlayMultiMonitor.cpp`）：
+/// - 仅分配 1 份 `CreateDIBSection` + 1 份 `ImageBuf(Bgra8Premul)`；
+/// - 按真实物理显示器切片 `BitBlt(SRCCOPY | CAPTUREBLT)`（自动跳过异构拼接空气区，受限会话自动降级 `SRCCOPY`）；
+/// - 彻底消灭 3 份 30MB 清零分配、2 次整屏 memcpy 与 746 万次单线程 Alpha 写循环。
+pub fn capture_virtual_desktop_gdi_single_dib(
+    virtual_bounds: RectI,
+    raw_monitors: &[RectI],
+) -> Option<ImageBuf> {
+    const MAX_DIM: i32 = 16_384;
+    let w = virtual_bounds.width();
+    let h = virtual_bounds.height();
+    if w <= 0 || h <= 0 || w > MAX_DIM || h > MAX_DIM {
+        return None;
+    }
+
+    let slices = build_freeze_capture_slices(virtual_bounds, raw_monitors);
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return None;
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        if mem_dc.is_invalid() {
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        else {
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            return None;
+        };
+        if bits.is_null() {
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(None, screen_dc);
+            return None;
+        }
+
+        let old_obj = SelectObject(mem_dc, dib.into());
+        let mut copied = false;
+        let rop_primary = SRCCOPY | CAPTUREBLT;
+        if slices.len() >= 2 {
+            copied = true;
+            for s in &slices {
+                let ok = BitBlt(
+                    mem_dc,
+                    s.dst_x,
+                    s.dst_y,
+                    s.width,
+                    s.height,
+                    Some(screen_dc),
+                    s.screen_x,
+                    s.screen_y,
+                    rop_primary,
+                )
+                .is_ok()
+                    || BitBlt(
+                        mem_dc,
+                        s.dst_x,
+                        s.dst_y,
+                        s.width,
+                        s.height,
+                        Some(screen_dc),
+                        s.screen_x,
+                        s.screen_y,
+                        SRCCOPY,
+                    )
+                    .is_ok();
+                if !ok {
+                    copied = false;
+                    break;
+                }
+            }
+        }
+        if !copied {
+            copied = BitBlt(
+                mem_dc,
+                0,
+                0,
+                w,
+                h,
+                Some(screen_dc),
+                virtual_bounds.left,
+                virtual_bounds.top,
+                rop_primary,
+            )
+            .is_ok()
+                || BitBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    w,
+                    h,
+                    Some(screen_dc),
+                    virtual_bounds.left,
+                    virtual_bounds.top,
+                    SRCCOPY,
+                )
+                .is_ok();
+        }
+
+        let out = if copied {
+            let _ = GdiFlush();
+            let total = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+            let src_slice = std::slice::from_raw_parts(bits.cast::<u8>(), total);
+            // 直接以 Bgra8Premul 承载不透明桌面像素，后续 D2D 上传走 D2D1_ALPHA_MODE_IGNORE 零二次转换
+            ImageBuf::new_zeroed(w as u32, h as u32, PixelFormat::Bgra8Premul).map(|mut img| {
+                img.as_bytes_mut().copy_from_slice(src_slice);
+                img
+            })
+        } else {
+            None
+        };
+
+        SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+        out
+    }
 }
 
 /// 枚举当前全部物理显示器及其独立工作区、真实物理 DPI 与 `effectiveUiScale`（完全支持负坐标副屏）。
@@ -1055,23 +1196,38 @@ pub fn capture_frozen_virtual_desktop_per_monitor(
     }
 
     let mut monitor_slices: Vec<CapturedMonitorSlice> = Vec::new();
-    let composed = compose_per_monitor_slices(virtual_bounds, &topology.monitor_rects, |slice| {
-        let slice_rect = RectI::from_xywh(slice.screen_x, slice.screen_y, slice.width, slice.height);
-        // 关键修复 [2.7 P0]：按精确相交裁剪提取已映射 HDR 切片（绝不因 vw-1/vh-1 偏差 1px 静默丢帧回退过曝 GDI！）
-        let (img, is_hdr_slice) = if let Some(hdr_cropped) =
-            resolve_hdr_slice_for_rect(slice_rect, &hdr_slices)
-        {
-            (hdr_cropped, true)
-        } else {
-            let gdi = capture_screen_rect_bgra(slice_rect).ok_or_else(|| {
-                t3k_capture_grab::backend::CaptureBackendError::BackendFailure(
-                    "PerMonitorGdiSlice BitBlt failed".to_string(),
-                )
-            })?;
-            (gdi, false)
-        };
+    let mut canvas = if !options.collect_monitor_slices {
+        // 零多余拷贝快路径：1 块 DIBSection 直接按物理屏切片 BitBlt，再按相交裁剪覆写全部 HDR 切片
+        capture_virtual_desktop_gdi_single_dib(virtual_bounds, &topology.monitor_rects)
+            .or_else(|| capture_virtual_screen_bgra(virtual_bounds))
+            .map(|mut img| {
+                for (hdr_rc, hdr_img) in &hdr_slices {
+                    let _ = blit_hdr_slice_clipped_into_virtual_canvas(
+                        &mut img,
+                        virtual_bounds,
+                        *hdr_rc,
+                        hdr_img,
+                    );
+                }
+                img
+            })
+    } else {
+        let composed = compose_per_monitor_slices(virtual_bounds, &topology.monitor_rects, |slice| {
+            let slice_rect = RectI::from_xywh(slice.screen_x, slice.screen_y, slice.width, slice.height);
+            // 关键修复 [2.7 P0]：按精确相交裁剪提取已映射 HDR 切片（绝不因 vw-1/vh-1 偏差 1px 静默丢帧回退过曝 GDI！）
+            let (img, is_hdr_slice) = if let Some(hdr_cropped) =
+                resolve_hdr_slice_for_rect(slice_rect, &hdr_slices)
+            {
+                (hdr_cropped, true)
+            } else {
+                let gdi = capture_screen_rect_bgra(slice_rect).ok_or_else(|| {
+                    t3k_capture_grab::backend::CaptureBackendError::BackendFailure(
+                        "PerMonitorGdiSlice BitBlt failed".to_string(),
+                    )
+                })?;
+                (gdi, false)
+            };
 
-        if options.collect_monitor_slices {
             let mon_area = topology
                 .resolve_monitor_for_rect(slice_rect.to_rect_f())
                 .copied()
@@ -1091,28 +1247,27 @@ pub fn capture_frozen_virtual_desktop_per_monitor(
                 sdr_white_nits: sdr_nits,
                 rotation: rot,
             });
-        }
-        Ok(img)
-    });
+            Ok(img)
+        });
 
-    let mut canvas = match composed {
-        Ok((img, _)) => Some(img),
-        Err(err) => {
-            t3k_warn!(
-                "CaptureScreenGrab: per-monitor slice compose failed ({err}), falling back to virtual BitBlt"
-            );
-            capture_virtual_screen_bgra(virtual_bounds).map(|mut img| {
-                // 即便回退整屏 GDI，仍按相交裁剪覆写全部已映射 HDR 屏，绝不退回过曝底图
-                for (hdr_rc, hdr_img) in &hdr_slices {
-                    let _ = blit_hdr_slice_clipped_into_virtual_canvas(
-                        &mut img,
-                        virtual_bounds,
-                        *hdr_rc,
-                        hdr_img,
-                    );
-                }
-                img
-            })
+        match composed {
+            Ok((img, _)) => Some(img),
+            Err(err) => {
+                t3k_warn!(
+                    "CaptureScreenGrab: per-monitor slice compose failed ({err}), falling back to virtual BitBlt"
+                );
+                capture_virtual_screen_bgra(virtual_bounds).map(|mut img| {
+                    for (hdr_rc, hdr_img) in &hdr_slices {
+                        let _ = blit_hdr_slice_clipped_into_virtual_canvas(
+                            &mut img,
+                            virtual_bounds,
+                            *hdr_rc,
+                            hdr_img,
+                        );
+                    }
+                    img
+                })
+            }
         }
     };
 

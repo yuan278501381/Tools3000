@@ -315,7 +315,15 @@ fn ensure_highlight_ocr_lines_for_selection(
     if !crate::ipc_client::OverlayIpcClient::global().has_pipe_session() {
         return;
     }
-    let Some(ref frozen) = ov.frozen_canvas else {
+    let fallback_owned;
+    let frozen = if let Some(ref f) = ov.frozen_canvas {
+        f.as_ref()
+    } else if let Some(img) =
+        crate::capture::live_window::gpu_freeze::materialize_active_gpu_to_image_buf()
+    {
+        fallback_owned = img;
+        &fallback_owned
+    } else {
         return;
     };
     let rel = RectI::new(
