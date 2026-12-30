@@ -1013,7 +1013,7 @@ impl SettingsAppView {
                                                          zoom_keys, vec![("default", i18n::t_or_str("", "默认", "Default")), ("brackets", "[ / ]".into()), ("f7_f8", "F7 / F8".into())]),
                                                     ].into_iter().map(|(field, label, selected, choices)| {
                                                         v_flex().gap(px(4.0))
-                                                            .child(div().text_size(px(12.0)).text_color(pal.text_secondary).child(label))
+                                                            .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child(label))
                                                             .child(h_dir().gap(px(5.0)).flex_wrap().children(
                                                                 choices.into_iter().map(|(value, label)| {
                                                                     crate::ui_primitives::neutral_checkbox_tile(
