@@ -776,7 +776,11 @@ fn draw_aspect_ratio_content_d2d(
             }
             PopoverHitAction::AspectPick(preset) => {
                 let bg = if h.is_selected {
-                    palette.accent_soft_bg
+                    if palette.is_high_contrast {
+                        palette.accent_soft_bg
+                    } else {
+                        palette.accent.with_alpha(if palette.is_dark { 0.26 } else { 0.16 })
+                    }
                 } else if hovered {
                     palette.hover_bg
                 } else if palette.is_high_contrast {
@@ -792,9 +796,16 @@ fn draw_aspect_ratio_content_d2d(
                         rt.FillRoundedRectangle(&rr, &br);
                     }
                 }
-                // 选中态补齐清晰毛玻璃/高对比度描边（防彩色背景透光吃掉 13% 淡蓝晕）
+                // 选中态补齐高辨识强调描边 + 右上微晶指示点（浅/深/毛玻璃/高对比度一眼分辨）
                 let rim = if h.is_selected {
-                    Some((palette.accent_border, if palette.is_high_contrast { 1.4 } else { 1.1 }))
+                    Some((
+                        if palette.is_high_contrast {
+                            palette.accent_border
+                        } else {
+                            palette.accent.with_alpha(if palette.is_dark { 0.80 } else { 0.68 })
+                        },
+                        if palette.is_high_contrast { 1.8 } else { 1.4 },
+                    ))
                 } else if palette.is_high_contrast {
                     Some((palette.chip_border, 1.0))
                 } else {
@@ -804,7 +815,27 @@ fn draw_aspect_ratio_content_d2d(
                     && let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rc), None) }
                 {
                     unsafe {
-                        rt.DrawRoundedRectangle(&rr, &rb, (w * scale).max(1.0), None);
+                        rt.DrawRoundedRectangle(&rr, &rb, (w * scale).max(1.2), None);
+                    }
+                }
+                if h.is_selected
+                    && let Ok(dot_br) = unsafe {
+                        rt.CreateSolidColorBrush(
+                            &color_to_d2d(if palette.is_high_contrast { palette.accent_text } else { palette.accent }),
+                            None,
+                        )
+                    }
+                {
+                    let dr = (2.1 * scale).max(1.8);
+                    unsafe {
+                        rt.FillEllipse(
+                            &t3k_graphics::d2d_ellipse(
+                                PointF::new(local_rc.right - 5.2 * scale, local_rc.top + 5.2 * scale),
+                                dr,
+                                dr,
+                            ),
+                            &dot_br,
+                        );
                     }
                 }
                 let fg = if h.is_selected { palette.accent_text } else { palette.primary_text };

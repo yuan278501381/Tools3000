@@ -14,7 +14,6 @@ use t3k_graphics::seasonal::{
     SeasonalDate, SeasonalResolveInput, SeasonalTheme, SeasonalToolbarDecorator,
     resolve_seasonal_theme_with_capabilities,
 };
-use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
 use t3k_graphics::{
     ButtonPillState, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
     MonitorWorkArea, PointF, RectF, RectI, SizeF, SurfaceMaterial, ThemePalette, VectorIconId,
@@ -34,7 +33,10 @@ use crate::capture::live_window::binding_popup::live_shortcut_override_label;
 use crate::capture::live_window::drag_sprite::compute_toolbar_fade_bounds_local;
 use crate::capture::live_window::hover_menu::resolve_non_overlapping_tooltip_rect;
 use crate::capture::live_window::popover_dropdown::layout_submenu_popup;
-use crate::capture::live_window::popover_style::layout_style_popover;
+use crate::capture::live_window::popover_style::{
+    draw_active_button_chrome_d2d, draw_high_contrast_custom_palette_d2d,
+    draw_high_contrast_swatch_d2d, layout_style_popover,
+};
 use crate::capture::live_window::popover_types::PopoverHitAction;
 use crate::capture::live_window::popover_widgets::{
     draw_beauty_bg_swatch_d2d, draw_beauty_style_preview_d2d, draw_color_swatch_bar_d2d,
@@ -475,13 +477,16 @@ pub fn draw_dual_toolbar_full_ex_d2d(
 
                 if btn.icon.is_none() && btn.label.is_empty() && btn.is_palette_indicator {
                     let ind_col = btn.swatch_color.unwrap_or(prefs.current_color).to_color_f();
-                    draw_custom_color_indicator(
+                    draw_high_contrast_custom_palette_d2d(
+                        gfx,
                         rt,
                         local_rc,
                         ind_col,
-                        scale * 0.92,
-                        palette.is_dark,
-                        prefs.has_custom_color || btn.is_active,
+                        scale,
+                        btn.is_active,
+                        is_hovered,
+                        false,
+                        palette,
                     );
                     continue;
                 }
@@ -489,13 +494,16 @@ pub fn draw_dual_toolbar_full_ex_d2d(
                     && btn.label.is_empty()
                     && let Some(swatch) = btn.swatch_color
                 {
-                    draw_preset_color_swatch(
+                    draw_high_contrast_swatch_d2d(
+                        gfx,
                         rt,
                         local_rc,
                         swatch.to_color_f(),
-                        scale * 0.88,
-                        is_hovered || btn.is_active,
-                        None,
+                        scale,
+                        btn.is_active,
+                        is_hovered,
+                        false,
+                        palette,
                     );
                     continue;
                 }
@@ -506,6 +514,16 @@ pub fn draw_dual_toolbar_full_ex_d2d(
                         local_rc,
                         6.5 * scale,
                         scale,
+                        palette,
+                    );
+                } else if btn.is_active && !btn.is_confirm && !btn.is_danger && !btn.is_disabled {
+                    draw_active_button_chrome_d2d(
+                        rt,
+                        local_rc,
+                        7.5 * scale,
+                        scale,
+                        is_hovered || is_pressed,
+                        btn.swatch_color.is_some(),
                         palette,
                     );
                 } else {

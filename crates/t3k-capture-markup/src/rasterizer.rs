@@ -27,7 +27,7 @@ use crate::geometry::{
     trim_polyline_ends,
 };
 use crate::inpaint::apply_inpaint_element_to_canvas;
-use crate::magnifier::render_magnifier_element;
+use crate::magnifier::{render_magnifier_element, render_magnifier_element_from_source};
 use crate::text_raster::{
     TextRasterStyle, draw_centered_text_onto_canvas, draw_text_onto_canvas, measure_char_advances,
     measure_text_layout,
@@ -634,10 +634,13 @@ pub fn compute_adaptive_text_outline_color(text_color: MarkupColor, bg_luma: f32
 pub struct MarkupRasterizer;
 
 impl MarkupRasterizer {
-    /// 严格按 3 层合成顺序渲染全部标注图元（1:1 对齐 `main:MarkupEngine.cpp:2401-2465`）：
-    /// 1) 滤镜层 (`Mosaic`/`Blur`/`Inpaint`)；
-    /// 2) 聚光灯联合遮罩层（多聚光灯亮区求几何并集，一次性弱化背景，绝不二次压黑）；
-    /// 3) 前景矢量层（所有矢量/文字/序号/放大镜，始终明亮清晰不被聚光灯压暗）。
+    /// 按光学同构层序渲染全部标注图元（与 D2D 实时预览 100% 同构）：
+    /// - **Layer 1A（前置基础滤镜层）**：排在首个前景标注之前的 `Mosaic`/`Blur`/`Inpaint`；
+    /// - **Layer 1B（多聚光灯联合遮罩层）**：多聚光灯亮区求几何并集，一次性压暗背景，绝不二次压黑；
+    /// - **Layer 1C（常规前景与后置滤镜层）**：按创建顺序渲染全部非放大镜前景图元（文字/矢量/荧光笔/序号/原位改字）
+    ///   以及盖在早先文字/图形之上的后置 `Mosaic`/`Blur`/`Inpaint`（自然遮挡早先标注）；
+    /// - **Layer 2（光学放大镜层）**：全部 `Magnifier` 置于常规标注之上，统一从纯净的 Layer 1 完整合成快照采样，
+    ///   确保无论先写字后放放大镜还是先放放大镜后写字均 100% 放大画面上的一切标注，且多放大镜互不自采样递归。
     pub fn composite(base: &ImageBuf, elements: &[MarkupElement]) -> Option<ImageBuf> {
         let mut canvas = base.convert_to(PixelFormat::Bgra8Straight);
         if elements.is_empty() {
@@ -647,28 +650,58 @@ impl MarkupRasterizer {
         let is_base_filter = |t: MarkupTool| {
             matches!(t, MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint)
         };
+        let is_regular_fg = |t: MarkupTool| {
+            !is_base_filter(t)
+                && !matches!(
+                    t,
+                    MarkupTool::Spotlight
+                        | MarkupTool::Magnifier
+                        | MarkupTool::Eraser
+                        | MarkupTool::Watermark
+                )
+        };
 
-        // Layer 1: 隐私滤镜层
+        let first_fg_idx = elements
+            .iter()
+            .position(|e| is_regular_fg(e.tool))
+            .unwrap_or(elements.len());
+
         let mut spotlights: Vec<&MarkupElement> = Vec::new();
-        for elem in elements {
+        let mut magnifiers: Vec<&MarkupElement> = Vec::new();
+
+        // Layer 1A: 排在首个常规前景之前的初始隐私滤镜
+        for (idx, elem) in elements.iter().enumerate() {
             if elem.tool == MarkupTool::Spotlight {
                 spotlights.push(elem);
-            } else if is_base_filter(elem.tool) {
+            } else if elem.tool == MarkupTool::Magnifier {
+                magnifiers.push(elem);
+            } else if idx < first_fg_idx && is_base_filter(elem.tool) {
                 Self::render_element(&mut canvas, elem);
             }
         }
 
-        // Layer 2: 多聚光灯联合遮罩层（亮区几何并集一次性压暗背景）
+        // Layer 1B: 多聚光灯联合遮罩层（亮区几何并集一次性压暗背景）
         if !spotlights.is_empty() {
             Self::render_unified_spotlights(&mut canvas, &spotlights);
         }
 
-        // Layer 3: 前景矢量与文字层
-        for elem in elements {
-            if elem.tool == MarkupTool::Spotlight || is_base_filter(elem.tool) {
+        // Layer 1C: 常规前景标注 + 排在常规前景之后的后置隐私滤镜（自然遮挡早先文字/图形）
+        for (idx, elem) in elements.iter().enumerate() {
+            if matches!(elem.tool, MarkupTool::Spotlight | MarkupTool::Magnifier) {
+                continue;
+            }
+            if idx < first_fg_idx && is_base_filter(elem.tool) {
                 continue;
             }
             Self::render_element(&mut canvas, elem);
+        }
+
+        // Layer 2: 光学放大镜层（统一采集纯净 Layer 1 完整合成画面，互不递归自采样）
+        if !magnifiers.is_empty() {
+            let optical_source = canvas.clone();
+            for elem in magnifiers {
+                render_magnifier_element_from_source(&mut canvas, &optical_source, elem);
+            }
         }
         Some(canvas)
     }

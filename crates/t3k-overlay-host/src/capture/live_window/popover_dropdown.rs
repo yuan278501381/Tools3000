@@ -31,10 +31,11 @@ use crate::capture::live_window::popover_types::{
 pub use crate::capture::live_window::popover_widgets::{
     dropdown_font_families_list, dropdown_font_total_count, enumerate_system_font_families,
 };
+use crate::capture::live_window::popover_style::draw_selected_row_chrome_d2d;
 use crate::capture::live_window::popover_widgets::{
     draw_arrow_style_preview_d2d, draw_beauty_bg_swatch_d2d, draw_beauty_style_preview_d2d,
     draw_checkmark_d2d, draw_line_cap_preview_d2d, draw_line_style_preview_d2d,
-    draw_magnifier_style_preview_d2d, draw_polished_slider_d2d, draw_popover_divider_d2d,
+    draw_magnifier_style_preview_d2d, draw_polished_slider_d2d, draw_popover_divider_themed_d2d,
     draw_value_badge_d2d,
 };
 use crate::capture::live_window::secondary_bar::beauty_bg_label;
@@ -1102,13 +1103,13 @@ pub fn draw_dropdown_or_submenu_d2d(
         let local_rc = to_local(h.rect);
         let hovered = h.rect.contains_point(cursor_pt);
         if let PopoverHitAction::DropdownBeautyPaddingSlider { min, max } = h.action {
-            draw_popover_divider_d2d(
+            draw_popover_divider_themed_d2d(
                 rt,
                 local_rc.left,
                 local_rc.right,
                 local_rc.top - 5.0 * scale,
                 scale,
-                palette.is_dark,
+                palette,
             );
             let cur = ov.beauty_shell.padding.clamp(min, max);
             let ratio = ((cur - min) as f32 / (max - min).max(1) as f32).clamp(0.0, 1.0);
@@ -1116,15 +1117,10 @@ pub fn draw_dropdown_or_submenu_d2d(
             continue;
         }
 
-        let bg = if h.is_selected {
-            palette.accent_soft_bg
-        } else if hovered {
-            palette.hover_bg
-        } else {
-            ColorF::rgba(0.0, 0.0, 0.0, 0.0)
-        };
-        if bg.a > 0.01
-            && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) }
+        if h.is_selected {
+            draw_selected_row_chrome_d2d(rt, local_rc, 6.0 * scale, scale, palette);
+        } else if hovered
+            && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
         {
             unsafe {
                 rt.FillRoundedRectangle(
@@ -1181,14 +1177,27 @@ pub fn draw_dropdown_or_submenu_d2d(
                     16.0 * scale,
                     16.0 * scale,
                 );
-                draw_beauty_bg_swatch_d2d(
-                    rt,
-                    (sw.left + sw.right) * 0.5,
-                    (sw.top + sw.bottom) * 0.5,
-                    sw.width().min(sw.height()) * 0.5,
-                    *bg_ty,
-                    palette.is_dark,
-                );
+                let orb_cx = (sw.left + sw.right) * 0.5;
+                let orb_cy = (sw.top + sw.bottom) * 0.5;
+                let orb_r = sw.width().min(sw.height()) * 0.5;
+                draw_beauty_bg_swatch_d2d(rt, orb_cx, orb_cy, orb_r, *bg_ty, palette.is_dark);
+                if h.is_selected
+                    && let Ok(rb) = unsafe {
+                        rt.CreateSolidColorBrush(
+                            &color_to_d2d(if palette.is_high_contrast { palette.accent_border } else { palette.accent }),
+                            None,
+                        )
+                    }
+                {
+                    unsafe {
+                        rt.DrawEllipse(
+                            &t3k_graphics::d2d_ellipse(PointF::new(orb_cx, orb_cy), orb_r + 1.8 * scale, orb_r + 1.8 * scale),
+                            &rb,
+                            (1.5 * scale).max(1.3),
+                            None,
+                        );
+                    }
+                }
                 text_left = local_rc.left + 32.0 * scale;
             }
             PopoverHitAction::DropdownBeautyStyle(st) => {

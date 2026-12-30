@@ -45,7 +45,7 @@ use crate::capture::live_window::toolbar_layout::{
 };
 use crate::capture::markup_d2d::{
     compute_beauty_shell_outer_rect, draw_active_inline_text_editor_d2d,
-    draw_beauty_shell_gpu_preview_subrect_d2d, draw_markup_elements_clipped_d2d,
+    draw_beauty_shell_gpu_preview_subrect_d2d, draw_markup_elements_clipped_with_overlay_d2d,
     draw_text_replace_overlay_d2d, draw_watermark_preview_d2d,
 };
 use crate::capture::markup_d2d_handles::{
@@ -561,31 +561,32 @@ pub fn draw_capture_scene_full_d2d(
             {
                 draw_cached_frozen_subrect_d2d(target_rt, img, sel_local_f, sel_local_f, true);
             }
-            if let Some(tr_state) = input.translate_session {
-                let overlay_img = match tr_state.mode {
-                    InPlaceTranslateMode::Source => None,
-                    InPlaceTranslateMode::Translated => tr_state.rendered_translated.as_ref(),
-                    InPlaceTranslateMode::Bilingual => tr_state
-                        .rendered_bilingual
-                        .as_ref()
-                        .or(tr_state.rendered_translated.as_ref()),
-                };
-                if let Some(img) = overlay_img {
-                    draw_image_buf_d2d(target_rt, img, sel_local_f, 1.0);
-                }
+            let overlay_img = input.translate_session.and_then(|tr_state| match tr_state.mode {
+                InPlaceTranslateMode::Source => None,
+                InPlaceTranslateMode::Translated => tr_state.rendered_translated.as_ref(),
+                InPlaceTranslateMode::Bilingual => tr_state
+                    .rendered_bilingual
+                    .as_ref()
+                    .or(tr_state.rendered_translated.as_ref()),
+            });
+            if let Some(img) = overlay_img {
+                draw_image_buf_d2d(target_rt, img, sel_local_f, 1.0);
             }
             let clip_for_elements = if input.modeless {
                 Some(RectF::from_xywh(0.0, 0.0, sel_local_f.width(), sel_local_f.height()))
             } else {
                 Some(sel_local_f)
             };
-            draw_markup_elements_clipped_d2d(
+            let overlay_in_elem_space =
+                overlay_img.map(|img| (img, clip_for_elements.unwrap_or(sel_local_f)));
+            draw_markup_elements_clipped_with_overlay_d2d(
                 gfx,
                 target_rt,
                 elem_origin,
                 &visible_elements,
                 input.selected_element_id,
                 eff_frozen_bg,
+                overlay_in_elem_space,
                 clip_for_elements,
                 rad,
             );
