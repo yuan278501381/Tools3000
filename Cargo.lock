@@ -6738,7 +6738,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-actions"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "base64 0.23.1",
  "regex",
@@ -6753,7 +6753,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-app"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "flate2",
  "png 0.17.16",
@@ -6795,7 +6795,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-backup"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -6816,7 +6816,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-capture-grab"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6831,7 +6831,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-capture-markup"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "png 0.17.16",
  "serde",
@@ -6848,7 +6848,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-capture-pin"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "gif 0.13.3",
  "png 0.17.16",
@@ -6865,7 +6865,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-capture-record"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6880,7 +6880,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-capture-scroll"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "fast_image_resize",
  "png 0.18.1",
@@ -6896,7 +6896,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-clipboard"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6909,7 +6909,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-clipboard-ui-core"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6918,7 +6918,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-config"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6928,7 +6928,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-diagnostics"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -6946,7 +6946,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-dialog"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6959,7 +6959,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-extension-sdk"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6967,7 +6967,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-gesture"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6979,7 +6979,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-graphics"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -6991,7 +6991,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-hooks"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7003,7 +7003,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-i18n"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7013,7 +7013,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-ipc"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7027,7 +7027,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-isolation"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "windows 0.101.0",
@@ -7036,7 +7036,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-keycast"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7048,7 +7048,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-logging"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "flate2",
  "windows 0.101.0",
@@ -7056,7 +7056,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-lua"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "mlua",
  "serde",
@@ -7067,7 +7067,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-media-worker"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "flate2",
  "gif 0.13.3",
@@ -7091,7 +7091,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-ocr"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "regex",
  "rxing",
@@ -7108,7 +7108,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-overlay-host"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "png 0.17.16",
  "serde",
@@ -7141,7 +7141,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-overlays"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7155,14 +7155,14 @@ dependencies = [
 
 [[package]]
 name = "t3k-protocol"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "t3k-remapper"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7176,11 +7176,11 @@ dependencies = [
 
 [[package]]
 name = "t3k-screen-selector"
-version = "1.7.25"
+version = "1.7.26"
 
 [[package]]
 name = "t3k-search"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7193,7 +7193,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-service"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "flate2",
  "serde",
@@ -7207,7 +7207,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-system"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7220,7 +7220,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-text-expander"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "regex",
  "serde",
@@ -7234,7 +7234,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-translate"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -7253,7 +7253,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-tray"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7264,7 +7264,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-update"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -7281,7 +7281,7 @@ dependencies = [
 
 [[package]]
 name = "t3k-window-manager"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "t3k-system",
  "windows 0.101.0",
@@ -7623,22 +7623,22 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tools3000_cli"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "t3k-protocol",
 ]
 
 [[package]]
 name = "tools3000_clipboard_rs"
-version = "0.1.0"
+version = "1.7.26"
 
 [[package]]
 name = "tools3000_content_rs"
-version = "0.1.0"
+version = "1.7.26"
 
 [[package]]
 name = "tools3000_design_tokens"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "windows 0.101.0",
@@ -7646,7 +7646,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_gpui_host"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -7668,7 +7668,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_ipc_client"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7677,11 +7677,11 @@ dependencies = [
 
 [[package]]
 name = "tools3000_kbd_remap_rs"
-version = "0.2.0"
+version = "1.7.26"
 
 [[package]]
 name = "tools3000_picasa_viewer"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "flate2",
  "gif 0.13.3",
@@ -7694,7 +7694,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_settings_model"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -7703,7 +7703,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_todo_engine"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "chrono",
  "serde",
@@ -7713,7 +7713,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_win32_shell"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "serde",
  "windows 0.101.0",
