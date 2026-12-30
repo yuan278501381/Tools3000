@@ -10,7 +10,9 @@
 //! 4. **内置音量命令桥接 (`register_builtin_audio_commands`)**：
 //!    统一承接 `BuiltinCommand::AppVolumeUp/Down/Mute` 与 `VolumeUp/Down/Mute`，返回结构化反馈文本（零 Emoji）。
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -20,11 +22,13 @@ use t3k_actions::{BuiltinCommand, BuiltinCommandBus, CommandExecutionContext};
 use t3k_capture_record::{
     AppVolumeActionKind, AppVolumeController, AppVolumeResult, AudioCaptureOptions,
     AudioCaptureSource, AudioCaptureStatus, AudioDeviceInfo, DEFAULT_APP_VOLUME_STEP_PERCENT,
-    RecAudioChunkSink, RecCmdHeader, RecCommand, RecAckWire, RecInitReplyWire, RecInitWire,
-    RecVideoFrameWire, RecWirePixelFormat, RecordEncodeDuplexChannel,
-    RecordEncodePipeChannel, RecordSessionConfig, RecordSessionCoordinator,
+    RecAckWire, RecAudioChunkSink, RecCmdHeader, RecCommand, RecInitReplyWire, RecInitWire,
+    RecVideoFrameWire, RecWirePixelFormat, RecordEncodeDuplexChannel, RecordEncodePipeChannel,
+    RecordEncoderProbeCache, RecordFormat, RecordSessionConfig, RecordSessionCoordinator,
     RecordSessionMeterCallback, RecordSessionStatus, SharedAudioChunkSink,
-    SystemMasterVolumeResult, enumerate_audio_devices, format_feedback_text,
+    SystemMasterVolumeResult, constants::ENCODER_CACHE_FILE_NAME, current_unix_epoch_seconds,
+    detect_primary_gpu_identity, enumerate_audio_devices, format_feedback_text, join_csv_tokens,
+    split_csv_tokens,
 };
 use t3k_ipc::HostEnvelope;
 
@@ -314,11 +318,158 @@ impl RecordEncodeInitParams {
     }
 }
 
+/// 从载荷与 `/recording` 配置中按优先级列表解析布尔开关（载荷优先于配置，同时兼容新旧字段别名）。
+pub(crate) fn resolve_recording_bool_flag(
+    payload: &Value,
+    rec_cfg: &Value,
+    keys: &[&str],
+    default: bool,
+) -> bool {
+    for &k in keys {
+        if let Some(v) = payload.get(k).and_then(Value::as_bool) {
+            return v;
+        }
+    }
+    for &k in keys {
+        if let Some(v) = rec_cfg.get(k).and_then(Value::as_bool) {
+            return v;
+        }
+    }
+    default
+}
+
+/// 从载荷与 `/recording` 配置中按优先级列表解析无符号整数（载荷优先于配置，同时兼容新旧字段别名）。
+pub(crate) fn resolve_recording_u64(
+    payload: &Value,
+    rec_cfg: &Value,
+    keys: &[&str],
+    default: u64,
+) -> u64 {
+    for &k in keys {
+        if let Some(v) = payload.get(k).and_then(Value::as_u64) {
+            return v;
+        }
+    }
+    for &k in keys {
+        if let Some(v) = rec_cfg.get(k).and_then(Value::as_u64) {
+            return v;
+        }
+    }
+    default
+}
+
+/// 从载荷与 `/recording` 配置中按优先级列表解析非空字符串。
+pub(crate) fn resolve_recording_str<'a>(
+    payload: &'a Value,
+    rec_cfg: &'a Value,
+    keys: &[&str],
+) -> Option<&'a str> {
+    for &k in keys {
+        if let Some(s) = payload.get(k).and_then(Value::as_str) {
+            return Some(s);
+        }
+    }
+    for &k in keys {
+        if let Some(s) = rec_cfg.get(k).and_then(Value::as_str) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// 统一解析系统音频与麦克风开关（同时兼容标准键名 `captureSystemAudio`/`captureMicrophone`
+/// 与旧别名 `recordSysAudio`/`recordMic`/`systemAudio`/`microphone`）。
+pub(crate) fn resolve_recording_audio_flags(payload: &Value, rec_cfg: &Value) -> (bool, bool) {
+    let sys = resolve_recording_bool_flag(
+        payload,
+        rec_cfg,
+        &["captureSystemAudio", "recordSysAudio", "systemAudio"],
+        true,
+    );
+    let mic = resolve_recording_bool_flag(
+        payload,
+        rec_cfg,
+        &["captureMicrophone", "recordMic", "microphone"],
+        false,
+    );
+    (sys, mic)
+}
+
+/// 统一解析倒计时秒数（严格尊重载荷显式传入的 `0`，绝不回退默认 3 秒）。
+pub(crate) fn resolve_recording_countdown_sec(payload: &Value, rec_cfg: &Value) -> u32 {
+    resolve_recording_u64(
+        payload,
+        rec_cfg,
+        &["countdownSec", "countdownSeconds", "countdown"],
+        0,
+    )
+    .min(60) as u32
+}
+
+/// 统一解析码率（Mbps），同时兼容标准键 `bitrate` 与旧别名 `bitrateMbps`。
+pub(crate) fn resolve_recording_bitrate_mbps(payload: &Value, rec_cfg: &Value) -> i32 {
+    resolve_recording_u64(payload, rec_cfg, &["bitrate", "bitrateMbps"], 12).clamp(1, 200) as i32
+}
+
+/// 从 `data_dir` 的持久化编码器黑名单缓存（兼容 `record_encoder_cache.json` 与 `encoder_probe_cache.json`）
+/// 及载荷显式名单中合并生成去重有序的 `blocked_codecs_csv`。
+pub(crate) fn load_blocked_codecs_csv_for_env(
+    data_dir: &Path,
+    job_payload: &Value,
+    env_key: &str,
+    now_epoch_sec: i64,
+) -> String {
+    let mut blocked = BTreeSet::<String>::new();
+    if let Some(explicit) = job_payload
+        .get("blockedCodecsCsv")
+        .or_else(|| job_payload.get("blockedCodecs"))
+        .and_then(Value::as_str)
+    {
+        for tok in split_csv_tokens(explicit) {
+            blocked.insert(tok);
+        }
+    }
+
+    if !env_key.is_empty() {
+        for file_name in [ENCODER_CACHE_FILE_NAME, "encoder_probe_cache.json"] {
+            let cache_path = data_dir.join(file_name);
+            if cache_path.is_file() {
+                let cache = RecordEncoderProbeCache::with_path(cache_path);
+                for codec in cache.get_blocked_codecs(env_key, now_epoch_sec) {
+                    blocked.insert(codec);
+                }
+            }
+        }
+    }
+
+    let ordered: Vec<String> = blocked.into_iter().collect();
+    join_csv_tokens(&ordered)
+}
+
 pub(crate) fn build_record_encode_init_params(
     namespace_prefix: &str,
-    data_dir: &std::path::Path,
+    data_dir: &Path,
     rec_cfg: &Value,
     job_payload: &Value,
+) -> RecordEncodeInitParams {
+    let gpu = detect_primary_gpu_identity();
+    build_record_encode_init_params_with_env_key(
+        namespace_prefix,
+        data_dir,
+        rec_cfg,
+        job_payload,
+        &gpu.env_key,
+        current_unix_epoch_seconds(),
+    )
+}
+
+pub(crate) fn build_record_encode_init_params_with_env_key(
+    namespace_prefix: &str,
+    data_dir: &Path,
+    rec_cfg: &Value,
+    job_payload: &Value,
+    env_key: &str,
+    now_epoch_sec: i64,
 ) -> RecordEncodeInitParams {
     let rect = job_payload.get("rect");
     let raw_w = rect
@@ -336,31 +487,19 @@ pub(crate) fn build_record_encode_init_params(
     let width = raw_w & !1;
     let height = raw_h & !1;
 
-    let fmt_str = job_payload
-        .get("format")
-        .and_then(Value::as_str)
-        .or_else(|| rec_cfg.get("format").and_then(Value::as_str))
-        .unwrap_or("mp4");
-    let record_fmt =
-        t3k_capture_record::RecordFormat::parse_str(fmt_str).unwrap_or(t3k_capture_record::RecordFormat::Mp4H264);
-    let fps = job_payload
-        .get("fps")
-        .and_then(Value::as_u64)
-        .or_else(|| rec_cfg.get("fps").and_then(Value::as_u64))
-        .unwrap_or(60)
-        .clamp(1, 120) as i32;
-    let bitrate_mbps = job_payload
-        .get("bitrate")
-        .and_then(Value::as_u64)
-        .or_else(|| rec_cfg.get("bitrate").and_then(Value::as_u64))
-        .unwrap_or(12)
-        .clamp(1, 200) as i32;
-    let enc_mode_str = job_payload
-        .get("encoderMode")
-        .and_then(Value::as_str)
-        .or_else(|| rec_cfg.get("encoderMode").and_then(Value::as_str))
-        .unwrap_or("auto");
+    let fmt_str = resolve_recording_str(job_payload, rec_cfg, &["format"]).unwrap_or("mp4");
+    let record_fmt = RecordFormat::parse_str(fmt_str).unwrap_or(RecordFormat::Mp4H264);
+    let fps = resolve_recording_u64(job_payload, rec_cfg, &["fps"], 60).clamp(1, 120) as i32;
+    let bitrate_mbps = resolve_recording_bitrate_mbps(job_payload, rec_cfg);
+    let enc_mode_str =
+        resolve_recording_str(job_payload, rec_cfg, &["encoderMode"]).unwrap_or("auto");
     let encoder_mode = t3k_capture_record::RecordEncoderMode::parse_str(enc_mode_str).to_wire_i32();
+    let (capture_sys, capture_mic) = resolve_recording_audio_flags(job_payload, rec_cfg);
+    let enable_audio = if (capture_sys || capture_mic) && record_fmt != RecordFormat::Gif {
+        1
+    } else {
+        0
+    };
 
     let session_id = job_payload
         .get("sessionId")
@@ -383,14 +522,15 @@ pub(crate) fn build_record_encode_init_params(
             )
         });
     let (frame_slot_bytes, shm_total_bytes) =
-        t3k_capture_record::compute_shm_layout_with_probe_slot(width, height)
-            .unwrap_or((width as usize * height as usize * 4, width as usize * height as usize * 4 + 48));
+        t3k_capture_record::compute_shm_layout_with_probe_slot(width, height).unwrap_or((
+            width as usize * height as usize * 4,
+            width as usize * height as usize * 4 + 48,
+        ));
 
     let ext = match record_fmt {
-        t3k_capture_record::RecordFormat::Gif => "gif",
-        t3k_capture_record::RecordFormat::WebmVp9 => "webm",
-        t3k_capture_record::RecordFormat::Mp4H264
-        | t3k_capture_record::RecordFormat::Mp4H265 => "mp4",
+        RecordFormat::Gif => "gif",
+        RecordFormat::WebmVp9 => "webm",
+        RecordFormat::Mp4H264 | RecordFormat::Mp4H265 => "mp4",
     };
     let output_path_utf8 = job_payload
         .get("outputPath")
@@ -417,12 +557,8 @@ pub(crate) fn build_record_encode_init_params(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let blocked_codecs_csv = job_payload
-        .get("blockedCodecsCsv")
-        .or_else(|| job_payload.get("blockedCodecs"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let blocked_codecs_csv =
+        load_blocked_codecs_csv_for_env(data_dir, job_payload, env_key, now_epoch_sec);
 
     RecordEncodeInitParams {
         init_wire: RecInitWire {
@@ -431,7 +567,7 @@ pub(crate) fn build_record_encode_init_params(
             height: height as i32,
             fps,
             bitrate_mbps,
-            enable_audio: 1,
+            enable_audio,
             audio_sample_rate: 48_000,
             audio_channels: 2,
             frame_slot_bytes: frame_slot_bytes as u64,
@@ -633,7 +769,7 @@ impl RecordingAudioBridge {
         sess.start(config, sink_box, Some(meter_cb))
     }
 
-    /// 使用通用参数快捷启动录屏音频采集。
+    /// 使用通用参数快捷启动录屏音频采集（自动透传 `audio_options.start_paused` 用于倒计时锁相）。
     pub fn start_with_options(
         &self,
         session_id: impl Into<String>,
@@ -641,9 +777,11 @@ impl RecordingAudioBridge {
         sink: Option<Box<dyn RecAudioChunkSink>>,
         forwarder: Option<RecordingMeterForwarder>,
     ) -> bool {
+        let start_paused = audio_options.start_paused;
         let cfg = RecordSessionConfig {
             session_id: session_id.into(),
             audio_options,
+            start_paused,
             ..RecordSessionConfig::default()
         };
         self.start_session(cfg, sink, forwarder)
@@ -655,6 +793,14 @@ impl RecordingAudioBridge {
 
     pub fn resume(&self) {
         self.session.lock().unwrap_or_else(|e| e.into_inner()).resume();
+    }
+
+    /// 倒计时归零 + DWM 消隐后触发零点锁相：清空预热残留并将音视频 PTS 重置为 0 开始推流。
+    pub fn reset_and_resume_for_sync_start(&self) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_and_resume_for_sync_start();
     }
 
     pub fn stop(&self) {
@@ -1190,5 +1336,200 @@ mod tests {
             "width": 0, "height": 720
         }));
         assert_eq!(bad["success"], json!(false));
+    }
+
+    #[test]
+    fn build_record_encode_init_params_aligns_aliases_audio_gate_and_persisted_blacklist() {
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_rec_init_policy_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let env_key = "v10de_d2684_drv1_os22631";
+        let now_sec = 1_750_000_000i64;
+        let cache = RecordEncoderProbeCache::in_directory(&dir);
+        assert!(cache.record_codec_timeout_or_hang(env_key, "h264_nvenc", "driver_hang", now_sec));
+        let alt_cache = RecordEncoderProbeCache::with_path(dir.join("encoder_probe_cache.json"));
+        assert!(alt_cache.record_codec_timeout_or_hang(
+            env_key,
+            "hevc_d3d11_mf",
+            "mft_crash",
+            now_sec
+        ));
+
+        // 1. 旧别名 recordSysAudio=false & recordMic=false -> enable_audio 必为 0，bitrateMbps=18 生效，黑名单自动合并
+        let silent_mp4 = build_record_encode_init_params_with_env_key(
+            "T3kTest",
+            &dir,
+            &json!({}),
+            &json!({
+                "format": "mp4",
+                "bitrateMbps": 18,
+                "recordSysAudio": false,
+                "recordMic": false,
+                "blockedCodecsCsv": "h264_amf",
+                "rect": { "width": 1280, "height": 720 }
+            }),
+            env_key,
+            now_sec + 10,
+        );
+        assert_eq!(silent_mp4.init_wire.enable_audio, 0);
+        assert_eq!(silent_mp4.init_wire.bitrate_mbps, 18);
+        assert_eq!(
+            silent_mp4.blocked_codecs_csv,
+            "h264_amf,h264_nvenc,hevc_d3d11_mf"
+        );
+
+        // 2. GIF 即使开启系统声与麦克风，enable_audio 仍必为 0
+        let gif_with_audio = build_record_encode_init_params_with_env_key(
+            "T3kTest",
+            &dir,
+            &json!({}),
+            &json!({
+                "format": "gif",
+                "captureSystemAudio": true,
+                "captureMicrophone": true,
+                "rect": { "width": 640, "height": 480 }
+            }),
+            env_key,
+            now_sec + 10,
+        );
+        assert_eq!(gif_with_audio.init_wire.enable_audio, 0);
+        assert_eq!(gif_with_audio.init_wire.format, RecordFormat::Gif.to_wire_i32());
+
+        // 3. WebM + recordMic=true -> format=WebmVp9 且 enable_audio=1
+        let webm_mic = build_record_encode_init_params_with_env_key(
+            "T3kTest",
+            &dir,
+            &json!({}),
+            &json!({
+                "format": "webm",
+                "recordSysAudio": false,
+                "recordMic": true,
+                "bitrate": 14,
+                "rect": { "width": 1280, "height": 720 }
+            }),
+            env_key,
+            now_sec + 10,
+        );
+        assert_eq!(webm_mic.init_wire.format, RecordFormat::WebmVp9.to_wire_i32());
+        assert_eq!(webm_mic.init_wire.enable_audio, 1);
+        assert_eq!(webm_mic.init_wire.bitrate_mbps, 14);
+
+        // 4. countdownSec=0 绝不回退配置中的 3 秒
+        assert_eq!(
+            resolve_recording_countdown_sec(
+                &json!({ "countdownSec": 0 }),
+                &json!({ "countdownSeconds": 3 })
+            ),
+            0
+        );
+        assert_eq!(
+            resolve_recording_countdown_sec(
+                &json!({}),
+                &json!({ "countdownSeconds": 5 })
+            ),
+            5
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_bridge_countdown_sync_start_holds_packets_until_sync_and_starts_at_pts_zero() {
+        struct SyncProbeSource {
+            active: AtomicBool,
+            paused: AtomicBool,
+        }
+
+        impl AudioCaptureSource for SyncProbeSource {
+            fn start_capture(&mut self, options: AudioCaptureOptions) -> bool {
+                self.active.store(true, Ordering::Release);
+                self.paused.store(options.start_paused, Ordering::Release);
+                true
+            }
+            fn stop_capture(&mut self) {
+                self.active.store(false, Ordering::Release);
+            }
+            fn set_paused(&self, paused: bool) {
+                self.paused.store(paused, Ordering::Release);
+            }
+            fn reset_and_resume_for_sync_start(&self) {
+                self.paused.store(false, Ordering::Release);
+            }
+            fn set_volumes(&self, _system_volume: f32, _microphone_volume: f32) {}
+            fn set_system_muted(&self, _muted: bool) {}
+            fn set_microphone_muted(&self, _muted: bool) {}
+            fn read_frames(&self, frame_count: usize, output: &mut Vec<f32>) -> bool {
+                if !self.active.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
+                    return false;
+                }
+                output.clear();
+                output.resize(frame_count * 2, 0.25);
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                true
+            }
+            fn status(&self) -> AudioCaptureStatus {
+                AudioCaptureStatus {
+                    system_audio_active: self.active.load(Ordering::Acquire),
+                    ..AudioCaptureStatus::default()
+                }
+            }
+        }
+
+        struct CapturePtsSink(Arc<Mutex<Vec<i64>>>);
+        impl RecAudioChunkSink for CapturePtsSink {
+            fn send_audio_chunk(
+                &mut self,
+                _samples: &[f32],
+                _nb_samples: u32,
+                _channels: u32,
+                pts_100ns: i64,
+            ) -> Result<bool, String> {
+                self.0.lock().unwrap().push(pts_100ns);
+                Ok(true)
+            }
+        }
+
+        let pts_log = Arc::new(Mutex::new(Vec::<i64>::new()));
+        let bridge = RecordingAudioBridge::with_capture_source(Box::new(SyncProbeSource {
+            active: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        }));
+
+        assert!(bridge.start_with_options(
+            "bridge_countdown",
+            AudioCaptureOptions {
+                system_audio: true,
+                microphone: false,
+                start_paused: true,
+                ..AudioCaptureOptions::default()
+            },
+            Some(Box::new(CapturePtsSink(Arc::clone(&pts_log)))),
+            None,
+        ));
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            pts_log.lock().unwrap().is_empty(),
+            "倒计时期间 RecordingAudioBridge 不得向编码器送出任何音频包"
+        );
+
+        bridge.reset_and_resume_for_sync_start();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while pts_log.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        bridge.stop();
+
+        let captured = pts_log.lock().unwrap();
+        assert!(captured.len() >= 2);
+        assert_eq!(captured[0], 0, "syncStart 后首包音频 PTS 必须严格为 0");
     }
 }

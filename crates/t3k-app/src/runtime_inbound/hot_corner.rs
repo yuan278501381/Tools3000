@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(p_custom.init_wire.height, 360);
         assert_eq!(p_custom.init_wire.fps, 24);
         assert_eq!(p_custom.init_wire.bitrate_mbps, 8);
-        assert_eq!(p_custom.init_wire.enable_audio, 1);
+        assert_eq!(p_custom.init_wire.enable_audio, 0);
         assert_eq!(p_custom.init_wire.audio_sample_rate, 48_000);
         assert_eq!(p_custom.init_wire.audio_channels, 2);
         assert_eq!(p_custom.output_path_utf8, custom_out);
