@@ -60,3 +60,10 @@ pub const MAX_ROLLBACK_SNAPSHOTS: usize = 10;
 /// DPAPI 密文信封前缀与默认域熵标签。
 pub const DPAPI_ENVELOPE_PREFIX: &str = "dpapi:v1:";
 pub const DPAPI_CONFIG_ENTROPY: &[u8] = b"Tools3000-Config-DPAPI-v1";
+
+/// 通用诊断日志配置指针与默认值单一事实源（收敛自 `t3k-logging`）。
+pub const GENERAL_LOG_LEVEL_POINTER: &str = "/general/logLevel";
+pub const GENERAL_LOG_RETENTION_DAYS_POINTER: &str = "/general/logRetentionDays";
+pub const DEFAULT_LOG_LEVEL: t3k_logging::LogLevel = t3k_logging::DEFAULT_LOG_LEVEL;
+pub const DEFAULT_LOG_LEVEL_STR: &str = t3k_logging::DEFAULT_LOG_LEVEL_STR;
+pub const DEFAULT_LOG_RETENTION_DAYS: u32 = t3k_logging::constants::DEFAULT_RETENTION_DAYS;

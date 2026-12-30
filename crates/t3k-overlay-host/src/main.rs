@@ -477,7 +477,7 @@ fn main() {
         .unwrap_or(runtime_ns.prefix.as_str());
     let mut sink_cfg = RotatingSinkConfig::new(log_dir);
     sink_cfg.log_file_stem = format!("{ns_stem}_overlay");
-    sink_cfg.min_level = LogLevel::Info;
+    sink_cfg.min_level = LogLevel::from_env_or_default();
     let _logger = init_global_logger(sink_cfg);
 
     if parsed.headless_smoke {

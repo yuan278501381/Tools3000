@@ -1,5 +1,10 @@
 //! 日志基础设施不可变规则常量（全大写蛇形命名，零魔术字面量，零业务依赖）。
 
+pub use crate::level::{DEFAULT_LOG_LEVEL, DEFAULT_LOG_LEVEL_STR};
+
+/// 可选进程启动日志级别环境变量名（显式设置时优先于默认 `DEFAULT_LOG_LEVEL`）。
+pub const ENV_LOG_LEVEL: &str = "TOOLS3000_LOG_LEVEL";
+
 /// 默认活动日志文件主干名称（对应活动文件 `tools3000.log`）。
 pub const DEFAULT_LOG_FILE_STEM: &str = "tools3000";
 

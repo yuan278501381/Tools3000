@@ -1224,8 +1224,14 @@ impl HostCompositionRoot {
             obj.insert("language".to_string(), json!("auto"));
             obj.insert("fontFamily".to_string(), json!("auto"));
             obj.insert("uiScale".to_string(), json!("auto"));
-            obj.insert("logLevel".to_string(), json!("info"));
-            obj.insert("logRetentionDays".to_string(), json!(7));
+            obj.insert(
+                "logLevel".to_string(),
+                json!(t3k_config::DEFAULT_LOG_LEVEL_STR),
+            );
+            obj.insert(
+                "logRetentionDays".to_string(),
+                json!(t3k_config::DEFAULT_LOG_RETENTION_DAYS),
+            );
             obj.insert("theme".to_string(), json!("system"));
             obj.insert("accentColor".to_string(), json!("blue"));
             obj.insert("surfaceMaterial".to_string(), json!("mica"));
@@ -1359,6 +1365,11 @@ impl HostCompositionRoot {
             let changed = cfg_gen_upd
                 .merge_patch(&patch, "/general")
                 .map_err(|e| RpcError::new("GENERAL_UPDATE_FAILED", e))?;
+            if req.payload.get("logLevel").is_some()
+                && t3k_logging::LogLevel::from_env_override().is_none()
+            {
+                t3k_logging::set_global_log_level(cfg_gen_upd.effective_log_level());
+            }
             if lang_changed {
                 let _ = crate::rpc_domains::shell_menu_ops::sync_shell_integration_from_config(
                     &cfg_gen_upd,
@@ -2118,5 +2129,19 @@ mod tests {
         assert_eq!(root.supervisor().active_domain_count(), 0);
         coord.registry().set_search_pipe_token(Some("tok123".to_string()));
         assert!(Arc::ptr_eq(&root.registry(), coord.registry()));
+
+        // 8. general.getSettings 默认 logLevel 必须与全仓 SSOT ("trace") 严格一致
+        let gen_resp = root.dispatch_rpc(RpcRequest {
+            method: "general.getSettings".to_string(),
+            trace_id: "sb-gen-log".to_string(),
+            payload: json!({}),
+        });
+        assert!(gen_resp.ok);
+        let gen_data = gen_resp.data.unwrap();
+        assert_eq!(
+            gen_data.get("logLevel").and_then(Value::as_str),
+            Some(t3k_config::DEFAULT_LOG_LEVEL_STR)
+        );
+        assert_eq!(gen_data.get("logLevel").and_then(Value::as_str), Some("trace"));
     }
 }

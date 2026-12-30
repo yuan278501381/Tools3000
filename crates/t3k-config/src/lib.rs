@@ -10,6 +10,10 @@ pub mod policy;
 pub mod rollback;
 pub mod store;
 
+pub use constants::{
+    DEFAULT_LOG_LEVEL, DEFAULT_LOG_LEVEL_STR, DEFAULT_LOG_RETENTION_DAYS,
+    GENERAL_LOG_LEVEL_POINTER, GENERAL_LOG_RETENTION_DAYS_POINTER,
+};
 pub use domain_sync::{
     ConfigDomainSyncBridge, DOMAIN_PREFIX_TABLE, map_config_key_to_sync_domain,
 };

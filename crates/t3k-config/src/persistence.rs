@@ -583,6 +583,21 @@ impl PersistedConfigManager {
         self.inner.store.is_airgap_mode_enabled()
     }
 
+    /// 读取当前生效的诊断日志级别（默认 `LogLevel::Trace`）。
+    pub fn effective_log_level(&self) -> t3k_logging::LogLevel {
+        self.inner.store.effective_log_level()
+    }
+
+    /// 读取当前生效的诊断日志级别小写规范名（默认 `"trace"`）。
+    pub fn effective_log_level_str(&self) -> &'static str {
+        self.inner.store.effective_log_level_str()
+    }
+
+    /// 读取当前生效的日志自动保留天数（默认 7 天）。
+    pub fn effective_log_retention_days(&self) -> u32 {
+        self.inner.store.effective_log_retention_days()
+    }
+
     /// 读取当前生效的剪贴板 DLP/TTL 企业策略。
     pub fn clipboard_dlp_policy(&self) -> ClipboardDlpPolicy {
         self.inner.store.clipboard_dlp_policy()
