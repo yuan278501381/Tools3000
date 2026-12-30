@@ -1,13 +1,125 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 115,
+  "totalKnownReleases": 116,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.26",
+      "tag": "v1.7.26",
+      "kind": "patch",
+      "publishedAt": "2026-12-30T17:25:23.262Z",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.26**（以已发布的 **v1.7.25** 为对比基线）。本次版本完成了全链路纯原生引擎升级，并在 **F1 极速截屏与标注手感**、**高负载跟手鼠标手势与全浮层硬件合成**、**4 类浮层防捕获开关**、**窗口管理与工作区实时捕获**、**录屏演播室**、**百万文件极速检索** 及 **窗口自由缩放与跨应用拖放** 等核心体验上带来全面跃升：",
+        "counts": {
+          "feature": 1,
+          "improvement": 4,
+          "fix": 0,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "全原生引擎跃升与 F1 截屏瞬开、标注细节精修",
+            "category": "improvement",
+            "items": [
+              "**F1 显存零拷贝瞬开**：重构截屏首帧抓图与硬件背板管线，显著缩短按下 `F1` 后的冻屏首帧响应时间，同时保持闲置零显存占用。",
+              "**局部放大镜精修与自由双端定位**：拖拽局部放大镜时去除重叠方框，仅保留克制的镜心微十字准星并在松手后自动消失不入成图；放大区域实时完整包含已绘制的各类标注，支持两端独立自由调整位置。",
+              "**无方框自由画笔与 16 工具独立记忆**：画笔、荧光笔与自由马赛克落笔后不再受矩形方框束缚；16 种标注工具各自独立持久化颜色、线宽与样式，同步提升色块选中辨识度、144Hz 拖拽跟手度与贴图连续滚轮缩放丝滑度。",
+              "**高定自定义工具栏与现场快捷键编辑**：恢复三列轻卡透明自定义截图工具栏，支持在截屏现场直接打开原生快捷键编辑浮窗，不再因点编辑而退出截屏。"
+            ]
+          },
+          {
+            "title": "全浮层 DirectComposition 硬件底座与满载抗压鼠标手势",
+            "category": "improvement",
+            "items": [
+              "**CPU 100% 满载依然顺滑跟手**：将鼠标手势、屏幕标注、聚光灯、按键回显、录屏指示条、快捷键提示卡、轻提示及贴图工具栏统一迁入 DirectComposition 硬件合成底座，并为手势轨迹建立无锁直通流与独立高优渲染管线，在系统高负载下依然流畅不卡顿、不断线。",
+              "**完整手势动作与 60 条预置方案**：全面修复手势动作触发链路并补齐浏览器与系统高频操作的 60 条预置鼠标手势方案。"
+            ]
+          },
+          {
+            "title": "全仓 4 类浮层防捕获可见性独立开关",
+            "category": "feature",
+            "items": [
+              "**按场景自由掌控是否允许第三方截取**：在设置页新增 4 类浮层防捕获独立配置项——**录屏控制条与边框**、**屏幕标注工具栏**、**鼠标手势轨迹与热区**、**截图工具栏与辅助浮层**，零重启即时热切换；屏幕标注画板笔迹始终保持可见，确保讲解内容完整录入。"
+            ]
+          },
+          {
+            "title": "窗口管理与实时工作区捕获全面补齐",
+            "category": "improvement",
+            "items": [
+              "**一键捕获实时工作区与快照落盘**：点击「捕获实时工作区」或「立即快照捕获」现会自动隐藏设置窗、在全多屏弹出高亮边框与捕获卡片，一键保存当前全部应用、真实图标、项目目录与多屏坐标并直达编辑页。",
+              "**全套窗口管理能力完整落地**：补齐 6 套内置分屏模板、全屏布局编辑器与管理中心双向同步、工作区中枢与文件对话框一键跳转目录、单项启动/打开终端/创建桌面快捷方式、Quick Switch 速切、`Alt + 拖动/缩放`、滚轮调透明度、拖拽右键吸附、焦点与置顶双边框预览及全部窗口管理全局热键。"
+            ]
+          },
+          {
+            "title": "录屏演播室、百万级文件极速搜索与窗口自由缩放",
+            "category": "improvement",
+            "items": [
+              "**完整录屏演播室体验**：结束录屏后自动进入演播室，支持片段裁剪、49 款精美背景合成、有声多格式导出及微信直发 GIF 体积自动预算护栏。",
+              "**百万级索引瞬时检索**：重构多核零分配文件扫描管线并加固索引唤醒超时保护，消除重复搜索卡顿与偶发卡死在唤醒中的现象。",
+              "**剪贴板等浮窗 8 向自由缩放与跨应用拖放**：为历史剪贴板等浮窗补齐原生 8 方向自由拖拽缩放与响应式自适应排版，并修复文本与图片拖入浏览器、微信及高权限开发工具的兼容性。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.26** (compared against **v1.7.25**). This release completes Tools3000's full transition to a unified native Rust desktop engine and introduces major upgrades across **Instant Screenshot & Annotation**, **Hardware-Accelerated Overlays & Mouse Gestures**, **Overlay Capture Visibility Controls**, **Window Management & Live Workspaces**, **Recording Studio**, **Global File Search**, and **Adaptive Resizable Windows**:",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 1,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "Full Native Engine Overhaul & Instant `F1` Screenshot Launch",
+            "category": "improvement",
+            "items": [
+              "**Zero-Copy Hardware Screen Freeze**: Pressing `F1` now freezes the screen directly in GPU memory with warm hardware pipeline reuse, delivering noticeably faster first-frame response while keeping idle memory lean.",
+              "**Precision Magnifier & Framing Polish**: Dragging a callout magnifier now renders a clean minimal crosshair inside the lens without overlapping aiming boxes and automatically clears it on commit; magnified views accurately reflect all drawn annotations, and both ends of the magnifier can be repositioned freely.",
+              "**Frameless Freehand Drawing & Independent Tool Memory**: Pencil, highlighter, and freehand mosaic strokes no longer lock inside rectangular bounding boxes; all 16 annotation tools persist their own color, stroke width, and style independently, with high-contrast swatch selection and fluid 144Hz dragging and pin wheel zooming.",
+              "**Custom Screenshot Toolbar & In-Place Shortcut Editor**: Restored the clean 3-column translucent toolbar customization panel and added an in-place shortcut editor popup that lets you rebind capture/recording hotkeys without dismissing the capture session."
+            ]
+          },
+          {
+            "title": "Hardware DirectComposition Overlays & Stress-Proof Mouse Gestures",
+            "category": "improvement",
+            "items": [
+              "**Smooth Trails Even Under 100% CPU Load**: Migrated mouse gestures, screen annotator, spotlight, Keycast, recording indicators, shortcut hints, toasts, and pin toolbars onto a unified hardware DirectComposition overlay architecture with lock-free gesture trail streaming and elevated rendering priority, keeping trails responsive under heavy system load.",
+              "**Complete Built-In Mouse Gesture Presets & Reliable Action Execution**: Restored the full set of 60 built-in gesture actions and presets across browsers and desktop workflows."
+            ]
+          },
+          {
+            "title": "Independent Overlay Anti-Capture Visibility Controls",
+            "category": "fix",
+            "items": [
+              "**4 Granular Privacy Toggles in Settings**: Independently control whether third-party screenshot or screen recording apps can capture four overlay categories: **Recording Controls & Border**, **Screen Annotator Toolbar**, **Mouse Gesture Trails & Hotzones**, and **Screenshot Toolbars & Popovers**. Changes apply immediately without restarting, while screen annotator ink strokes always remain visible for presentations."
+            ]
+          },
+          {
+            "title": "Window Management & Live Workspace Capture Full Parity",
+            "category": "improvement",
+            "items": [
+              "**One-Click Live & Snapshot Workspace Capture**: Clicking Capture Live Workspace or Instant Snapshot now hides the Settings window automatically, frames all monitors with a live capture card, records open apps with real color icons, project folders, and multi-monitor positions, and opens the workspace editor directly upon confirmation.",
+              "**Complete WindowKit Suite**: Restored 6 built-in split layout templates, full-screen Layout Editor & Layout Hub sync, Workspace Hub & file dialog one-click path jumping, individual app/terminal/desktop shortcut launching, Quick Switch (`Alt+Tab` and same-app switching), `Alt + Drag/Resize`, scroll opacity, drag-right-click snapping, focus/always-on-top dual border previews, and all global Window Management hotkeys."
+            ]
+          },
+          {
+            "title": "Recording Studio, Instant Multi-Core Search & Adaptive Resizable Windows",
+            "category": "improvement",
+            "items": [
+              "**Built-In Recording Studio**: Stopping a screen recording opens the full post-recording studio with timeline trimming, 49 visual backgrounds, audio-synced multi-format export, and compact GIF size budgeting.",
+              "**Instant Multi-Core File Search**: Rebuilt file index scanning for zero-allocation parallel matching with deterministic wake-timeout safeguards, keeping repeated searches instant across millions of files.",
+              "**8-Edge Resizable Adaptive Windows & Reliable Drag-and-Drop**: Clipboard History and other floating native windows now support smooth 8-edge resizing with responsive layouts and reliable cross-app text/image drag-and-drop into browsers, chat clients, and elevated developer tools."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.25",
       "tag": "v1.7.25",
       "kind": "patch",
-      "publishedAt": "2026-12-27T01:39:56+08:00",
+      "publishedAt": "2026-12-26T18:16:07Z",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.25**（以已发布的 **v1.7.24** 为对比基线）。本次版本重点解决近期社区高频反馈的 **CAD 图纸预览失败**、**截图框选偶发停在 0×0**、**全局搜索偶发打不开文件或程序** 以及 **键位映射后按键统计漏记** 四大核心问题（**`#578`**、**`#579`**、**`#580`**、**`#581`**）：",
         "counts": {
@@ -129,7 +241,7 @@
       "version": "1.7.24",
       "tag": "v1.7.24",
       "kind": "patch",
-      "publishedAt": "2026-12-26T16:51:22Z",
+      "publishedAt": "2026-12-26T16:51:23Z",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.24**（以已发布的 **v1.7.23** 为对比基线）。本次版本重点解决 **4K HDR 录屏帧率瓶颈**、重构 **截图标注与贴图浮层纯净高对比质感（默认极净实底 + 可选高明度防脏毛玻璃）**、修复 **小贴图底部翻译条压图**、**XYplorer 28.x 空格快速预览失灵** 与 **Windows 10 贴图 OCR 子进程内存暴涨滞留**，并集中交付了来自社区与用户反馈的十余项高频顺手改进（**`#536`**、**`#496`**、**`#549`**、**`#557`**、**`#559`–`#561`**、**`#563`**、**`#565`–`#568`**、**`#570`**、**`#571`**、**`#573`**、**`#577`**）：",
         "counts": {
@@ -6951,108 +7063,6 @@
               "**Application Launcher (Linux.do Community Feedback — Deferred to a Future Release)**: Still under careful thought; we have not yet settled on a clean design that adds real value without overlapping File Search or bloating the app, so it remains on hold for a later release.",
               "**One-Key \"Screenshot -> OCR -> Translate\" Workflow (Linux.do Community Feedback — Planned for a Future Release)**: The direction is clear and already halfway designed with an initial prototype concept in mind; recent time constraints have kept us from refining every interaction detail, so we will revisit and ship it in a future release once it can be polished to a high standard.",
               "**Issues & Feedback Always Welcome (Pacing Note)**: Please feel free to keep opening GitHub Issues for bugs or refinement ideas. I have other higher-priority commitments to focus on for a while, so turnaround may be slower than before, and I will review and optimize them whenever I have time."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.22",
-      "tag": "v1.6.22",
-      "kind": "patch",
-      "publishedAt": "2026-12-05T08:34:16+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.22**（以已正式发布的 **v1.6.21** 为对比基线）。本版本对鼠标手势识别算法与 4K 高分屏手感进行了全链路升级，彻底根治斜向/直角混淆与空白快捷键失效问题，并统一了录屏音频的开箱默认配置：",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 0,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "鼠标手势识别精度全面重构与 4K 高分屏统一手感",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 78,
-              "label": "#78 · @Dreamboat-Q"
-            },
-            "items": [
-              "**零配置 4 方向 / 8 方向自适应防混淆**：当当前应用配置集启用了斜向手势（如 `↘` 粘贴、`↙↘` 粘贴并回车）时，引擎自动切换至均衡 8 方向扇区并引入折线拐点几何验证，彻底解决向下微弯或斜划（`↓`、`↘`）被误判为直角折线（`↓→`）导致误关标签页的问题；同时对长臂手势增加有界保护，大幅 `↙↘` 不再被误吞成 `↓→`；纯 4 方向用户仍保持原有宽容手感；",
-              "**全链路 4K 高分屏与多屏一致体验**：手势最小识别距离、划动停顿抗抖半径与屏幕边缘热区全面按当前显示器 DPI 缩放自动归一化（并对历史大阈值配置平滑衰减，不二次放大），在 1080p / 2K / 4K（150%–200%）及负坐标副屏下保持统一跟手度；",
-              "**实时预览与松手执行 100% 一致**：实时悬浮提示与松手执行完全共用同一识别、起笔惯性裁噪与预编译形状匹配管线，消除「划动时提示和松手执行不一致」的现象，同时降低高频鼠标移动期间的 CPU 与内存开销；",
-              "**更精准的反悔识别与设置画板同步**：合法的阶梯与 W 形手势（如 `→↓→↓→`、`↘↗↘↗↘`）不再被乱画反悔逻辑误杀；设置页手势画板同步升级，绘制 `↑↓↑`、`↓↑↓` 时不再被折叠误覆盖单向手势。"
-            ]
-          },
-          {
-            "title": "全链路杜绝空白/异常快捷键绑定 (`0x00`)",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 78,
-              "label": "#78 · @Dreamboat-Q"
-            },
-            "items": [
-              "**输入法与上档键录入修复**：在中文等输入法开启状态下录入快捷键（如 `Ctrl+V`），或录入 `Ctrl+Shift+1~0` 时，自动按物理键位准确识别，不再产生无法执行的异常键码；",
-              "**保存前强校验提示**：在手势编辑器选择「发送快捷键」时，未录入有效快捷键将清晰提示并阻止保存，彻底避免产生无响应的空快捷键条目。"
-            ]
-          },
-          {
-            "title": "录屏音频开箱默认策略统一",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 76,
-              "label": "#76 · @yuyanliu1988-sketch"
-            },
-            "items": [
-              "**系统声音默认开启、麦克风默认关闭**：将全链路录屏初始默认值统一为「默认开启系统声音、默认关闭麦克风（兼顾隐私保护）」，配合 v1.6.20 已落地的导演台演播室原生音轨同步播放，首次录屏即可开箱获得带声音的视频与演播室预览体验（已手动调整过音频开关的老用户将继续保留个人设置）。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.22** (compared against **v1.6.21**). This release delivers a comprehensive upgrade to Mouse Gestures recognition accuracy on 4K/high-DPI displays, eliminates blank hotkey bindings, unifies screen recording audio defaults, and improves SDK compatibility:",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 0,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "**Mouse Gestures Accuracy Overhaul & High-DPI Normalization**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 78,
-              "label": "#78 · @Dreamboat-Q"
-            },
-            "items": [
-              "**Zero-Config Profile-Aware 8-Direction Recognition**: Profiles with diagonal gestures enabled (such as `DR`, `DL`, `UR`, `UL`) now automatically switch to balanced 8-direction sectors and corner-verified polyline analysis, preventing slight downward or diagonal strokes (`↓`, `↘`) from being misclassified as orthogonal turns (`↓→`) and accidentally closing tabs, while preserving multi-segment diagonal gestures such as `↙↘` cleanly. Profiles using only 4 cardinal directions keep their classic forgiving feel.",
-              "**Full High-DPI & Multi-Monitor Consistency**: Gesture trigger thresholds, pause-cancel jitter tolerance, and screen-edge zones now automatically scale with the active monitor's DPI (with smooth damping for large custom thresholds), delivering consistent feel across 1080p, 2K, 4K (150%–200%), and negative-coordinate multi-monitor setups.",
-              "**Unified Live Preview & Release Recognition**: Live HUD action hints now run the exact same recognition, leading-inertia trim, and precompiled shape-matching pipeline as gesture release, eliminating \"preview says one action, release triggers another\" discrepancies and cutting hot-path CPU overhead.",
-              "**Smarter Scribble Cancel & Draw Canvas Parity**: Deliberate staircase and W-shaped gestures (`→↓→↓→`, `↘↗↘↗↘`) are no longer mistakenly canceled as scribbles; settings draw canvas rules now stay in sync with the engine so `↑↓↑` / `↓↑↓` strokes can be recorded reliably."
-            ]
-          },
-          {
-            "title": "**End-to-End Protection Against Blank Hotkey Bindings (`keys=0x00`)**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 78,
-              "label": "#78 · @Dreamboat-Q"
-            },
-            "items": [
-              "**IME & Shift+Digit Hotkey Recording Fix**: Recording gesture or global shortcuts while a Chinese/CJK IME is active (or using `Shift+1..0`) now resolves the physical key cleanly instead of producing unreadable keys.",
-              "**Save-Time Validation**: The gesture editor now requires a valid hotkey before saving a \"Send Hotkey\" action and cleanly rejects empty or invalid key payloads instead of storing broken `0x00` entries."
-            ]
-          },
-          {
-            "title": "**Screen Recording Audio Default Policy Unified**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 76,
-              "label": "#76 · @yuyanliu1988-sketch"
-            },
-            "items": [
-              "**System Audio On by Default, Microphone Off by Default**: Fresh screen recording configurations now enable system audio capture by default (while keeping the microphone muted by default for privacy), working together with the Studio Preview native audio playback engine introduced in v1.6.20 so recorded videos play back with sound out of the box."
             ]
           }
         ]

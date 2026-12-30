@@ -329,5 +329,6 @@
             gesture_packet_count: Arc::new(AtomicU64::new(0)), latest_cursor_xy: Mutex::new(None), hot_corner_tracker: Mutex::new(HotCornerRuntimeTracker::default()),
             cached_monitors: Mutex::new((0, Vec::new())), bound_hwnd: AtomicIsize::new(0), clipboard_listener_installed: AtomicBool::new(false),
             last_visual_rev: AtomicU64::new(0), overlay_watcher_gen: AtomicU64::new(0), shutting_down: AtomicBool::new(false),
+            probe_clip_dir: Mutex::new(None),
         })
     }

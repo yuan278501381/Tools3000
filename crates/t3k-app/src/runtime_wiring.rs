@@ -130,6 +130,7 @@ pub struct P1RuntimeCoordinator {
     last_visual_rev: AtomicU64,
     overlay_watcher_gen: AtomicU64,
     shutting_down: AtomicBool,
+    probe_clip_dir: Mutex<Option<PathBuf>>,
 }
 
 impl P1RuntimeCoordinator {
@@ -244,15 +245,26 @@ impl P1RuntimeCoordinator {
 
         // 5. 系统托盘 & 剪贴板管理器 & 输入功能控制器
         let tray = Arc::new(TrayIconController::with_win32_backend());
-        let clip_dir = if probe_mode {
-            std::env::temp_dir().join(format!(
-                "t3k_wire_clip_{}_{}",
+        let probe_clip_dir = if probe_mode {
+            static PROBE_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
+            let seq = PROBE_CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            Some(std::env::temp_dir().join(format!(
+                "t3k_wire_clip_{}_{}_{}_{}",
                 namespace.prefix,
-                std::process::id()
-            ))
+                std::process::id(),
+                nanos,
+                seq
+            )))
         } else {
-            data_dir.join("clipboard")
+            None
         };
+        let clip_dir = probe_clip_dir
+            .clone()
+            .unwrap_or_else(|| data_dir.join("clipboard"));
         let clipboard_mgr = Arc::new(ClipboardManager::open(clip_dir, event_bus));
         // 启动时立即从 config_store (/clipboard 及 /plugins/clipboard/enabled) 回灌剪贴板设置，杜绝默认值覆盖
         if let Some(clip_cfg) = config_store.get_value("/clipboard") {
@@ -429,6 +441,7 @@ impl P1RuntimeCoordinator {
             last_visual_rev: AtomicU64::new(0),
             overlay_watcher_gen: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
+            probe_clip_dir: Mutex::new(probe_clip_dir),
         });
 
         let c_hk_cb = Arc::clone(&coord);
@@ -2071,6 +2084,14 @@ impl P1RuntimeCoordinator {
         }
         crate::settings_compat_rpc::flush_stats_ledger_to_disk(&self.data_dir, &self.stats);
     }
+
+    pub(crate) fn cleanup_probe_temp_dir(&self) {
+        if let Ok(mut g) = self.probe_clip_dir.lock()
+            && let Some(dir) = g.take()
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 fn sync_atomic_stats_from_config_store(config_store: &ConfigStore, stats: &AtomicInputStats) {
@@ -2099,6 +2120,7 @@ impl Drop for P1RuntimeCoordinator {
             rt.stop(false);
         }
         self.arbitrator.clear_stream_sink();
+        self.cleanup_probe_temp_dir();
     }
 }
 

@@ -1885,6 +1885,12 @@ pub(crate) fn build_resident_resource_profile_envelopes(
     }
 }
 
+impl Drop for HostCompositionRoot {
+    fn drop(&mut self) {
+        self.coordinator.cleanup_probe_temp_dir();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1918,10 +1924,18 @@ mod tests {
     }
 
     fn make_probe_root(tag: &str) -> HostCompositionRoot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("Tools3000RustCompTest_{tag}_{}", std::process::id());
+        ns.prefix = format!("Tools3000RustCompTest_{tag}_{}_{}_{}", std::process::id(), nanos, seq);
         ns.allow_scm_service = false;
         let data_dir = std::env::temp_dir().join(&ns.prefix);
+        let _ = std::fs::remove_dir_all(&data_dir);
         HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, data_dir))
             .expect("composition root bootstrap should succeed with zero RPC conflict")
     }

@@ -1643,10 +1643,18 @@ pub(crate) mod tests {
     use t3k_isolation::RuntimeNamespace;
 
     pub(crate) fn make_test_root(tag: &str) -> HostCompositionRoot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kCompatRpc_{tag}_{}", std::process::id());
+        ns.prefix = format!("T3kCompatRpc_{tag}_{}_{}_{}", std::process::id(), nanos, seq);
         ns.allow_scm_service = false;
         let data_dir = std::env::temp_dir().join(&ns.prefix);
+        let _ = std::fs::remove_dir_all(&data_dir);
         HostCompositionRoot::bootstrap(crate::composition::HostBootConfig::for_probe(ns, data_dir))
             .expect("bootstrap")
     }
