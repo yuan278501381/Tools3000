@@ -19,6 +19,7 @@ use crate::geometry::{
     AdaptiveDashResult, build_ellipse_float_contour, compute_loupe_boundary_distance,
     solve_closed_smooth_adaptive_dash, solve_open_adaptive_dash, solve_rect_adaptive_dash,
 };
+use crate::preview_bridge::compute_magnifier_badge_layout;
 use crate::rasterizer::{
     build_ellipse_path, build_rounded_rect_path, image_buf_to_pixmap, pixmap_to_image_buf,
 };
@@ -319,6 +320,18 @@ fn lens_pixel_coverage(
 
 /// 渲染局部放大镜图元到 `canvas`（严格先画引出线 -> 再画镜面，彻底根治引出线穿心、锯齿与黑边）。
 pub fn render_magnifier_element(canvas: &mut ImageBuf, elem: &MarkupElement) {
+    let source = canvas.convert_to(PixelFormat::Bgra8Straight);
+    render_magnifier_element_from_source(canvas, &source, elem);
+}
+
+/// 从指定纯净光学采样源 `source`（底图 + 全部非放大镜标注合成层）放大并渲染局部放大镜到 `canvas`。
+///
+/// 多个放大镜共享同一份纯净 `source`，彻底防止放大镜间互相自采样递归污染，并与 D2D 实时预览 100% 同构。
+pub fn render_magnifier_element_from_source(
+    canvas: &mut ImageBuf,
+    source: &ImageBuf,
+    elem: &MarkupElement,
+) {
     let w = canvas.width() as i32;
     let h = canvas.height() as i32;
     if w <= 0 || h <= 0 {
@@ -349,9 +362,9 @@ pub fn render_magnifier_element(canvas: &mut ImageBuf, elem: &MarkupElement) {
         + 0.114 * elem.color.b as f32)
         / 255.0;
 
-    // ── 阶段 1：先从纯净底图提取源区域 + BORDER_REPLICATE + Lanczos-4 + Clamped CAS ──
+    // ── 阶段 1：先从纯净合成基底 `source` 提取源区域 + BORDER_REPLICATE + Lanczos-4 + Clamped CAS ──
     let mut enlarged = match sample_and_upscale_lanczos4_replicate(
-        canvas,
+        source,
         (sx, sy),
         (src_rx, src_ry),
         (rx * 2) as u32,
@@ -789,36 +802,32 @@ pub fn render_magnifier_element(canvas: &mut ImageBuf, elem: &MarkupElement) {
             }
         }
 
-        // (c) 倍率微晶角标胶囊底衬（文字在阶段 6 用 DirectWrite 真字体绘制，字号 >= 12.0 * dpi >= 11.8px）
-        if elem.magnifier_show_badge && rx.min(ry) >= 28 {
-            let zoom_text = if (zoom - zoom.round()).abs() < 0.05 {
-                format!("{:.0}x", zoom)
-            } else {
-                format!("{:.1}x", zoom)
-            };
-            let pill_w = 40.0 * dpi;
-            let pill_h = 19.0 * dpi;
-            let pill_x = lx - pill_w * 0.5;
-            let pill_y = ly + ryf - border_w - pill_h - 4.5 * dpi;
-            if let Some(pr) = Rect::from_xywh(pill_x, pill_y, pill_w, pill_h)
-                && let Some(pp) = build_rounded_rect_path(pr, pill_h * 0.5)
-            {
-                pm.fill_path(
-                    &pp,
-                    &make_paint(MarkupColor::rgba(15, 23, 42, 196)),
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-                pm.stroke_path(
-                    &pp,
-                    &make_paint(MarkupColor::rgba(255, 255, 255, 96)),
-                    &round_stroke(1.0 * sqrt_dpi),
-                    Transform::identity(),
-                    None,
-                );
-                badge_pill_rect = Some((pill_x + pill_w * 0.5, pill_y + pill_h * 0.5, pill_w, pill_h, zoom_text));
-            }
+        // (c) 倍率微晶角标胶囊底衬（与 D2D 实时预览共用 SSOT 定位，安全避让选中态底部 Bottom 圆柄）
+        if let Some(badge) = compute_magnifier_badge_layout(elem)
+            && let Some(pr) = Rect::from_xywh(badge.left, badge.top, badge.width, badge.height)
+            && let Some(pp) = build_rounded_rect_path(pr, badge.height * 0.5)
+        {
+            pm.fill_path(
+                &pp,
+                &make_paint(MarkupColor::rgba(15, 23, 42, 212)),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            pm.stroke_path(
+                &pp,
+                &make_paint(MarkupColor::rgba(255, 255, 255, 96)),
+                &round_stroke(1.0 * sqrt_dpi),
+                Transform::identity(),
+                None,
+            );
+            badge_pill_rect = Some((
+                badge.left + badge.width * 0.5,
+                badge.top + badge.height * 0.5,
+                badge.width,
+                badge.height,
+                badge.label,
+            ));
         }
 
         // (d) 三明治阳极氧化精密金属镜圈

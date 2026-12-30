@@ -588,3 +588,555 @@ fn d2d_brush_cursor_circle_and_number_ghost_and_rotation_bubble_render_cleanly()
         "旋转拖拽角度微晶气泡必须正常绘制"
     );
 }
+
+fn count_non_white_pixels_in_box(
+    bgra: &[u8],
+    stride_w: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+) -> usize {
+    let mut cnt = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let o = (y * stride_w + x) * 4;
+            if o + 3 < bgra.len() {
+                let (b, g, r) = (bgra[o], bgra[o + 1], bgra[o + 2]);
+                if r < 235 || g < 235 || b < 235 {
+                    cnt += 1;
+                }
+            }
+        }
+    }
+    cnt
+}
+
+fn count_reddish_pixels_in_box(
+    bgra: &[u8],
+    stride_w: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+) -> usize {
+    let mut cnt = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let o = (y * stride_w + x) * 4;
+            if o + 3 < bgra.len() {
+                let (b, g, r) = (bgra[o] as i32, bgra[o + 1] as i32, bgra[o + 2] as i32);
+                if r > 150 && r - g > 60 && r - b > 60 {
+                    cnt += 1;
+                }
+            }
+        }
+    }
+    cnt
+}
+
+#[test]
+fn magnifier_enlarges_chinese_text_and_shapes_in_both_orders_d2d_and_png_export() {
+    use t3k_capture_markup::{decode_png_bytes_to_bgra, encode_image_png_default};
+
+    let bg =
+        ImageBuf::filled_bgra(380, 240, PixelFormat::Bgra8Straight, [255, 255, 255, 255]).unwrap();
+
+    // 中文标注「你谁啊 不知道啊」位于 (34, 96) 附近（高饱和珊瑚红 + 深色描边）
+    let mut txt = MarkupElement::new(10, MarkupTool::Text);
+    txt.start_pt = PointI::new(34, 88);
+    txt.end_pt = PointI::new(190, 148);
+    txt.text = "你谁啊\n不知道啊".to_string();
+    txt.font_size = 24.0;
+    txt.font_bold = true;
+    txt.color = MarkupColor::rgba(239, 68, 68, 255);
+    txt.text_outline = true;
+    txt.outline_thickness = 2.0;
+    txt.dpi_scale = 1.0;
+
+    // 圆形引出放大镜：源点套在文字中心 (82, 112)，镜面位于右侧空白区 (278, 120)
+    let mut mag = MarkupElement::new(20, MarkupTool::Magnifier);
+    mag.start_pt = PointI::new(82, 112);
+    mag.end_pt = PointI::new(278, 120);
+    mag.magnifier_radius = 58;
+    mag.magnifier_radius_y = 58;
+    mag.magnifier_scale = 2.0;
+    mag.magnifier_callout_mode = true;
+    mag.number_shape = NumberBadgeShape::Circle;
+    mag.dpi_scale = 1.0;
+
+    // 场景 A：先写中文标注，后加放大镜；场景 B：先加放大镜，后写中文标注
+    for (order_name, elems) in [
+        ("text_then_magnifier", vec![txt.clone(), mag.clone()]),
+        ("magnifier_then_text", vec![mag.clone(), txt.clone()]),
+    ] {
+        // 1. CPU 导出 + PNG 编解码闭环验证
+        let cpu_img = MarkupRasterizer::composite(&bg, &elems).expect("CPU composite");
+        let png_bytes = encode_image_png_default(&cpu_img).expect("encode PNG");
+        let decoded = decode_png_bytes_to_bgra(&png_bytes).expect("decode PNG");
+        let cpu_non_white =
+            count_non_white_pixels_in_box(decoded.as_bytes(), 380, 248, 90, 308, 150);
+        let cpu_red = count_reddish_pixels_in_box(decoded.as_bytes(), 380, 248, 90, 308, 150);
+        assert!(
+            cpu_non_white >= 80 && cpu_red >= 25,
+            "[{order_name}] CPU PNG 导出放大镜镜面中心必须包含放大后的中文标注像素 (non_white={cpu_non_white}, red={cpu_red})"
+        );
+
+        // 2. D2D 实时预览验证
+        let d2d_px = render_d2d_to_bgra(380, 240, |gfx, rt| {
+            draw_image_buf_d2d(rt, &bg, RectF::new(0.0, 0.0, 380.0, 240.0), 1.0);
+            draw_markup_elements_clipped_d2d(
+                gfx,
+                rt,
+                (0.0, 0.0),
+                &elems,
+                None,
+                Some(&bg),
+                Some(RectF::new(0.0, 0.0, 380.0, 240.0)),
+                0.0,
+            );
+        });
+        let d2d_non_white = count_non_white_pixels_in_box(&d2d_px, 380, 248, 90, 308, 150);
+        let d2d_red = count_reddish_pixels_in_box(&d2d_px, 380, 248, 90, 308, 150);
+        assert!(
+            d2d_non_white >= 80 && d2d_red >= 25,
+            "[{order_name}] D2D 实时预览放大镜镜面中心必须包含放大后的中文标注像素 (non_white={d2d_non_white}, red={d2d_red})"
+        );
+    }
+
+    // 3. 多放大镜互不自采样递归：第 2 个放大镜源点落在第 1 个放大镜镜面正中 (278, 120)（底图此处纯白），
+    //    镜面置于 (180, 185)；第 2 个放大镜镜面中心严禁把第 1 个放大镜里的红字递归放大进去！
+    let mut mag2 = MarkupElement::new(21, MarkupTool::Magnifier);
+    mag2.start_pt = PointI::new(278, 120);
+    mag2.end_pt = PointI::new(180, 188);
+    mag2.magnifier_radius = 34;
+    mag2.magnifier_radius_y = 34;
+    mag2.magnifier_scale = 2.0;
+    mag2.magnifier_callout_mode = false;
+    mag2.magnifier_show_badge = false;
+    mag2.number_shape = NumberBadgeShape::Circle;
+    mag2.dpi_scale = 1.0;
+
+    let multi_elems = [txt, mag, mag2];
+    let cpu_multi = MarkupRasterizer::composite(&bg, &multi_elems).expect("CPU multi");
+    let cpu_mag2_red = count_reddish_pixels_in_box(cpu_multi.as_bytes(), 380, 168, 176, 192, 200);
+    assert_eq!(
+        cpu_mag2_red, 0,
+        "CPU 导出第 2 个放大镜绝不可自采样递归第 1 个放大镜的红字像素"
+    );
+    let d2d_multi = render_d2d_to_bgra(380, 240, |gfx, rt| {
+        draw_image_buf_d2d(rt, &bg, RectF::new(0.0, 0.0, 380.0, 240.0), 1.0);
+        draw_markup_elements_clipped_d2d(
+            gfx,
+            rt,
+            (0.0, 0.0),
+            &multi_elems,
+            None,
+            Some(&bg),
+            Some(RectF::new(0.0, 0.0, 380.0, 240.0)),
+            0.0,
+        );
+    });
+    let d2d_mag2_red = count_reddish_pixels_in_box(&d2d_multi, 380, 168, 176, 192, 200);
+    assert_eq!(
+        d2d_mag2_red, 0,
+        "D2D 实时预览第 2 个放大镜绝不可自采样递归第 1 个放大镜的红字像素"
+    );
+}
+
+#[test]
+fn magnifier_gpu_layer1_cache_zero_rebuilds_when_dragging_magnifier() {
+    use crate::capture::markup_d2d_handles::{
+        magnifier_layer1_rebuild_count, reset_magnifier_layer1_rebuild_count,
+    };
+
+    let bg =
+        ImageBuf::filled_bgra(320, 200, PixelFormat::Bgra8Straight, [245, 245, 245, 255]).unwrap();
+    let mut txt = MarkupElement::new(1, MarkupTool::Text);
+    txt.start_pt = PointI::new(30, 60);
+    txt.end_pt = PointI::new(140, 96);
+    txt.text = "缓存测试".to_string();
+    txt.color = MarkupColor::BLUE;
+
+    let mut mag = MarkupElement::new(2, MarkupTool::Magnifier);
+    mag.start_pt = PointI::new(60, 75);
+    mag.end_pt = PointI::new(220, 100);
+    mag.magnifier_radius = 44;
+    mag.magnifier_scale = 2.0;
+
+    clear_roi_bitmap_cache();
+    reset_magnifier_layer1_rebuild_count();
+
+    let clip = Some(RectF::new(0.0, 0.0, 320.0, 200.0));
+    let _ = render_d2d_to_bgra(320, 200, |gfx, rt| {
+        // 第 1 帧：构建 Layer 1 GPU 离屏位图缓存
+        draw_markup_elements_clipped_d2d(
+            gfx,
+            rt,
+            (0.0, 0.0),
+            &[txt.clone(), mag.clone()],
+            None,
+            Some(&bg),
+            clip,
+            0.0,
+        );
+        let after_first = magnifier_layer1_rebuild_count();
+        assert_eq!(after_first, 1, "首次渲染应仅构建 1 次 Layer 1 GPU 缓存");
+
+        // 连续拖动放大镜源点、镜面位置、缩放半径与倍率 6 帧：必须 0 重绘常规标注层！
+        for step in 1..=6 {
+            mag.start_pt = PointI::new(60 + step * 5, 75 + step * 2);
+            mag.end_pt = PointI::new(220 + step * 3, 100 - step * 2);
+            mag.magnifier_scale = 1.5 + step as f32 * 0.25;
+            mag.magnifier_radius = 40 + step * 2;
+            draw_markup_elements_clipped_d2d(
+                gfx,
+                rt,
+                (0.0, 0.0),
+                &[txt.clone(), mag.clone()],
+                None,
+                Some(&bg),
+                clip,
+                0.0,
+            );
+        }
+        assert_eq!(
+            magnifier_layer1_rebuild_count(),
+            1,
+            "拖动放大镜源点/镜面/倍率期间必须 0 重绘 Layer 1 常规标注层"
+        );
+
+        // 修改常规文字标注颜色：缓存签名变更，触发恰好 1 次重建
+        txt.color = MarkupColor::RED;
+        draw_markup_elements_clipped_d2d(
+            gfx,
+            rt,
+            (0.0, 0.0),
+            &[txt.clone(), mag.clone()],
+            None,
+            Some(&bg),
+            clip,
+            0.0,
+        );
+        assert_eq!(
+            magnifier_layer1_rebuild_count(),
+            2,
+            "修改常规标注后 Layer 1 GPU 缓存必须精准失效重建"
+        );
+    });
+}
+
+#[test]
+fn post_foreground_mosaic_covers_earlier_shape_consistently_in_d2d_and_cpu() {
+    let bg =
+        ImageBuf::filled_bgra(200, 140, PixelFormat::Bgra8Straight, [255, 255, 255, 255]).unwrap();
+    // 先画一条锐利垂直红条 (x=60..66, y=30..100)
+    let mut bar = MarkupElement::new(1, MarkupTool::Rectangle);
+    bar.start_pt = PointI::new(60, 30);
+    bar.end_pt = PointI::new(66, 100);
+    bar.fill = true;
+    bar.shape_fill_color = MarkupColor::RED;
+    bar.shape_border_enabled = false;
+
+    // 后盖马赛克 (block=16) 覆盖 (48..112, 48..96)
+    let mut mos = MarkupElement::new(2, MarkupTool::Mosaic);
+    mos.start_pt = PointI::new(48, 48);
+    mos.end_pt = PointI::new(112, 96);
+    mos.mosaic_block_size = 16;
+
+    let elems = [bar, mos];
+    let cpu = MarkupRasterizer::composite(&bg, &elems).unwrap();
+    let d2d = render_d2d_to_bgra(200, 140, |gfx, rt| {
+        draw_image_buf_d2d(rt, &bg, RectF::new(0.0, 0.0, 200.0, 140.0), 1.0);
+        draw_markup_elements_clipped_d2d(
+            gfx,
+            rt,
+            (0.0, 0.0),
+            &elems,
+            None,
+            Some(&bg),
+            Some(RectF::new(0.0, 0.0, 200.0, 140.0)),
+            0.0,
+        );
+    });
+
+    // 在马赛克块 [48..64, 48..64] 内，原本 (60..64) 是纯红 (R=255,G=0,B=0)，(48..60) 是纯白；
+    // 若马赛克正确盖在早先红条之上，块内像素 (52, 56) 与 (62, 56) 应当都被均匀混合为淡粉色而非锐利纯白/纯红！
+    for (label, buf) in [("CPU", cpu.as_bytes()), ("D2D", d2d.as_slice())] {
+        let p_left = &buf[(56 * 200 + 52) * 4..(56 * 200 + 52) * 4 + 4];
+        let p_bar = &buf[(56 * 200 + 62) * 4..(56 * 200 + 62) * 4 + 4];
+        assert!(
+            (p_left[0] as i32 - p_bar[0] as i32).abs() <= 4
+                && (p_left[1] as i32 - p_bar[1] as i32).abs() <= 4
+                && (p_left[2] as i32 - p_bar[2] as i32).abs() <= 4,
+            "[{label}] 后置马赛克必须将早先红条打散为均匀马赛克块: left={p_left:?}, bar={p_bar:?}"
+        );
+        assert!(
+            p_bar[1] > 120 && p_bar[1] < 245,
+            "[{label}] 后置马赛克块内应混合早先红条与白底像素: {p_bar:?}"
+        );
+    }
+}
+
+#[test]
+fn magnifier_badge_and_bottom_selection_handle_have_zero_overlap() {
+    use t3k_capture_markup::preview_bridge::compute_magnifier_badge_layout;
+
+    for shape in [NumberBadgeShape::Circle, NumberBadgeShape::RoundedSquare] {
+        for dpi in [1.0f32, 1.25, 1.5, 2.0] {
+            for radius in [36i32, 60, 110] {
+                let mut mag = MarkupElement::new(99, MarkupTool::Magnifier);
+                mag.start_pt = PointI::new(100, 100);
+                mag.end_pt = PointI::new(300, 200);
+                mag.magnifier_radius = radius;
+                mag.magnifier_radius_y = radius;
+                mag.magnifier_scale = 1.5;
+                mag.magnifier_show_badge = true;
+                mag.number_shape = shape;
+                mag.dpi_scale = dpi;
+
+                let badge = compute_magnifier_badge_layout(&mag)
+                    .expect("radius >= 36 must show magnifier badge");
+                let lens = mag.magnifier_lens_rect();
+                let sqrt_dpi = dpi.sqrt();
+                let handle_r = (4.5 * sqrt_dpi).max(4.2);
+                let handle_stroke_half = 0.75 * sqrt_dpi;
+                let bottom_handle_top = lens.bottom as f32 - handle_r - handle_stroke_half;
+
+                assert!(
+                    badge.bottom <= bottom_handle_top - 1.5 * dpi,
+                    "shape={shape:?} dpi={dpi} r={radius}: 倍率徽标底缘({}) 必须严格高于 Bottom 圆柄上缘({})",
+                    badge.bottom,
+                    bottom_handle_top
+                );
+                assert!(
+                    badge.top >= lens.top as f32,
+                    "倍率徽标不得越出镜面上缘"
+                );
+                assert_eq!(badge.label, "1.5x");
+            }
+        }
+    }
+}
+
+#[test]
+fn all_7_color_swatches_and_custom_palette_have_high_contrast_selected_state_across_themes() {
+    use crate::capture::live_window::popover_style::{
+        draw_active_button_chrome_d2d, draw_high_contrast_custom_palette_d2d,
+        draw_high_contrast_swatch_d2d, draw_selected_row_chrome_d2d,
+    };
+    use t3k_capture_markup::QUICK_PALETTE_COLORS;
+    use t3k_graphics::{ColorF, SurfaceMaterial, ThemePalette};
+
+    let themes = [
+        (
+            "light",
+            ThemePalette::resolve_for_state(false, false, SurfaceMaterial::Acrylic, "blue"),
+            [248u8, 250, 252, 255],
+        ),
+        (
+            "dark",
+            ThemePalette::resolve_for_state(true, false, SurfaceMaterial::Acrylic, "blue"),
+            [30u8, 34, 42, 255],
+        ),
+        (
+            "high_contrast",
+            ThemePalette::resolve_for_state(true, true, SurfaceMaterial::default(), "blue"),
+            [0u8, 0, 0, 255],
+        ),
+    ];
+
+    for (theme_name, palette, bg_rgba) in themes {
+        let bg_col = rgba(
+            bg_rgba[0] as f32 / 255.0,
+            bg_rgba[1] as f32 / 255.0,
+            bg_rgba[2] as f32 / 255.0,
+            1.0,
+        );
+        let slot = RectF::from_xywh(4.0, 4.0, 24.0, 24.0);
+
+        for (idx, mc) in QUICK_PALETTE_COLORS.iter().enumerate() {
+            let swatch = mc.to_color_f();
+            let unsel = render_d2d_to_bgra(32, 32, |gfx, rt| {
+                unsafe { rt.Clear(Some(&bg_col)) };
+                draw_high_contrast_swatch_d2d(
+                    gfx, rt, slot, swatch, 1.0, false, false, false, &palette,
+                );
+            });
+            let sel = render_d2d_to_bgra(32, 32, |gfx, rt| {
+                unsafe { rt.Clear(Some(&bg_col)) };
+                draw_high_contrast_swatch_d2d(
+                    gfx, rt, slot, swatch, 1.0, true, false, false, &palette,
+                );
+            });
+
+            // 1. 中心区 (12..20, 12..20) 与外环区像素差异必须显著可辨（反差微勾 + 双层反差环）
+            let mut center_diff = 0usize;
+            let mut center_max_delta = 0i32;
+            let mut min_center_luma = 255i32;
+            let mut max_center_luma = 0i32;
+            for y in 12..20usize {
+                for x in 12..20usize {
+                    let o = (y * 32 + x) * 4;
+                    let d = (sel[o] as i32 - unsel[o] as i32)
+                        .abs()
+                        .max((sel[o + 1] as i32 - unsel[o + 1] as i32).abs())
+                        .max((sel[o + 2] as i32 - unsel[o + 2] as i32).abs());
+                    if d >= 50 {
+                        center_diff += 1;
+                    }
+                    center_max_delta = center_max_delta.max(d);
+                    let luma = (21 * sel[o + 2] as i32 + 72 * sel[o + 1] as i32 + 7 * sel[o] as i32) / 100;
+                    min_center_luma = min_center_luma.min(luma);
+                    max_center_luma = max_center_luma.max(luma);
+                }
+            }
+            assert!(
+                center_diff >= 6 && center_max_delta >= 90,
+                "[{theme_name}] 色块 #{idx} ({mc:?}) 选中态中心微勾对比不足: diff={center_diff}, max_delta={center_max_delta}"
+            );
+
+            // 2. 外环区（距中心 8..12px）同样必须存在清晰的双层外框环像素变化
+            let mut ring_diff = 0usize;
+            for y in 4..28usize {
+                for x in 4..28usize {
+                    let dx = (x as f32 + 0.5) - 16.0;
+                    let dy = (y as f32 + 0.5) - 16.0;
+                    let cheb = dx.abs().max(dy.abs());
+                    if (8.0..=11.8).contains(&cheb) {
+                        let o = (y * 32 + x) * 4;
+                        let d = (sel[o] as i32 - unsel[o] as i32)
+                            .abs()
+                            .max((sel[o + 1] as i32 - unsel[o + 1] as i32).abs())
+                            .max((sel[o + 2] as i32 - unsel[o + 2] as i32).abs());
+                        if d >= 35 {
+                            ring_diff += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                ring_diff >= 20,
+                "[{theme_name}] 色块 #{idx} ({mc:?}) 选中态外聚焦环辨识度不足: ring_diff={ring_diff}"
+            );
+
+            // 3. 白色块选中态中心必有深墨微勾；黑色块选中态中心必有纯白微勾
+            if mc.r > 240 && mc.g > 240 && mc.b > 240 {
+                assert!(
+                    min_center_luma < 90,
+                    "[{theme_name}] 白色块选中态中心必须绘深黑微勾: min_center_luma={min_center_luma}"
+                );
+                // 浅色底未选中白色块必须有清晰边界描边，绝不融白底
+                if theme_name == "light" {
+                    let mut border_vis = 0usize;
+                    for y in 7..25usize {
+                        for x in 7..25usize {
+                            let o = (y * 32 + x) * 4;
+                            let luma = (21 * unsel[o + 2] as i32 + 72 * unsel[o + 1] as i32 + 7 * unsel[o] as i32) / 100;
+                            if luma < 220 {
+                                border_vis += 1;
+                            }
+                        }
+                    }
+                    assert!(
+                        border_vis >= 24,
+                        "浅色底未选中白色块必须有清晰细灰描边防融白底: border_vis={border_vis}"
+                    );
+                }
+            }
+            if mc.r < 40 && mc.g < 40 && mc.b < 40 {
+                assert!(
+                    max_center_luma > 180,
+                    "[{theme_name}] 黑色块选中态中心必须绘纯白微勾: max_center_luma={max_center_luma}"
+                );
+            }
+        }
+
+        // 4. 自定义调色盘按钮、工具栏激活钮与下拉选中行均产生清晰选中像素
+        let custom_c = ColorF::from_hex(0x9333EA, 1.0);
+        let pal_idle = render_d2d_to_bgra(32, 32, |gfx, rt| {
+            unsafe { rt.Clear(Some(&bg_col)) };
+            draw_high_contrast_custom_palette_d2d(
+                gfx, rt, slot, custom_c, 1.0, false, false, false, &palette,
+            );
+        });
+        let pal_sel = render_d2d_to_bgra(32, 32, |gfx, rt| {
+            unsafe { rt.Clear(Some(&bg_col)) };
+            draw_high_contrast_custom_palette_d2d(
+                gfx, rt, slot, custom_c, 1.0, true, false, false, &palette,
+            );
+        });
+        let pal_diff = pal_idle
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(pal_sel.as_chunks::<4>().0.iter())
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    >= 60
+            })
+            .count();
+        assert!(
+            pal_diff >= 35,
+            "[{theme_name}] 自定义色激活时调色盘选中态必须显著高亮: pal_diff={pal_diff}"
+        );
+
+        let btn_idle = render_d2d_to_bgra(48, 36, |_gfx, rt| {
+            unsafe { rt.Clear(Some(&bg_col)) };
+        });
+        let btn_active = render_d2d_to_bgra(48, 36, |_gfx, rt| {
+            unsafe { rt.Clear(Some(&bg_col)) };
+            draw_active_button_chrome_d2d(
+                rt,
+                RectF::from_xywh(6.0, 4.0, 36.0, 28.0),
+                7.5,
+                1.0,
+                false,
+                false,
+                &palette,
+            );
+        });
+        let btn_diff = btn_idle
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(btn_active.as_chunks::<4>().0.iter())
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    >= 40
+            })
+            .count();
+        assert!(
+            btn_diff >= 80,
+            "[{theme_name}] 主/副工具栏激活按钮必须高辨识可见: btn_diff={btn_diff}"
+        );
+
+        let row_active = render_d2d_to_bgra(120, 32, |_gfx, rt| {
+            unsafe { rt.Clear(Some(&bg_col)) };
+            draw_selected_row_chrome_d2d(
+                rt,
+                RectF::from_xywh(4.0, 2.0, 112.0, 28.0),
+                6.0,
+                1.0,
+                &palette,
+            );
+        });
+        let left_bar_diff = (8..24usize)
+            .filter(|&y| {
+                let o = (y * 120 + 7) * 4;
+                (row_active[o] as i32 - bg_rgba[2] as i32).abs()
+                    + (row_active[o + 1] as i32 - bg_rgba[1] as i32).abs()
+                    + (row_active[o + 2] as i32 - bg_rgba[0] as i32).abs()
+                    >= 50
+            })
+            .count();
+        assert!(
+            left_bar_diff >= 10,
+            "[{theme_name}] 下拉/子菜单选中行左侧强调竖条必须清晰可见: left_bar_diff={left_bar_diff}"
+        );
+    }
+}

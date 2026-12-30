@@ -1028,6 +1028,7 @@ pub fn clear_capture_frosted_backdrop() {
     ACCENT_ICON_CACHE.with(|cell| {
         cell.borrow_mut().clear();
     });
+    crate::capture::markup_d2d::clear_roi_bitmap_cache();
 }
 
 /// 绘制像素对齐的水平微晶分隔线（完整兼容浅/深主题与 WCAG AAA 高对比度）。
@@ -1093,18 +1094,18 @@ pub fn draw_segmented_track_themed_d2d(
         return;
     }
     let (bg_col, rim_col, rim_w) = if palette.is_high_contrast {
-        (palette.panel_bg, palette.panel_border, (1.25 * scale).max(1.25))
+        (palette.panel_bg, palette.panel_border, (1.35 * scale).max(1.35))
     } else if palette.is_dark {
         (
-            ColorF::rgba(1.0, 1.0, 1.0, 0.065),
-            ColorF::rgba(1.0, 1.0, 1.0, 0.10),
-            0.85 * scale,
+            ColorF::rgba(0.0, 0.0, 0.0, 0.30),
+            ColorF::rgba(1.0, 1.0, 1.0, 0.14),
+            0.9 * scale,
         )
     } else {
         (
-            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.052),
-            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.075),
-            0.85 * scale,
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.088),
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.14),
+            0.9 * scale,
         )
     };
     let rr = rounded_rect(rect_f_to_d2d(rect), radius);
@@ -1155,26 +1156,23 @@ pub fn draw_segmented_active_card_themed_d2d(
         }
         if let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent_border), None) } {
             unsafe {
-                rt.DrawRoundedRectangle(&rr, &rim, (1.4 * scale).max(1.4), None);
+                rt.DrawRoundedRectangle(&rr, &rim, (1.8 * scale).max(1.8), None);
             }
         }
         return;
     }
     let shadow_col = if palette.is_dark {
-        ColorF::rgba(0.0, 0.0, 0.0, 0.30)
+        ColorF::rgba(0.0, 0.0, 0.0, 0.36)
     } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.085)
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.12)
     };
     let card_col = if palette.is_dark {
-        ColorF::rgb_u8(54, 59, 72, 0.96)
+        ColorF::rgb_u8(48, 56, 74, 0.98)
     } else {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.97)
+        ColorF::rgba(1.0, 1.0, 1.0, 0.98)
     };
-    let rim_col = if palette.is_dark {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.14)
-    } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.085)
-    };
+    let tint_col = palette.accent.with_alpha(if palette.is_dark { 0.22 } else { 0.13 });
+    let rim_col = palette.accent.with_alpha(if palette.is_dark { 0.76 } else { 0.62 });
     let sh_rc = RectF::new(
         rect.left,
         rect.top + 0.9 * scale,
@@ -1189,11 +1187,13 @@ pub fn draw_segmented_active_card_themed_d2d(
     if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(card_col), None) } {
         unsafe {
             rt.FillRoundedRectangle(&rr, &bg);
+            bg.SetColor(&color_to_d2d(tint_col));
+            rt.FillRoundedRectangle(&rr, &bg);
         }
     }
     if let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rim_col), None) } {
         unsafe {
-            rt.DrawRoundedRectangle(&rr, &rim, 0.75 * scale, None);
+            rt.DrawRoundedRectangle(&rr, &rim, (1.25 * scale).max(1.15), None);
         }
     }
 }

@@ -658,3 +658,264 @@ pub fn hash_element_roi_key(elem: &MarkupElement, bg_hash: u64) -> u64 {
     }
     h
 }
+
+/// 局部放大镜倍率胶囊微标的统一布局规格（CPU 导出 `magnifier.rs` 与 D2D 实时预览 `markup_d2d.rs` 共享 SSOT）。
+///
+/// 定位严格处于镜面内部底缘安全内缩区，保证与选中态正下 `Bottom` 白色缩放圆柄（圆心 `(dst_cx, dst_cy + ry)`）
+/// 维持至少 `2.0 * dpi` 像素的垂直空气间隙，彻底消除 `1.5x` 徽标被圆柄压住遮字的缺陷。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MagnifierBadgeLayout {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub width: f32,
+    pub height: f32,
+    pub font_size: f32,
+    pub label: String,
+}
+
+/// 计算局部放大镜倍率胶囊微标的精确像素坐标与文案（若未开启角标或镜面过小则返回 `None`）。
+pub fn compute_magnifier_badge_layout(elem: &MarkupElement) -> Option<MagnifierBadgeLayout> {
+    if !elem.magnifier_show_badge {
+        return None;
+    }
+    let dpi = elem.dpi_scale.clamp(1.0, 4.0);
+    let sqrt_dpi = dpi.sqrt();
+    let (rx, ry) = elem.effective_magnifier_radii_px();
+    let rxf = rx as f32;
+    let ryf = ry as f32;
+    if rxf.min(ryf) < 28.0 * dpi {
+        return None;
+    }
+
+    let zoom = elem
+        .magnifier_scale
+        .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
+    let label = format!("{:.1}x", zoom);
+    let font_size = (12.0 * dpi).max(11.8);
+    let width = (42.0 * dpi).max(font_size * 3.15);
+    let height = (19.0 * dpi).max(font_size * 1.52);
+
+    // 金属镜圈宽与选中态正下 Bottom 白色圆柄侵入深度（handle_r = max(4.2, 4.5*sqrt_dpi)，外加描边与安全呼吸缝）
+    let rim_w = ((1.55 + elem.thickness * 0.34) * sqrt_dpi).clamp(2.2, 4.8 * sqrt_dpi);
+    let bottom_handle_top_inset = (4.5 * sqrt_dpi).max(4.2) + 1.5 * sqrt_dpi;
+    let safe_bottom_inset = (rim_w + 5.0 * dpi).max(bottom_handle_top_inset + 3.5 * dpi);
+
+    let dst_c = elem.magnifier_lens_center();
+    let lx = dst_c.x as f32;
+    let ly = dst_c.y as f32;
+
+    // 保证胶囊底缘严格高于 Bottom 圆柄上缘，且顶缘不越过镜面上缘安全边
+    let max_bottom = ly + ryf - safe_bottom_inset;
+    let min_top = ly - ryf + rim_w + 3.0 * dpi;
+    let top = (max_bottom - height).max(min_top);
+    let bottom = top + height;
+    let left = lx - width * 0.5;
+    let right = lx + width * 0.5;
+
+    Some(MagnifierBadgeLayout {
+        left,
+        top,
+        right,
+        bottom,
+        width,
+        height,
+        font_size,
+        label,
+    })
+}
+
+/// 计算「非放大镜合成基底场景」的 FNV-1a 完整脏签名（供 D2D GPU 离屏缓存 O(1) 复用）。
+///
+/// 只要所有非 `MarkupTool::Magnifier` 标注、底图、缓存区域、聚光灯边界与可选原位翻译叠层未发生变化，
+/// 拖动/缩放/调倍率任意局部放大镜时本签名保持 100% 不变，从而实现 0 重绘常规标注层。
+pub fn hash_non_magnifier_scene_signature(
+    elements: &[MarkupElement],
+    bg_hash: u64,
+    cache_bounds: RectI,
+    spot_bounds_q: [i32; 4],
+    overlay_hash: u64,
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ bg_hash ^ overlay_hash.rotate_left(17);
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    let mix_color = |h: &mut u64, c: MarkupColor| {
+        mix(
+            h,
+            ((c.r as u64) << 24) | ((c.g as u64) << 16) | ((c.b as u64) << 8) | (c.a as u64),
+        );
+    };
+    let mix_str = |h: &mut u64, s: &str| {
+        mix(h, s.len() as u64);
+        for &b in s.as_bytes() {
+            mix(h, b as u64);
+        }
+    };
+
+    for v in [
+        cache_bounds.left as u64,
+        cache_bounds.top as u64,
+        cache_bounds.right as u64,
+        cache_bounds.bottom as u64,
+        spot_bounds_q[0] as u64,
+        spot_bounds_q[1] as u64,
+        spot_bounds_q[2] as u64,
+        spot_bounds_q[3] as u64,
+    ] {
+        mix(&mut h, v);
+    }
+
+    for elem in elements {
+        if elem.tool == MarkupTool::Magnifier {
+            continue;
+        }
+        for v in [
+            elem.id,
+            elem.tool as u64,
+            elem.start_pt.x as u64,
+            elem.start_pt.y as u64,
+            elem.end_pt.x as u64,
+            elem.end_pt.y as u64,
+            elem.rotation_deg.to_bits() as u64,
+            elem.thickness.to_bits() as u64,
+            elem.line_style as u64,
+            elem.fill as u64,
+            elem.corner_radius.to_bits() as u64,
+            elem.smooth_curve as u64,
+            elem.dpi_scale.to_bits() as u64,
+            elem.shape_border_enabled as u64,
+            elem.shape_border_width.to_bits() as u64,
+            elem.arrow_style as u64,
+            elem.arrow_shadow as u64,
+            elem.arrow_outline_width.to_bits() as u64,
+            elem.start_cap as u64,
+            elem.end_cap as u64,
+            elem.has_leader_arrow as u64,
+            elem.is_multi_point as u64,
+            elem.mosaic_block_size as u64,
+            elem.blur_radius.to_bits() as u64,
+            elem.inpaint_strength as u64,
+            elem.effect_freehand_mode as u64,
+            elem.effect_brush_width as u64,
+            elem.font_size.to_bits() as u64,
+            elem.font_bold as u64,
+            elem.font_italic as u64,
+            elem.font_underline as u64,
+            elem.text_align as u64,
+            elem.text_max_width.to_bits() as u64,
+            elem.text_outline as u64,
+            elem.outline_thickness.to_bits() as u64,
+            elem.text_shadow as u64,
+            elem.text_box_fill as u64,
+            elem.text_box_border as u64,
+            elem.text_box_border_width.to_bits() as u64,
+            elem.text_box_border_style as u64,
+            elem.text_box_corner_radius.to_bits() as u64,
+            elem.is_curved_text as u64,
+            elem.curved_text_show_path as u64,
+            elem.curved_text_show_end_dots as u64,
+            elem.curved_text_path_style as u64,
+            elem.number_value as u64,
+            elem.number_shape as u64,
+            elem.number_format as u64,
+            elem.hide_number_label as u64,
+            elem.number_size_scale.to_bits() as u64,
+            elem.spotlight_dim_alpha.to_bits() as u64,
+            elem.spotlight_ellipse as u64,
+            elem.spotlight_border as u64,
+            elem.text_markup_mode as u64,
+            elem.replace_font_class as u64,
+            elem.replace_bg_mode as u64,
+        ] {
+            mix(&mut h, v);
+        }
+        mix_color(&mut h, elem.color);
+        mix_color(&mut h, elem.shape_fill_color);
+        mix_color(&mut h, elem.shape_border_color);
+        mix_color(&mut h, elem.arrow_outline_color);
+        mix_color(&mut h, elem.text_outline_color);
+        mix_color(&mut h, elem.text_box_fill_color);
+        mix_color(&mut h, elem.text_box_border_color);
+        mix_str(&mut h, &elem.text);
+        mix_str(&mut h, &elem.font_family);
+        mix_str(&mut h, &elem.replace_original_text);
+
+        mix(&mut h, elem.pen_points.len() as u64);
+        for pt in &elem.pen_points {
+            mix(&mut h, pt.x as u64);
+            mix(&mut h, pt.y as u64);
+        }
+        mix(&mut h, elem.text_spans.len() as u64);
+        for sp in &elem.text_spans {
+            mix(&mut h, sp.left as u64);
+            mix(&mut h, sp.top as u64);
+            mix(&mut h, sp.right as u64);
+            mix(&mut h, sp.bottom as u64);
+        }
+        mix(&mut h, elem.replace_char_boxes.len() as u64);
+        for cb in &elem.replace_char_boxes {
+            mix(&mut h, cb.left as u64);
+            mix(&mut h, cb.top as u64);
+            mix(&mut h, cb.right as u64);
+            mix(&mut h, cb.bottom as u64);
+        }
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PointI;
+
+    #[test]
+    fn non_magnifier_signature_ignores_magnifier_edits_and_tracks_regular_markup() {
+        let mut txt = MarkupElement::new(1, MarkupTool::Text);
+        txt.text = "原始文字".to_string();
+        txt.start_pt = PointI::new(20, 40);
+        txt.end_pt = PointI::new(120, 72);
+
+        let mut mag = MarkupElement::new(2, MarkupTool::Magnifier);
+        mag.start_pt = PointI::new(50, 50);
+        mag.end_pt = PointI::new(200, 120);
+        mag.magnifier_scale = 1.5;
+
+        let bounds = RectI::new(0, 0, 320, 240);
+        let spot_q = [0, 0, 320, 240];
+        let sig1 = hash_non_magnifier_scene_signature(&[txt.clone(), mag.clone()], 42, bounds, spot_q, 0);
+
+        mag.start_pt = PointI::new(90, 80);
+        mag.end_pt = PointI::new(240, 160);
+        mag.magnifier_scale = 3.5;
+        let sig2 = hash_non_magnifier_scene_signature(&[txt.clone(), mag.clone()], 42, bounds, spot_q, 0);
+        assert_eq!(sig1, sig2, "仅移动/缩放放大镜时非放大镜场景签名必须保持完全不变");
+
+        txt.text = "修改后的文字".to_string();
+        let sig3 = hash_non_magnifier_scene_signature(&[txt, mag], 42, bounds, spot_q, 0);
+        assert_ne!(sig1, sig3, "修改文字内容后非放大镜场景签名必须立即变化");
+    }
+
+    #[test]
+    fn magnifier_badge_layout_clears_bottom_handle_for_circle_and_square() {
+        for shape in [NumberBadgeShape::Circle, NumberBadgeShape::RoundedSquare] {
+            for dpi in [1.0f32, 1.5, 2.0] {
+                let mut mag = MarkupElement::new(7, MarkupTool::Magnifier);
+                mag.start_pt = PointI::new(80, 80);
+                mag.end_pt = PointI::new(220, 140);
+                mag.magnifier_radius = 48;
+                mag.magnifier_radius_y = 48;
+                mag.magnifier_scale = 1.5;
+                mag.magnifier_show_badge = true;
+                mag.number_shape = shape;
+                mag.dpi_scale = dpi;
+                let badge = compute_magnifier_badge_layout(&mag).expect("badge visible");
+                let lens = mag.magnifier_lens_rect();
+                let handle_top = lens.bottom as f32 - (4.5 * dpi.sqrt()).max(4.2) - 0.75 * dpi.sqrt();
+                assert!(badge.bottom <= handle_top - 1.5 * dpi);
+            }
+        }
+    }
+}

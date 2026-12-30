@@ -194,7 +194,8 @@ fn push_quick_palette(out: &mut Vec<ToolbarButtonItem>, active_color: MarkupColo
     );
     custom.is_palette_indicator = true;
     custom.swatch_color = Some(active_color);
-    custom.is_active = has_custom
+    let _ = has_custom;
+    custom.is_active = !active_color.is_auto()
         && !QUICK_PALETTE_COLORS
             .iter()
             .any(|c| c.r == active_color.r && c.g == active_color.g && c.b == active_color.b);

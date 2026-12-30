@@ -13,11 +13,12 @@
 use t3k_capture_markup::{
     LineStyle, MarkupColor, MarkupTool, PopupRect, StylePopoverType,
 };
-use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
+use t3k_graphics::vector_icons::draw_custom_color_indicator;
 use t3k_graphics::{
     ColorF, MonitorWorkArea, PointF, RectF, ThemePalette, d2d_ellipse,
 };
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows_numerics::Vector2;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::live_window::input_handler::apply_user_pref_edit;
@@ -674,48 +675,77 @@ pub fn draw_style_popover_content_d2d(
                 let rim_col = if palette.is_high_contrast {
                     palette.panel_border
                 } else if palette.is_dark {
-                    ColorF::rgba(1.0, 1.0, 1.0, 0.42)
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.48)
                 } else {
-                    ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.34)
+                    ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.42)
                 };
                 if let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rim_col), None) } {
                     unsafe {
-                        rt.DrawEllipse(&circle, &rb, (1.0 * scale).max(1.0), None);
+                        rt.DrawEllipse(&circle, &rb, (1.1 * scale).max(1.0), None);
                     }
                 }
-                if h.is_selected
-                    && let Ok(ring) =
-                        unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
-                {
-                    unsafe {
-                        rt.DrawEllipse(
-                            &d2d_ellipse(PointF::new(cx, cy), 11.8 * scale, 11.8 * scale),
-                            &ring,
-                            1.8 * scale,
-                            None,
-                        );
+                if h.is_selected {
+                    let gap_c = swatch_separator_ring_color(palette);
+                    let outer_c = swatch_focus_outer_ring_color(palette);
+                    if let Ok(gb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(gap_c), None) } {
+                        unsafe {
+                            rt.DrawEllipse(
+                                &d2d_ellipse(PointF::new(cx, cy), r + 0.9 * scale, r + 0.9 * scale),
+                                &gb,
+                                (1.5 * scale).max(1.3),
+                                None,
+                            );
+                        }
+                    }
+                    if let Ok(ring) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(outer_c), None) } {
+                        unsafe {
+                            rt.DrawEllipse(
+                                &d2d_ellipse(PointF::new(cx, cy), r + 2.55 * scale, r + 2.55 * scale),
+                                &ring,
+                                (2.0 * scale).max(1.8),
+                                None,
+                            );
+                        }
+                    }
+                } else if hovered {
+                    let hc = swatch_hover_ring_color(palette);
+                    if let Ok(hb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(hc), None) } {
+                        unsafe {
+                            rt.DrawEllipse(
+                                &d2d_ellipse(PointF::new(cx, cy), r + 1.8 * scale, r + 1.8 * scale),
+                                &hb,
+                                (1.3 * scale).max(1.1),
+                                None,
+                            );
+                        }
                     }
                 }
             }
             PopoverHitAction::StylePickColor(_, col) => {
-                draw_preset_color_swatch(
+                draw_high_contrast_swatch_d2d(
+                    gfx,
                     rt,
                     local_rc,
                     col.to_color_f(),
-                    scale * 0.96,
-                    h.is_selected || hovered,
-                    None,
+                    scale,
+                    h.is_selected,
+                    hovered,
+                    true,
+                    palette,
                 );
             }
             PopoverHitAction::StylePickCustomColor(_) => {
                 let col = h.swatch_color.unwrap_or(ov.preferences.current_color);
-                draw_custom_color_indicator(
+                draw_high_contrast_custom_palette_d2d(
+                    gfx,
                     rt,
                     local_rc,
                     col.to_color_f(),
-                    scale * 0.96,
-                    palette.is_dark,
+                    scale,
                     h.is_selected,
+                    hovered,
+                    true,
+                    palette,
                 );
             }
             PopoverHitAction::StylePickLineStyle(_, ls) => {
@@ -769,6 +799,21 @@ pub fn draw_style_popover_content_d2d(
                 let dot_r = (2.1 + frac * 3.8) * scale;
                 let cx = (inner.left + inner.right) * 0.5;
                 let cy = (inner.top + inner.bottom) * 0.5;
+                if h.is_selected
+                    && let Ok(halo) = unsafe {
+                        rt.CreateSolidColorBrush(
+                            &color_to_d2d(palette.accent.with_alpha(if palette.is_dark { 0.34 } else { 0.22 })),
+                            None,
+                        )
+                    }
+                {
+                    unsafe {
+                        rt.FillEllipse(
+                            &d2d_ellipse(PointF::new(cx, cy), dot_r + 2.2 * scale, dot_r + 2.2 * scale),
+                            &halo,
+                        );
+                    }
+                }
                 if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(fg), None) } {
                     unsafe {
                         rt.FillEllipse(&d2d_ellipse(PointF::new(cx, cy), dot_r, dot_r), &br);
@@ -819,15 +864,10 @@ pub fn draw_style_popover_content_d2d(
                 );
             }
             PopoverHitAction::StyleToggleCurvedDots => {
-                let bg = if h.is_selected {
-                    palette.accent_soft_bg
-                } else if hovered {
-                    palette.hover_bg
-                } else {
-                    ColorF::rgba(0.0, 0.0, 0.0, 0.0)
-                };
-                if bg.a > 0.01
-                    && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) }
+                if h.is_selected {
+                    draw_selected_row_chrome_d2d(rt, local_rc, 6.0 * scale, scale, palette);
+                } else if hovered
+                    && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
                 {
                     unsafe {
                         rt.FillRoundedRectangle(
@@ -1159,6 +1199,471 @@ pub fn apply_style_slider_at_x(
             });
         }
         _ => {}
+    }
+}
+
+// ============================================================================
+// 全界面高辨识度色块、自定义调色盘与选中态统一原语（浅/深/毛玻璃/WCAG AAA 高对比度）
+// ============================================================================
+
+/// 根据色块感知亮度自动选择高反差前景墨色（白/黄等浅色配深曜石黑，红/橙/绿/蓝/黑等配纯净雪白）。
+#[inline]
+pub(crate) fn swatch_contrast_ink(swatch: ColorF) -> ColorF {
+    let luma = 0.2126 * swatch.r + 0.7152 * swatch.g + 0.0722 * swatch.b;
+    if luma > 0.62 {
+        ColorF::from_hex(0x0F172A, 0.98)
+    } else {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.99)
+    }
+}
+
+/// 选中色块内侧隔断环颜色（与外框环形成强烈双层反差，避免蓝色块与蓝外框粘连）。
+#[inline]
+pub(crate) fn swatch_separator_ring_color(palette: &ThemePalette) -> ColorF {
+    if palette.is_high_contrast {
+        palette.panel_bg
+    } else if palette.is_dark {
+        ColorF::rgb_u8(20, 24, 34, 0.98)
+    } else {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.98)
+    }
+}
+
+/// 选中色块外侧高对比聚焦环颜色（浅/深/高对比度均 0.1 秒一眼锁定）。
+#[inline]
+pub(crate) fn swatch_focus_outer_ring_color(palette: &ThemePalette) -> ColorF {
+    if palette.is_high_contrast {
+        palette.accent_border
+    } else if palette.is_dark {
+        ColorF::rgb_u8(248, 250, 252, 0.98)
+    } else {
+        // 浅色面板上采用高饱和深海蓝/主题强色，确保对比度远超白底
+        ColorF::rgba(
+            (palette.accent.r * 0.85).clamp(0.0, 1.0),
+            (palette.accent.g * 0.85).clamp(0.0, 1.0),
+            (palette.accent.b * 0.96).clamp(0.0, 1.0),
+            0.98,
+        )
+    }
+}
+
+/// 未选中色块悬停外环颜色。
+#[inline]
+pub(crate) fn swatch_hover_ring_color(palette: &ThemePalette) -> ColorF {
+    if palette.is_high_contrast {
+        palette.accent_border
+    } else if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.56)
+    } else {
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.40)
+    }
+}
+
+/// 绘制高辨识度预设颜色块（二级栏 7 色 + 样式微面板 2x5 色板共享 SSOT）：
+/// - 选中态：`2.0px` 高对比外框环 + `1.5px` 隔断内环 + 中心按亮度自动反差的矢量微型勾选标记；
+/// - 未选中纯白/浅色块加稳固细灰描边防融白底；深色面板黑块加冷银细边防融黑底。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_high_contrast_swatch_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    swatch: ColorF,
+    scale: f32,
+    is_selected: bool,
+    is_hovered: bool,
+    is_circular: bool,
+    palette: &ThemePalette,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    let cx = (rect.left + rect.right) * 0.5;
+    let cy = (rect.top + rect.bottom) * 0.5;
+    let slot = rect.width().min(rect.height()).max(12.0);
+    let fill_col = ColorF::rgba(
+        swatch.r.clamp(0.0, 1.0),
+        swatch.g.clamp(0.0, 1.0),
+        swatch.b.clamp(0.0, 1.0),
+        1.0,
+    );
+    let luma = 0.2126 * fill_col.r + 0.7152 * fill_col.g + 0.0722 * fill_col.b;
+
+    let half = if is_selected {
+        (if is_circular { 7.4 } else { 6.9 } * scale).min(slot * 0.30)
+    } else if is_hovered {
+        (if is_circular { 9.2 } else { 8.3 } * scale).min(slot * 0.37)
+    } else {
+        (if is_circular { 8.6 } else { 7.7 } * scale).min(slot * 0.34)
+    };
+    let corner_r = if is_circular {
+        half
+    } else {
+        (4.6 * scale).min(half * 0.65)
+    };
+    let box_rc = RectF::new(cx - half, cy - half, cx + half, cy + half);
+
+    // 1. 填充色块本体
+    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(fill_col), None) } {
+        unsafe {
+            if is_circular {
+                rt.FillEllipse(&d2d_ellipse(PointF::new(cx, cy), half, half), &br);
+            } else {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(box_rc), corner_r), &br);
+            }
+        }
+    }
+
+    // 2. 本体边界描边（重点保护纯白防融浅底、纯黑防融深底、高对比度强边）
+    let rim_col = if palette.is_high_contrast {
+        palette.panel_border
+    } else if luma > 0.80 {
+        if palette.is_dark {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.42)
+        } else {
+            ColorF::rgba(71.0 / 255.0, 85.0 / 255.0, 105.0 / 255.0, 0.64)
+        }
+    } else if luma < 0.20 {
+        if palette.is_dark {
+            ColorF::rgba(226.0 / 255.0, 232.0 / 255.0, 240.0 / 255.0, 0.46)
+        } else {
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.26)
+        }
+    } else {
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, if palette.is_dark { 0.26 } else { 0.14 })
+    };
+    let rim_w = if palette.is_high_contrast {
+        (1.35 * scale).max(1.25)
+    } else if luma > 0.80 || (luma < 0.20 && palette.is_dark) {
+        (1.15 * scale).max(1.1)
+    } else {
+        (0.85 * scale).max(0.8)
+    };
+    if let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rim_col), None) } {
+        unsafe {
+            if is_circular {
+                rt.DrawEllipse(&d2d_ellipse(PointF::new(cx, cy), half, half), &rb, rim_w, None);
+            } else {
+                rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(box_rc), corner_r), &rb, rim_w, None);
+            }
+        }
+    }
+
+    // 3. 选中态双层反差环（1.5px 隔断内环 + 2.0px 高对比外框环）+ 中心反差微型勾选标记
+    if is_selected {
+        let gap_w = (1.5 * scale).max(1.35);
+        let out_w = if palette.is_high_contrast {
+            (2.2 * scale).max(2.0)
+        } else {
+            (2.0 * scale).max(1.85)
+        };
+        let gap_half = (half + gap_w * 0.55).min(slot * 0.39);
+        let out_half = (gap_half + gap_w * 0.5 + out_w * 0.52).min(slot * 0.465);
+        let gap_r = if is_circular { gap_half } else { corner_r + 1.0 * scale };
+        let out_r = if is_circular { out_half } else { corner_r + 2.4 * scale };
+
+        let gap_col = swatch_separator_ring_color(palette);
+        if let Ok(gb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(gap_col), None) } {
+            unsafe {
+                if is_circular {
+                    rt.DrawEllipse(&d2d_ellipse(PointF::new(cx, cy), gap_half, gap_half), &gb, gap_w, None);
+                } else {
+                    let gr = RectF::new(cx - gap_half, cy - gap_half, cx + gap_half, cy + gap_half);
+                    rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(gr), gap_r), &gb, gap_w, None);
+                }
+            }
+        }
+
+        let outer_col = swatch_focus_outer_ring_color(palette);
+        if let Ok(ob) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(outer_col), None) } {
+            unsafe {
+                if is_circular {
+                    rt.DrawEllipse(&d2d_ellipse(PointF::new(cx, cy), out_half, out_half), &ob, out_w, None);
+                } else {
+                    let or = RectF::new(cx - out_half, cy - out_half, cx + out_half, cy + out_half);
+                    rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(or), out_r), &ob, out_w, None);
+                }
+            }
+        }
+
+        // 中心高反差微型勾选标记（圆头抗锯齿，白/黄块配深黑，其余配纯白）
+        let ink = swatch_contrast_ink(fill_col);
+        let u = (half / 7.0).clamp(0.65, 3.2);
+        let stroke = gfx.get_or_create_round_stroke_style();
+        if let Ok(ck) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ink), None) } {
+            let p1 = Vector2 { x: cx - 3.2 * u, y: cy + 0.1 * u };
+            let p2 = Vector2 { x: cx - 0.8 * u, y: cy + 2.6 * u };
+            let p3 = Vector2 { x: cx + 3.5 * u, y: cy - 2.3 * u };
+            let sw = (1.95 * u).max(1.55);
+            unsafe {
+                rt.DrawLine(p1, p2, &ck, sw, stroke.as_ref());
+                rt.DrawLine(p2, p3, &ck, sw, stroke.as_ref());
+            }
+        }
+    } else if is_hovered {
+        let hover_half = (half + 1.8 * scale).min(slot * 0.46);
+        let hover_r = if is_circular { hover_half } else { corner_r + 1.5 * scale };
+        let hc = swatch_hover_ring_color(palette);
+        if let Ok(hb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(hc), None) } {
+            unsafe {
+                if is_circular {
+                    rt.DrawEllipse(&d2d_ellipse(PointF::new(cx, cy), hover_half, hover_half), &hb, (1.35 * scale).max(1.1), None);
+                } else {
+                    let hr = RectF::new(cx - hover_half, cy - hover_half, cx + hover_half, cy + hover_half);
+                    rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(hr), hover_r), &hb, (1.35 * scale).max(1.1), None);
+                }
+            }
+        }
+    }
+}
+
+/// 绘制高辨识度自定义调色盘入口（二级栏最右调色盘 + 样式微面板第 10 格共享）：
+/// - 选中态（当前激活色为自定义色）：在样式面板呈现当前自定义色双层反差环 + 中心微勾；
+///   在二级工具栏亮出双层聚焦外框 + 调色盘图标 + 右下角当前自定义色高反差色珠。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_high_contrast_custom_palette_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    active_color: ColorF,
+    scale: f32,
+    is_selected: bool,
+    is_hovered: bool,
+    is_circular: bool,
+    palette: &ThemePalette,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    if is_circular && is_selected {
+        draw_high_contrast_swatch_d2d(
+            gfx,
+            rt,
+            rect,
+            active_color,
+            scale,
+            true,
+            is_hovered,
+            true,
+            palette,
+        );
+        return;
+    }
+
+    let cx = (rect.left + rect.right) * 0.5;
+    let cy = (rect.top + rect.bottom) * 0.5;
+    let slot = rect.width().min(rect.height()).max(12.0);
+    if is_selected {
+        let out_half = (9.6 * scale).min(slot * 0.465);
+        let gap_half = (out_half - 1.55 * scale).max(4.0);
+        let fill_rc = RectF::new(cx - gap_half, cy - gap_half, cx + gap_half, cy + gap_half);
+        let fill_bg = if palette.is_high_contrast {
+            palette.accent_soft_bg
+        } else {
+            palette.accent.with_alpha(if palette.is_dark { 0.24 } else { 0.14 })
+        };
+        if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(fill_bg), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(fill_rc), 5.8 * scale), &bg);
+            }
+        }
+        let gap_col = swatch_separator_ring_color(palette);
+        if let Ok(gb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(gap_col), None) } {
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &rounded_rect(rect_f_to_d2d(fill_rc), 5.8 * scale),
+                    &gb,
+                    (1.5 * scale).max(1.3),
+                    None,
+                );
+            }
+        }
+        let outer_col = swatch_focus_outer_ring_color(palette);
+        let out_rc = RectF::new(cx - out_half, cy - out_half, cx + out_half, cy + out_half);
+        if let Ok(ob) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(outer_col), None) } {
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &rounded_rect(rect_f_to_d2d(out_rc), 7.0 * scale),
+                    &ob,
+                    (2.0 * scale).max(1.8),
+                    None,
+                );
+            }
+        }
+    } else if is_hovered
+        && let Ok(hb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
+    {
+        unsafe {
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(rect.inset(1.0 * scale, 1.0 * scale)), 6.0 * scale), &hb);
+        }
+    }
+
+    draw_custom_color_indicator(
+        rt,
+        rect,
+        active_color,
+        scale * if is_selected { 0.84 } else { 0.92 },
+        palette.is_dark,
+        is_selected,
+    );
+
+    // 激活自定义色时在右下角补一颗带双层反差轮廓的当前自定义色实心色珠，一眼确认当前颜色
+    if is_selected {
+        let dot_r = (3.6 * scale).max(3.2);
+        let dx = (cx + 6.4 * scale).min(rect.right - dot_r - 1.2 * scale);
+        let dy = (cy + 6.4 * scale).min(rect.bottom - dot_r - 1.2 * scale);
+        let sep_c = swatch_separator_ring_color(palette);
+        let act_c = ColorF::rgba(
+            active_color.r.clamp(0.0, 1.0),
+            active_color.g.clamp(0.0, 1.0),
+            active_color.b.clamp(0.0, 1.0),
+            1.0,
+        );
+        let rim_c = swatch_contrast_ink(act_c);
+        if let Ok(sb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(sep_c), None) } {
+            unsafe {
+                rt.FillEllipse(&d2d_ellipse(PointF::new(dx, dy), dot_r + 1.3 * scale, dot_r + 1.3 * scale), &sb);
+            }
+        }
+        if let Ok(cb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(act_c), None) } {
+            unsafe {
+                rt.FillEllipse(&d2d_ellipse(PointF::new(dx, dy), dot_r, dot_r), &cb);
+            }
+        }
+        if let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rim_c.with_alpha(0.65)), None) } {
+            unsafe {
+                rt.DrawEllipse(&d2d_ellipse(PointF::new(dx, dy), dot_r, dot_r), &rb, (0.95 * scale).max(0.9), None);
+            }
+        }
+    }
+}
+
+/// 绘制主工具栏激活工具钮与二级栏独立切换钮的高辨识选中外壳（浅/深/毛玻璃/高对比度全兼容）。
+pub(crate) fn draw_active_button_chrome_d2d(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    radius: f32,
+    scale: f32,
+    is_hovered: bool,
+    has_bottom_swatch_bar: bool,
+    palette: &ThemePalette,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    let rr = rounded_rect(rect_f_to_d2d(rect), radius);
+    let (bg_col, border_col, border_w) = if palette.is_high_contrast {
+        (palette.accent_soft_bg, palette.accent_border, (2.0 * scale).max(2.0))
+    } else if palette.is_dark {
+        (
+            palette.accent.with_alpha(if is_hovered { 0.34 } else { 0.26 }),
+            palette.accent.with_alpha(0.80),
+            (1.35 * scale).max(1.25),
+        )
+    } else {
+        (
+            palette.accent.with_alpha(if is_hovered { 0.22 } else { 0.16 }),
+            palette.accent.with_alpha(0.66),
+            (1.35 * scale).max(1.25),
+        )
+    };
+    if !palette.is_high_contrast && !palette.is_dark
+        && let Ok(wb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.72)), None) }
+    {
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &wb);
+        }
+    }
+    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) } {
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &bg);
+        }
+    }
+    if let Ok(bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(border_col), None) } {
+        unsafe {
+            rt.DrawRoundedRectangle(&rr, &bd, border_w, None);
+        }
+    }
+    // 非底部色条属性卡时叠加底部居中微晶激活指示线，0.1 秒区分激活态与悬停态
+    if !has_bottom_swatch_bar && rect.width() >= 18.0 * scale {
+        let ind_w = (rect.width() * 0.44).clamp(10.0 * scale, 16.0 * scale);
+        let ind_h = (2.2 * scale).max(2.0);
+        let cx = (rect.left + rect.right) * 0.5;
+        let ind_rc = RectF::from_xywh(
+            cx - ind_w * 0.5,
+            rect.bottom - ind_h - 1.2 * scale,
+            ind_w,
+            ind_h,
+        );
+        let ind_col = if palette.is_high_contrast {
+            palette.accent_text
+        } else {
+            palette.accent
+        };
+        if let Ok(ib) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ind_col), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(ind_rc), ind_h * 0.5), &ib);
+            }
+        }
+    }
+}
+
+/// 绘制下拉菜单 / 子菜单选中行高辨识外壳（浅/深/毛玻璃/高对比度 + 左侧强调竖条防背景透射吞噬）。
+pub(crate) fn draw_selected_row_chrome_d2d(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    radius: f32,
+    scale: f32,
+    palette: &ThemePalette,
+) {
+    if !rect.is_valid() {
+        return;
+    }
+    let rr = rounded_rect(rect_f_to_d2d(rect), radius);
+    let (bg_col, border_col, border_w) = if palette.is_high_contrast {
+        (palette.accent_soft_bg, palette.accent_border, (1.6 * scale).max(1.5))
+    } else if palette.is_dark {
+        (
+            palette.accent.with_alpha(0.24),
+            palette.accent.with_alpha(0.62),
+            (1.15 * scale).max(1.05),
+        )
+    } else {
+        (
+            palette.accent.with_alpha(0.15),
+            palette.accent.with_alpha(0.52),
+            (1.15 * scale).max(1.05),
+        )
+    };
+    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) } {
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &bg);
+        }
+    }
+    if let Ok(bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(border_col), None) } {
+        unsafe {
+            rt.DrawRoundedRectangle(&rr, &bd, border_w, None);
+        }
+    }
+    // 左侧强调色圆角竖条，保证花哨毛玻璃背景或长菜单列表中一眼锁定
+    let bar_w = (2.6 * scale).max(2.2);
+    let bar_pad_y = (4.5 * scale).min(rect.height() * 0.25);
+    let bar_rc = RectF::new(
+        rect.left + 1.5 * scale,
+        rect.top + bar_pad_y,
+        rect.left + 1.5 * scale + bar_w,
+        rect.bottom - bar_pad_y,
+    );
+    if bar_rc.is_valid() {
+        let bar_col = if palette.is_high_contrast {
+            palette.accent_text
+        } else {
+            palette.accent
+        };
+        if let Ok(bb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bar_col), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(bar_rc), bar_w * 0.5), &bb);
+            }
+        }
     }
 }
 
