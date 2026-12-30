@@ -1105,34 +1105,184 @@ pub fn required_edge_trigger_key_for_upper_code(upper: &str) -> Option<&'static 
     })
 }
 
-/// 判断无标签宿主收到 `Ctrl+W` 时是否应升格为关闭窗口（对齐 `docs/gesture-input.md`）。
+/// 识别 Windows 桌面、任务栏、托盘、系统弹出菜单等壳层窗口类名（所有模式下严禁关窗）。
+pub fn is_system_desktop_or_shell_class_name(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "TrayNotifyWnd"
+            | "MSTaskListWClass"
+            | "MSTaskSwWClass"
+            | "TrayClockWClass"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "TaskListThumbnailWnd"
+            | "Progman"
+            | "WorkerW"
+            | "SHELLDLL_DefView"
+            | "SysListView32"
+            | "ReBarWindow32"
+            | "#32768"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+            | "DV2ControlHost"
+    )
+}
+
+/// 识别已知多标签应用（对齐 `t3k_actions::is_known_multi_tab_window` 白名单，防止 SmartClose 误杀 Electron/浏览器/IDE 窗口）。
+pub fn is_known_multi_tab_window_for_close_tab(target_class: &str, target_exe: &str) -> bool {
+    if matches!(
+        target_class,
+        "MozillaWindowClass"
+            | "CabinetWClass"
+            | "Notepad"
+            | "PX_WINDOW_CLASS"
+            | "SUMATRA_PDF_FRAME"
+            | "AcrobatSDIWindow"
+            | "Notepad++"
+            | "CASCADIA_HOSTING_WINDOW_CLASS"
+            | "SunAwtFrame"
+            | "classFoxitReader"
+            | "classFoxitPhantom"
+            | "OpusApp"
+            | "XLMAIN"
+            | "PPTFrameClass"
+            | "TTOTAL_CMD"
+            | "dopus.lister"
+    ) {
+        return true;
+    }
+    if target_exe.is_empty() {
+        return target_class.starts_with("Chrome_WidgetWin");
+    }
+    let leaf = target_exe
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(target_exe)
+        .to_ascii_lowercase();
+    matches!(
+        leaf.as_str(),
+        "chrome.exe"
+            | "msedge.exe"
+            | "firefox.exe"
+            | "brave.exe"
+            | "vivaldi.exe"
+            | "opera.exe"
+            | "opera_gx.exe"
+            | "arc.exe"
+            | "waterfox.exe"
+            | "librewolf.exe"
+            | "zen.exe"
+            | "360chrome.exe"
+            | "360chromex.exe"
+            | "360se.exe"
+            | "qqbrowser.exe"
+            | "sogouexplorer.exe"
+            | "centbrowser.exe"
+            | "thorium.exe"
+            | "floorp.exe"
+            | "quark.exe"
+            | "yandex.exe"
+            | "chromium.exe"
+            | "maxthon.exe"
+            | "dopus.exe"
+            | "totalcmd.exe"
+            | "totalcmd64.exe"
+            | "onecommander.exe"
+            | "files.exe"
+            | "rustyfiles.exe"
+            | "xyplorer.exe"
+            | "q-dir.exe"
+            | "doublecmd.exe"
+            | "code.exe"
+            | "code - insiders.exe"
+            | "cursor.exe"
+            | "windsurf.exe"
+            | "antigravity.exe"
+            | "zed.exe"
+            | "sublime_text.exe"
+            | "notepad++.exe"
+            | "windowsterminal.exe"
+            | "wezterm-gui.exe"
+            | "alacritty.exe"
+            | "tabby.exe"
+            | "mobaxterm.exe"
+            | "xshell.exe"
+            | "finalshell.exe"
+            | "sumatrapdf.exe"
+            | "acrobat.exe"
+            | "acrord32.exe"
+            | "foxitpdfreader.exe"
+            | "foxitpdfeditor.exe"
+            | "wps.exe"
+            | "et.exe"
+            | "wpp.exe"
+            | "winword.exe"
+            | "excel.exe"
+            | "powerpnt.exe"
+            | "obsidian.exe"
+            | "idea64.exe"
+            | "pycharm64.exe"
+            | "clion64.exe"
+            | "webstorm64.exe"
+            | "goland64.exe"
+            | "rider64.exe"
+            | "datagrip64.exe"
+            | "phpstorm64.exe"
+            | "studio64.exe"
+            | "devenv.exe"
+            | "notepad.exe"
+            | "typora.exe"
+            | "figma.exe"
+            | "photoshop.exe"
+    )
+}
+
+/// 判断组合键在给定目标窗（类名 + 进程名）下是否应升格为关闭窗口（对齐 `#435` 与 `docs/gesture-input.md`）。
+pub fn key_stroke_should_close_window_with_exe(
+    modifiers: u8,
+    virtual_key: u16,
+    target_class: &str,
+    target_exe: &str,
+    policy: CloseTabFallbackPolicy,
+) -> bool {
+    const VK_F4: u16 = 0x73;
+    const VK_W: u16 = b'W' as u16;
+    if is_system_desktop_or_shell_class_name(target_class) {
+        return false;
+    }
+    if (modifiers & MOUSE_MOD_ALT) != 0 && virtual_key == VK_F4 {
+        return true;
+    }
+    if modifiers == MOUSE_MOD_CTRL && virtual_key == VK_W {
+        if target_class == "OrpheusBrowserHost"
+            || target_class == "WeChatMainWndForPC"
+            || target_class.starts_with("Tools3000_")
+        {
+            return true;
+        }
+        if policy == CloseTabFallbackPolicy::SmartClose {
+            if target_class.is_empty() && target_exe.is_empty() {
+                return false;
+            }
+            return !is_known_multi_tab_window_for_close_tab(target_class, target_exe);
+        }
+    }
+    false
+}
+
+/// 判断无标签宿主收到 `Ctrl+W` 时是否应升格为关闭窗口（兼容无 `target_exe` 的旧调用方）。
 pub fn key_stroke_should_close_window(
     modifiers: u8,
     virtual_key: u16,
     target_class: &str,
     policy: CloseTabFallbackPolicy,
 ) -> bool {
-    const VK_F4: u16 = 0x73;
-    const VK_W: u16 = b'W' as u16;
-    if (modifiers & MOUSE_MOD_ALT) != 0 && virtual_key == VK_F4 {
+    if modifiers == MOUSE_MOD_CTRL && virtual_key == b'W' as u16 && target_class.starts_with("Qt") {
         return true;
     }
-    if modifiers == MOUSE_MOD_CTRL && virtual_key == VK_W {
-        if target_class == "OrpheusBrowserHost"
-            || target_class.starts_with("Qt")
-            || target_class.starts_with("Tools3000_")
-        {
-            return true;
-        }
-        if policy == CloseTabFallbackPolicy::SmartClose {
-            let is_tabbed = target_class.starts_with("Chrome_WidgetWin")
-                || target_class.starts_with("MozillaWindowClass")
-                || target_class == "CabinetWClass"
-                || target_class == "CASCADIA_HOSTING_WINDOW_CLASS";
-            return !is_tabbed;
-        }
-    }
-    false
+    key_stroke_should_close_window_with_exe(modifiers, virtual_key, target_class, "", policy)
 }
 
 #[inline]

@@ -22,11 +22,16 @@ use crate::constants::{
     RPC_GESTURE_GET_PROFILES, RPC_GESTURE_GET_SCOPE_RULES, RPC_GESTURE_GET_SETTINGS,
     RPC_GESTURE_GET_STATE, RPC_GESTURE_GET_STATUS, RPC_GESTURE_IGNORE_NEXT,
     RPC_GESTURE_IMPORT_PROFILE, RPC_GESTURE_LIST_SHAPES, RPC_GESTURE_PAUSE_FOR_MINUTES,
-    RPC_GESTURE_REORDER_MAPPINGS, RPC_GESTURE_SAVE_CUSTOM_SHAPE, RPC_GESTURE_SET_PAUSED,
-    RPC_GESTURE_SET_RECORDING_MODE, RPC_GESTURE_SET_TRIGGER_BATCH, RPC_GESTURE_SET_TRIGGER_STATE,
-    RPC_GESTURE_START_SCREEN_RECORD, RPC_GESTURE_TEST_RECOGNIZE, RPC_GESTURE_TOGGLE_PAUSE,
-    RPC_GESTURE_UPDATE_PROFILE, RPC_GESTURE_UPDATE_SCOPE_RULES, RPC_GESTURE_UPDATE_SETTINGS,
-    RPC_HOTCORNER_GET_SETTINGS, RPC_HOTCORNER_UPDATE_SETTINGS,
+    RPC_GESTURE_REORDER_MAPPINGS, RPC_GESTURE_RESET_DEFAULT_PRESETS, RPC_GESTURE_SAVE_CUSTOM_SHAPE,
+    RPC_GESTURE_SET_PAUSED, RPC_GESTURE_SET_RECORDING_MODE, RPC_GESTURE_SET_TRIGGER_BATCH,
+    RPC_GESTURE_SET_TRIGGER_STATE, RPC_GESTURE_START_SCREEN_RECORD, RPC_GESTURE_TEST_RECOGNIZE,
+    RPC_GESTURE_TOGGLE_PAUSE, RPC_GESTURE_UPDATE_PROFILE, RPC_GESTURE_UPDATE_SCOPE_RULES,
+    RPC_GESTURE_UPDATE_SETTINGS, RPC_HOTCORNER_GET_SETTINGS, RPC_HOTCORNER_UPDATE_SETTINGS,
+};
+use crate::default_presets::{
+    GESTURE_MIGRATION_FLAG_KEYS, PRO_RIGHT_CLICK_APP_PRESETS,
+    create_v1725_default_profiles_map, create_v1725_factory_profile_by_name,
+    migrate_and_backfill_profiles_from_config,
 };
 use crate::geometry::{ShapeSamplePoint, TrackPoint};
 use crate::hot_corner::HotCornerState;
@@ -97,6 +102,12 @@ pub struct GestureSettingsSnapshot {
     pub trail_width: f32,
     #[serde(default = "default_trail_outline_width")]
     pub trail_outline_width: f32,
+    #[serde(default = "default_injected_mouse_policy")]
+    pub injected_mouse_policy: String,
+    #[serde(default = "default_web_search_engine")]
+    pub web_search_engine: String,
+    #[serde(default = "default_true")]
+    pub replace_similar_tracks: bool,
 }
 
 const fn default_true() -> bool {
@@ -121,6 +132,14 @@ const fn default_trail_width() -> f32 {
 
 const fn default_trail_outline_width() -> f32 {
     DEFAULT_TRAIL_OUTLINE_WIDTH_DIP
+}
+
+fn default_injected_mouse_policy() -> String {
+    "auto".to_string()
+}
+
+fn default_web_search_engine() -> String {
+    "bing".to_string()
 }
 
 impl Default for GestureSettingsSnapshot {
@@ -154,9 +173,22 @@ impl Default for GestureSettingsSnapshot {
             trail_color: default_trail_color(),
             trail_width: DEFAULT_TRAIL_WIDTH_DIP,
             trail_outline_width: DEFAULT_TRAIL_OUTLINE_WIDTH_DIP,
+            injected_mouse_policy: default_injected_mouse_policy(),
+            web_search_engine: default_web_search_engine(),
+            replace_similar_tracks: true,
         }
     }
 }
+
+/// 宿主环境只读状态标记（远程桌面/虚拟机检测、当前提权态、提权配置态）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GestureRuntimeEnvFlags {
+    pub detected_virtual_or_remote_env: bool,
+    pub elevated: bool,
+    pub run_as_admin: bool,
+}
+
+type PersistHookFn = Arc<dyn Fn(&Value) + Send + Sync>;
 
 fn parse_trigger_mode_compat(v: &Value) -> Option<TriggerMode> {
     if let Ok(tm) = serde_json::from_value::<TriggerMode>(v.clone()) {
@@ -189,22 +221,23 @@ struct GestureHubInner {
     profiles: HashMap<String, GestureProfile>,
     custom_shapes: Vec<CustomGestureShape>,
     hot_corner: HotCornerState,
+    migration_flags: HashMap<String, bool>,
+    env_flags: GestureRuntimeEnvFlags,
 }
 
 impl Default for GestureHubInner {
     fn default() -> Self {
-        let mut profiles = HashMap::new();
-        profiles.insert("default".to_string(), GestureProfile::create_default_global());
-        profiles.insert("browser".to_string(), GestureProfile::create_browser_profile());
-        let desk = GestureProfile::create_desktop_profile();
-        profiles.insert(desk.name.clone(), desk);
-        let tb = GestureProfile::create_taskbar_profile();
-        profiles.insert(tb.name.clone(), tb);
+        let mut migration_flags = HashMap::new();
+        for &k in GESTURE_MIGRATION_FLAG_KEYS {
+            migration_flags.insert(k.to_string(), true);
+        }
         Self {
             settings: GestureSettingsSnapshot::default(),
-            profiles,
+            profiles: create_v1725_default_profiles_map(),
             custom_shapes: Vec::new(),
             hot_corner: HotCornerState::default(),
+            migration_flags,
+            env_flags: GestureRuntimeEnvFlags::default(),
         }
     }
 }
@@ -214,6 +247,7 @@ pub struct GestureSharedState {
     inner: Mutex<GestureHubInner>,
     scope_engine: Arc<ScopeRuleEngine>,
     reinject_guard: Arc<ReinjectFailureGuard>,
+    persist_hook: Mutex<Option<PersistHookFn>>,
     enabled_atomic: AtomicBool,
     paused_atomic: AtomicBool,
     pause_until_epoch_ms_atomic: AtomicU64,
@@ -233,11 +267,124 @@ impl GestureSharedState {
             inner: Mutex::new(GestureHubInner::default()),
             scope_engine: Arc::new(ScopeRuleEngine::new()),
             reinject_guard: Arc::new(ReinjectFailureGuard::new()),
+            persist_hook: Mutex::new(None),
             enabled_atomic: AtomicBool::new(defaults.enabled),
             paused_atomic: AtomicBool::new(defaults.paused),
             pause_until_epoch_ms_atomic: AtomicU64::new(defaults.pause_until_epoch_ms),
             revision: AtomicU64::new(1),
         }
+    }
+
+    /// 绑定持久化回写钩子：任意设置/规则/Profile 变更均实时落盘至 `ConfigStore` `/gesture`。
+    pub fn set_persist_hook(&self, hook: PersistHookFn) {
+        *self.persist_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// 更新宿主环境状态标记（供 `gesture.getState` 向设置页回传）。
+    pub fn set_runtime_env_flags(&self, flags: GestureRuntimeEnvFlags) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .env_flags = flags;
+    }
+
+    /// 立即序列化当前完整 `/gesture` 配置并通过持久化钩子落盘（持锁外调用防死锁）。
+    pub fn persist_now(&self) {
+        let hook = self
+            .persist_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = hook {
+            let full = self.to_full_config_json();
+            cb(&full);
+        }
+    }
+
+    /// 导出完整 `/gesture` 持久化 JSON（1:1 兼容 `v1.7.25` 与 Rust `config.json`）。
+    pub fn to_full_config_json(&self) -> Value {
+        let rules: Vec<Value> = self
+            .scope_engine
+            .get_rules()
+            .iter()
+            .map(ScopeRule::to_compat_json)
+            .collect();
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut profiles_vec: Vec<&GestureProfile> = g.profiles.values().collect();
+        profiles_vec.sort_by(|a, b| {
+            let a_def = a.name.eq_ignore_ascii_case("default");
+            let b_def = b.name.eq_ignore_ascii_case("default");
+            b_def
+                .cmp(&a_def)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        let profiles_json: Vec<Value> = profiles_vec
+            .iter()
+            .map(|p| p.to_compat_json())
+            .collect();
+        let custom_shapes_json: Vec<Value> = g
+            .custom_shapes
+            .iter()
+            .map(|c| {
+                let pts: Vec<Value> = c.points.iter().map(|p| json!([p.x, p.y])).collect();
+                json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "createdAt": c.created_at,
+                    "points": pts,
+                })
+            })
+            .collect();
+
+        let mut root = serde_json::to_value(&g.settings).unwrap_or_else(|_| json!({}));
+        if let Some(map) = root.as_object_mut() {
+            map.insert("trailVisible".to_string(), json!(g.settings.show_trail));
+            map.insert(
+                "triggerButton".to_string(),
+                json!(trigger_mode_to_button_str(g.settings.trigger_mode)),
+            );
+            map.insert("profiles".to_string(), Value::Array(profiles_json));
+            map.insert("scopeRules".to_string(), Value::Array(rules));
+            map.insert("customShapes".to_string(), Value::Array(custom_shapes_json));
+            map.insert("hotCorners".to_string(), g.hot_corner.to_settings_json());
+            for &flag_key in GESTURE_MIGRATION_FLAG_KEYS {
+                let val = g.migration_flags.get(flag_key).copied().unwrap_or(true);
+                map.insert(flag_key.to_string(), json!(val));
+            }
+        }
+        root
+    }
+
+    /// 恢复指定或全部出厂 `v1.7.25` 世界级默认预置方案（返回恢复后的总映射数）。
+    pub fn reset_default_presets(&self, profile_name: Option<&str>) -> usize {
+        let total = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match profile_name.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) {
+                Some(target) => {
+                    if let Some(fresh) = create_v1725_factory_profile_by_name(target) {
+                        let count = fresh.mappings.len();
+                        g.profiles.insert(fresh.name.clone(), fresh);
+                        count
+                    } else {
+                        return 0;
+                    }
+                }
+                None => {
+                    let defaults = create_v1725_default_profiles_map();
+                    let mut count = 0usize;
+                    for (k, v) in defaults {
+                        count += v.mappings.len();
+                        g.profiles.insert(k, v);
+                    }
+                    count
+                }
+            }
+        };
+        self.scope_engine
+            .set_browser_fallback_enabled(self.profile_snapshot("browser").is_some());
+        self.bump_revision();
+        self.persist_now();
+        total
     }
 
     fn sync_atomics(&self, s: &GestureSettingsSnapshot) {
@@ -258,23 +405,42 @@ impl GestureSharedState {
         self.revision.load(Ordering::Acquire)
     }
 
-    /// 一次性从原版 `/gesture` JSON 对象全量加载配置、Profiles、ScopeRules 与 CustomShapes（0 丢失无缝继承老用户配置）。
+    /// 一次性从原版 `/gesture` JSON 对象全量加载配置、Profiles、ScopeRules 与 CustomShapes，
+    /// 并自动运行 `v1.7.25` 幂等迁移与早期 Rust 缩水测试版无损补全（绝不覆写用户自定义改动）。
     pub fn load_from_config_json(&self, gesture_val: &Value) {
         let Some(obj) = gesture_val.as_object() else {
             return;
         };
+        let mut should_persist = false;
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             apply_settings_patch_to_snapshot(&mut g.settings, obj);
+            let mut had_saved_profiles = false;
             if let Some(arr) = obj.get("profiles").and_then(Value::as_array) {
                 for item in arr {
                     if let Some(prof) = GestureProfile::from_json_compat(item)
                         && !prof.name.is_empty()
                     {
+                        had_saved_profiles = true;
                         g.profiles.insert(prof.name.clone(), prof);
                     }
                 }
             }
+            if !g.profiles.contains_key("default") {
+                g.profiles.insert("default".to_string(), GestureProfile::create_default_global());
+            }
+            let outcome = migrate_and_backfill_profiles_from_config(
+                &mut g.profiles,
+                obj,
+                had_saved_profiles,
+            );
+            for &flag_key in GESTURE_MIGRATION_FLAG_KEYS {
+                g.migration_flags.insert(flag_key.to_string(), true);
+            }
+            if outcome.profiles_mutated || (had_saved_profiles && outcome.flags_mutated) {
+                should_persist = true;
+            }
+
             if let Some(arr) = obj.get("customShapes").and_then(Value::as_array) {
                 let mut loaded = Vec::new();
                 for item in arr.iter().take(MAX_CUSTOM_GESTURE_SHAPES) {
@@ -305,6 +471,9 @@ impl GestureSharedState {
                 }
                 g.custom_shapes = loaded;
             }
+            if let Some(hc_val) = obj.get("hotCorners") {
+                g.hot_corner.load_from_json(hc_val);
+            }
             self.scope_engine
                 .set_auto_bypass_fullscreen(g.settings.auto_bypass_fullscreen);
             self.scope_engine
@@ -316,6 +485,9 @@ impl GestureSharedState {
         {
             self.scope_engine.set_rules(rules);
             self.bump_revision();
+        }
+        if should_persist {
+            self.persist_now();
         }
     }
 
@@ -617,6 +789,23 @@ fn apply_settings_patch_to_snapshot(
     if let Some(v) = obj.get("trailOutlineWidth").and_then(Value::as_f64) {
         s.trail_outline_width = clamp_trail_outline_width(v as f32);
     }
+    if let Some(v) = obj.get("injectedMousePolicy").and_then(Value::as_str) {
+        let lower = v.trim().to_ascii_lowercase();
+        s.injected_mouse_policy = match lower.as_str() {
+            "always" | "allow" | "on" | "true" => "always".to_string(),
+            "off" | "ignore" | "never" | "false" => "off".to_string(),
+            _ => "auto".to_string(),
+        };
+    }
+    if let Some(v) = obj.get("webSearchEngine").and_then(Value::as_str) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            s.web_search_engine = trimmed.to_string();
+        }
+    }
+    if let Some(v) = obj.get("replaceSimilarTracks").and_then(Value::as_bool) {
+        s.replace_similar_tracks = v;
+    }
     if let Some(tm_val) = obj
         .get("triggerMode")
         .or_else(|| obj.get("triggerButton"))
@@ -734,24 +923,50 @@ impl FeatureModule for GestureFeatureModule {
                     g.settings.pause_until_epoch_ms = 0;
                     shared.sync_atomics(&g.settings);
                 }
+                let rem_ms = if g.settings.paused && g.settings.pause_until_epoch_ms > now_ms {
+                    g.settings.pause_until_epoch_ms.saturating_sub(now_ms)
+                } else {
+                    0
+                };
+                let rem_sec = rem_ms.div_ceil(1000);
                 let mut val = serde_json::to_value(&g.settings).unwrap_or_else(|_| json!({}));
+                val["active"] = json!(g.settings.enabled && !g.settings.paused);
+                val["ignoreNext"] = json!(g.settings.ignore_next_count > 0);
+                val["pauseRemainingMs"] = json!(rem_ms);
+                val["pauseRemainingSec"] = json!(rem_sec);
+                val["pauseRemainingSeconds"] = json!(rem_sec);
+                val["pausedUntilMs"] = json!(g.settings.pause_until_epoch_ms);
                 val["trailVisible"] = json!(g.settings.show_trail);
                 val["triggerButton"] = json!(trigger_mode_to_button_str(g.settings.trigger_mode));
                 val["reinjectTrippedMask"] = json!(shared.reinject_guard.tripped_button_mask());
+                val["proRightClickPresetApps"] =
+                    serde_json::to_value(PRO_RIGHT_CLICK_APP_PRESETS).unwrap_or_else(|_| json!([]));
+                val["detectedVirtualOrRemoteEnv"] = json!(g.env_flags.detected_virtual_or_remote_env);
+                val["elevated"] = json!(g.env_flags.elevated);
+                val["runAsAdmin"] = json!(g.env_flags.run_as_admin);
                 Ok(val)
             })?;
         }
 
-        // 6. gesture.pauseForMinutes
+        // 6. gesture.pauseForMinutes（minutes == 0 表示立即恢复，对齐 GPUI 按钮与 v1.7.25）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_PAUSE_FOR_MINUTES, move |req| {
-                let mins = req
-                    .payload
-                    .get("minutes")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(5)
-                    .clamp(1, 24 * 60);
+                let raw_mins = req.payload.get("minutes").and_then(Value::as_u64);
+                if raw_mins == Some(0) {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    g.settings.paused = false;
+                    g.settings.pause_until_epoch_ms = 0;
+                    g.settings.ignore_next_count = 0;
+                    shared.sync_atomics(&g.settings);
+                    return Ok(json!({
+                        "success": true,
+                        "paused": false,
+                        "pauseUntilEpochMs": 0,
+                        "pauseRemainingSec": 0,
+                    }));
+                }
+                let mins = raw_mins.unwrap_or(5).clamp(1, 24 * 60);
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
@@ -760,59 +975,108 @@ impl FeatureModule for GestureFeatureModule {
                 g.settings.paused = true;
                 g.settings.pause_until_epoch_ms = now_ms.saturating_add(mins * 60_000);
                 shared.sync_atomics(&g.settings);
-                Ok(json!({ "success": true, "pauseUntilEpochMs": g.settings.pause_until_epoch_ms }))
+                Ok(json!({
+                    "success": true,
+                    "paused": true,
+                    "pauseUntilEpochMs": g.settings.pause_until_epoch_ms,
+                    "pauseRemainingSec": mins * 60,
+                }))
             })?;
         }
 
-        // 7. gesture.ignoreNext
+        // 7. gesture.ignoreNext（支持 count: 0 或 enabled: false 取消）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_IGNORE_NEXT, move |req| {
-                let count = req
-                    .payload
-                    .get("count")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1)
-                    .clamp(1, 10) as u32;
+                let explicit_disable =
+                    req.payload.get("enabled").and_then(Value::as_bool) == Some(false)
+                        || req.payload.get("count").and_then(Value::as_u64) == Some(0);
+                let count = if explicit_disable {
+                    0
+                } else {
+                    req.payload
+                        .get("count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1)
+                        .clamp(1, 10) as u32
+                };
                 let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.settings.ignore_next_count = count;
                 shared.bump_revision();
-                Ok(json!({ "success": true, "ignoreNextCount": count }))
+                Ok(json!({
+                    "success": true,
+                    "ignoreNext": count > 0,
+                    "ignoreNextCount": count,
+                }))
             })?;
         }
 
-        // 8. gesture.exportProfile
+        // 8. gesture.exportProfile（同时兼容 profileId / profileName / profile）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_EXPORT_PROFILE, move |req| {
                 let name = req
                     .payload
                     .get("profileName")
+                    .or_else(|| req.payload.get("profileId"))
+                    .or_else(|| req.payload.get("profile"))
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .unwrap_or("default");
                 let g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 match g.profiles.get(name) {
-                    Some(prof) => Ok(json!({ "success": true, "profile": prof })),
+                    Some(prof) => Ok(json!({
+                        "success": true,
+                        "exportedCount": prof.mappings.len(),
+                        "profile": prof.to_compat_json(),
+                    })),
                     None => Ok(json!({ "success": false, "error": "profile not found" })),
                 }
             })?;
         }
 
-        // 9. gesture.importProfile
+        // 9. gesture.importProfile（兼容 compat JSON 与 merge/replace 模式，并落盘）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_IMPORT_PROFILE, move |req| {
                 let target_val = req.payload.get("profile").unwrap_or(&req.payload);
-                match serde_json::from_value::<GestureProfile>(target_val.clone()) {
-                    Ok(prof) if !prof.name.trim().is_empty() => {
+                let mode = req
+                    .payload
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("replace");
+                let parsed = GestureProfile::from_json_compat(target_val)
+                    .or_else(|| serde_json::from_value::<GestureProfile>(target_val.clone()).ok());
+                match parsed {
+                    Some(prof) if !prof.name.trim().is_empty() => {
                         let name = prof.name.clone();
-                        shared
-                            .inner
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .profiles
-                            .insert(name.clone(), prof);
-                        Ok(json!({ "success": true, "profileName": name }))
+                        let imported_count = prof.mappings.len();
+                        {
+                            let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if mode.eq_ignore_ascii_case("merge")
+                                && let Some(existing) = g.profiles.get_mut(&name)
+                            {
+                                for m in prof.mappings {
+                                    existing.add_mapping(m);
+                                }
+                                for (k, st) in prof.trigger_states {
+                                    existing.set_trigger_state(k, st);
+                                }
+                            } else {
+                                g.profiles.insert(name.clone(), prof);
+                            }
+                            shared
+                                .scope_engine
+                                .set_browser_fallback_enabled(g.profiles.contains_key("browser"));
+                        }
+                        shared.bump_revision();
+                        shared.persist_now();
+                        Ok(json!({
+                            "success": true,
+                            "profileName": name,
+                            "importedMappings": imported_count,
+                        }))
                     }
                     _ => Ok(json!({ "success": false, "error": "invalid profile payload" })),
                 }
@@ -878,12 +1142,16 @@ impl FeatureModule for GestureFeatureModule {
                         .and_then(Value::as_i64)
                         .unwrap_or(0),
                 };
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                g.custom_shapes.retain(|c| c.id != id);
-                if g.custom_shapes.len() >= MAX_CUSTOM_GESTURE_SHAPES {
-                    return Ok(json!({ "success": false, "error": "custom shape limit reached" }));
+                {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    g.custom_shapes.retain(|c| c.id != id);
+                    if g.custom_shapes.len() >= MAX_CUSTOM_GESTURE_SHAPES {
+                        return Ok(json!({ "success": false, "error": "custom shape limit reached" }));
+                    }
+                    g.custom_shapes.push(shape);
                 }
-                g.custom_shapes.push(shape);
+                shared.bump_revision();
+                shared.persist_now();
                 Ok(json!({ "success": true, "id": id, "code": format_shape_gesture_code(&id) }))
             })?;
         }
@@ -897,17 +1165,58 @@ impl FeatureModule for GestureFeatureModule {
                     .as_str()
                     .or_else(|| req.payload.get("id").and_then(Value::as_str))
                     .unwrap_or_default();
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                let before = g.custom_shapes.len();
-                g.custom_shapes.retain(|c| !c.id.eq_ignore_ascii_case(raw_id));
-                Ok(json!({ "success": g.custom_shapes.len() != before }))
+                let removed = {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let before = g.custom_shapes.len();
+                    g.custom_shapes.retain(|c| !c.id.eq_ignore_ascii_case(raw_id));
+                    g.custom_shapes.len() != before
+                };
+                if removed {
+                    shared.bump_revision();
+                    shared.persist_now();
+                }
+                Ok(json!({ "success": removed }))
             })?;
         }
 
-        // 13. gesture.testRecognize
+        // 13. gesture.testRecognize（同时支持 GPUI 沙盒 `{ code, profileId }` 查表与原始 `{ points }` 识别）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_TEST_RECOGNIZE, move |req| {
+                let profile_id = req
+                    .payload
+                    .get("profileId")
+                    .or_else(|| req.payload.get("profileName"))
+                    .or_else(|| req.payload.get("profile"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                if let Some(code_raw) = req
+                    .payload
+                    .get("code")
+                    .or_else(|| req.payload.get("gestureCode"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let res = shared.resolve_mapping(profile_id, code_raw);
+                    let active = res.is_active();
+                    let action_val = res
+                        .mapping
+                        .as_ref()
+                        .map(|m| m.action.to_compat_json())
+                        .unwrap_or(Value::Null);
+                    return Ok(json!({
+                        "code": code_raw,
+                        "matched": active,
+                        "profileName": res.source_profile_name,
+                        "action": action_val,
+                        "directionCode": code_raw,
+                        "shapeMatch": Value::Null,
+                    }));
+                }
+
                 let pts = req
                     .payload
                     .get("points")
@@ -924,77 +1233,110 @@ impl FeatureModule for GestureFeatureModule {
                     .get("dpiScale")
                     .and_then(Value::as_f64)
                     .unwrap_or(1.0);
-                let g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                let mut rec = GestureRecognizer::new(RecognizerConfig {
-                    min_segment_distance: g.settings.min_segment_distance,
-                    enable_scribble_cancel: g.settings.enable_scribble_cancel,
-                    dpi_scale,
-                    ..RecognizerConfig::default()
-                });
-                for p in &pts {
-                    rec.add_point(p.x, p.y);
-                }
-                let dir_code = rec.finalize().map(|r| r.code);
+                let (dir_code, shape_hit) = {
+                    let g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut rec = GestureRecognizer::new(RecognizerConfig {
+                        min_segment_distance: g.settings.min_segment_distance,
+                        enable_scribble_cancel: g.settings.enable_scribble_cancel,
+                        dpi_scale,
+                        ..RecognizerConfig::default()
+                    });
+                    for p in &pts {
+                        rec.add_point(p.x, p.y);
+                    }
+                    let dir_code = rec.finalize().map(|r| r.code);
 
-                let mut shape_templates = Vec::new();
-                for spec in builtin_gesture_shapes() {
-                    if let Some(t) = compile_named_shape_template(spec.code, spec.id, &g.custom_shapes) {
-                        shape_templates.push(t);
+                    let mut shape_templates = Vec::new();
+                    for spec in builtin_gesture_shapes() {
+                        if let Some(t) =
+                            compile_named_shape_template(spec.code, spec.id, &g.custom_shapes)
+                        {
+                            shape_templates.push(t);
+                        }
                     }
-                }
-                for c in &g.custom_shapes {
-                    if let Some(t) =
-                        compile_named_shape_template(format_shape_gesture_code(&c.id), &c.id, &g.custom_shapes)
-                    {
-                        shape_templates.push(t);
+                    for c in &g.custom_shapes {
+                        if let Some(t) = compile_named_shape_template(
+                            format_shape_gesture_code(&c.id),
+                            &c.id,
+                            &g.custom_shapes,
+                        ) {
+                            shape_templates.push(t);
+                        }
                     }
-                }
-                let shape_hit = match_best_named_shape_template(
-                    &pts,
-                    &shape_templates,
-                    g.settings.shape_match_threshold,
-                    g.settings.min_segment_distance,
-                    dpi_scale,
-                );
+                    let shape_hit = match_best_named_shape_template(
+                        &pts,
+                        &shape_templates,
+                        g.settings.shape_match_threshold,
+                        g.settings.min_segment_distance,
+                        dpi_scale,
+                    );
+                    (dir_code, shape_hit)
+                };
+                let lookup_code = shape_hit
+                    .as_ref()
+                    .map(|s| s.code.as_str())
+                    .or(dir_code.as_deref());
+                let (matched, prof_name, action_val) = if let Some(c) = lookup_code {
+                    let res = shared.resolve_mapping(profile_id, c);
+                    (
+                        res.is_active(),
+                        res.source_profile_name,
+                        res.mapping
+                            .as_ref()
+                            .map(|m| m.action.to_compat_json())
+                            .unwrap_or(Value::Null),
+                    )
+                } else {
+                    (false, String::new(), Value::Null)
+                };
                 Ok(json!({
+                    "code": lookup_code.unwrap_or(""),
+                    "matched": matched,
+                    "profileName": prof_name,
+                    "action": action_val,
                     "directionCode": dir_code,
                     "shapeMatch": shape_hit,
                 }))
             })?;
         }
 
-        // 14. gesture.updateSettings（1:1 兼容原版全部设置项与别名）
+        // 14. gesture.updateSettings（1:1 兼容原版全部设置项与别名，修改后立即落盘）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_UPDATE_SETTINGS, move |req| {
                 let Some(obj) = req.payload.as_object() else {
                     return Ok(json!({ "success": false }));
                 };
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                apply_settings_patch_to_snapshot(&mut g.settings, obj);
-                shared
-                    .scope_engine
-                    .set_auto_bypass_fullscreen(g.settings.auto_bypass_fullscreen);
-                shared.sync_atomics(&g.settings);
+                {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    apply_settings_patch_to_snapshot(&mut g.settings, obj);
+                    shared
+                        .scope_engine
+                        .set_auto_bypass_fullscreen(g.settings.auto_bypass_fullscreen);
+                    shared.sync_atomics(&g.settings);
+                }
+                shared.persist_now();
                 Ok(json!({ "success": true }))
             })?;
         }
 
-        // 15. gesture.updateProfile（兼容原版 C++ 动作与 Rust serde 格式）
+        // 15. gesture.updateProfile（兼容原版 C++ 动作与 Rust serde 格式，修改后立即落盘）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_UPDATE_PROFILE, move |req| {
-                let parsed = serde_json::from_value::<GestureProfile>(req.payload.clone())
-                    .ok()
-                    .or_else(|| GestureProfile::from_json_compat(&req.payload));
+                let parsed = GestureProfile::from_json_compat(&req.payload)
+                    .or_else(|| serde_json::from_value::<GestureProfile>(req.payload.clone()).ok());
                 match parsed {
                     Some(prof) if !prof.name.trim().is_empty() => {
-                        let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        g.profiles.insert(prof.name.clone(), prof);
-                        shared
-                            .scope_engine
-                            .set_browser_fallback_enabled(g.profiles.contains_key("browser"));
+                        {
+                            let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            g.profiles.insert(prof.name.clone(), prof);
+                            shared
+                                .scope_engine
+                                .set_browser_fallback_enabled(g.profiles.contains_key("browser"));
+                        }
                         shared.bump_revision();
+                        shared.persist_now();
                         Ok(json!({ "success": true }))
                     }
                     _ => Ok(json!({ "success": false, "error": "invalid profile" })),
@@ -1002,89 +1344,130 @@ impl FeatureModule for GestureFeatureModule {
             })?;
         }
 
-        // 16. gesture.setTriggerState
+        // 16. gesture.setTriggerState（兼容 profile/profileName/profileId 与 trigger/triggerKey，修改后立即落盘）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_SET_TRIGGER_STATE, move |req| {
                 let prof_name = req
                     .payload
-                    .get("profileName")
+                    .get("profile")
+                    .or_else(|| req.payload.get("profileName"))
                     .or_else(|| req.payload.get("profileId"))
                     .and_then(Value::as_str)
                     .unwrap_or("default");
                 let key = req
                     .payload
-                    .get("triggerKey")
+                    .get("trigger")
+                    .or_else(|| req.payload.get("triggerKey"))
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let st = TriggerModeState::parse_str(
-                    req.payload.get("state").and_then(Value::as_str).unwrap_or("default"),
+                    req.payload
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("default"),
                 );
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(prof) = g.profiles.get_mut(prof_name)
-                    && !key.is_empty()
-                {
-                    prof.set_trigger_state(key, st);
+                let ok = {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(prof) = g.profiles.get_mut(prof_name)
+                        && !key.is_empty()
+                    {
+                        prof.set_trigger_state(key, st);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if ok {
                     shared.bump_revision();
-                    return Ok(json!({ "success": true }));
+                    shared.persist_now();
                 }
-                Ok(json!({ "success": false }))
+                Ok(json!({ "success": ok }))
             })?;
         }
 
-        // 17. gesture.setTriggerBatch
+        // 17. gesture.setTriggerBatch（同时兼容 `{ states: {...} }` 与 GPUI `{ profile, state: "default" }`，修改后立即落盘）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_SET_TRIGGER_BATCH, move |req| {
                 let prof_name = req
                     .payload
-                    .get("profileName")
+                    .get("profile")
+                    .or_else(|| req.payload.get("profileName"))
                     .or_else(|| req.payload.get("profileId"))
                     .and_then(Value::as_str)
                     .unwrap_or("default");
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let (Some(prof), Some(states)) = (
-                    g.profiles.get_mut(prof_name),
-                    req.payload.get("states").and_then(Value::as_object),
-                ) {
-                    for (k, v) in states {
-                        if let Some(s) = v.as_str() {
-                            prof.set_trigger_state(k.clone(), TriggerModeState::parse_str(s));
+                let ok = {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(prof) = g.profiles.get_mut(prof_name) {
+                        if let Some(states) = req.payload.get("states").and_then(Value::as_object) {
+                            for (k, v) in states {
+                                if let Some(s) = v.as_str() {
+                                    prof.set_trigger_state(k.clone(), TriggerModeState::parse_str(s));
+                                }
+                            }
+                            true
+                        } else if let Some(single_state) =
+                            req.payload.get("state").and_then(Value::as_str)
+                        {
+                            prof.set_all_trigger_states(TriggerModeState::parse_str(single_state));
+                            true
+                        } else {
+                            false
                         }
+                    } else {
+                        false
                     }
+                };
+                if ok {
                     shared.bump_revision();
-                    return Ok(json!({ "success": true }));
+                    shared.persist_now();
                 }
-                Ok(json!({ "success": false }))
+                Ok(json!({ "success": ok }))
             })?;
         }
 
-        // 18. gesture.reorderMappings
+        // 18. gesture.reorderMappings（同时兼容 `{ orderedCodes }` 与 GPUI `{ profile, fromIndex, toIndex }`，修改后立即落盘）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_REORDER_MAPPINGS, move |req| {
                 let prof_name = req
                     .payload
-                    .get("profileName")
+                    .get("profile")
+                    .or_else(|| req.payload.get("profileName"))
+                    .or_else(|| req.payload.get("profileId"))
                     .and_then(Value::as_str)
                     .unwrap_or("default");
-                let codes: Vec<String> = req
-                    .payload
-                    .get("orderedCodes")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(prof) = g.profiles.get_mut(prof_name) {
-                    prof.reorder_mappings(&codes);
-                    return Ok(json!({ "success": true }));
+                let ok = {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(prof) = g.profiles.get_mut(prof_name) {
+                        if let (Some(from_idx), Some(to_idx)) = (
+                            req.payload.get("fromIndex").and_then(Value::as_u64),
+                            req.payload.get("toIndex").and_then(Value::as_u64),
+                        ) {
+                            prof.move_mapping(from_idx as usize, to_idx as usize)
+                        } else if let Some(arr) =
+                            req.payload.get("orderedCodes").and_then(Value::as_array)
+                        {
+                            let codes: Vec<String> = arr
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect();
+                            prof.reorder_mappings(&codes);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if ok {
+                    shared.bump_revision();
+                    shared.persist_now();
                 }
-                Ok(json!({ "success": false }))
+                Ok(json!({ "success": ok }))
             })?;
         }
 
@@ -1151,11 +1534,16 @@ impl FeatureModule for GestureFeatureModule {
             })?;
         }
 
-        // 23-24. gesture.getScopeRules / updateScopeRules
+        // 23-24. gesture.getScopeRules / updateScopeRules（支持整数/字符串双协议与单事务 initProfile，修改后立即落盘）
         {
             let se = Arc::clone(&self.shared.scope_engine);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_GET_SCOPE_RULES, move |_req| {
-                Ok(serde_json::to_value(se.get_rules()).unwrap_or_else(|_| json!([])))
+                let list: Vec<Value> = se
+                    .get_rules()
+                    .iter()
+                    .map(ScopeRule::to_compat_json)
+                    .collect();
+                Ok(Value::Array(list))
             })?;
         }
         {
@@ -1165,7 +1553,22 @@ impl FeatureModule for GestureFeatureModule {
                 match serde_json::from_value::<Vec<ScopeRule>>(target.clone()) {
                     Ok(rules) => {
                         shared.scope_engine.set_rules(rules);
+                        if let Some(init_prof_val) = req.payload.get("initProfile")
+                            && let Some(prof) = GestureProfile::from_json_compat(init_prof_val)
+                                .or_else(|| {
+                                    serde_json::from_value::<GestureProfile>(init_prof_val.clone())
+                                        .ok()
+                                })
+                            && !prof.name.trim().is_empty()
+                        {
+                            let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            g.profiles.entry(prof.name.clone()).or_insert(prof);
+                            shared
+                                .scope_engine
+                                .set_browser_fallback_enabled(g.profiles.contains_key("browser"));
+                        }
                         shared.bump_revision();
+                        shared.persist_now();
                         Ok(json!({ "success": true }))
                     }
                     Err(_) => Ok(json!({ "success": false, "error": "invalid scope rules" })),
@@ -1173,7 +1576,30 @@ impl FeatureModule for GestureFeatureModule {
             })?;
         }
 
-        // 25-26. hotcorner.getSettings / updateSettings
+        // 25. gesture.resetDefaultPresets（一键恢复指定或全部 v1.7.25 世界级预置并持久化）
+        {
+            let shared = Arc::clone(&self.shared);
+            router.register_fn(
+                GESTURE_MODULE_ID,
+                RPC_GESTURE_RESET_DEFAULT_PRESETS,
+                move |req| {
+                    let target = req
+                        .payload
+                        .get("profile")
+                        .or_else(|| req.payload.get("profileName"))
+                        .or_else(|| req.payload.get("profileId"))
+                        .and_then(Value::as_str);
+                    let restored = shared.reset_default_presets(target);
+                    Ok(json!({
+                        "success": restored > 0,
+                        "restoredCount": restored,
+                        "profile": target.unwrap_or("all"),
+                    }))
+                },
+            )?;
+        }
+
+        // 26-27. hotcorner.getSettings / updateSettings
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_HOTCORNER_GET_SETTINGS, move |_req| {
@@ -1184,8 +1610,12 @@ impl FeatureModule for GestureFeatureModule {
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_HOTCORNER_UPDATE_SETTINGS, move |req| {
-                let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                g.hot_corner.load_from_json(&req.payload);
+                {
+                    let mut g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    g.hot_corner.load_from_json(&req.payload);
+                }
+                shared.bump_revision();
+                shared.persist_now();
                 Ok(json!({ "success": true }))
             })?;
         }

@@ -6,28 +6,111 @@
 
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 
 use crate::constants::{DESKTOP_SPECIAL_PROFILE_NAME, TASKBAR_SPECIAL_PROFILE_NAME};
 
-/// 作用域规则匹配模式。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 作用域规则匹配模式（同时兼容 C++ 整数 `0/1/2` 与字符串格式）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(u8)]
 pub enum MatchMode {
     #[default]
-    Exact,
-    Wildcard,
-    Contains,
+    Exact = 0,
+    Wildcard = 1,
+    Regex = 2,
+    Contains = 3,
 }
 
-/// 作用域规则生效动作。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl MatchMode {
+    pub const fn to_cpp_index(self) -> u8 {
+        match self {
+            Self::Exact => 0,
+            Self::Wildcard => 1,
+            Self::Regex => 2,
+            Self::Contains => 3,
+        }
+    }
+
+    pub const fn from_cpp_index(idx: i64) -> Self {
+        match idx {
+            1 => Self::Wildcard,
+            2 => Self::Regex,
+            3 => Self::Contains,
+            _ => Self::Exact,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MatchMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let v = Value::deserialize(deserializer)?;
+        if let Some(n) = v.as_i64() {
+            return Ok(Self::from_cpp_index(n));
+        }
+        if let Some(s) = v.as_str() {
+            return Ok(match s.trim().to_ascii_lowercase().as_str() {
+                "wildcard" | "1" => Self::Wildcard,
+                "regex" | "2" => Self::Regex,
+                "contains" | "3" => Self::Contains,
+                _ => Self::Exact,
+            });
+        }
+        Ok(Self::Exact)
+    }
+}
+
+/// 作用域规则生效动作（同时兼容 C++ 整数 `0/1/2` 与字符串格式）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(u8)]
 pub enum RuleEffect {
     #[default]
-    Enable,
-    Disable,
-    UseProfile,
+    Enable = 0,
+    Disable = 1,
+    UseProfile = 2,
+}
+
+impl RuleEffect {
+    pub const fn to_cpp_index(self) -> u8 {
+        match self {
+            Self::Enable => 0,
+            Self::Disable => 1,
+            Self::UseProfile => 2,
+        }
+    }
+
+    pub const fn from_cpp_index(idx: i64) -> Self {
+        match idx {
+            1 => Self::Disable,
+            2 => Self::UseProfile,
+            _ => Self::Enable,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RuleEffect {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let v = Value::deserialize(deserializer)?;
+        if let Some(n) = v.as_i64() {
+            return Ok(Self::from_cpp_index(n));
+        }
+        if let Some(s) = v.as_str() {
+            return Ok(match s.trim().to_ascii_lowercase().as_str() {
+                "disable" | "1" => Self::Disable,
+                "use_profile" | "useprofile" | "2" => Self::UseProfile,
+                _ => Self::Enable,
+            });
+        }
+        Ok(Self::Enable)
+    }
 }
 
 /// 单条作用域规则。
@@ -101,15 +184,51 @@ pub fn wildcard_match_ignore_case(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-fn match_field(mode: MatchMode, rule_val: &str, actual: &str) -> bool {
+fn match_single_token(mode: MatchMode, rule_val: &str, actual: &str) -> bool {
     match mode {
-        MatchMode::Exact => rule_val.eq_ignore_ascii_case(actual) || rule_val.to_lowercase() == actual.to_lowercase(),
+        MatchMode::Exact => {
+            rule_val.eq_ignore_ascii_case(actual)
+                || rule_val.to_lowercase() == actual.to_lowercase()
+        }
         MatchMode::Wildcard => wildcard_match_ignore_case(rule_val, actual),
-        MatchMode::Contains => actual.to_lowercase().contains(&rule_val.to_lowercase()),
+        MatchMode::Regex | MatchMode::Contains => {
+            if rule_val.contains('*') || rule_val.contains('?') {
+                wildcard_match_ignore_case(rule_val, actual)
+            } else {
+                actual.to_lowercase().contains(&rule_val.to_lowercase())
+            }
+        }
     }
 }
 
+fn match_field(mode: MatchMode, rule_val: &str, actual: &str) -> bool {
+    if rule_val.contains(';') || rule_val.contains(',') {
+        return rule_val
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .any(|tok| match_single_token(mode, tok, actual));
+    }
+    match_single_token(mode, rule_val.trim(), actual)
+}
+
 impl ScopeRule {
+    /// 导出与原版 C++ `config.json` 与 GPUI 设置页 100% 兼容的作用域规则 JSON（整数 `matchMode`/`effect`）。
+    pub fn to_compat_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "enabled": self.enabled,
+            "processName": self.process_name,
+            "windowClass": self.window_class,
+            "windowTitle": self.window_title,
+            "windowHandle": self.window_handle,
+            "matchMode": self.match_mode.to_cpp_index(),
+            "effect": self.effect.to_cpp_index(),
+            "profileName": self.profile_name,
+        })
+    }
+
     pub fn matches(&self, ctx: &WindowScopeContext) -> bool {
         if !self.enabled {
             return false;
@@ -147,7 +266,7 @@ impl ScopeRule {
     }
 }
 
-/// 判定进程名是否属于主流桌面浏览器（Issue #481 同构 SSOT）。
+/// 判定进程名是否属于主流桌面浏览器（对齐 `v1.7.25` 全部 22 款浏览器名单与 Issue #481 同构 SSOT）。
 pub fn is_known_browser_process_name(process_name: &str) -> bool {
     let base = process_name
         .rsplit_once(['\\', '/'])
@@ -169,12 +288,16 @@ pub fn is_known_browser_process_name(process_name: &str) -> bool {
             | "librewolf"
             | "waterfox"
             | "chromium"
+            | "thorium"
             | "centbrowser"
             | "360chrome"
             | "360chromex"
+            | "360se"
             | "qqbrowser"
             | "sogouexplorer"
+            | "quark"
             | "yandex"
+            | "iexplore"
     )
 }
 

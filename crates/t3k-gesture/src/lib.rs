@@ -10,6 +10,7 @@
 
 pub mod action;
 pub mod constants;
+pub mod default_presets;
 pub mod double_click;
 pub mod geometry;
 pub mod hook_state;
@@ -27,6 +28,14 @@ pub mod trail_bounds;
 pub use action::{
     ActionDispatcher, ActionExecutionContext, ActionStrategyHandler, ActionType, BuiltinCommand,
     GestureAction, GestureMapping, KeyStroke,
+};
+pub use default_presets::{
+    GESTURE_MIGRATION_FLAG_KEYS, PRO_RIGHT_CLICK_APP_PRESETS, PresetMigrationOutcome,
+    ProRightClickAppPreset, V1725_BROWSER_MAPPING_COUNT, V1725_DEFAULT_GLOBAL_MAPPING_COUNT,
+    V1725_DESKTOP_MAPPING_COUNT, V1725_TASKBAR_MAPPING_COUNT, create_v1725_browser_profile,
+    create_v1725_default_global_profile, create_v1725_default_profiles_map,
+    create_v1725_desktop_profile, create_v1725_factory_profile_by_name,
+    create_v1725_taskbar_profile, migrate_and_backfill_profiles_from_config,
 };
 pub use double_click::{
     DoubleClickThreshold, EmptySpaceDoubleClickMatcher, EmptySpaceHitTarget, MsaaDesktopSnapshot,
@@ -80,18 +89,19 @@ pub use input_policy::{
     is_direction_track_segment, is_edge_middle_click_allowed, is_edge_middle_slide_allowed,
     is_gesture_exempt_interactive_class_name, is_gesture_pass_through_class_name,
     is_gesture_speechless_marker, is_gesture_trigger_down, is_in_place_wheel_rocker_combo_active,
-    is_left_button_gesture_allowed, is_productivity_toolkit_class_name,
-    is_professional_right_click_app_process, is_remote_or_vm_client_process,
+    is_known_multi_tab_window_for_close_tab, is_left_button_gesture_allowed,
+    is_productivity_toolkit_class_name, is_professional_right_click_app_process,
+    is_remote_or_vm_client_process, is_system_desktop_or_shell_class_name,
     is_system_transient_shell_menu_class_name, is_taskbar_host_class_name,
     is_within_rocker_left_move_limit, keep_live_gesture_match, key_stroke_should_close_window,
-    parse_hex_rgb_f32, plan_local_trail_viewport, required_edge_trigger_key_for_upper_code,
+    key_stroke_should_close_window_with_exe, parse_hex_rgb_f32, plan_local_trail_viewport, required_edge_trigger_key_for_upper_code,
     should_bypass_foreground_event_mask, should_bypass_hook_for_target_window,
     should_ignore_tracking_move, should_show_gesture_result_toast, should_trigger_initial_timeout,
     should_trigger_pause_cancel, should_watchdog_abort_gesture, stroke_suffix_code_for_event,
     stroke_suffix_mask_bit_for_event, stroke_suffix_mask_bit_for_name, trail_outline_widen_width,
     trigger_up_for,
 };
-pub use module::{GestureFeatureModule, GestureSettingsSnapshot};
+pub use module::{GestureFeatureModule, GestureRuntimeEnvFlags, GestureSettingsSnapshot};
 pub use pacer::{
     DisplayPacingInfo, GesturePacer, GesturePacerState, GesturePacerStats, HighRateSample,
 };

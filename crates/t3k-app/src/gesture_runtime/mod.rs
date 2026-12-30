@@ -10,13 +10,12 @@
 //!    并处理初始超时、停顿取消、UIPI 漏发抬起与 15s 熔断；
 //! 4. `t3k-gesture-context` (`THREAD_PRIORITY_HIGHEST`)：按下触发键瞬间异步解析光标下窗口与 Profile。
 
+pub(crate) mod action_dispatch;
 pub(crate) mod engine;
 pub(crate) mod win32_probe;
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::process::Command;
-use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -26,9 +25,9 @@ use serde_json::json;
 use t3k_actions::BuiltinCommandBus;
 use t3k_gesture::module::GestureSharedState;
 use t3k_gesture::{
-    ActionType, BuiltinCommand, CloseTabFallbackPolicy, GestureAction, GestureHookFilter,
-    GestureSpatialContext, GestureTargetMode, GestureTriggerMask, HookPlatformProbe, MouseEventType,
-    ScreenEdgeZone, ScreenRect, TrackPoint, TriggerMode, TriggerModeState, WindowScopeContext,
+    CloseTabFallbackPolicy, GestureAction, GestureHookFilter, GestureSpatialContext,
+    GestureTargetMode, GestureTriggerMask, HookPlatformProbe, MouseEventType, ScreenEdgeZone,
+    ScreenRect, TrackPoint, TriggerMode, TriggerModeState, WindowScopeContext,
     is_gesture_exempt_interactive_class_name, is_gesture_pass_through_class_name,
     is_professional_right_click_app_process, is_remote_or_vm_client_process,
     resolve_special_target_bypass,
@@ -38,23 +37,18 @@ use t3k_ipc::{HostEnvelope, MessageBridge, OutboundPriority};
 use t3k_logging::t3k_info;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateEventW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
-    WaitForSingleObject,
+    CreateEventW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
 use windows::core::PCWSTR;
 
-use self::engine::{
-    AsyncContextResult, DispatchedMouseEvent, EngineEffect, GestureEngineState,
-    resolve_effective_action_target_hwnd,
-};
+use self::engine::{AsyncContextResult, DispatchedMouseEvent, EngineEffect, GestureEngineState};
 use self::win32_probe::{
-    Win32HookPlatformProbe, close_window_gracefully, detect_screen_edge_zone_at_point,
-    probe_window_scope_context, query_live_gesture_modifiers, reinject_trigger_click_staged,
-    reinject_trigger_down_only_guarded, send_gesture_keystroke_to_window,
-    window_from_point_skipping_gesture_overlay,
+    Win32HookPlatformProbe, detect_screen_edge_zone_at_point, probe_window_scope_context,
+    query_live_gesture_modifiers, reinject_trigger_click_staged,
+    reinject_trigger_down_only_guarded, window_from_point_skipping_gesture_overlay,
 };
-use crate::input_exec::{self, monotonic_epoch_ms, monotonic_ms};
+use crate::input_exec::{monotonic_epoch_ms, monotonic_ms};
 use crate::managed_registry::{ManagedChildRegistry, ResidentRole};
 
 const MAX_ACTION_QUEUE_LEN: usize = 32;
@@ -1240,9 +1234,9 @@ impl GestureRuntime {
                     is_edge_triggered,
                     target_mode,
                     close_tab_policy,
-                    spatial: _,
+                    spatial,
                 } => {
-                    self.execute_action_job(
+                    action_dispatch::execute_gesture_action_job(
                         *action,
                         start_hwnd,
                         prev_foreground_hwnd,
@@ -1251,173 +1245,12 @@ impl GestureRuntime {
                         is_edge_triggered,
                         target_mode,
                         close_tab_policy,
-                    );
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn execute_action_job(
-        &self,
-        action: GestureAction,
-        start_hwnd: usize,
-        prev_foreground_hwnd: usize,
-        start_pt: TrackPoint,
-        end_pt: TrackPoint,
-        is_edge_triggered: bool,
-        target_mode: GestureTargetMode,
-        close_tab_policy: CloseTabFallbackPolicy,
-    ) {
-        let target = resolve_effective_action_target_hwnd(
-            target_mode,
-            is_edge_triggered,
-            start_hwnd,
-            prev_foreground_hwnd,
-            start_pt,
-            end_pt,
-        );
-        match action.action_type {
-            ActionType::None => {}
-            ActionType::SendKeys => {
-                send_gesture_keystroke_to_window(
-                    action.key_stroke.modifiers,
-                    action.key_stroke.virtual_key,
-                    target,
-                    close_tab_policy,
-                );
-            }
-            ActionType::SendText => {
-                input_exec::send_unicode_text(
-                    &action.text,
-                    t3k_hooks::constants::TAG_REMAPPER_OUTPUT,
-                    action.send_text_shift_enter,
-                );
-            }
-            ActionType::BuiltinCommand => match action.builtin_cmd {
-                BuiltinCommand::CloseWindow => {
-                    if let Some(h) = target {
-                        close_window_gracefully(h);
-                    }
-                }
-                BuiltinCommand::CloseTab => {
-                    send_gesture_keystroke_to_window(
-                        t3k_gesture::constants::MOUSE_MOD_CTRL,
-                        b'W' as u16,
-                        target,
-                        close_tab_policy,
-                    );
-                }
-                BuiltinCommand::TakeScreenshot
-                | BuiltinCommand::TakeScreenshotFromGestureBounds => {
-                    (self.hotkey_dispatch)("Screenshot");
-                }
-                BuiltinCommand::StartRecording => {
-                    (self.hotkey_dispatch)("Record");
-                }
-                BuiltinCommand::OcrCapture
-                | BuiltinCommand::CaptureRegionOcrSilentCopy
-                | BuiltinCommand::CaptureRegionOcrSilentCopyFromGestureBounds => {
-                    (self.hotkey_dispatch)("OCR");
-                }
-                BuiltinCommand::CaptureRegionTranslate => {
-                    (self.hotkey_dispatch)("Translate Screen");
-                }
-                BuiltinCommand::ToggleSearch => {
-                    (self.hotkey_dispatch)("Toggle Search");
-                }
-                BuiltinCommand::QuickTranslate | BuiltinCommand::TranslateInPlaceReplace => {
-                    (self.hotkey_dispatch)("Translate Selection");
-                }
-                BuiltinCommand::OpenClipboardHistory => {
-                    (self.hotkey_dispatch)("Toggle Clipboard");
-                }
-                BuiltinCommand::PasteAsPin => {
-                    (self.hotkey_dispatch)("Pin From Clipboard");
-                }
-                BuiltinCommand::PauseGestures => {
-                    (self.hotkey_dispatch)("Pause Gestures");
-                }
-                BuiltinCommand::OpenSuperPanel => {
-                    (self.hotkey_dispatch)("Super Panel");
-                }
-                BuiltinCommand::OpenTodo => {
-                    (self.hotkey_dispatch)("Open To Do");
-                }
-                BuiltinCommand::ToggleScreenAnnotator => {
-                    (self.hotkey_dispatch)("Toggle Screen Annotator");
-                }
-                BuiltinCommand::ScrollToTop => {
-                    send_gesture_keystroke_to_window(
-                        t3k_gesture::constants::MOUSE_MOD_CTRL,
-                        0x24, // VK_HOME
-                        target,
-                        close_tab_policy,
-                    );
-                }
-                BuiltinCommand::ScrollToBottom => {
-                    send_gesture_keystroke_to_window(
-                        t3k_gesture::constants::MOUSE_MOD_CTRL,
-                        0x23, // VK_END
-                        target,
-                        close_tab_policy,
-                    );
-                }
-                BuiltinCommand::ExecuteWorkflow => {
-                    let _ = self.bridge.dispatch_sync(t3k_extension_sdk::RpcRequest {
-                        method: "workflow.execute".to_string(),
-                        trace_id: String::new(),
-                        payload: json!({ "id": action.builtin_param }),
-                    });
-                }
-                other => {
-                    let mapped_code = format!("builtin.{}", other.as_code());
-                    input_exec::execute_builtin_command_code(
-                        &mapped_code,
-                        &action.builtin_param,
+                        spatial,
                         &self.actions_bus,
                         &self.bridge,
+                        &self.hotkey_dispatch,
                     );
                 }
-            },
-            ActionType::RunProgram => {
-                input_exec::launch_program_spec(&t3k_remapper::ProgramLaunchSpec {
-                    path: action.program_path,
-                    args: action.program_args,
-                    ..Default::default()
-                });
-            }
-            ActionType::ShellCommand => {
-                let cmd_text = action.shell_command.trim();
-                if cmd_text.is_empty() {
-                    return;
-                }
-                let (exe, flag) = if action.shell_type.eq_ignore_ascii_case("cmd") {
-                    ("cmd.exe", "/C")
-                } else {
-                    ("powershell.exe", "-NoProfile")
-                };
-                let mut cmd = Command::new(exe);
-                cmd.creation_flags(CREATE_NO_WINDOW.0);
-                if exe == "powershell.exe" {
-                    cmd.args(["-NoProfile", "-Command", cmd_text]);
-                } else {
-                    cmd.args([flag, cmd_text]);
-                }
-                if !action.shell_working_dir.trim().is_empty() {
-                    cmd.current_dir(action.shell_working_dir.trim());
-                }
-                let _ = cmd.spawn();
-            }
-            ActionType::LuaScript => {
-                let _ = self.bridge.dispatch_sync(t3k_extension_sdk::RpcRequest {
-                    method: "workflow.execute".to_string(),
-                    trace_id: String::new(),
-                    payload: json!({
-                        "id": action.builtin_param,
-                        "script": action.lua_script,
-                    }),
-                });
             }
         }
     }
@@ -1440,7 +1273,7 @@ mod tests {
     use t3k_gesture::hook_state::{
         WM_MOUSEMOVE_CODE, WM_RBUTTONDOWN_CODE, WM_RBUTTONUP_CODE,
     };
-    use t3k_gesture::{GestureHookPointClass, HookPlatformProbe};
+    use t3k_gesture::{ActionType, BuiltinCommand, GestureHookPointClass, HookPlatformProbe, KeyStroke};
 
     struct SilentTestProbe;
     impl HookPlatformProbe for SilentTestProbe {
@@ -1605,7 +1438,8 @@ mod tests {
         assert!(all_effects.iter().any(|e| matches!(
             e,
             EngineEffect::ExecuteAction { action, .. }
-            if action.builtin_cmd == BuiltinCommand::CloseTab
+            if action.action_type == ActionType::SendKeys
+                && action.key_stroke == KeyStroke::parse_str("Ctrl+W")
         )));
     }
 

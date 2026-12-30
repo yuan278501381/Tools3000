@@ -3079,6 +3079,7 @@ impl SettingsAppView {
             });
 
         let prof_export_top = active_profile_name.clone();
+        let prof_reset_top = active_profile_name.clone();
         v_flex()
             .gap(px(12.0))
             // 顶部紧凑状态与临时控制栏：未暂停时提供低调的「临时暂停 ▾」「忽略下一次」与导入/导出；暂停或单次忽略时升级为清晰语义恢复横幅
@@ -3314,6 +3315,37 @@ impl SettingsAppView {
                                 .icon(t3k_btn_icon("download"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.trigger_gesture_import_profile(cx);
+                                })),
+                            )
+                            .child(
+                                std_button(
+                                    "gst-top-reset-presets",
+                                    i18n::t_or_str("", "恢复默认预置", "Reset Default Presets"),
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .icon(t3k_btn_icon("rotate-ccw"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let is_builtin_prof = matches!(
+                                        prof_reset_top.as_str(),
+                                        "default" | "browser" | "special_desktop" | "special_taskbar"
+                                    );
+                                    let target_prof = if is_builtin_prof {
+                                        prof_reset_top.as_str()
+                                    } else {
+                                        "all"
+                                    };
+                                    this.invoke_host_action_and_refresh(
+                                        "gesture.resetDefaultPresets",
+                                        json!({ "profile": target_prof }),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已恢复完整出厂默认手势预置方案",
+                                            "Default gesture presets restored",
+                                        ),
+                                        "gesture",
+                                        cx,
+                                    );
                                 })),
                             )
                             .child(

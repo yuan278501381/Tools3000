@@ -8,9 +8,11 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::action::{ActionType, BuiltinCommand, GestureAction, GestureMapping, KeyStroke};
-use crate::constants::{
-    DESKTOP_SPECIAL_PROFILE_NAME, EMPTY_SPACE_DOUBLE_CLICK_CODE, TASKBAR_SPECIAL_PROFILE_NAME,
+use crate::action::{ActionType, GestureAction, GestureMapping, KeyStroke};
+use crate::constants::{EMPTY_SPACE_DOUBLE_CLICK_CODE, GESTURE_SHAPE_CODE_PREFIX};
+use crate::default_presets::{
+    create_v1725_browser_profile, create_v1725_default_global_profile,
+    create_v1725_desktop_profile, create_v1725_taskbar_profile,
 };
 use crate::input_policy::{
     ROCKER_CODE_LEFT_MIDDLE, ROCKER_CODE_LEFT_RIGHT, ROCKER_CODE_RIGHT_LEFT,
@@ -74,7 +76,7 @@ impl GestureProfile {
         if let Some(existing) = self
             .mappings
             .iter_mut()
-            .find(|m| m.gesture_code == mapping.gesture_code)
+            .find(|m| m.gesture_code.eq_ignore_ascii_case(&mapping.gesture_code))
         {
             *existing = mapping;
         } else {
@@ -84,7 +86,8 @@ impl GestureProfile {
 
     pub fn remove_mapping(&mut self, gesture_code: &str) -> bool {
         let before = self.mappings.len();
-        self.mappings.retain(|m| m.gesture_code != gesture_code);
+        self.mappings
+            .retain(|m| !m.gesture_code.eq_ignore_ascii_case(gesture_code));
         self.mappings.len() != before
     }
 
@@ -92,7 +95,7 @@ impl GestureProfile {
         if let Some(m) = self
             .mappings
             .iter_mut()
-            .find(|m| m.gesture_code == gesture_code)
+            .find(|m| m.gesture_code.eq_ignore_ascii_case(gesture_code))
         {
             m.enabled = enabled;
             return true;
@@ -100,10 +103,14 @@ impl GestureProfile {
         false
     }
 
+    pub fn has_gesture(&self, gesture_code: &str) -> bool {
+        self.find_mapping(gesture_code).is_some()
+    }
+
     pub fn find_mapping(&self, gesture_code: &str) -> Option<&GestureMapping> {
         self.mappings
             .iter()
-            .find(|m| m.gesture_code == gesture_code)
+            .find(|m| m.gesture_code.eq_ignore_ascii_case(gesture_code))
     }
 
     pub fn find_action(&self, gesture_code: &str) -> Option<&GestureAction> {
@@ -112,33 +119,64 @@ impl GestureProfile {
             .map(|m| &m.action)
     }
 
+    /// 按编码列表重排（置顶指定编码并保留其余条目的原有相对顺序，大小写不敏感）。
     pub fn reorder_mappings(&mut self, ordered_codes: &[String]) {
-        let mut by_code: HashMap<String, GestureMapping> = self
-            .mappings
-            .drain(..)
-            .map(|m| (m.gesture_code.clone(), m))
-            .collect();
+        let old = std::mem::take(&mut self.mappings);
+        let mut used = vec![false; old.len()];
         for code in ordered_codes {
-            if let Some(item) = by_code.remove(code) {
+            if let Some(idx) = old
+                .iter()
+                .enumerate()
+                .find(|(i, m)| !used[*i] && m.gesture_code.eq_ignore_ascii_case(code))
+                .map(|(i, _)| i)
+            {
+                used[idx] = true;
+                self.mappings.push(old[idx].clone());
+            }
+        }
+        for (i, item) in old.into_iter().enumerate() {
+            if !used[i] {
                 self.mappings.push(item);
             }
         }
-        let mut rest: Vec<GestureMapping> = by_code.into_values().collect();
-        rest.sort_by(|a, b| a.gesture_code.cmp(&b.gesture_code));
-        self.mappings.extend(rest);
     }
 
-    /// 检测前缀冲突（如 `"L"` 与 `"L-U"`）。
+    /// 按索引移动单条映射（对齐 GPUI 拖拽排序 `fromIndex` -> `toIndex`）。
+    pub fn move_mapping(&mut self, from_index: usize, to_index: usize) -> bool {
+        if from_index >= self.mappings.len() || to_index >= self.mappings.len() {
+            return false;
+        }
+        if from_index == to_index {
+            return true;
+        }
+        let item = self.mappings.remove(from_index);
+        self.mappings.insert(to_index, item);
+        true
+    }
+
+    /// 检测段级前缀冲突（1:1 对齐 v1.7.25，不误报 `SHAPE:*`、`LDBL`、`D` vs `DR`、`U` vs `U+LClick`）。
     pub fn detect_conflicts(&self, gesture_code: &str) -> Vec<String> {
         let mut conflicts = Vec::new();
-        let needle_dash = format!("{gesture_code}-");
+        let needle_up = gesture_code.trim().to_ascii_uppercase();
+        if needle_up.is_empty()
+            || needle_up.starts_with(GESTURE_SHAPE_CODE_PREFIX)
+            || needle_up == EMPTY_SPACE_DOUBLE_CLICK_CODE
+            || extract_stroke_suffix_from_code(&needle_up).is_some()
+        {
+            return conflicts;
+        }
+        let needle_dash = format!("{needle_up}-");
         for m in &self.mappings {
-            if m.gesture_code == gesture_code {
+            let existing_up = m.gesture_code.trim().to_ascii_uppercase();
+            if existing_up == needle_up
+                || existing_up.starts_with(GESTURE_SHAPE_CODE_PREFIX)
+                || existing_up == EMPTY_SPACE_DOUBLE_CLICK_CODE
+                || extract_stroke_suffix_from_code(&existing_up).is_some()
+            {
                 continue;
             }
-            let existing_dash = format!("{}-", m.gesture_code);
-            if m.gesture_code.starts_with(&needle_dash) || gesture_code.starts_with(&existing_dash)
-            {
+            let existing_dash = format!("{existing_up}-");
+            if existing_up.starts_with(&needle_dash) || needle_up.starts_with(&existing_dash) {
                 conflicts.push(m.gesture_code.clone());
             }
         }
@@ -154,6 +192,38 @@ impl GestureProfile {
 
     pub fn set_trigger_state(&mut self, trigger_key: impl Into<String>, state: TriggerModeState) {
         self.trigger_states.insert(trigger_key.into(), state);
+    }
+
+    /// 批量设置当前 Profile 下所有已知触发键的状态（支持 `default` 一键还原）。
+    pub fn set_all_trigger_states(&mut self, state: TriggerModeState) {
+        if state == TriggerModeState::Default {
+            self.trigger_states.clear();
+            return;
+        }
+        for key in [
+            "right",
+            "middle",
+            "xbutton1",
+            "xbutton2",
+            "left",
+            "edge_top_slide",
+            "edge_bottom_slide",
+            "edge_left_slide",
+            "edge_right_slide",
+            "edge_top_wheel",
+            "edge_bottom_wheel",
+            "edge_left_wheel",
+            "edge_right_wheel",
+            "edge_top_middle_click",
+            "edge_bottom_middle_click",
+            "edge_left_middle_click",
+            "edge_right_middle_click",
+            "edge_top_right",
+            "edge_top_middle",
+            "edge_top_left",
+        ] {
+            self.trigger_states.insert(key.to_string(), state);
+        }
     }
 
     /// 兼容原版 C++ `config.json` 与 GPUI 设置页的 Profile JSON 解析器。
@@ -181,6 +251,13 @@ impl GestureProfile {
             for (k, val) in ts {
                 if let Some(s) = val.as_str() {
                     prof.set_trigger_state(k.clone(), TriggerModeState::parse_str(s));
+                } else if let Some(n) = val.as_i64() {
+                    let st = match n {
+                        1 => TriggerModeState::Enabled,
+                        2 => TriggerModeState::Disabled,
+                        _ => TriggerModeState::Default,
+                    };
+                    prof.set_trigger_state(k.clone(), st);
                 }
             }
         }
@@ -202,87 +279,24 @@ impl GestureProfile {
         })
     }
 
-    /// 创建出厂默认全局 Profile（对齐原版核心预设：8 方向、滚轮、双键摇杆与边缘滚轮）。
+    /// 创建出厂默认全局 Profile（1:1 复刻 `v1.7.25` 正式版全套 48 条世界级预置方案）。
     pub fn create_default_global() -> Self {
-        let mut p = Self::new("default");
-        let defaults = [
-            ("L", GestureAction::builtin("后退", BuiltinCommand::NavigateBack)),
-            ("R", GestureAction::builtin("前进", BuiltinCommand::NavigateForward)),
-            ("U", GestureAction::builtin("回到顶部", BuiltinCommand::ScrollToTop)),
-            ("D", GestureAction::builtin("滚动到底部", BuiltinCommand::ScrollToBottom)),
-            ("D-R", GestureAction::builtin("关闭标签页", BuiltinCommand::CloseTab)),
-            ("D-L", GestureAction::builtin("恢复关闭标签页", BuiltinCommand::ReopenClosedTab)),
-            ("U-L", GestureAction::builtin("最大化/还原窗口", BuiltinCommand::MaximizeRestoreWindow)),
-            ("U-R", GestureAction::builtin("最小化窗口", BuiltinCommand::MinimizeWindow)),
-            ("WheelUp", GestureAction::send_keys("上一个标签页", "Ctrl+Shift+Tab")),
-            ("WheelDown", GestureAction::send_keys("下一个标签页", "Ctrl+Tab")),
-            (ROCKER_CODE_RIGHT_LEFT, GestureAction::builtin("后退", BuiltinCommand::NavigateBack)),
-            (ROCKER_CODE_LEFT_RIGHT, GestureAction::builtin("前进", BuiltinCommand::NavigateForward)),
-            (ROCKER_CODE_RIGHT_MIDDLE, GestureAction::builtin("关闭标签页", BuiltinCommand::CloseTab)),
-            ("TopEdge+WheelUp", GestureAction::builtin("音量加", BuiltinCommand::VolumeUp)),
-            ("TopEdge+WheelDown", GestureAction::builtin("音量减", BuiltinCommand::VolumeDown)),
-            ("BottomEdge+WheelUp", GestureAction::builtin("上一个虚拟桌面", BuiltinCommand::PrevVirtualDesktop)),
-            ("BottomEdge+WheelDown", GestureAction::builtin("下一个虚拟桌面", BuiltinCommand::NextVirtualDesktop)),
-            ("LeftEdge+WheelUp", GestureAction::builtin("调高屏幕亮度", BuiltinCommand::BrightnessUp)),
-            ("LeftEdge+WheelDown", GestureAction::builtin("调低屏幕亮度", BuiltinCommand::BrightnessDown)),
-            ("RightEdge+WheelUp", GestureAction::builtin("调高当前应用音量", BuiltinCommand::AppVolumeUp)),
-            ("RightEdge+WheelDown", GestureAction::builtin("调低当前应用音量", BuiltinCommand::AppVolumeDown)),
-        ];
-        for (code, action) in defaults {
-            p.add_mapping(GestureMapping {
-                id: code.to_string(),
-                enabled: true,
-                instant_execute: false,
-                silent_toast: false,
-                gesture_code: code.to_string(),
-                action,
-            });
-        }
-        p
+        create_v1725_default_global_profile()
     }
 
-    /// 创建浏览器专用 Profile。
+    /// 创建浏览器专用 Profile（1:1 复刻 `v1.7.25` 正式版 `R-D -> Ctrl+Shift+T`，遵守 Issue #481 不覆写 `D-R`）。
     pub fn create_browser_profile() -> Self {
-        let mut p = Self::new("browser");
-        p.add_mapping(GestureMapping {
-            id: "U-D".to_string(),
-            enabled: true,
-            instant_execute: false,
-            silent_toast: false,
-            gesture_code: "U-D".to_string(),
-            action: GestureAction::send_keys("刷新页面", "Ctrl+R"),
-        });
-        p
+        create_v1725_browser_profile()
     }
 
-    /// 创建桌面专属 Profile（含默认关闭的空白处左键双击 `LDBL` 预设）。
+    /// 创建桌面专属 Profile（1:1 复刻 `v1.7.25` 正式版 6 条高频桌面预置，不禁用右键）。
     pub fn create_desktop_profile() -> Self {
-        let mut p = Self::new(DESKTOP_SPECIAL_PROFILE_NAME);
-        p.set_trigger_state("right", TriggerModeState::Disabled);
-        p.add_mapping(GestureMapping {
-            id: EMPTY_SPACE_DOUBLE_CLICK_CODE.to_string(),
-            enabled: false,
-            instant_execute: true,
-            silent_toast: true,
-            gesture_code: EMPTY_SPACE_DOUBLE_CLICK_CODE.to_string(),
-            action: GestureAction::builtin("呼出搜索", BuiltinCommand::ToggleSearch),
-        });
-        p
+        create_v1725_desktop_profile()
     }
 
-    /// 创建任务栏专属 Profile（含默认关闭的空白处左键双击 `LDBL` 预设）。
+    /// 创建任务栏专属 Profile（1:1 复刻 `v1.7.25` 正式版 5 条任务栏预置 + `right: disabled`）。
     pub fn create_taskbar_profile() -> Self {
-        let mut p = Self::new(TASKBAR_SPECIAL_PROFILE_NAME);
-        p.set_trigger_state("right", TriggerModeState::Disabled);
-        p.add_mapping(GestureMapping {
-            id: EMPTY_SPACE_DOUBLE_CLICK_CODE.to_string(),
-            enabled: false,
-            instant_execute: true,
-            silent_toast: true,
-            gesture_code: EMPTY_SPACE_DOUBLE_CLICK_CODE.to_string(),
-            action: GestureAction::builtin("任务管理器", BuiltinCommand::OpenTaskManager),
-        });
-        p
+        create_v1725_taskbar_profile()
     }
 }
 

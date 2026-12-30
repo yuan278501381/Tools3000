@@ -91,5 +91,6 @@ pub const RPC_GESTURE_START_SCREEN_RECORD: &str = "gesture.startScreenRecord";
 pub const RPC_GESTURE_CANCEL_SCREEN_RECORD: &str = "gesture.cancelScreenRecord";
 pub const RPC_GESTURE_GET_SCOPE_RULES: &str = "gesture.getScopeRules";
 pub const RPC_GESTURE_UPDATE_SCOPE_RULES: &str = "gesture.updateScopeRules";
+pub const RPC_GESTURE_RESET_DEFAULT_PRESETS: &str = "gesture.resetDefaultPresets";
 pub const RPC_HOTCORNER_GET_SETTINGS: &str = "hotcorner.getSettings";
 pub const RPC_HOTCORNER_UPDATE_SETTINGS: &str = "hotcorner.updateSettings";
