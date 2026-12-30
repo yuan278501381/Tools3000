@@ -1906,6 +1906,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 2,
             chunk_frame_samples: 480,
+            start_paused: false,
         };
         let started = coordinator.start(
             cfg,
