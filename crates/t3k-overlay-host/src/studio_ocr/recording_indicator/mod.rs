@@ -1307,7 +1307,10 @@ mod tests {
         assert_ne!(snap.bar_hwnd_raw, 0);
         assert_ne!(snap.border_hwnd_raw, 0);
 
-        // 验证穿透录制边框具备全部必要扩展样式与 WDA_EXCLUDEFROMCAPTURE，且外扩不侵占录制区
+        // 验证穿透录制边框具备全部必要扩展样式与双向防捕获热切换能力（开发测试期默认 WDA_NONE，开启后切 WDA_EXCLUDEFROMCAPTURE）
+        crate::capture_visibility::reset_policy_for_test(
+            crate::capture_visibility::OverlayCaptureVisibilityPolicy::default(),
+        );
         let border_hwnd = HWND(snap.border_hwnd_raw as *mut c_void);
         let ex = unsafe { GetWindowLongW(border_hwnd, GWL_EXSTYLE) } as u32;
         assert_ne!(ex & WS_EX_TRANSPARENT.0, 0);
@@ -1315,9 +1318,27 @@ mod tests {
         assert_ne!(ex & WS_EX_TOPMOST.0, 0);
         assert_ne!(ex & WS_EX_TOOLWINDOW.0, 0);
         assert_ne!(ex & WS_EX_NOACTIVATE.0, 0);
-        let mut aff = 0u32;
+        let mut aff = 0xFFFFu32;
         assert!(unsafe { GetWindowDisplayAffinity(border_hwnd, &mut aff) }.is_ok());
-        assert_eq!(aff, 0x0000_0011); // WDA_EXCLUDEFROMCAPTURE
+        assert_eq!(aff, 0); // WDA_NONE（测试期默认允许截取）
+
+        // 开启 /recording/hideIndicatorInCapture 后零重启热切至安全防捕获亲和性
+        let hide_policy = crate::capture_visibility::OverlayCaptureVisibilityPolicy {
+            hide_recording_indicator: true,
+            ..Default::default()
+        };
+        crate::capture_visibility::set_policy_and_reapply(hide_policy);
+        assert!(unsafe { GetWindowDisplayAffinity(border_hwnd, &mut aff) }.is_ok());
+        let caps = t3k_system::RuntimeCapabilitiesHub::global().snapshot();
+        let expected = crate::native_win::resolve_safe_display_affinity(
+            true,
+            caps.is_remote_session,
+            caps.os_build,
+        );
+        assert_eq!(aff, expected.0);
+        crate::capture_visibility::reset_policy_for_test(
+            crate::capture_visibility::OverlayCaptureVisibilityPolicy::default(),
+        );
 
         let mut brc = RECT::default();
         assert!(unsafe { GetWindowRect(border_hwnd, &mut brc) }.is_ok());

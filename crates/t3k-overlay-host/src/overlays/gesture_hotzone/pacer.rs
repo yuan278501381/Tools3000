@@ -266,10 +266,7 @@ impl NativeGesturePacer {
                 if wait_res == WAIT_EVENT(WAIT_OBJECT_0.0 + (count as u32)) {
                     return false;
                 }
-                if wake_slots > 0
-                    && wait_res.0 >= WAIT_OBJECT_0.0
-                    && wait_res.0 < WAIT_OBJECT_0.0 + wake_slots
-                {
+                if wake_slots > 0 && wait_res.0 < WAIT_OBJECT_0.0 + wake_slots {
                     return false;
                 }
             } else {

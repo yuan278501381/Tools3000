@@ -33,13 +33,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW,
-    HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindow, IsWindowVisible, KillTimer,
-    MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_CLOSE, WM_HELP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SYSCOMMAND,
-    WS_EX_TRANSPARENT,
+    DefWindowProcW, GWLP_HWNDPARENT, GetForegroundWindow, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
+    IDC_CROSS, IsWindow, IsWindowVisible, KillTimer, MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_HELP, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WM_SYSCOMMAND,
 };
+#[cfg(test)]
+use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_TRANSPARENT};
 
 use crate::dcomp_surface::{
     OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_d2d_window,

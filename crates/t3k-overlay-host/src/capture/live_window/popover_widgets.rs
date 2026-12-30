@@ -1108,7 +1108,7 @@ fn build_capture_frosted_backdrop_gpu_d2d(
     let corridor_tint = if is_dark {
         ColorF::rgba(18.0 / 255.0, 22.0 / 255.0, 30.0 / 255.0, 0.52)
     } else {
-        ColorF::rgba(250.0 / 255.0, 252.0 / 255.0, 255.0 / 255.0, 0.56)
+        ColorF::rgba(250.0 / 255.0, 252.0 / 255.0, 1.0, 0.56)
     };
     let tint_br = unsafe { out_dc.CreateSolidColorBrush(&color_to_d2d(corridor_tint), None).ok()? };
     unsafe {

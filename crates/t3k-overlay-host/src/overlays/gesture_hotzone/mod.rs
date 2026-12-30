@@ -1223,8 +1223,10 @@ mod tests {
         assert_eq!(hz_aff, WDA_NONE.0);
 
         // 2. 开启 /capture/hideGestureTrailInCapture 后实时热切换至安全防捕获亲和性
-        let mut hide_policy = crate::capture_visibility::OverlayCaptureVisibilityPolicy::default();
-        hide_policy.hide_gesture_trail = true;
+        let hide_policy = crate::capture_visibility::OverlayCaptureVisibilityPolicy {
+            hide_gesture_trail: true,
+            ..Default::default()
+        };
         crate::capture_visibility::set_policy_and_reapply(hide_policy);
         unsafe {
             GetWindowDisplayAffinity(

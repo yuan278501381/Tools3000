@@ -498,8 +498,10 @@ mod tests {
 
     #[test]
     fn magnifier_drag_preview_stays_concentric_before_threshold_and_only_callouts_on_commit() {
-        let mut ov = CaptureOverlayMultiMonitor::default();
-        ov.virtual_bounds = t3k_graphics::RectI::new(0, 0, 1920, 1080);
+        let mut ov = CaptureOverlayMultiMonitor {
+            virtual_bounds: t3k_graphics::RectI::new(0, 0, 1920, 1080),
+            ..Default::default()
+        };
         ov.scene.dpi_scale = 1.0;
         crate::capture::live_window::input_handler::set_selection_rect(
             &mut ov,

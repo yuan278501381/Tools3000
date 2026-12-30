@@ -433,14 +433,13 @@ fn run_message_loop(
                 && !cold_trimmed_for_warm_idle
                 && should_purge_idle_and_exit(ts, IDLE_L2_DEEP_RELEASE_MS, has_live_pins)
                 && (gesture_engine.is_keep_warm() || args.managed_wm_mode)
+                && gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path)
             {
-                if gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path) {
-                    cold_trimmed_for_warm_idle = true;
-                    t3k_info!(
-                        "[INFO] P3 超长完全空闲达 {}ms：已执行 L2 深度释放闲置 GPU 设备与静默水位修剪，保持 keep_warm 进程壳待机（0% CPU）",
-                        IDLE_L2_DEEP_RELEASE_MS
-                    );
-                }
+                cold_trimmed_for_warm_idle = true;
+                t3k_info!(
+                    "[INFO] P3 超长完全空闲达 {}ms：已执行 L2 深度释放闲置 GPU 设备与静默水位修剪，保持 keep_warm 进程壳待机（0% CPU）",
+                    IDLE_L2_DEEP_RELEASE_MS
+                );
             }
         }
 
