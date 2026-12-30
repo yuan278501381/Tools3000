@@ -43,8 +43,8 @@ use t3k_hooks::input_context_bits;
 use t3k_ipc::OutboundPriority;
 use t3k_isolation::RuntimeNamespace;
 use t3k_logging::{
-    LogLevel, RotatingSinkConfig, init_global_logger, shutdown_global_logger, t3k_error, t3k_info,
-    t3k_warn,
+    DEFAULT_LOG_LEVEL, LogLevel, RotatingSinkConfig, global_log_level, init_global_logger,
+    set_global_log_level, shutdown_global_logger, t3k_error, t3k_info, t3k_warn,
 };
 use t3k_search::SearchLifecycleTrigger;
 use t3k_system::shell_integration::ShellIntegrationManager;
@@ -602,17 +602,19 @@ fn run_host() -> Result<i32, String> {
     let log_dir = data_dir.join("logs");
     let mut sink_cfg = RotatingSinkConfig::new(log_dir);
     sink_cfg.log_file_stem = format!("{}_host", namespace.prefix);
-    sink_cfg.min_level = LogLevel::Info;
+    let env_log_override = LogLevel::from_env_override();
+    sink_cfg.min_level = env_log_override.unwrap_or(DEFAULT_LOG_LEVEL);
     let _ = init_global_logger(sink_cfg);
     crash_guard::install_crash_handler(&data_dir.join("crashes"));
     let _ = crash_guard::begin_crash_session_tracker(&data_dir, APP_VERSION);
 
     t3k_info!(
-        "Tools3000 域 1 主宿主启动: version={}, ns={}, role={}, no_elevate={}",
+        "Tools3000 域 1 主宿主启动: version={}, ns={}, role={}, no_elevate={}, log_level={}",
         APP_VERSION,
         namespace.prefix,
         role,
-        cli.no_elevate
+        cli.no_elevate,
+        global_log_level().as_str()
     );
 
     let root = Arc::new(HostCompositionRoot::bootstrap(HostBootConfig {
@@ -624,6 +626,15 @@ fn run_host() -> Result<i32, String> {
 
     let coordinator = root.coordinator();
     let cfg_arc = root.config();
+    if env_log_override.is_none() {
+        set_global_log_level(cfg_arc.effective_log_level());
+        let cfg_for_log = Arc::clone(&cfg_arc);
+        let _ = cfg_arc.on_change(move |key| {
+            if key == "*" || key.starts_with("/general") {
+                set_global_log_level(cfg_for_log.effective_log_level());
+            }
+        });
+    }
     crash_guard::apply_initial_modules_if_needed(&bin_dir, &cfg_arc, || {
         coordinator.flush_persisted_config_now();
     });

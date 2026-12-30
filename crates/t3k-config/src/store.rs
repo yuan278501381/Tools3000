@@ -17,8 +17,9 @@ use t3k_logging::t3k_warn;
 
 use crate::constants::{
     CLIPBOARD_DLP_DISABLE_PERSISTENCE_POINTER, CLIPBOARD_DLP_DISABLE_REMOTE_SYNC_POINTER,
-    CLIPBOARD_DLP_TTL_SECONDS_POINTER, NETWORK_AIRGAP_MODE_POINTER, PIPE_TOKEN_POINTER,
-    WILDCARD_NOTIFICATION_KEY,
+    CLIPBOARD_DLP_TTL_SECONDS_POINTER, DEFAULT_LOG_LEVEL, DEFAULT_LOG_RETENTION_DAYS,
+    GENERAL_LOG_LEVEL_POINTER, GENERAL_LOG_RETENTION_DAYS_POINTER, NETWORK_AIRGAP_MODE_POINTER,
+    PIPE_TOKEN_POINTER, WILDCARD_NOTIFICATION_KEY,
 };
 use crate::policy::{ClipboardDlpPolicy, ConfigWriteError, PolicyOverrideEngine};
 
@@ -138,6 +139,29 @@ impl ConfigStore {
     /// 读取当前生效的 `network.airgap_mode`（断网模式）。
     pub fn is_airgap_mode_enabled(&self) -> bool {
         self.get_effective_or(NETWORK_AIRGAP_MODE_POINTER, false)
+    }
+
+    /// 读取当前生效的诊断日志级别（`HKLM > HKCU > config.json > DEFAULT_LOG_LEVEL(trace)`）。
+    pub fn effective_log_level(&self) -> t3k_logging::LogLevel {
+        self.get_effective_value(GENERAL_LOG_LEVEL_POINTER)
+            .and_then(|v| v.as_str().and_then(t3k_logging::LogLevel::parse_level))
+            .unwrap_or(DEFAULT_LOG_LEVEL)
+    }
+
+    /// 读取当前生效的诊断日志级别小写规范名（默认 `"trace"`）。
+    pub fn effective_log_level_str(&self) -> &'static str {
+        self.effective_log_level().as_str()
+    }
+
+    /// 读取当前生效的日志自动保留天数（默认 7 天；0 表示永久保留）。
+    pub fn effective_log_retention_days(&self) -> u32 {
+        self.get_effective_value(GENERAL_LOG_RETENTION_DAYS_POINTER)
+            .and_then(|v| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u32>().ok()))
+            })
+            .unwrap_or(DEFAULT_LOG_RETENTION_DAYS)
     }
 
     /// 读取当前生效的企业剪贴板 DLP / TTL 策略。
@@ -760,5 +784,32 @@ mod tests {
                 .set_value_checked("/general/theme", json!("dark"))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn effective_log_level_defaults_to_trace_and_respects_config_and_gpo() {
+        let store = ConfigStore::new();
+        assert_eq!(store.effective_log_level(), t3k_logging::LogLevel::Trace);
+        assert_eq!(store.effective_log_level_str(), "trace");
+        assert_eq!(store.effective_log_retention_days(), 7);
+
+        // 非法值安全回退默认 trace
+        store
+            .set_value(GENERAL_LOG_LEVEL_POINTER, json!("invalid-level"))
+            .unwrap();
+        assert_eq!(store.effective_log_level(), t3k_logging::LogLevel::Trace);
+
+        // 合法配置大小写不敏感解析
+        store
+            .set_value(GENERAL_LOG_LEVEL_POINTER, json!("WARN"))
+            .unwrap();
+        assert_eq!(store.effective_log_level(), t3k_logging::LogLevel::Warn);
+        assert_eq!(store.effective_log_level_str(), "warn");
+
+        // GPO 策略优先级高于 config.json
+        let machine = BTreeMap::from([(GENERAL_LOG_LEVEL_POINTER.to_string(), json!("debug"))]);
+        store.set_policy_layers(machine, BTreeMap::new());
+        assert_eq!(store.effective_log_level(), t3k_logging::LogLevel::Debug);
+        assert_eq!(store.effective_log_level_str(), "debug");
     }
 }

@@ -27,7 +27,7 @@ use crate::constants::{
     DEFAULT_RETENTION_DAYS, GZIP_LOG_EXTENSION, GZIP_STREAM_CHUNK_BYTES, GZIP_TEMP_SUFFIX,
     LOG_EXTENSION, MIDNIGHT_GRACE_OFFSET_MS, MIN_MIDNIGHT_WAIT_MS,
 };
-use crate::level::LogLevel;
+use crate::level::{DEFAULT_LOG_LEVEL, LogLevel};
 use crate::trace_id::LocalTimestamp;
 
 /// 滚动文件槽物理配置。
@@ -56,7 +56,7 @@ impl RotatingSinkConfig {
             idle_handle_timeout_ms: DEFAULT_IDLE_HANDLE_TIMEOUT_MS,
             enable_compression: true,
             async_queue_capacity: DEFAULT_ASYNC_QUEUE_CAPACITY,
-            min_level: LogLevel::Info,
+            min_level: DEFAULT_LOG_LEVEL,
         }
     }
 
@@ -1488,6 +1488,44 @@ mod tests {
         assert!(content.contains("async record #0"));
         assert!(content.contains("async record #31"));
         assert_eq!(logger.dropped_count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_config_initializes_at_trace_with_rotation_and_quota_guards() {
+        let dir = unique_temp_dir("default_trace");
+        let cfg = RotatingSinkConfig::new(&dir);
+        assert_eq!(cfg.min_level, DEFAULT_LOG_LEVEL);
+        assert_eq!(cfg.min_level, LogLevel::Trace);
+        assert_eq!(cfg.max_file_size_bytes, DEFAULT_MAX_FILE_SIZE_BYTES);
+        assert_eq!(cfg.retention_days, DEFAULT_RETENTION_DAYS);
+        assert_eq!(cfg.max_total_size_bytes, DEFAULT_MAX_TOTAL_SIZE_BYTES);
+        assert_eq!(cfg.async_queue_capacity, DEFAULT_ASYNC_QUEUE_CAPACITY);
+        assert!(cfg.enable_compression);
+
+        let mut test_cfg = cfg;
+        test_cfg.enable_compression = false;
+        test_cfg.idle_handle_timeout_ms = 0;
+        let logger = AsyncLogger::new(test_cfg);
+        assert_eq!(logger.level(), LogLevel::Trace);
+
+        logger.log(
+            LogLevel::Trace,
+            "20261230-100000-TRCE",
+            "default trace line must be captured",
+        );
+        logger.set_level(LogLevel::Info);
+        logger.log(
+            LogLevel::Trace,
+            "20261230-100001-DROP",
+            "trace line filtered after set_level(Info)",
+        );
+        logger.shutdown_flush();
+
+        let content = fs::read_to_string(logger.sink().active_log_path()).unwrap();
+        assert!(content.contains("[TRACE]"));
+        assert!(content.contains("default trace line must be captured"));
+        assert!(!content.contains("trace line filtered after set_level(Info)"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

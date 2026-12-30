@@ -2186,3 +2186,21 @@
         );
         assert!(mod_out.ordered_visible_items.iter().any(|d| d.id == "srch-def-cat"));
     }
+
+    #[test]
+    fn gen_log_level_defaults_to_trace_and_includes_all_levels() {
+        let def = find_setting_by_id("gen-log-level").expect("gen-log-level must exist");
+        assert_eq!(def.domain, "general");
+        assert_eq!(def.field_path, "logLevel");
+        assert_eq!(default_value(def), json!("trace"));
+
+        let choice_values: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(choice_values, vec!["trace", "debug", "info", "warn", "error"]);
+
+        let mut domains = HashMap::new();
+        domains.insert("general".to_string(), json!({ "logLevel": "trace" }));
+        assert!(!is_modified(&domains, def));
+
+        domains.insert("general".to_string(), json!({ "logLevel": "info" }));
+        assert!(is_modified(&domains, def));
+    }
