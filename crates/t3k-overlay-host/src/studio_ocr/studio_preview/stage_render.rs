@@ -3,22 +3,25 @@
 //! 从 `render.rs` 拆出以保持单文件严守 `<= 2200` 行上限并隔离舞台与顶栏/布局职责。
 
 use t3k_capture_record::{
-    StudioAnnotationKind, StudioClickEffectStyle, StudioCursorKind, StudioCursorSample,
-    StudioRenderConfig, StudioTimelineData, StudioZoomMode, StudioZoomSegment,
-    resolve_safe_studio_crop_rect, safe_clamp_f32,
+    StudioAnnotationKind, StudioBackdropPreset, StudioClickEffectStyle, StudioCursorKind,
+    StudioCursorSample, StudioRenderConfig, StudioTimelineAnalyzer, StudioTimelineData,
+    StudioZoomMode, StudioZoomSegment, resolve_safe_studio_crop_rect,
+    resolve_studio_backdrop_preset, safe_clamp_f32,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
-    ID2D1Bitmap, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, ID2D1Bitmap, ID2D1RenderTarget,
+    ID2D1SolidColorBrush,
 };
+use windows_numerics::Matrix3x2;
 
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
 
-use super::drawers::{BACKDROP_CATALOG, BackdropPreset};
+use super::drawers::rgb_f32_to_d2d;
 use super::render::{
     StudioPreviewSnapshot, StudioUiPalette, color_from_hex, draw_studio_text, fill_pill,
     fill_stroke_pill, pt, rect_xywh, rgba_u32,
@@ -35,6 +38,7 @@ pub(crate) fn draw_stage(
     canvas_rect: D2D_RECT_F,
     stage_bmp: Option<&ID2D1Bitmap>,
     custom_bg_bmp: Option<&ID2D1Bitmap>,
+    preset_bg_bmp: Option<&ID2D1Bitmap>,
     watermark_bmp: Option<&ID2D1Bitmap>,
     selected_zoom_idx: Option<usize>,
     selected_annot_idx: Option<usize>,
@@ -52,7 +56,7 @@ pub(crate) fn draw_stage(
     unsafe { rt.PushAxisAlignedClip(&canvas_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
 
     if !snap.raw_mode_preview {
-        if let Some(bg_bmp) = custom_bg_bmp {
+        if let Some(bg_bmp) = custom_bg_bmp.or(preset_bg_bmp) {
             unsafe {
                 rt.DrawBitmap(
                     bg_bmp,
@@ -64,41 +68,33 @@ pub(crate) fn draw_stage(
             }
         } else {
             let preset = backdrop_preset_by_key(&rc.background_preset_key);
-            fill_pill(rt, brush, canvas_rect, 0.0, rgba_u32(preset.c0));
-            let glow_r = rect_xywh(
-                canvas_rect.left + cw * 0.25,
-                canvas_rect.top - ch * 0.15,
-                cw * 0.85,
-                ch * 0.85,
+            fill_pill(
+                rt,
+                brush,
+                canvas_rect,
+                0.0,
+                rgb_f32_to_d2d(preset.mesh_spec.base_rgb, 1.0),
             );
-            let mut c1 = rgba_u32(preset.c1);
-            c1.a = 0.72;
-            fill_pill(rt, brush, glow_r, cw * 0.3, c1);
-            let orb_r = rect_xywh(
-                canvas_rect.left - cw * 0.1,
-                canvas_rect.top + ch * 0.45,
-                cw * 0.55,
-                ch * 0.6,
-            );
-            let mut c2 = rgba_u32(preset.accent);
-            c2.a = 0.22;
-            fill_pill(rt, brush, orb_r, cw * 0.25, c2);
+            for orb in &preset.mesh_spec.orbs {
+                if orb.weight <= 0.01 {
+                    continue;
+                }
+                let r_px = cw.max(ch) * orb.radius * 0.55;
+                let cx = canvas_rect.left + orb.nx * cw;
+                let cy = canvas_rect.top + orb.ny * ch;
+                let orb_rc = rect_xywh(cx - r_px, cy - r_px, r_px * 2.0, r_px * 2.0);
+                fill_pill(
+                    rt,
+                    brush,
+                    orb_rc,
+                    r_px,
+                    rgb_f32_to_d2d(orb.rgb, (orb.weight * 0.55).clamp(0.05, 0.72)),
+                );
+            }
         }
     }
 
-    let pad_ratio = if snap.raw_mode_preview {
-        0.0
-    } else {
-        safe_clamp_f32(rc.padding_ratio, 0.0, 0.30)
-    };
-    let pad_x = cw * pad_ratio * 0.5;
-    let pad_y = ch * pad_ratio * 0.5;
-    let shell_rect = rect_xywh(
-        canvas_rect.left + pad_x,
-        canvas_rect.top + pad_y,
-        (cw - pad_x * 2.0).max(24.0),
-        (ch - pad_y * 2.0).max(24.0),
-    );
+    let shell_rect = compute_stage_shell_rect(canvas_rect, rc.padding_ratio, snap.raw_mode_preview);
     let corner_r = if snap.raw_mode_preview {
         0.0
     } else {
@@ -129,14 +125,49 @@ pub(crate) fn draw_stage(
         }
     }
 
-    let cur_ms = (snap.playhead_sec * 1000.0).round().max(0.0) as i64;
+    // kept-time -> 源视频时间戳映射（跳过已删段并跟随片段倍速）
+    let kept_ms = (snap.playhead_sec * 1000.0).round().max(0.0) as i64;
+    let cur_ms = StudioTimelineAnalyzer::map_kept_to_source_ms(&snap.video_clips, kept_ms);
     let sw_u = snap.source_width.max(16);
     let sh_u = snap.source_height.max(16);
     let sw = sw_u as f32;
     let sh = sh_u as f32;
     let cam = evaluate_stage_camera_crop(snap, cur_ms, selected_zoom_idx);
 
-    unsafe { rt.PushAxisAlignedClip(&shell_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    // 真圆角几何掩膜裁切 (`ID2D1Layer` + `CreateRoundedRectangleGeometry`)，杜绝直角穿透
+    let pushed_rounded_layer = if corner_r > 0.5 {
+        if let Ok(rr_geom) = unsafe {
+            gfx.d2d_factory
+                .CreateRoundedRectangleGeometry(&rounded_rect(shell_rect, corner_r))
+        } && let Ok(layer) = unsafe { rt.CreateLayer(None) }
+        {
+            let geom_iface: windows::Win32::Graphics::Direct2D::ID2D1Geometry = rr_geom.into();
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: shell_rect,
+                geometricMask: std::mem::ManuallyDrop::new(Some(geom_iface)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            unsafe { rt.PushLayer(&params, &layer) };
+            // 释放 ManuallyDrop 中持有的 COM 引用（PushLayer 内部已 AddRef）
+            let mut p_drop = params;
+            unsafe {
+                std::mem::ManuallyDrop::drop(&mut p_drop.geometricMask);
+                std::mem::ManuallyDrop::drop(&mut p_drop.opacityBrush);
+            }
+            true
+        } else {
+            unsafe { rt.PushAxisAlignedClip(&shell_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            false
+        }
+    } else {
+        unsafe { rt.PushAxisAlignedClip(&shell_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        false
+    };
+
     if let Some(bmp) = stage_bmp {
         let src_rect = if !snap.raw_mode_preview && cam.zoom > 1.01 {
             Some(D2D_RECT_F {
@@ -163,15 +194,26 @@ pub(crate) fn draw_stage(
 
     let sh_w = shell_rect.right - shell_rect.left;
     let sh_h = shell_rect.bottom - shell_rect.top;
+    // 标注坐标同步跟随镜头缩放裁切变换（保证缩放预览与导出 0 漂移）
+    let map_norm_to_stage = |nx: f32, ny: f32| -> (f32, f32) {
+        let sx = nx * sw;
+        let sy = ny * sh;
+        let u = (sx - cam.crop_x) / cam.crop_w.max(1.0);
+        let v = (sy - cam.crop_y) / cam.crop_h.max(1.0);
+        (shell_rect.left + u * sh_w, shell_rect.top + v * sh_h)
+    };
+
     for (idx, ann) in snap.timeline.annotations.iter().enumerate() {
         if !ann.enabled || cur_ms < ann.start_ms || cur_ms > ann.end_ms {
             continue;
         }
         let is_sel = selected_annot_idx == Some(idx);
-        let ax0 = shell_rect.left + ann.x0.min(ann.x1) * sh_w;
-        let ay0 = shell_rect.top + ann.y0.min(ann.y1) * sh_h;
-        let aw = ((ann.x1 - ann.x0).abs() * sh_w).max(20.0);
-        let ah = ((ann.y1 - ann.y0).abs() * sh_h).max(20.0);
+        let (p0x, p0y) = map_norm_to_stage(ann.x0, ann.y0);
+        let (p1x, p1y) = map_norm_to_stage(ann.x1, ann.y1);
+        let ax0 = p0x.min(p1x);
+        let ay0 = p0y.min(p1y);
+        let aw = (p1x - p0x).abs().max(20.0);
+        let ah = (p1y - p0y).abs().max(20.0);
         let ar = rect_xywh(ax0, ay0, aw, ah);
         let col = color_from_hex(&ann.color_hex, 0xFFEF4444);
         match ann.kind {
@@ -199,20 +241,37 @@ pub(crate) fn draw_stage(
             | StudioAnnotationKind::BoldArrow
             | StudioAnnotationKind::GlowLine
             | StudioAnnotationKind::DashedLine => unsafe {
+                let sw_px = ann.stroke_width.max(2.5);
                 brush.SetColor(&col);
-                rt.DrawLine(
-                    pt(
-                        shell_rect.left + ann.x0 * sh_w,
-                        shell_rect.top + ann.y0 * sh_h,
-                    ),
-                    pt(
-                        shell_rect.left + ann.x1 * sh_w,
-                        shell_rect.top + ann.y1 * sh_h,
-                    ),
-                    brush,
-                    ann.stroke_width.max(2.5),
-                    None,
-                );
+                rt.DrawLine(pt(p0x, p0y), pt(p1x, p1y), brush, sw_px, None);
+                if matches!(
+                    ann.kind,
+                    StudioAnnotationKind::Arrow | StudioAnnotationKind::BoldArrow
+                ) {
+                    let dx = p1x - p0x;
+                    let dy = p1y - p0y;
+                    let len = dx.hypot(dy);
+                    if len > 4.0 {
+                        let ux = dx / len;
+                        let uy = dy / len;
+                        let head_len = (sw_px * 4.2).clamp(11.0, 22.0);
+                        let head_w = head_len * 0.52;
+                        let base_x = p1x - ux * head_len;
+                        let base_y = p1y - uy * head_len;
+                        let left_pt = pt(base_x - uy * head_w, base_y + ux * head_w);
+                        let right_pt = pt(base_x + uy * head_w, base_y - ux * head_w);
+                        if let Ok(pg) = gfx.d2d_factory.CreatePathGeometry()
+                            && let Ok(sink) = pg.Open()
+                        {
+                            sink.BeginFigure(pt(p1x, p1y), D2D1_FIGURE_BEGIN_FILLED);
+                            sink.AddLines(&[left_pt, right_pt]);
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            if sink.Close().is_ok() {
+                                rt.FillGeometry(&pg, brush, None);
+                            }
+                        }
+                    }
+                }
             },
             StudioAnnotationKind::Text
             | StudioAnnotationKind::TextPlain
@@ -251,9 +310,38 @@ pub(crate) fn draw_stage(
                 );
             }
             StudioAnnotationKind::BlurMask => {
-                let mut blur_fill = pal.hover_bg;
-                blur_fill.a = 0.85;
-                fill_stroke_pill(rt, brush, ar, 4.0, blur_fill, pal.border, 1.0);
+                // 棋盘像素化马赛克格纹视觉反馈（清晰区分打码遮罩与普通色块）
+                let cell = 8.0f32;
+                let cols = ((aw / cell).ceil() as usize).clamp(1, 32);
+                let rows = ((ah / cell).ceil() as usize).clamp(1, 32);
+                let cw_cell = aw / (cols as f32);
+                let ch_cell = ah / (rows as f32);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let tone = if (r + c) % 2 == 0 { 0.22 } else { 0.34 };
+                        fill_pill(
+                            rt,
+                            brush,
+                            rect_xywh(
+                                ax0 + (c as f32) * cw_cell,
+                                ay0 + (r as f32) * ch_cell,
+                                cw_cell + 0.4,
+                                ch_cell + 0.4,
+                            ),
+                            0.0,
+                            D2D1_COLOR_F {
+                                r: tone,
+                                g: tone + 0.02,
+                                b: tone + 0.05,
+                                a: 0.88,
+                            },
+                        );
+                    }
+                }
+                unsafe {
+                    brush.SetColor(&pal.border);
+                    rt.DrawRoundedRectangle(&rounded_rect(ar, 4.0), brush, 1.0, None);
+                }
             }
             StudioAnnotationKind::Spotlight => {
                 fill_stroke_pill(
@@ -295,12 +383,7 @@ pub(crate) fn draw_stage(
                     | StudioAnnotationKind::DashedLine
             );
             let (hx0, hy0, hx1, hy1) = if is_dir {
-                (
-                    shell_rect.left + ann.x0 * sh_w,
-                    shell_rect.top + ann.y0 * sh_h,
-                    shell_rect.left + ann.x1 * sh_w,
-                    shell_rect.top + ann.y1 * sh_h,
-                )
+                (p0x, p0y, p1x, p1y)
             } else {
                 (ax0 - 3.0, ay0 - 3.0, ax0 + aw + 3.0, ay0 + ah + 3.0)
             };
@@ -370,7 +453,11 @@ pub(crate) fn draw_stage(
         draw_watermark_overlay(gfx, rt, brush, shell_rect, watermark_bmp, &rc.watermark);
     }
 
-    unsafe { rt.PopAxisAlignedClip() };
+    if pushed_rounded_layer {
+        unsafe { rt.PopLayer() };
+    } else {
+        unsafe { rt.PopAxisAlignedClip() };
+    }
 
     if !snap.raw_mode_preview && rc.inset_border_width > 0.2 {
         let mut bd_c = color_from_hex(&rc.inset_border_color_hex, 0x66FFFFFF);
@@ -542,12 +629,34 @@ pub(crate) fn draw_preparing_overlay(
     );
 }
 
-struct StageCameraView {
-    zoom: f32,
-    crop_x: f32,
-    crop_y: f32,
-    crop_w: f32,
-    crop_h: f32,
+pub(crate) struct StageCameraView {
+    pub(crate) zoom: f32,
+    pub(crate) crop_x: f32,
+    pub(crate) crop_y: f32,
+    pub(crate) crop_w: f32,
+    pub(crate) crop_h: f32,
+}
+
+pub(crate) fn compute_stage_shell_rect(
+    canvas_rect: D2D_RECT_F,
+    padding_ratio: f32,
+    raw_mode_preview: bool,
+) -> D2D_RECT_F {
+    let cw = (canvas_rect.right - canvas_rect.left).max(1.0);
+    let ch = (canvas_rect.bottom - canvas_rect.top).max(1.0);
+    let pad_ratio = if raw_mode_preview {
+        0.0
+    } else {
+        safe_clamp_f32(padding_ratio, 0.0, 0.30)
+    };
+    let pad_x = cw * pad_ratio * 0.5;
+    let pad_y = ch * pad_ratio * 0.5;
+    rect_xywh(
+        canvas_rect.left + pad_x,
+        canvas_rect.top + pad_y,
+        (cw - pad_x * 2.0).max(24.0),
+        (ch - pad_y * 2.0).max(24.0),
+    )
 }
 
 fn smoothstep01(t: f32) -> f32 {
@@ -560,13 +669,35 @@ fn evaluate_stage_camera_crop(
     cur_ms: i64,
     selected_zoom_idx: Option<usize>,
 ) -> StageCameraView {
-    let sw_u = snap.source_width.max(16);
-    let sh_u = snap.source_height.max(16);
+    evaluate_stage_camera_crop_for(
+        snap.source_width,
+        snap.source_height,
+        &snap.render_config,
+        &snap.timeline,
+        snap.raw_mode_preview,
+        snap.playing,
+        cur_ms,
+        selected_zoom_idx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_stage_camera_crop_for(
+    source_width: u32,
+    source_height: u32,
+    rc: &StudioRenderConfig,
+    timeline: &StudioTimelineData,
+    raw_mode_preview: bool,
+    playing: bool,
+    cur_ms: i64,
+    selected_zoom_idx: Option<usize>,
+) -> StageCameraView {
+    let sw_u = source_width.max(16);
+    let sh_u = source_height.max(16);
     let sw = sw_u as f32;
     let sh = sh_u as f32;
-    let rc = &snap.render_config;
 
-    if snap.raw_mode_preview || rc.zoom_mode == StudioZoomMode::None {
+    if raw_mode_preview || rc.zoom_mode == StudioZoomMode::None {
         return StageCameraView {
             zoom: 1.0,
             crop_x: 0.0,
@@ -581,7 +712,7 @@ fn evaluate_stage_camera_crop(
 
     let mut best_weight = 0.0f32;
     let mut best_seg: Option<&StudioZoomSegment> = None;
-    for seg in &snap.timeline.zoom_segments {
+    for seg in &timeline.zoom_segments {
         if !seg.enabled {
             continue;
         }
@@ -606,9 +737,9 @@ fn evaluate_stage_camera_crop(
     }
 
     if best_seg.is_none()
-        && !snap.playing
+        && !playing
         && let Some(zi) = selected_zoom_idx
-        && let Some(seg) = snap.timeline.zoom_segments.get(zi)
+        && let Some(seg) = timeline.zoom_segments.get(zi)
     {
         best_seg = Some(seg);
         best_weight = 1.0;
@@ -800,16 +931,13 @@ fn sample_cursor_position(
     ))
 }
 
-pub(crate) fn backdrop_preset_by_key(key: &str) -> &'static BackdropPreset {
+pub(crate) fn backdrop_preset_by_key(key: &str) -> &'static StudioBackdropPreset {
     let low = key.trim().to_ascii_lowercase();
-    if let Some(found) = BACKDROP_CATALOG.iter().find(|p| p.key == low) {
-        return found;
-    }
     if let Some(rest) = low.strip_prefix("preset_")
         && let Ok(idx) = rest.parse::<usize>()
-        && let Some(p) = BACKDROP_CATALOG.get(idx)
+        && let Some(p) = t3k_capture_record::STUDIO_BACKDROP_PRESETS.get(idx)
     {
         return p;
     }
-    &BACKDROP_CATALOG[12]
+    resolve_studio_backdrop_preset(key)
 }

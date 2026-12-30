@@ -1,8 +1,9 @@
 //! 演播室左侧 6 栏导航条与参数检视抽屉（背景 / 运镜 / 光标 / 标注 / 音频 / 水印）。
 
 use t3k_capture_record::{
-    StudioAnnotationKind, StudioAspectRatio, StudioClickEffectStyle, StudioZoomMode,
-    StudioZoomPreset, safe_clamp_f32,
+    STUDIO_BACKDROP_PRESETS, StudioAnnotationKind, StudioAspectRatio, StudioBackdropPreset,
+    StudioClickEffectStyle, StudioZoomMode, StudioZoomPreset, resolve_studio_backdrop_preset,
+    safe_clamp_f32, studio_backdrop_matches_tab,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F,
     D2D1_COLOR_F};
@@ -14,8 +15,8 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
 use super::render::{
-    StudioIcon, StudioUiPalette, backdrop_preset_by_key, color_from_hex, draw_studio_icon,
-    draw_studio_text, fill_pill, fill_stroke_pill, rect_xywh, rgba_u32,
+    StudioIcon, StudioUiPalette, color_from_hex, draw_studio_icon, draw_studio_text, fill_pill,
+    fill_stroke_pill, rect_xywh, rgba_u32,
 };
 use super::timeline::{draw_mini_slider, hit_rect};
 use super::{HoverPart, InlineEditTarget, StudioPreviewSnapshot};
@@ -99,46 +100,32 @@ impl BackdropCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BackdropPreset {
-    pub id: usize,
-    pub key: &'static str,
-    pub category: BackdropCategory,
-    pub c0: u32,
-    pub c1: u32,
-    pub accent: u32,
+#[inline]
+pub(crate) fn rgb_f32_to_d2d(rgb: [f32; 3], alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: (rgb[0] / 255.0).clamp(0.0, 1.0),
+        g: (rgb[1] / 255.0).clamp(0.0, 1.0),
+        b: (rgb[2] / 255.0).clamp(0.0, 1.0),
+        a: alpha.clamp(0.0, 1.0),
+    }
 }
 
-pub(crate) const BACKDROP_CATALOG: [BackdropPreset; 28] = [
-    BackdropPreset { id: 0, key: "abyssal_indigo", category: BackdropCategory::Dark, c0: 0xFF161C3E, c1: 0xFF302E76, accent: 0xFF3E5CA8 },
-    BackdropPreset { id: 1, key: "obsidian_gold", category: BackdropCategory::Dark, c0: 0xFF1A1618, c1: 0xFF48362A, accent: 0xFFA8763E },
-    BackdropPreset { id: 2, key: "aurora_night", category: BackdropCategory::Dark, c0: 0xFF1E1B4B, c1: 0xFF312E81, accent: 0xFF818CF8 },
-    BackdropPreset { id: 3, key: "studio_slate", category: BackdropCategory::Dark, c0: 0xFF282E38, c1: 0xFF384456, accent: 0xFF4A5C72 },
-    BackdropPreset { id: 4, key: "midnight_graphite", category: BackdropCategory::Dark, c0: 0xFF18181B, c1: 0xFF27272A, accent: 0xFFA1A1AA },
-    BackdropPreset { id: 5, key: "crimson_velvet", category: BackdropCategory::Dark, c0: 0xFF2A0A18, c1: 0xFF4C0519, accent: 0xFFFB7185 },
-    BackdropPreset { id: 6, key: "pure_minimal", category: BackdropCategory::Light, c0: 0xFFF3F5F6, c1: 0xFFF0ECEA, accent: 0xFFF8F4F2 },
-    BackdropPreset { id: 7, key: "paper_chalk", category: BackdropCategory::Light, c0: 0xFFFFFBEB, c1: 0xFFFEF3C7, accent: 0xFFF59E0B },
-    BackdropPreset { id: 8, key: "mint_porcelain", category: BackdropCategory::Light, c0: 0xFFE4F4EC, c1: 0xFFD4EEF8, accent: 0xFFF6EBDC },
-    BackdropPreset { id: 9, key: "airy_glacier", category: BackdropCategory::Light, c0: 0xFFEFF6FF, c1: 0xFFDBEAFE, accent: 0xFF3B82F6 },
-    BackdropPreset { id: 10, key: "blush_silk", category: BackdropCategory::Light, c0: 0xFFFDF2F8, c1: 0xFFFCE7F3, accent: 0xFFEC4899 },
-    BackdropPreset { id: 11, key: "lavender_mist", category: BackdropCategory::Light, c0: 0xFFF5F3FF, c1: 0xFFEDE9FE, accent: 0xFF8B5CF6 },
-    BackdropPreset { id: 12, key: "mesh_champagne_gold", category: BackdropCategory::Mesh, c0: 0xFFECCEB2, c1: 0xFFDAE490, accent: 0xFFF6E2D0 },
-    BackdropPreset { id: 13, key: "mesh_violet_rose", category: BackdropCategory::Mesh, c0: 0xFF1F1638, c1: 0xFF7C3AED, accent: 0xFFF43F5E },
-    BackdropPreset { id: 14, key: "mesh_emerald_sky", category: BackdropCategory::Mesh, c0: 0xFF064E3B, c1: 0xFF0284C7, accent: 0xFF34D399 },
-    BackdropPreset { id: 15, key: "mesh_amber_coral", category: BackdropCategory::Mesh, c0: 0xFF431407, c1: 0xFF9A3412, accent: 0xFFFB923C },
-    BackdropPreset { id: 16, key: "mesh_teal_slate", category: BackdropCategory::Mesh, c0: 0xFF1E293B, c1: 0xFF0F766E, accent: 0xFF38BDF8 },
-    BackdropPreset { id: 17, key: "mesh_plum_gold", category: BackdropCategory::Mesh, c0: 0xFF311042, c1: 0xFFBE185D, accent: 0xFFFBBF24 },
-    BackdropPreset { id: 18, key: "scene_cyber_navy", category: BackdropCategory::Scene, c0: 0xFF0A192F, c1: 0xFF172A45, accent: 0xFF64FFDA },
-    BackdropPreset { id: 19, key: "scene_dusk_plum", category: BackdropCategory::Scene, c0: 0xFF1A1C2C, c1: 0xFF4A2545, accent: 0xFFFF9F1C },
-    BackdropPreset { id: 20, key: "scene_arctic_fjord", category: BackdropCategory::Scene, c0: 0xFF0F2027, c1: 0xFF2C5364, accent: 0xFF7DD3FC },
-    BackdropPreset { id: 21, key: "scene_graphite_pro", category: BackdropCategory::Scene, c0: 0xFF232526, c1: 0xFF414345, accent: 0xFFCBD5E1 },
-    BackdropPreset { id: 22, key: "scene_midnight_blue", category: BackdropCategory::Scene, c0: 0xFF141E30, c1: 0xFF243B55, accent: 0xFF60A5FA },
-    BackdropPreset { id: 23, key: "light_sky_breeze", category: BackdropCategory::Light, c0: 0xFFE0F2FE, c1: 0xFFBAE6FD, accent: 0xFF0284C7 },
-    BackdropPreset { id: 24, key: "dark_carbon_indigo", category: BackdropCategory::Dark, c0: 0xFF090D16, c1: 0xFF111827, accent: 0xFF6366F1 },
-    BackdropPreset { id: 25, key: "mesh_ocean_electric", category: BackdropCategory::Mesh, c0: 0xFF172554, c1: 0xFF3B82F6, accent: 0xFF22D3EE },
-    BackdropPreset { id: 26, key: "scene_nordic_mist", category: BackdropCategory::Scene, c0: 0xFF0D1B2A, c1: 0xFF415A77, accent: 0xFFE0E1DD },
-    BackdropPreset { id: 27, key: "light_orchid_tint", category: BackdropCategory::Light, c0: 0xFFFAF5FF, c1: 0xFFF3E8FF, accent: 0xFFA855F7 },
-];
+/// 解析指定预设键在 49 款官方目录 `STUDIO_BACKDROP_PRESETS` 中的下标（兼容历史别名）。
+pub(crate) fn backdrop_preset_index_by_key(key: &str) -> usize {
+    let resolved = resolve_studio_backdrop_preset(key);
+    STUDIO_BACKDROP_PRESETS
+        .iter()
+        .position(|p| p.key == resolved.key)
+        .unwrap_or(0)
+}
+
+#[inline]
+pub(crate) fn preset_matches_category(preset: &StudioBackdropPreset, cat: BackdropCategory) -> bool {
+    match cat {
+        BackdropCategory::Custom => false,
+        other => studio_backdrop_matches_tab(preset, other as i32),
+    }
+}
 
 pub(crate) const ANNOT_COLOR_SWATCHES: [u32; 8] = [
     0xFFEF4444,
@@ -331,15 +318,6 @@ pub(crate) fn compute_drawer_layout(
             let gap = 6.0;
             let card_w = (cw - gap * (cols as f32 - 1.0)) / cols as f32;
             let card_h = 28.0;
-            let filtered: Vec<&BackdropPreset> = BACKDROP_CATALOG
-                .iter()
-                .filter(|p| {
-                    snap.backdrop_category == BackdropCategory::All
-                        || p.category == snap.backdrop_category
-                })
-                .collect();
-            let max_rows = 8usize;
-            let max_slots = max_rows * cols;
             if snap.backdrop_category == BackdropCategory::Custom {
                 lo.controls.push(DrawerControlHit {
                     rect: rect_xywh(x, y, cw, 34.0),
@@ -348,7 +326,10 @@ pub(crate) fn compute_drawer_layout(
                 y += 42.0;
             } else {
                 let mut slot_idx = 0usize;
-                for preset in filtered.iter().take(max_slots.saturating_sub(1)) {
+                for (preset_idx, preset) in STUDIO_BACKDROP_PRESETS.iter().enumerate() {
+                    if !preset_matches_category(preset, snap.backdrop_category) {
+                        continue;
+                    }
                     let row = slot_idx / cols;
                     let col = slot_idx % cols;
                     lo.controls.push(DrawerControlHit {
@@ -358,7 +339,7 @@ pub(crate) fn compute_drawer_layout(
                             card_w,
                             card_h,
                         ),
-                        action: DrawerAction::SelectBackdropPreset(preset.id),
+                        action: DrawerAction::SelectBackdropPreset(preset_idx),
                     });
                     slot_idx += 1;
                 }
@@ -723,7 +704,7 @@ pub(crate) fn draw_drawers(
     };
     unsafe { rt.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     let rc = &snap.render_config;
-    let cur_preset_id = backdrop_preset_by_key(&rc.background_preset_key).id;
+    let cur_preset_id = backdrop_preset_index_by_key(&rc.background_preset_key);
 
     for (idx, ctrl) in lo.controls.iter().enumerate() {
         let is_hov = *hovered == HoverPart::DrawerControl(idx);
@@ -771,21 +752,43 @@ pub(crate) fn draw_drawers(
                 draw_chip(gfx, rt, brush, pal, r, &cat.label(), snap.backdrop_category == cat, is_hov);
             }
             DrawerAction::SelectBackdropPreset(id) => {
-                let preset = &BACKDROP_CATALOG[id.min(BACKDROP_CATALOG.len() - 1)];
+                let preset = &STUDIO_BACKDROP_PRESETS[id.min(STUDIO_BACKDROP_PRESETS.len() - 1)];
                 let sel = cur_preset_id == id && rc.custom_background_path.is_empty();
+                let c0 = rgb_f32_to_d2d(preset.mesh_spec.base_rgb, 1.0);
+                let c1 = rgb_f32_to_d2d(preset.mesh_spec.orbs[0].rgb, 0.88);
+                let accent = rgb_f32_to_d2d(preset.mesh_spec.orbs[1].rgb, 0.92);
                 fill_stroke_pill(
                     rt,
                     brush,
                     r,
                     6.0,
-                    rgba_u32(preset.c0),
+                    c0,
                     if sel { pal.accent } else if is_hov { pal.text_secondary } else { pal.border },
                     if sel { 2.0 } else { 1.0 },
                 );
-                let inner = rect_xywh(r.left + (r.right - r.left) * 0.48, r.top + 3.0, (r.right - r.left) * 0.46, r.bottom - r.top - 6.0);
-                fill_pill(rt, brush, inner, 4.0, rgba_u32(preset.c1));
+                let inner = rect_xywh(
+                    r.left + (r.right - r.left) * 0.44,
+                    r.top + 3.0,
+                    (r.right - r.left) * 0.50,
+                    r.bottom - r.top - 6.0,
+                );
+                fill_pill(rt, brush, inner, 4.0, c1);
                 let dot = rect_xywh(r.left + 5.0, r.top + 5.0, 7.0, 7.0);
-                fill_pill(rt, brush, dot, 3.5, rgba_u32(preset.accent));
+                fill_pill(rt, brush, dot, 3.5, accent);
+                if !preset.wallpaper_filename.is_empty() {
+                    let wp_tag = rect_xywh(r.right - 9.0, r.bottom - 9.0, 5.0, 5.0);
+                    fill_pill(
+                        rt,
+                        brush,
+                        wp_tag,
+                        2.5,
+                        if preset.is_light_theme {
+                            rgba_u32(0xAA0F172A)
+                        } else {
+                            rgba_u32(0xCCFFFFFF)
+                        },
+                    );
+                }
             }
             DrawerAction::PickCustomBackdrop => {
                 let has_custom = !rc.custom_background_path.is_empty();

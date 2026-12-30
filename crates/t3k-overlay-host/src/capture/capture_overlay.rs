@@ -226,20 +226,28 @@ pub struct CaptureOverlayMultiMonitor {
     pub prev_foreground_hwnd: usize,
     pub record_scope_idx: usize,
     pub record_format_idx: usize,
+    pub record_preferred_video_format_idx: usize,
     pub record_fps: u32,
     pub record_bitrate_mbps: u32,
     pub record_studio_mode: bool,
+    /// 全局默认 `/recording/studioMode` 真值镜像（供「更多设置 -> 记住默认录后模式」勾选展示）。
+    pub record_default_studio_mode: bool,
+    /// `#565` 单次关闭演播室前保存的运镜模式（0=关, 1=2D, 2=3D），重新开启时无损恢复。
+    pub record_saved_zoom_effect_mode: i32,
     pub record_show_click_effects: bool,
     pub record_zoom_effect_mode: i32,
     pub record_include_keycast: bool,
     pub record_mic: bool,
     pub record_sys: bool,
+    pub record_sys_device_id: String,
     pub record_countdown_sec: u32,
     pub record_hide_desktop_icons: bool,
     pub record_hide_taskbar: bool,
     pub record_typing_auto_zoom: bool,
     pub record_voice_enhance: bool,
     pub record_target_app_audio_only: bool,
+    pub record_copy_to_clipboard: bool,
+    pub record_target_window_hwnd: usize,
     pub record_mic_device_id: String,
     pub record_mic_device_label: String,
     pub dropdown_scroll_offset: usize,
@@ -360,20 +368,26 @@ impl Default for CaptureOverlayMultiMonitor {
             prev_foreground_hwnd: 0,
             record_scope_idx: 0,
             record_format_idx: 0,
+            record_preferred_video_format_idx: 0,
             record_fps: 30,
             record_bitrate_mbps: 8,
-            record_studio_mode: false,
+            record_studio_mode: true,
+            record_default_studio_mode: true,
+            record_saved_zoom_effect_mode: 1,
             record_show_click_effects: false,
-            record_zoom_effect_mode: 0,
+            record_zoom_effect_mode: 1,
             record_include_keycast: true,
-            record_mic: true,
+            record_mic: false,
             record_sys: true,
-            record_countdown_sec: 0,
+            record_sys_device_id: String::new(),
+            record_countdown_sec: 3,
             record_hide_desktop_icons: false,
             record_hide_taskbar: false,
             record_typing_auto_zoom: false,
-            record_voice_enhance: false,
+            record_voice_enhance: true,
             record_target_app_audio_only: false,
+            record_copy_to_clipboard: true,
+            record_target_window_hwnd: 0,
             record_mic_device_id: String::new(),
             record_mic_device_label: String::new(),
             dropdown_scroll_offset: 0,
@@ -396,6 +410,53 @@ impl CaptureOverlayMultiMonitor {
     pub fn global() -> &'static Mutex<Self> {
         static INST: OnceLock<Mutex<CaptureOverlayMultiMonitor>> = OnceLock::new();
         INST.get_or_init(|| Mutex::new(CaptureOverlayMultiMonitor::default()))
+    }
+
+    /// `#565` 根据全局默认配置初始化本次录屏会话的演播室开关与运镜模式（GIF 格式自动关闭）。
+    pub fn init_studio_session_from_defaults(
+        &mut self,
+        default_studio_mode: bool,
+        default_auto_zoom: bool,
+        default_zoom_mode: i32,
+    ) {
+        let clamped_zoom = default_zoom_mode.clamp(0, 2);
+        let eff_zoom = if default_auto_zoom { clamped_zoom } else { 0 };
+        self.record_default_studio_mode = default_studio_mode;
+        self.record_saved_zoom_effect_mode = if eff_zoom > 0 { eff_zoom } else { clamped_zoom.max(1) };
+        if self.record_format_idx == 3 {
+            // GIF 格式自动禁用演播室
+            self.record_studio_mode = false;
+            self.record_zoom_effect_mode = 0;
+        } else {
+            self.record_studio_mode = default_studio_mode;
+            self.record_zoom_effect_mode = if default_studio_mode { eff_zoom } else { 0 };
+        }
+    }
+
+    /// `#565` 单次会话切换准备栏演播室开关：
+    /// - GIF 格式自动禁用，拒绝点亮；
+    /// - 关闭时记住 `record_saved_zoom_effect_mode` 并将本次 `record_zoom_effect_mode = 0`；
+    /// - 重新点亮时无损恢复 `record_saved_zoom_effect_mode`；
+    /// - **严禁写盘修改全局 `/recording/studioMode`**。
+    pub fn toggle_session_studio_mode(&mut self) -> bool {
+        if self.record_format_idx == 3 {
+            self.record_studio_mode = false;
+            self.record_zoom_effect_mode = 0;
+            return false;
+        }
+        if self.record_studio_mode {
+            if self.record_zoom_effect_mode > 0 {
+                self.record_saved_zoom_effect_mode = self.record_zoom_effect_mode;
+            }
+            self.record_studio_mode = false;
+            self.record_zoom_effect_mode = 0;
+        } else {
+            self.record_studio_mode = true;
+            if self.record_saved_zoom_effect_mode > 0 {
+                self.record_zoom_effect_mode = self.record_saved_zoom_effect_mode;
+            }
+        }
+        self.record_studio_mode
     }
 
     /// 启动截图 / 录屏取景 / 非模态贴图再编辑会话（4 态互斥收敛）。

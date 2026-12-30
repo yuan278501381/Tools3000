@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use t3k_capture_record::{
     StudioExportFormat, StudioExportJobPayload, StudioExportQuality, StudioExportResolution,
-    resolve_export_dimensions, safe_clamp_f32,
+    estimate_export_size_bytes, resolve_export_dimensions, safe_clamp_f32,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -160,7 +160,7 @@ pub(crate) fn compute_modal_layout(
     }
 
     let mw = 500.0f32.min(total_w - 40.0);
-    let mh = 486.0f32.min(total_h - 40.0);
+    let mh = 516.0f32.min(total_h - 40.0);
     let mx = (total_w - mw) * 0.5;
     let my = (total_h - mh) * 0.5;
     lo.modal_rect = rect_xywh(mx, my, mw, mh);
@@ -173,38 +173,42 @@ pub(crate) fn compute_modal_layout(
 
     let lx = mx + 22.0;
     let cw = mw - 44.0;
-    let mut y = my + 58.0;
+    let mut y = my + 56.0;
 
     lo.controls.push(ModalControlHit {
         rect: rect_xywh(lx + 92.0, y, cw - 92.0, 30.0),
         action: ModalAction::EditFilename,
         enabled: !snap.export_active,
     });
-    y += 40.0;
+    y += 38.0;
 
     lo.controls.push(ModalControlHit {
         rect: rect_xywh(mx + mw - 22.0 - 82.0, y, 82.0, 30.0),
         action: ModalAction::BrowseSaveDir,
         enabled: !snap.export_active,
     });
-    y += 42.0;
+    y += 40.0;
 
+    // 全部 6 种正式版格式（恢复 WebM VP9 + 补齐微信聊天动图 GIF_WeChat），2 行 x 3 列排布
     let formats = [
         StudioExportFormat::Mp4H264,
         StudioExportFormat::Mp4Hevc,
+        StudioExportFormat::WebmVp9,
+        StudioExportFormat::GifWeChat,
         StudioExportFormat::GifHd,
         StudioExportFormat::WebpAnimated,
-        StudioExportFormat::WebmVp9,
     ];
-    let fw = (cw - 16.0) / 5.0;
+    let fw = (cw - 8.0) / 3.0;
     for (i, fmt) in formats.iter().enumerate() {
+        let row = (i / 3) as f32;
+        let col = (i % 3) as f32;
         lo.controls.push(ModalControlHit {
-            rect: rect_xywh(lx + i as f32 * (fw + 4.0), y + 20.0, fw, 28.0),
+            rect: rect_xywh(lx + col * (fw + 4.0), y + 20.0 + row * 32.0, fw, 28.0),
             action: ModalAction::SelectFormat(*fmt),
-            enabled: !snap.export_active && *fmt != StudioExportFormat::WebmVp9,
+            enabled: !snap.export_active,
         });
     }
-    y += 58.0;
+    y += 88.0;
 
     let resolutions = [
         StudioExportResolution::Original,
@@ -221,7 +225,7 @@ pub(crate) fn compute_modal_layout(
             enabled: !snap.export_active,
         });
     }
-    y += 58.0;
+    y += 56.0;
 
     let fps_opts = [24u32, 30, 60];
     let fbw = ((cw * 0.45) - 8.0) / 3.0;
@@ -246,7 +250,7 @@ pub(crate) fn compute_modal_layout(
             enabled: !snap.export_active,
         });
     }
-    y += 58.0;
+    y += 56.0;
 
     let half_w = (cw - 10.0) * 0.5;
     if matches!(
@@ -265,7 +269,7 @@ pub(crate) fn compute_modal_layout(
             action: ModalAction::ToggleGifNoLoop,
             enabled: !snap.export_active,
         });
-        y += 36.0;
+        y += 34.0;
     }
 
     lo.controls.push(ModalControlHit {
@@ -279,7 +283,7 @@ pub(crate) fn compute_modal_layout(
         enabled: true,
     });
 
-    let by = my + mh - 52.0;
+    let by = my + mh - 50.0;
     lo.controls.push(ModalControlHit {
         rect: rect_xywh(lx, by, 108.0, 36.0),
         action: ModalAction::CloseExportModal,
@@ -288,7 +292,7 @@ pub(crate) fn compute_modal_layout(
     lo.controls.push(ModalControlHit {
         rect: rect_xywh(mx + mw - 22.0 - 196.0, by, 196.0, 36.0),
         action: ModalAction::StartExport,
-        enabled: !snap.export_active && snap.export_opts.format != StudioExportFormat::WebmVp9,
+        enabled: !snap.export_active,
     });
 
     lo
@@ -556,8 +560,8 @@ pub(crate) fn draw_modals(
     draw_studio_text(
         gfx,
         rt,
-        &i18n.tr("导出格式（WebM VP9 当前不可用）", "Format (WebM VP9 unavailable)"),
-        rect_xywh(lx, my + 140.0, cw, 18.0),
+        &i18n.tr("导出格式（全 6 种格式支持）", "Export Format (All 6 Formats)"),
+        rect_xywh(lx, my + 134.0, cw, 18.0),
         12.0,
         pal.text_secondary,
         TextAlign::Leading,
@@ -569,7 +573,7 @@ pub(crate) fn draw_modals(
         gfx,
         rt,
         &i18n.tr("输出分辨率", "Resolution"),
-        rect_xywh(lx, my + 198.0, cw, 18.0),
+        rect_xywh(lx, my + 222.0, cw, 18.0),
         12.0,
         pal.text_secondary,
         TextAlign::Leading,
@@ -581,7 +585,7 @@ pub(crate) fn draw_modals(
         gfx,
         rt,
         &i18n.tr("帧率", "Frame Rate"),
-        rect_xywh(lx, my + 256.0, cw * 0.45, 18.0),
+        rect_xywh(lx, my + 278.0, cw * 0.45, 18.0),
         12.0,
         pal.text_secondary,
         TextAlign::Leading,
@@ -593,7 +597,7 @@ pub(crate) fn draw_modals(
         gfx,
         rt,
         &i18n.tr("编码画质", "Quality"),
-        rect_xywh(lx + cw * 0.49, my + 256.0, cw * 0.51, 18.0),
+        rect_xywh(lx + cw * 0.49, my + 278.0, cw * 0.51, 18.0),
         12.0,
         pal.text_secondary,
         TextAlign::Leading,
@@ -626,11 +630,8 @@ pub(crate) fn draw_modals(
                 draw_modal_btn(gfx, rt, brush, pal, ctrl.rect, &i18n.tr("浏览...", "Browse"), false, ctrl.enabled, is_hov);
             }
             ModalAction::SelectFormat(fmt) => {
-                let disabled = fmt == StudioExportFormat::WebmVp9;
-                let sel = snap.export_opts.format == fmt && !disabled;
-                let bg = if disabled {
-                    pal.track_bg
-                } else if sel {
+                let sel = snap.export_opts.format == fmt;
+                let bg = if sel {
                     pal.accent_soft
                 } else if is_hov {
                     pal.hover_bg
@@ -639,20 +640,14 @@ pub(crate) fn draw_modals(
                 };
                 let bd = if sel { pal.accent } else { pal.border };
                 fill_stroke_pill(rt, brush, ctrl.rect, 6.0, bg, bd, if sel { 1.4 } else { 1.0 });
-                let lbl = if disabled {
-                    i18n.tr("WebM(禁用)", "WebM(N/A)")
-                } else {
-                    format_label(fmt)
-                };
+                let lbl = format_label(fmt);
                 draw_studio_text(
                     gfx,
                     rt,
                     &lbl,
                     ctrl.rect,
                     11.8,
-                    if disabled {
-                        pal.text_muted
-                    } else if sel {
+                    if sel {
                         pal.accent_text
                     } else {
                         pal.text_primary
@@ -746,12 +741,37 @@ pub(crate) fn draw_modals(
             false,
         );
     } else {
-        let est_mb = ((snap.duration_sec * 1.4).max(0.8)) * match snap.export_opts.quality {
-            StudioExportQuality::Compact => 0.65,
-            StudioExportQuality::Recommended => 1.0,
-            StudioExportQuality::High => 1.65,
+        let (out_w, out_h) = resolve_export_dimensions(
+            snap.source_width.max(16),
+            snap.source_height.max(16),
+            &snap.export_opts,
+            snap.render_config.aspect_ratio,
+        );
+        let est_bytes = estimate_export_size_bytes(
+            out_w,
+            out_h,
+            snap.duration_sec.max(0.1),
+            &snap.export_opts,
+        );
+        let est_txt = if est_bytes >= 1024 * 1024 {
+            format!(
+                "{}: ~{:.2} MB ({}x{}, {} FPS)",
+                i18n.tr("预估体积", "Est. Size"),
+                (est_bytes as f64) / (1024.0 * 1024.0),
+                out_w,
+                out_h,
+                snap.export_opts.fps
+            )
+        } else {
+            format!(
+                "{}: ~{:.0} KB ({}x{}, {} FPS)",
+                i18n.tr("预估体积", "Est. Size"),
+                ((est_bytes as f64) / 1024.0).max(1.0),
+                out_w,
+                out_h,
+                snap.export_opts.fps
+            )
         };
-        let est_txt = format!("{}: ~{est_mb:.1} MB", i18n.tr("预估体积", "Est. Size"));
         draw_studio_text(
             gfx,
             rt,
@@ -768,12 +788,13 @@ pub(crate) fn draw_modals(
 }
 
 fn format_label(fmt: StudioExportFormat) -> String {
+    let i18n = OverlayI18n::global();
     match fmt {
         StudioExportFormat::Mp4H264 => "MP4 H264".to_string(),
         StudioExportFormat::Mp4Hevc => "MP4 H265".to_string(),
         StudioExportFormat::WebmVp9 => "WebM VP9".to_string(),
-        StudioExportFormat::GifWeChat => "GIF Lite".to_string(),
-        StudioExportFormat::GifHd => "GIF".to_string(),
+        StudioExportFormat::GifWeChat => i18n.tr("微信 GIF", "GIF WeChat"),
+        StudioExportFormat::GifHd => i18n.tr("高清 GIF", "GIF HD"),
         StudioExportFormat::WebpAnimated => "WebP".to_string(),
     }
 }
@@ -941,10 +962,7 @@ impl StudioPreviewWindow {
     }
 
     pub(crate) fn build_export_payload(&self, output_path: &str) -> StudioExportJobPayload {
-        let mut opts = self.export_opts;
-        if opts.format == StudioExportFormat::WebmVp9 {
-            opts.format = StudioExportFormat::Mp4H264;
-        }
+        let opts = self.export_opts;
         let mut timeline = self.timeline.clone();
         let dur_ms = timeline
             .duration_ms
@@ -956,25 +974,23 @@ impl StudioPreviewWindow {
             timeline.fps = 30;
         }
         timeline.cut_segments = compute_cut_segments_from_clips(&self.video_clips, dur_ms);
+        let mut cfg = self.render_config.clone();
+        cfg.audio_volume = self.audio_gain.clamp(0.0, 2.0);
+        cfg.mic_volume = self.mic_gain.clamp(0.0, 2.0);
+        cfg.audio_muted = self.preview_muted;
         StudioExportJobPayload {
             raw_input_path_utf8: self.raw_video_path.clone(),
             final_output_path_utf8: output_path.to_string(),
             trace_id: format!("studio_exp_{}", now_millis()),
             timeline,
-            config: self.render_config.clone(),
+            config: cfg,
             export_opts: opts,
         }
     }
 
     pub(crate) fn start_async_export(&mut self) -> u64 {
         let i18n = OverlayI18n::global();
-        if self.export_opts.format == StudioExportFormat::WebmVp9 {
-            self.export_toast_text = i18n.tr(
-                "当前版本暂不支持 WebM VP9 导出",
-                "WebM VP9 export is unavailable in this build",
-            );
-            return 0;
-        }
+        super::persistence::persist_studio_export_prefs(self);
         let out_path = self.resolved_export_output_path();
         if let Some(parent) = Path::new(&out_path).parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -1205,7 +1221,7 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-fn copy_file_hdrop_to_clipboard(path: &str) -> bool {
+pub(crate) fn copy_file_hdrop_to_clipboard(path: &str) -> bool {
     if path.trim().is_empty() {
         return false;
     }

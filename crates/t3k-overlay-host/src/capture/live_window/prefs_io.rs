@@ -440,6 +440,177 @@ pub fn load_all_capture_prefs_into_overlay(
     ov.watermark_config.scale = store
         .get_or("/capture/watermark/scale", ov.watermark_config.scale as f64)
         .clamp(0.4, 3.0) as f32;
+
+    // 同步水合 `/recording/*` 录屏准备栏全量配置（1:1 对齐 main:PluginEntry.cpp::buildRecordSetupFromConfig）
+    load_recording_setup_from_store(&store, ov);
+}
+
+fn record_format_str_to_idx(raw: &str) -> usize {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "hevc" | "h265" | "mp4_hevc" | "1" => 1,
+        "webm" | "vp9" | "2" => 2,
+        "gif" | "3" => 3,
+        _ => 0,
+    }
+}
+
+pub fn record_format_idx_to_str(idx: usize) -> &'static str {
+    match idx {
+        1 => "hevc",
+        2 => "webm",
+        3 => "gif",
+        _ => "mp4",
+    }
+}
+
+/// 从 `ConfigStore` 完整水合 `/recording/*` 准备栏参数（纯函数，可供单测隔离调用）。
+pub fn load_recording_setup_from_store(store: &ConfigStore, ov: &mut CaptureOverlayMultiMonitor) {
+    let raw_fmt: String = store.get_or("/recording/format", "mp4".to_string());
+    let fmt_idx = record_format_str_to_idx(&raw_fmt);
+    ov.record_format_idx = fmt_idx;
+
+    let pref_fmt: String = store.get_or(
+        "/recording/preferredVideoFormat",
+        if fmt_idx == 3 {
+            "mp4".to_string()
+        } else {
+            raw_fmt.clone()
+        },
+    );
+    let pref_idx = record_format_str_to_idx(&pref_fmt);
+    ov.record_preferred_video_format_idx = if pref_idx == 3 { 0 } else { pref_idx };
+
+    ov.record_fps = store.get_or("/recording/fps", 30u32).clamp(15, 120);
+
+    let raw_bitrate = store
+        .get_value("/recording/bitrate")
+        .or_else(|| store.get_value("/recording/bitrateMbps"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(8);
+    let mbps = if raw_bitrate >= 100_000 {
+        (raw_bitrate / 1_000_000).clamp(2, 60) as u32
+    } else {
+        (raw_bitrate as u32).clamp(2, 60)
+    };
+    ov.record_bitrate_mbps = mbps;
+
+    ov.record_sys = store
+        .get_value("/recording/captureSystemAudio")
+        .or_else(|| store.get_value("/recording/recordSystemAudio"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    ov.record_mic = store
+        .get_value("/recording/captureMicrophone")
+        .or_else(|| store.get_value("/recording/recordMicrophone"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    ov.record_sys_device_id = store
+        .get_or("/recording/systemAudioDeviceId", String::new())
+        .trim()
+        .to_string();
+    ov.record_mic_device_id = store
+        .get_value("/recording/microphoneDeviceId")
+        .or_else(|| store.get_value("/recording/micDeviceId"))
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    ov.record_voice_enhance = store
+        .get_value("/recording/voiceEnhance")
+        .or_else(|| store.get_value("/recording/micNoiseSuppression"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    ov.record_target_app_audio_only = store.get_or("/recording/targetAppAudioOnly", false);
+
+    // 严格尊重 0 秒倒计时，仅当键完全缺失时回退 3 秒
+    ov.record_countdown_sec = store
+        .get_value("/recording/countdownSeconds")
+        .or_else(|| store.get_value("/recording/countdown"))
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as u32).min(10))
+        .unwrap_or(3);
+
+    ov.record_hide_desktop_icons = store.get_or("/recording/hideDesktopIcons", false);
+    ov.record_hide_taskbar = store.get_or("/recording/hideTaskbar", false);
+    ov.record_typing_auto_zoom = store.get_or("/recording/typingAutoZoom", false);
+    ov.record_show_click_effects = store.get_or("/recording/showClickEffects", false);
+    ov.record_include_keycast = store.get_or("/recording/includeKeycast", true);
+    ov.record_copy_to_clipboard = store
+        .get_value("/recording/copyToClipboard")
+        .or_else(|| store.get_value("/recording/autoCopyToClipboard"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let default_studio = store.get_or("/recording/studioMode", true);
+    let default_auto_zoom = store.get_or("/recording/studioAutoZoom", true);
+    let default_zoom_mode = store.get_or("/recording/studioZoomMode", 1i32).clamp(0, 2);
+    ov.init_studio_session_from_defaults(default_studio, default_auto_zoom, default_zoom_mode);
+}
+
+/// 进入录屏准备栏时从当前沙箱 `config.json` 水合全部 `/recording/*` 配置。
+pub fn load_recording_setup_from_config(ov: &mut CaptureOverlayMultiMonitor) {
+    let root = load_capture_config_root();
+    let store = ConfigStore::from_value(root);
+    load_recording_setup_from_store(&store, ov);
+}
+
+/// 原子合并写入指定 `/recording/*` 键值至指定 `config.json` 路径（不覆盖其它无关键）。
+pub fn persist_recording_config_patch_to_path(
+    cfg_path: &std::path::Path,
+    pairs: &[(&str, Value)],
+) -> Result<(), String> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let existing = std::fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let store = ConfigStore::from_value(existing);
+    for (ptr, val) in pairs {
+        let _ = store.set_value(ptr, val.clone());
+    }
+    let snap = store.snapshot();
+    if let Some(parent) = cfg_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
+    atomic_write_bytes(cfg_path, &bytes, false).map_err(|e| e.to_string())
+}
+
+/// 将准备栏非单次录屏配置变更即时原子落盘并通知 P1 同步。
+pub fn persist_recording_config_patch(pairs: &[(&str, Value)]) {
+    if cfg!(test) || pairs.is_empty() {
+        return;
+    }
+    let cfg_path = resolve_sandbox_config_path();
+    let owned: Vec<(String, Value)> = pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect();
+    let _ = std::thread::Builder::new()
+        .name("t3k-rec-prefs-save".to_string())
+        .spawn(move || {
+            let refs: Vec<(&str, Value)> =
+                owned.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let _ = persist_recording_config_patch_to_path(&cfg_path, &refs);
+            if OverlayIpcClient::global().has_pipe_session() {
+                let mut patch_map = serde_json::Map::new();
+                for (k, v) in &owned {
+                    let field = k.trim_start_matches("/recording/");
+                    if !field.is_empty() && !field.contains('/') {
+                        patch_map.insert(field.to_string(), v.clone());
+                    }
+                }
+                if !patch_map.is_empty() {
+                    let _ = OverlayIpcClient::global().notify_host(
+                        "recording.configPatch",
+                        Value::Object(patch_map),
+                    );
+                }
+            }
+        });
 }
 
 /// 异步防抖落盘快照载体（在 UI 线程无锁拷贝后由后台线程原子写盘，绝不阻塞 144Hz 渲染主循环，D-08）。
@@ -1132,4 +1303,95 @@ pub fn resolve_capture_key_down(
     }
 
     CaptureKeyAction::None
+}
+
+#[cfg(test)]
+mod recording_setup_regression_tests {
+    use super::*;
+    use crate::capture::live_window::input_commands::apply_toolbar_command;
+    use crate::capture::live_window::toolbar_layout::ToolbarCommand;
+    use crate::native_win::resolve_studio_mode_enabled_from_cfg;
+
+    #[test]
+    fn empty_config_defaults_studio_mode_enabled_to_true() {
+        assert!(
+            resolve_studio_mode_enabled_from_cfg(&json!({})),
+            "空配置 resolve_studio_mode_enabled 必须默认返回 true"
+        );
+        assert!(resolve_studio_mode_enabled_from_cfg(&json!({ "recording": {} })));
+        assert!(!resolve_studio_mode_enabled_from_cfg(
+            &json!({ "recording": { "studioMode": false } })
+        ));
+        assert!(resolve_studio_mode_enabled_from_cfg(
+            &json!({ "recording": { "studioMode": true } })
+        ));
+    }
+
+    #[test]
+    fn issue_565_session_studio_toggle_does_not_mutate_global_and_restores_zoom_mode() {
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_rec_565_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg_path = tmp.join("config.json");
+
+        // 写入全局默认：studioMode = true, studioZoomMode = 2 (3D), countdownSeconds = 0
+        persist_recording_config_patch_to_path(
+            &cfg_path,
+            &[
+                ("/recording/studioMode", json!(true)),
+                ("/recording/studioAutoZoom", json!(true)),
+                ("/recording/studioZoomMode", json!(2)),
+                ("/recording/countdownSeconds", json!(0)),
+                ("/recording/fps", json!(60)),
+                ("/recording/bitrate", json!(16)),
+                ("/recording/format", json!("hevc")),
+            ],
+        )
+        .unwrap();
+
+        let disk_raw = std::fs::read_to_string(&cfg_path).unwrap();
+        let store = ConfigStore::from_value(serde_json::from_str(&disk_raw).unwrap());
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        load_recording_setup_from_store(&store, &mut ov);
+
+        // 水合校验：完整恢复格式/fps/码率/0s倒计时/演播室默认真值与 3D 运镜
+        assert_eq!(ov.record_format_idx, 1);
+        assert_eq!(ov.record_fps, 60);
+        assert_eq!(ov.record_bitrate_mbps, 16);
+        assert_eq!(ov.record_countdown_sec, 0, "0s 倒计时必须原样保留");
+        assert!(ov.record_studio_mode);
+        assert!(ov.record_default_studio_mode);
+        assert_eq!(ov.record_zoom_effect_mode, 2);
+
+        // 单次点击演播室开关关闭 -> 关闭本次演播室、记住 3D 运镜模式、绝不改写磁盘全局配置
+        let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordToggleStudio);
+        assert!(!ov.record_studio_mode);
+        assert_eq!(ov.record_zoom_effect_mode, 0);
+        assert_eq!(ov.record_saved_zoom_effect_mode, 2);
+        assert!(ov.record_default_studio_mode, "全局默认镜像绝不可被单次切换改写");
+
+        let disk_after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            disk_after["recording"]["studioMode"],
+            json!(true),
+            "准备栏单次关闭演播室严禁改写磁盘 /recording/studioMode"
+        );
+
+        // 再次点击演播室开关重开 -> 无损恢复 saved_zoom_effect_mode = 2
+        let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordToggleStudio);
+        assert!(ov.record_studio_mode);
+        assert_eq!(ov.record_zoom_effect_mode, 2);
+
+        // 切换至 GIF 模式 -> 强制禁用演播室，且尝试点亮被拒绝
+        ov.record_format_idx = 3;
+        let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordToggleStudio);
+        assert!(!ov.record_studio_mode);
+        assert_eq!(ov.record_zoom_effect_mode, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

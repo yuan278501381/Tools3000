@@ -20,6 +20,7 @@ pub mod popover_types;
 pub mod popover_widgets;
 pub mod popovers;
 pub mod prefs_io;
+pub mod record_dropdown_helpers;
 pub mod scene_render;
 pub mod screen_grab;
 pub mod secondary_bar;
@@ -1011,6 +1012,8 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
     }
 }
 
+pub use self::toolbar_dispatch::show_recording_overlay_with_scope;
+
 /// 软联动切换截屏取景态为录屏 LivePassthrough 透明取景框。
 pub fn switch_capture_to_recording_live() -> Result<(), String> {
     sync_keycast_frozen_visibility(false);
@@ -1023,6 +1026,7 @@ pub fn switch_capture_to_recording_live() -> Result<(), String> {
         guard.first_run_guide.active_in_session = false;
         guard.hover_menu.reset();
         guard.close_all_popups(true);
+        self::prefs_io::load_recording_setup_from_config(&mut guard);
     }
     INTERACTION_STATE.with(|s| {
         let mut st = s.borrow_mut();

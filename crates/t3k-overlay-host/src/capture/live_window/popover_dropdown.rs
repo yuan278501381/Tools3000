@@ -551,16 +551,16 @@ pub fn layout_dropdown_menu(
         DropdownType::RecordScopePicker
         | DropdownType::RecordWindowPicker
         | DropdownType::RecordMonitorPicker => {
-            for (idx, zh, en) in [
-                (0usize, "区域录制", "Region Capture"),
-                (1, "独立窗口录制 (WGC)", "Window Capture (WGC)"),
-                (2, "全屏录制", "Full Screen Capture"),
-            ] {
-                rows.push(row(
-                    i18n.tr(zh, en),
-                    PopoverHitAction::DropdownRecordScope(idx),
-                    ov.record_scope_idx % 3 == idx,
-                ));
+            for r in crate::capture::live_window::record_dropdown_helpers::build_record_scope_rows(
+                ov, kind,
+            ) {
+                rows.push(RowSpec {
+                    label: r.label,
+                    action: r.action,
+                    selected: r.selected,
+                    has_child: r.has_child,
+                    children: r.children,
+                });
             }
         }
         DropdownType::RecordFormat => {
@@ -621,88 +621,31 @@ pub fn layout_dropdown_menu(
             }
         }
         DropdownType::RecordMicSource => {
-            let cur_id = ov.record_mic_device_id.as_str();
-            for (id, lbl) in [
-                ("", i18n.tr("系统默认麦克风", "System Default Microphone")),
-                ("communications", i18n.tr("默认通信设备", "Default Communications Device")),
-            ] {
-                rows.push(row(
-                    lbl.clone(),
-                    PopoverHitAction::DropdownRecordMicSource(id.to_string(), lbl),
-                    cur_id == id,
-                ));
+            for r in crate::capture::live_window::record_dropdown_helpers::build_record_mic_rows(ov)
+            {
+                rows.push(RowSpec {
+                    label: r.label,
+                    action: r.action,
+                    selected: r.selected,
+                    has_child: r.has_child,
+                    children: r.children,
+                });
             }
         }
         DropdownType::RecordMoreSettings => {
-            let zoom_idx = rows.len();
-            rows.push(parent_row(
-                i18n.tr("自动运镜模式", "Auto Zoom Mode"),
-                zoom_idx,
-                vec![
-                    (
-                        i18n.tr("关闭", "Off"),
-                        PopoverHitAction::DropdownRecordMoreSetting(100),
-                        ov.record_zoom_effect_mode == 0,
-                    ),
-                    (
-                        i18n.tr("2D 平滑运镜", "2D Smooth Zoom"),
-                        PopoverHitAction::DropdownRecordMoreSetting(101),
-                        ov.record_zoom_effect_mode == 1,
-                    ),
-                    (
-                        i18n.tr("3D 景深运镜", "3D Depth Motion"),
-                        PopoverHitAction::DropdownRecordMoreSetting(102),
-                        ov.record_zoom_effect_mode == 2,
-                    ),
-                ],
-            ));
-            let cd_idx = rows.len();
-            rows.push(parent_row(
-                i18n.tr("录制倒计时", "Countdown"),
-                cd_idx,
-                vec![
-                    (
-                        i18n.tr("无倒计时", "Off"),
-                        PopoverHitAction::DropdownRecordMoreSetting(200),
-                        ov.record_countdown_sec == 0,
-                    ),
-                    (
-                        i18n.tr("3 秒", "3 seconds"),
-                        PopoverHitAction::DropdownRecordMoreSetting(203),
-                        ov.record_countdown_sec == 3,
-                    ),
-                    (
-                        i18n.tr("5 秒", "5 seconds"),
-                        PopoverHitAction::DropdownRecordMoreSetting(205),
-                        ov.record_countdown_sec == 5,
-                    ),
-                ],
-            ));
-            rows.push(row(
-                i18n.tr("隐藏桌面图标", "Hide Desktop Icons"),
-                PopoverHitAction::DropdownRecordMoreSetting(301),
-                ov.record_hide_desktop_icons,
-            ));
-            rows.push(row(
-                i18n.tr("隐藏系统任务栏", "Hide Taskbar"),
-                PopoverHitAction::DropdownRecordMoreSetting(302),
-                ov.record_hide_taskbar,
-            ));
-            rows.push(row(
-                i18n.tr("打字自动运镜", "Auto Zoom on Typing"),
-                PopoverHitAction::DropdownRecordMoreSetting(303),
-                ov.record_typing_auto_zoom,
-            ));
-            rows.push(row(
-                i18n.tr("麦克风人声降噪", "Mic Noise Suppression"),
-                PopoverHitAction::DropdownRecordMoreSetting(304),
-                ov.record_voice_enhance,
-            ));
-            rows.push(row(
-                i18n.tr("仅录目标窗口声音", "Target App Audio Only"),
-                PopoverHitAction::DropdownRecordMoreSetting(305),
-                ov.record_target_app_audio_only,
-            ));
+            for r in
+                crate::capture::live_window::record_dropdown_helpers::build_record_more_settings_rows(
+                    ov,
+                )
+            {
+                rows.push(RowSpec {
+                    label: r.label,
+                    action: r.action,
+                    selected: r.selected,
+                    has_child: r.has_child,
+                    children: r.children,
+                });
+            }
         }
         DropdownType::None => {}
     }
@@ -1515,7 +1458,6 @@ pub fn apply_dropdown_or_slider_action(
     hit_rect: RectF,
     click_x: f32,
 ) -> PopupClickOutcome {
-    let i18n = OverlayI18n::global();
     match action {
         PopoverHitAction::DropdownCascadingParent { parent_idx, .. } => {
             ov.dropdown_active_parent_idx = Some(*parent_idx);
@@ -1626,75 +1568,18 @@ pub fn apply_dropdown_or_slider_action(
             ov.beauty_preview_backup = None;
             ov.close_all_popups(false);
         }
-        PopoverHitAction::DropdownRecordScope(idx) => {
-            ov.record_scope_idx = *idx;
-            ov.close_all_popups(false);
-        }
-        PopoverHitAction::DropdownRecordFormat(idx) => {
-            ov.record_format_idx = *idx;
-            if *idx == 3 {
-                ov.record_studio_mode = false;
-            }
-            ov.close_all_popups(false);
-        }
-        PopoverHitAction::DropdownRecordFps(fps) => {
-            ov.record_fps = *fps;
-            ov.close_all_popups(false);
-        }
-        PopoverHitAction::DropdownRecordQuality(mbps) => {
-            ov.record_bitrate_mbps = *mbps;
-            ov.close_all_popups(false);
-        }
-        PopoverHitAction::DropdownRecordClickEffect(mode) => {
-            match *mode {
-                0 => {
-                    ov.record_show_click_effects = false;
-                    ov.record_zoom_effect_mode = 0;
-                }
-                1 => {
-                    ov.record_studio_mode = true;
-                    ov.record_show_click_effects = true;
-                    ov.record_zoom_effect_mode = 0;
-                }
-                2 => {
-                    ov.record_studio_mode = true;
-                    ov.record_show_click_effects = false;
-                    ov.record_zoom_effect_mode = 1;
-                }
-                _ => {
-                    ov.record_studio_mode = true;
-                    ov.record_show_click_effects = true;
-                    ov.record_zoom_effect_mode = 1;
-                }
-            }
-            ov.close_all_popups(false);
-        }
-        PopoverHitAction::DropdownRecordMicSource(id, lbl) => {
-            ov.record_mic_device_id = id.clone();
-            ov.record_mic_device_label = lbl.clone();
-            ov.record_mic = true;
-            ov.loupe_toast_text = format!("{}: {}", i18n.tr("麦克风", "Mic"), lbl);
-            ov.loupe_toast_until_ms = now_epoch_ms() + 1400;
-            ov.close_all_popups(false);
-        }
-        PopoverHitAction::DropdownRecordMoreSetting(id) => {
-            match *id {
-                100..=102 => {
-                    ov.record_zoom_effect_mode = *id - 100;
-                    if ov.record_zoom_effect_mode != 0 {
-                        ov.record_studio_mode = true;
-                    }
-                }
-                200 | 203 | 205 => {
-                    ov.record_countdown_sec = (*id - 200) as u32;
-                }
-                301 => ov.record_hide_desktop_icons = !ov.record_hide_desktop_icons,
-                302 => ov.record_hide_taskbar = !ov.record_hide_taskbar,
-                303 => ov.record_typing_auto_zoom = !ov.record_typing_auto_zoom,
-                304 => ov.record_voice_enhance = !ov.record_voice_enhance,
-                305 => ov.record_target_app_audio_only = !ov.record_target_app_audio_only,
-                _ => {}
-            }
+        PopoverHitAction::DropdownRecordScope(_)
+        | PopoverHitAction::DropdownRecordWindow(..)
+        | PopoverHitAction::DropdownRecordMonitor(..)
+        | PopoverHitAction::DropdownRecordFormat(_)
+        | PopoverHitAction::DropdownRecordFps(_)
+        | PopoverHitAction::DropdownRecordQuality(_)
+        | PopoverHitAction::DropdownRecordClickEffect(_)
+        | PopoverHitAction::DropdownRecordMicSource(..)
+        | PopoverHitAction::DropdownRecordMoreSetting(_) => {
+            let _ = crate::capture::live_window::record_dropdown_helpers::apply_record_dropdown_action(
+                ov, action,
+            );
         }
         PopoverHitAction::SliderTrack { kind, min, max } => {
             apply_slider_popup_at_x(ov, *kind, hit_rect, *min, *max, click_x);

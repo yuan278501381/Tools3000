@@ -600,6 +600,10 @@ fn main() {
     }
 
     let standalone_locksmith = !pipe_connected && parsed.file_locksmith_path.is_some();
+    if pipe_connected && !standalone_locksmith {
+        // `#556` 启动毒丸熔断自动恢复上次未完成演播室会话（连续 >=2 次未稳态隔离进 quarantine/ 且保留原片 MP4）
+        let _ = crate::studio_ocr::studio_preview::persistence::try_recover_studio_session_on_startup();
+    }
     run_message_loop(&parsed, &exit_flag, &cmd_rx, standalone_locksmith);
 
     if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().lock() {

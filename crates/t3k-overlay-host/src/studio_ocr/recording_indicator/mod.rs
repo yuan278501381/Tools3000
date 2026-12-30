@@ -9,22 +9,31 @@
 //!    置底、快照、暂停/继续、醒目红停止胶囊、迷你折叠/展开与完成态快捷浮岛)；
 //! 4. 停录与控制命令经 `OverlayIpcClient::global()` 委托 P1 / P4 `Tools3000_Worker.exe`。
 
+pub mod capture_pump;
 pub mod countdown;
 pub mod metrics;
 pub mod render;
+pub mod stop_flow;
+pub mod timeline_recorder;
+
+pub use self::capture_pump::{attach_record_encode_shm, stop_video_frame_producer};
+pub use self::stop_flow::{
+    RecordingFinalizeOutcome, RecordingSessionOptions, RecordingStopResolution,
+    apply_recording_finalize_outcome, cancel_recording_and_hide,
+    drain_pending_recording_finalize_on_ui_thread, stop_recording_and_hide,
+    sync_keycast_recording_docking, validate_recording_output_file,
+};
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use t3k_capture_record::{RecordScopeMode, RecordState, RecordingSettings};
-use t3k_graphics::{
-    GLASS_SHADOW_PAD_SIDE_DIP, GLASS_SHADOW_PAD_TOP_DIP, RectI,
-};
+use t3k_graphics::{GLASS_SHADOW_PAD_SIDE_DIP, GLASS_SHADOW_PAD_TOP_DIP, RectI};
 use t3k_logging::t3k_info;
 use tools3000_ipc_client::HostEnvelope;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -34,21 +43,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, HTCLIENT, HTTRANSPARENT, IDC_HAND,
-    IDC_SIZEALL, KillTimer, LoadCursorW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
+    IDC_SIZEALL, LoadCursorW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MENUCHAR, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::ipc_dispatch::{OverlayUiCommand, push_ui_command};
 use crate::native_win::{
     capture_virtual_screen_bgra, crop_image_buf, hide_native_window, now_epoch_ms,
-    query_virtual_screen_full_rect, resolve_capture_save_dir, resolve_recording_save_dir,
-    resolve_studio_mode_enabled, write_image_png_to_dir, write_image_to_clipboard_dib,
+    query_virtual_screen_full_rect, resolve_capture_save_dir, write_image_png_to_dir,
+    write_image_to_clipboard_dib,
 };
 use crate::theme_sync::OverlayThemeHub;
 
+use self::capture_pump::{set_sync_start_ready, trigger_countdown_sync_start_async};
 use self::countdown::{destroy_countdown_window_locked, render_countdown_window_locked};
 use self::metrics::{
     COMPLETED_AUTO_DISMISS_MS, IndicatorButton, RecordingBarLayout, clamp_panel_to_work_area,
@@ -58,12 +68,14 @@ use self::render::{
     is_cursor_inside_rect, query_work_area_at_point, render_border_window_locked,
     sync_and_render_bar_window_locked,
 };
+use self::stop_flow::{WM_RECORDING_FINALIZE_DONE, apply_session_options_to_indicator};
+use self::timeline_recorder::{set_timeline_recorder_paused, start_timeline_recorder};
 
 pub const CLASS_RECORDING_COUNTDOWN: &str = "Tools3000_RecordingCountdown";
 pub const CLASS_RECORDING_BORDER: &str = "Tools3000_RecordingIndicatorBorder";
 pub const CLASS_RECORDING_INDICATOR: &str = "Tools3000_RecordingIndicator";
 
-const RENDER_TIMER_ID: usize = 3001;
+pub(super) const RENDER_TIMER_ID: usize = 3001;
 
 /// 录制边框实时穿透参数配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +158,19 @@ pub struct RecordingIndicator {
     pub is_dragging: bool,
     pub drag_offset: (i32, i32),
     pub active_layout: RecordingBarLayout,
+    // ── 本次录屏会话快照（#565 同源真相，倒计时/采集/停录严禁回读磁盘旧配置） ──
+    pub session_studio_mode: bool,
+    pub session_format: String,
+    pub session_output_path: String,
+    pub session_zoom_mode: i32,
+    pub session_show_click_effects: bool,
+    pub session_copy_to_clipboard: bool,
+    pub session_fps: u32,
+    pub session_bitrate_mbps: u32,
+    pub session_include_keycast: bool,
+    /// 单一事实源活跃录制累计毫秒（严格扣除暂停时长）。
+    pub active_elapsed_accum_ms: u64,
+    pub active_segment_start_ms: u64,
 }
 
 impl Default for RecordingIndicator {
@@ -201,222 +226,28 @@ impl Default for RecordingIndicator {
             is_dragging: false,
             drag_offset: (0, 0),
             active_layout: RecordingBarLayout::default(),
+            session_studio_mode: true,
+            session_format: "mp4".to_string(),
+            session_output_path: String::new(),
+            session_zoom_mode: 1,
+            session_show_click_effects: false,
+            session_copy_to_clipboard: true,
+            session_fps: 30,
+            session_bitrate_mbps: 8,
+            session_include_keycast: true,
+            active_elapsed_accum_ms: 0,
+            active_segment_start_ms: 0,
         }
     }
 }
 
 static INDICATOR_STATE: OnceLock<Mutex<RecordingIndicator>> = OnceLock::new();
 static COUNTDOWN_LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
-static RECORDING_STARTED_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_COUNTDOWN_FRAME_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_PULSE_FRAME_MS: AtomicU64 = AtomicU64::new(0);
 
-fn state_lock() -> &'static Mutex<RecordingIndicator> {
+pub(super) fn state_lock() -> &'static Mutex<RecordingIndicator> {
     INDICATOR_STATE.get_or_init(|| Mutex::new(RecordingIndicator::default()))
-}
-
-struct VideoFrameProducerHandle {
-    stop: Arc<AtomicBool>,
-    join: Option<std::thread::JoinHandle<()>>,
-}
-
-static VIDEO_FRAME_PRODUCER: OnceLock<Mutex<Option<VideoFrameProducerHandle>>> = OnceLock::new();
-
-fn video_producer_slot() -> &'static Mutex<Option<VideoFrameProducerHandle>> {
-    VIDEO_FRAME_PRODUCER.get_or_init(|| Mutex::new(None))
-}
-
-fn fast_bgra_sample_hash(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let step = (bytes.len() / 512).max(16);
-    let mut i = 0usize;
-    while i + 4 <= bytes.len() {
-        let px = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-        h ^= px as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        i += step;
-    }
-    h ^ (bytes.len() as u64)
-}
-
-pub fn stop_video_frame_producer() {
-    let handle = video_producer_slot()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take();
-    if let Some(mut h) = handle {
-        h.stop.store(true, Ordering::Release);
-        if let Some(j) = h.join.take() {
-            let _ = j.join();
-        }
-    }
-}
-
-/// 绑定 P1 返回的 `record-encode` 共享内存槽并启动真实桌面 BGRA 推流线程。
-pub fn attach_record_encode_shm(
-    session_id: &str,
-    shm_name: &str,
-    frame_slot_bytes: usize,
-    enc_w: u32,
-    enc_h: u32,
-    fps: u32,
-) {
-    if cfg!(test) || shm_name.trim().is_empty() || frame_slot_bytes < 64 || enc_w < 16 || enc_h < 16 {
-        return;
-    }
-    stop_video_frame_producer();
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_t = Arc::clone(&stop);
-    let sid = session_id.to_string();
-    let shm_str = shm_name.to_string();
-    let safe_fps = fps.clamp(5, 60);
-
-    let join = std::thread::Builder::new()
-        .name("t3k-p3-vid-pump".to_string())
-        .spawn(move || {
-            use windows::Win32::Foundation::CloseHandle;
-            use windows::Win32::System::Memory::{
-                FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
-                UnmapViewOfFile,
-            };
-            use windows::core::PCWSTR;
-
-            struct MappedShm {
-                handle: windows::Win32::Foundation::HANDLE,
-                view: MEMORY_MAPPED_VIEW_ADDRESS,
-            }
-            impl Drop for MappedShm {
-                fn drop(&mut self) {
-                    unsafe {
-                        if !self.view.Value.is_null() {
-                            let _ = UnmapViewOfFile(self.view);
-                        }
-                        if !self.handle.is_invalid() {
-                            let _ = CloseHandle(self.handle);
-                        }
-                    }
-                }
-            }
-
-            let wide_shm = crate::native_win::to_wide_null(&shm_str);
-            let hmap = match unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, PCWSTR(wide_shm.as_ptr())) } {
-                Ok(h) => h,
-                Err(err) => {
-                    t3k_logging::t3k_warn!("OpenFileMappingW({}) 失败: {}", shm_str, err);
-                    return;
-                }
-            };
-            let view = unsafe { MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, frame_slot_bytes) };
-            if view.Value.is_null() {
-                t3k_logging::t3k_warn!("MapViewOfFile({}) 返回空指针 (slot_bytes={})", shm_str, frame_slot_bytes);
-                unsafe { let _ = CloseHandle(hmap); }
-                return;
-            }
-            let _shm_guard = MappedShm { handle: hmap, view };
-            let slot_ptr = view.Value as *mut u8;
-
-            let stride = enc_w * 4;
-            let frame_bytes = (stride as usize).saturating_mul(enc_h as usize);
-            if frame_bytes > frame_slot_bytes {
-                return;
-            }
-
-            let mut active_elapsed = std::time::Duration::ZERO;
-            let mut active_segment_start: Option<std::time::Instant> = None;
-            let interval = std::time::Duration::from_millis((1000 / safe_fps as u64).max(15));
-            let in_flight = Arc::new(AtomicBool::new(false));
-            let mut prev_hash: Option<u64> = None;
-            let mut frame_idx: u64 = 0;
-            let mut last_pts: i64 = -1;
-
-            while !stop_t.load(Ordering::Acquire) {
-                let (active, is_recording, rect) = {
-                    let g = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-                    let same = g.visible && g.session_id == sid;
-                    let running = matches!(g.state, RecordState::Recording);
-                    let ended = matches!(g.state, RecordState::Idle | RecordState::Stopping);
-                    (same && !ended, running, g.border.target_rect)
-                };
-                if !active {
-                    break;
-                }
-                if !is_recording {
-                    if let Some(seg) = active_segment_start.take() {
-                        active_elapsed += seg.elapsed();
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                    continue;
-                }
-                if active_segment_start.is_none() {
-                    active_segment_start = Some(std::time::Instant::now());
-                }
-                if in_flight.load(Ordering::Acquire) {
-                    std::thread::sleep(std::time::Duration::from_millis(4));
-                    continue;
-                }
-
-                let cap_rect = RectI::from_xywh(rect.left, rect.top, enc_w as i32, enc_h as i32);
-                if let Some(img) = capture_virtual_screen_bgra(cap_rect) {
-                    let bytes = img.as_bytes();
-                    if bytes.len() >= frame_bytes {
-                        let hash = fast_bgra_sample_hash(&bytes[..frame_bytes]);
-                        let reuse_prev = frame_idx > 0 && prev_hash == Some(hash);
-                        if !reuse_prev {
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(bytes.as_ptr(), slot_ptr, frame_bytes);
-                            }
-                            std::sync::atomic::fence(Ordering::SeqCst);
-                            prev_hash = Some(hash);
-                        }
-                        let cur_elapsed = active_elapsed
-                            + active_segment_start
-                                .map(|s| s.elapsed())
-                                .unwrap_or(std::time::Duration::ZERO);
-                        let elapsed_pts = (cur_elapsed.as_secs_f64() * (safe_fps as f64)).round() as i64;
-                        let pts = elapsed_pts.max(last_pts + 1);
-                        last_pts = pts;
-                        let is_key = frame_idx.is_multiple_of((safe_fps as u64) * 2);
-                        frame_idx += 1;
-
-                        in_flight.store(true, Ordering::Release);
-                        let fl_cb = Arc::clone(&in_flight);
-                        let sent = OverlayIpcClient::global().delegate_to_worker(
-                            "record-encode",
-                            "video-frame",
-                            json!({
-                                "sessionId": sid,
-                                "pts": pts,
-                                "width": enc_w,
-                                "height": enc_h,
-                                "stride": stride,
-                                "pixelFormat": "bgra32",
-                                "isKeyFrame": is_key,
-                                "reusePreviousFrame": reuse_prev
-                            }),
-                            move |_| {
-                                fl_cb.store(false, Ordering::Release);
-                            },
-                        );
-                        if sent == 0 {
-                            in_flight.store(false, Ordering::Release);
-                        } else if let Ok(mut g) = state_lock().lock()
-                            && g.visible
-                            && g.session_id == sid
-                        {
-                            g.frame_count = frame_idx;
-                        }
-                    }
-                }
-                std::thread::sleep(interval);
-            }
-        })
-        .ok();
-
-    *video_producer_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(VideoFrameProducerHandle {
-        stop,
-        join,
-    });
 }
 
 fn render_recording_windows_locked(guard: &mut RecordingIndicator, now_ms: u64) {
@@ -454,47 +285,52 @@ fn render_recording_windows_locked(guard: &mut RecordingIndicator, now_ms: u64) 
     }
 }
 
-/// 开启或刷新 `LivePassthrough` 录屏指示边框、控制条与可选倒计时窗。
-pub fn start_or_update_recording_indicator(
+/// 带完整会话快照开启或刷新 `LivePassthrough` 录屏指示边框、控制条与可选倒计时窗。
+pub fn start_recording_indicator_with_session(
     session_id: impl Into<String>,
     target_rect: RectI,
     scope: RecordScopeMode,
     state: RecordState,
     countdown_remaining_sec: u32,
+    session_opts: Option<&RecordingSessionOptions>,
 ) -> RecordingIndicator {
     let now = now_epoch_ms();
     let sid: String = session_id.into();
-    let snap = {
+    let (snap, started_new_recording_now, should_dock_keycast) = {
         let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
         let same_session = guard.visible && guard.session_id == sid;
         if !same_session {
-            let cfg = crate::native_win::load_sandbox_config();
-            let rec_cfg = cfg.get("recording");
-            guard.system_audio_active = rec_cfg
-                .and_then(|r| r.get("captureSystemAudio").or_else(|| r.get("recordSystemAudio")))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            guard.microphone_active = rec_cfg
-                .and_then(|r| r.get("captureMicrophone").or_else(|| r.get("recordMicrophone")))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
             guard.target_window_minimized = false;
             guard.storage_warning = false;
             guard.estimated_remaining_sec = -1;
             guard.performance_limited = false;
             guard.effective_fps = 0.0;
-            guard.session_id = sid;
+            guard.session_id = sid.clone();
             guard.floating_bar.bar_rect = RectI::default();
             guard.logical_width = 0;
             guard.frame_count = 0;
             guard.floating_bar.elapsed_ms = 0;
+            guard.floating_bar.mic_muted = false;
+            guard.floating_bar.sys_muted = false;
+            guard.active_elapsed_accum_ms = 0;
+            guard.active_segment_start_ms = 0;
             guard.saving = false;
             guard.completed = false;
             guard.completed_is_gif = false;
             guard.completed_file_path.clear();
             guard.collapsed_mini = false;
             guard.pulse_origin_ms = now;
+
+            if let Some(opts) = session_opts {
+                apply_session_options_to_indicator(&mut guard, opts, scope);
+            } else {
+                let default_opts = RecordingSessionOptions::default();
+                apply_session_options_to_indicator(&mut guard, &default_opts, scope);
+            }
+        } else if let Some(opts) = session_opts {
+            apply_session_options_to_indicator(&mut guard, opts, scope);
         }
+
         let effective_state = if countdown_remaining_sec > 0 {
             RecordState::Countdown
         } else {
@@ -509,35 +345,50 @@ pub fn start_or_update_recording_indicator(
             matches!(effective_state, RecordState::Recording),
         );
         guard.floating_bar.countdown_remaining_sec = countdown_remaining_sec;
-        if countdown_remaining_sec > 0 {
+        let started_now = if countdown_remaining_sec > 0 {
+            set_sync_start_ready(false);
             if guard.countdown_start_ms == 0 {
                 guard.countdown_start_ms = now;
                 guard.countdown_digit_ms = now;
                 guard.countdown_initial_total = countdown_remaining_sec;
                 guard.countdown_last_digit = countdown_remaining_sec;
             }
+            false
         } else {
             guard.countdown_start_ms = 0;
             guard.countdown_digit_ms = 0;
             guard.countdown_last_digit = 0;
-        }
+            if matches!(effective_state, RecordState::Recording) && guard.active_segment_start_ms == 0 {
+                guard.active_segment_start_ms = now;
+                set_sync_start_ready(true);
+                !same_session
+            } else {
+                false
+            }
+        };
 
         COUNTDOWN_LAST_TICK_MS.store(now, Ordering::Release);
         LAST_COUNTDOWN_FRAME_MS.store(now, Ordering::Release);
         LAST_PULSE_FRAME_MS.store(now, Ordering::Release);
-        if countdown_remaining_sec == 0 && matches!(effective_state, RecordState::Recording) {
-            RECORDING_STARTED_MS.store(now, Ordering::Release);
-        }
 
         render_recording_windows_locked(&mut guard, now);
-        guard.clone()
+        (guard.clone(), started_now, guard.session_include_keycast)
     };
+
+    if should_dock_keycast {
+        sync_keycast_recording_docking(true, snap.border.target_rect);
+    }
+    if started_new_recording_now {
+        start_timeline_recorder(snap.border.target_rect, snap.session_fps.max(15));
+    }
 
     let theme = OverlayThemeHub::global().snapshot();
     t3k_info!(
-        "录屏指示器激活: session={}, state={:?}, area={}x{}, theme_dark={}",
+        "录屏指示器激活: session={}, state={:?}, studio={}, fmt={}, area={}x{}, theme_dark={}",
         snap.session_id,
         snap.state,
+        snap.session_studio_mode,
+        snap.session_format,
         snap.border.target_rect.width(),
         snap.border.target_rect.height(),
         theme.effective_dark
@@ -545,11 +396,35 @@ pub fn start_or_update_recording_indicator(
     snap
 }
 
+/// 兼容入口：开启或刷新 `LivePassthrough` 录屏指示边框、控制条与可选倒计时窗。
+pub fn start_or_update_recording_indicator(
+    session_id: impl Into<String>,
+    target_rect: RectI,
+    scope: RecordScopeMode,
+    state: RecordState,
+    countdown_remaining_sec: u32,
+) -> RecordingIndicator {
+    start_recording_indicator_with_session(
+        session_id,
+        target_rect,
+        scope,
+        state,
+        countdown_remaining_sec,
+        None,
+    )
+}
+
 /// 更新录制控制条时长与实时双轨音量电平表（0.0 ~ 1.0）。
 pub fn update_recording_telemetry(elapsed_ms: u64, mic_level: f32, sys_level: f32) {
     let now = now_epoch_ms();
     let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-    guard.floating_bar.elapsed_ms = elapsed_ms;
+    if elapsed_ms > 0 {
+        guard.floating_bar.elapsed_ms = elapsed_ms;
+        guard.active_elapsed_accum_ms = elapsed_ms;
+        if matches!(guard.state, RecordState::Recording) {
+            guard.active_segment_start_ms = now;
+        }
+    }
     guard.floating_bar.mic_level_norm = mic_level.clamp(0.0, 1.0);
     guard.floating_bar.sys_level_norm = sys_level.clamp(0.0, 1.0);
     if mic_level > 0.001 {
@@ -612,14 +487,26 @@ pub fn toggle_sys_muted() -> bool {
     muted
 }
 
-/// 切换暂停 / 恢复并向 P4 推流编码器同步控制命令。
+/// 切换暂停 / 恢复并向 P4 推流编码器同步控制命令（精准冻结/续接活跃时长与事件轨）。
 pub fn toggle_pause_recording() -> RecordState {
     let now = now_epoch_ms();
     let (next_state, session_id, target_rect, was_visible) = {
         let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
         guard.state = match guard.state {
-            RecordState::Recording => RecordState::Paused,
-            RecordState::Paused => RecordState::Recording,
+            RecordState::Recording => {
+                if guard.active_segment_start_ms > 0 {
+                    guard.active_elapsed_accum_ms = guard
+                        .active_elapsed_accum_ms
+                        .saturating_add(now.saturating_sub(guard.active_segment_start_ms));
+                    guard.active_segment_start_ms = 0;
+                    guard.floating_bar.elapsed_ms = guard.active_elapsed_accum_ms;
+                }
+                RecordState::Paused
+            }
+            RecordState::Paused => {
+                guard.active_segment_start_ms = now;
+                RecordState::Recording
+            }
             other => other,
         };
         guard.border = LivePassthroughBorderSpec::from_rect(
@@ -636,6 +523,7 @@ pub fn toggle_pause_recording() -> RecordState {
             guard.visible,
         )
     };
+    set_timeline_recorder_paused(next_state == RecordState::Paused);
     if was_visible && matches!(next_state, RecordState::Recording | RecordState::Paused) {
         crate::capture::live_window::sync_recording_shortcut_hint(next_state, target_rect);
     }
@@ -733,23 +621,29 @@ pub fn toggle_send_to_back() -> bool {
     in_bg
 }
 
-/// 跳过倒计时立即进入正式录制。
+/// 跳过倒计时立即进入正式录制（留 65ms DWM 消隐后发 `recording.syncStart` 实现音画锁相）。
 pub fn skip_countdown() {
     let now = now_epoch_ms();
-    let target_rect = {
+    let (target_rect, sid, fps) = {
         let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
         if !guard.visible || guard.floating_bar.countdown_remaining_sec == 0 {
             return;
         }
         guard.floating_bar.countdown_remaining_sec = 0;
         guard.state = RecordState::Recording;
+        guard.active_elapsed_accum_ms = 0;
+        guard.active_segment_start_ms = now;
         guard.border = LivePassthroughBorderSpec::from_rect(guard.border.target_rect, true);
-        RECORDING_STARTED_MS.store(now, Ordering::Release);
         destroy_countdown_window_locked(&mut guard);
         render_recording_windows_locked(&mut guard, now);
-        guard.border.target_rect
+        (
+            guard.border.target_rect,
+            guard.session_id.clone(),
+            guard.session_fps.max(15),
+        )
     };
     crate::capture::live_window::sync_recording_shortcut_hint(RecordState::Recording, target_rect);
+    trigger_countdown_sync_start_async(sid, target_rect, fps);
 }
 
 /// 切换保存中状态指示条（屏蔽录制控制按钮防重入，并立即隐藏录屏快捷键指引条防滞留）。
@@ -801,205 +695,6 @@ pub fn reload_recording_indicator_theme() {
     }
 }
 
-/// 取消/异常退出当前录屏会话并原子隐藏全部录屏浮窗与 `Tools3000_ShortcutHintOverlay`。
-pub fn cancel_recording_and_hide() -> bool {
-    let snap = {
-        let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-        if !guard.visible {
-            drop(guard);
-            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_if_recording();
-            return false;
-        }
-        guard.visible = false;
-        guard.saving = false;
-        guard.completed = false;
-        guard.state = RecordState::Idle;
-        guard.floating_bar.countdown_remaining_sec = 0;
-        guard.is_dragging = false;
-        guard.pressed_button = IndicatorButton::None;
-        guard.hovered_button = IndicatorButton::None;
-        if guard.bar_hwnd_raw != 0 {
-            let h = HWND(guard.bar_hwnd_raw as *mut c_void);
-            unsafe {
-                let _ = KillTimer(Some(h), RENDER_TIMER_ID);
-            }
-        }
-        destroy_countdown_window_locked(&mut guard);
-        guard.clone()
-    };
-
-    crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
-    stop_video_frame_producer();
-    hide_native_window("recording_countdown", snap.countdown_hwnd_raw);
-    hide_native_window("recording_indicator_border", snap.border_hwnd_raw);
-    hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
-
-    if !snap.session_id.is_empty() && OverlayIpcClient::global().has_pipe_session() {
-        let _ = OverlayIpcClient::global().delegate_to_worker(
-            "record-encode",
-            "cancel",
-            json!({ "sessionId": snap.session_id }),
-            |_| {},
-        );
-    }
-    true
-}
-
-/// 停录并通过 IPC 委托 P1 -> P4 `Tools3000_Worker.exe` 完成 `record-encode` 封装收尾。
-pub fn stop_recording_and_hide() -> bool {
-    let snap = {
-        let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-        if !guard.visible {
-            drop(guard);
-            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_if_recording();
-            return false;
-        }
-        guard.visible = false;
-        guard.saving = false;
-        guard.completed = false;
-        guard.state = RecordState::Stopping;
-        guard.is_dragging = false;
-        guard.pressed_button = IndicatorButton::None;
-        guard.hovered_button = IndicatorButton::None;
-        if guard.bar_hwnd_raw != 0 {
-            let h = HWND(guard.bar_hwnd_raw as *mut c_void);
-            unsafe {
-                let _ = KillTimer(Some(h), RENDER_TIMER_ID);
-            }
-        }
-        guard.clone()
-    };
-
-    // P0 防滞留防线：录屏结束必须立即隐藏 Tools3000_ShortcutHintOverlay 并终止 45ms Watchdog 定时器
-    crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
-    stop_video_frame_producer();
-
-    let safe_id = if snap.session_id.is_empty() {
-        format!("rec_{}", now_epoch_ms())
-    } else {
-        snap.session_id.clone()
-    };
-    let expected_out_path = resolve_recording_save_dir().join(format!("record_{safe_id}.mp4"));
-    let finalize_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let finalize_flag = std::sync::Arc::clone(&finalize_done);
-    let has_pipe = OverlayIpcClient::global().has_pipe_session();
-
-    let _ = OverlayIpcClient::global().delegate_to_worker(
-        "record-encode",
-        "finalize",
-        json!({
-            "sessionId": snap.session_id,
-            "outputPath": expected_out_path.display().to_string(),
-            "elapsedMs": snap.floating_bar.elapsed_ms,
-            "format": snap.settings.format,
-            "fps": snap.settings.fps,
-            "bitrate": snap.settings.bitrate
-        }),
-        move |_| {
-            finalize_flag.store(true, Ordering::Release);
-        },
-    );
-
-    if !cfg!(test) {
-        show_saving_indicator();
-    } else {
-        hide_native_window("recording_countdown", snap.countdown_hwnd_raw);
-        hide_native_window("recording_indicator_border", snap.border_hwnd_raw);
-        hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
-    }
-
-    if has_pipe {
-        let wait_start = std::time::Instant::now();
-        let mut finalized_seen_at: Option<std::time::Instant> = None;
-        while wait_start.elapsed() < std::time::Duration::from_millis(6000) {
-            let fin = finalize_done.load(Ordering::Acquire);
-            if fin && is_valid_mp4_file(&expected_out_path) {
-                break;
-            }
-            if fin {
-                let first = finalized_seen_at.get_or_insert_with(std::time::Instant::now);
-                if first.elapsed() >= std::time::Duration::from_millis(500) {
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-
-    let out_mp4 = ensure_recording_mp4_output(&safe_id);
-    if resolve_studio_mode_enabled() {
-        hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
-        let studio_hwnd_raw = if let Ok(mut studio) =
-            crate::studio_ocr::studio_preview::global_studio_preview().try_lock()
-        {
-            studio.open_session(
-                out_mp4.display().to_string(),
-                snap.border.target_rect.width().max(320) as u32,
-                snap.border.target_rect.height().max(240) as u32,
-                true,
-            );
-            studio.hwnd_raw
-        } else {
-            0
-        };
-        if studio_hwnd_raw != 0 {
-            force_bring_studio_to_foreground(HWND(studio_hwnd_raw as *mut c_void));
-        }
-    } else if !cfg!(test) {
-        let dur_sec = (snap.floating_bar.elapsed_ms as f64) / 1000.0;
-        show_completed_indicator(out_mp4.display().to_string(), dur_sec);
-    }
-    true
-}
-
-fn force_bring_studio_to_foreground(hwnd: HWND) {
-    if cfg!(test) || hwnd.is_invalid() || hwnd.0.is_null() {
-        return;
-    }
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_NOTOPMOST,
-        HWND_TOPMOST, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, ShowWindow,
-    };
-    unsafe {
-        let fg = GetForegroundWindow();
-        let cur_tid = GetCurrentThreadId();
-        let fg_tid = if !fg.is_invalid() && !fg.0.is_null() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let attached = fg_tid != 0
-            && fg_tid != cur_tid
-            && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE,
-        );
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_NOTOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE,
-        );
-        let _ = SetForegroundWindow(hwnd);
-        if attached {
-            let _ = AttachThreadInput(cur_tid, fg_tid, false);
-        }
-    }
-}
-
 /// 当前是否处于录屏倒计时或录制/暂停会话中。
 pub fn is_recording_active() -> bool {
     let guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
@@ -1032,8 +727,10 @@ pub fn take_recording_snapshot() -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// 主消息循环定时驱动录屏倒计时 60FPS 动效、递减、录制时长刷新与完成态自动隐藏。
+/// 主消息循环定时驱动录屏倒计时 60FPS 动效、递减、录制时长刷新、异步停录终态与完成态自动隐藏。
 pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
+    drain_pending_recording_finalize_on_ui_thread();
+
     let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     if !guard.visible {
         return;
@@ -1071,17 +768,22 @@ pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
             guard.floating_bar.countdown_remaining_sec -= 1;
             if guard.floating_bar.countdown_remaining_sec == 0 {
                 guard.state = RecordState::Recording;
+                guard.active_elapsed_accum_ms = 0;
+                guard.active_segment_start_ms = now_ms;
                 guard.border =
                     LivePassthroughBorderSpec::from_rect(guard.border.target_rect, true);
-                RECORDING_STARTED_MS.store(now_ms, Ordering::Release);
                 destroy_countdown_window_locked(&mut guard);
                 render_recording_windows_locked(&mut guard, now_ms);
                 let rect = guard.border.target_rect;
+                let sid = guard.session_id.clone();
+                let fps = guard.session_fps.max(15);
                 drop(guard);
                 crate::capture::live_window::sync_recording_shortcut_hint(
                     RecordState::Recording,
                     rect,
                 );
+                // 倒计时归零后留 65ms DWM 消隐 -> 发送 recording.syncStart 锁相音画零点并启动事件轨
+                trigger_countdown_sync_start_async(sid, rect, fps);
                 return;
             }
             render_recording_windows_locked(&mut guard, now_ms);
@@ -1097,14 +799,13 @@ pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
         }
     } else if matches!(guard.state, RecordState::Recording | RecordState::Paused) {
         let mut need_render = false;
-        if matches!(guard.state, RecordState::Recording) {
-            let started = RECORDING_STARTED_MS.load(Ordering::Acquire);
-            if started > 0 {
-                let new_elapsed = now_ms.saturating_sub(started);
-                if new_elapsed / 250 != guard.floating_bar.elapsed_ms / 250 {
-                    guard.floating_bar.elapsed_ms = new_elapsed;
-                    need_render = true;
-                }
+        if matches!(guard.state, RecordState::Recording) && guard.active_segment_start_ms > 0 {
+            let new_elapsed = guard
+                .active_elapsed_accum_ms
+                .saturating_add(now_ms.saturating_sub(guard.active_segment_start_ms));
+            if new_elapsed / 250 != guard.floating_bar.elapsed_ms / 250 {
+                guard.floating_bar.elapsed_ms = new_elapsed;
+                need_render = true;
             }
         }
         let last_pulse = LAST_PULSE_FRAME_MS.load(Ordering::Acquire);
@@ -1113,70 +814,6 @@ pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
             render_recording_windows_locked(&mut guard, now_ms);
         }
     }
-}
-
-pub const MIN_VALID_RECORDING_MP4_BYTES: usize = 1024;
-
-pub fn build_fallback_recording_mp4_bytes() -> Vec<u8> {
-    // 合法 ISO BMFF MP4 容器（ftyp 24B + moov/mvhd 116B + mdat 1408B = 1548B >= 1536B）
-    const FTYP_SIZE: usize = 24;
-    const MOOV_SIZE: usize = 116;
-    const MDAT_SIZE: usize = 1408;
-    let mut mp4 = Vec::with_capacity(FTYP_SIZE + MOOV_SIZE + MDAT_SIZE);
-    mp4.extend_from_slice(&(FTYP_SIZE as u32).to_be_bytes());
-    mp4.extend_from_slice(b"ftyp");
-    mp4.extend_from_slice(b"isom");
-    mp4.extend_from_slice(&512u32.to_be_bytes());
-    mp4.extend_from_slice(b"isomiso2");
-    mp4.extend_from_slice(&(MOOV_SIZE as u32).to_be_bytes());
-    mp4.extend_from_slice(b"moov");
-    mp4.extend_from_slice(&108u32.to_be_bytes());
-    mp4.extend_from_slice(b"mvhd");
-    mp4.resize(FTYP_SIZE + MOOV_SIZE, 0);
-    mp4[FTYP_SIZE + 8 + 16..FTYP_SIZE + 8 + 20].copy_from_slice(&1000u32.to_be_bytes());
-    mp4[FTYP_SIZE + 8 + 20..FTYP_SIZE + 8 + 24].copy_from_slice(&1000u32.to_be_bytes());
-    mp4[FTYP_SIZE + 8 + 104..FTYP_SIZE + 8 + 108].copy_from_slice(&2u32.to_be_bytes());
-    mp4.extend_from_slice(&(MDAT_SIZE as u32).to_be_bytes());
-    mp4.extend_from_slice(b"mdat");
-    mp4.resize(FTYP_SIZE + MOOV_SIZE + MDAT_SIZE, 0);
-    mp4
-}
-
-fn is_valid_mp4_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if meta.len() < MIN_VALID_RECORDING_MP4_BYTES as u64 {
-        return false;
-    }
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut hdr = [0u8; 8];
-    use std::io::Read;
-    f.read_exact(&mut hdr).is_ok() && &hdr[4..8] == b"ftyp"
-}
-
-fn ensure_recording_mp4_output_in_dir(rec_dir: &Path, session_id: &str) -> std::path::PathBuf {
-    let safe_id = if session_id.is_empty() {
-        format!("rec_{}", now_epoch_ms())
-    } else {
-        session_id.to_string()
-    };
-    let out_path = rec_dir.join(format!("record_{safe_id}.mp4"));
-    if is_valid_mp4_file(&out_path) {
-        return out_path;
-    }
-
-    let mp4 = build_fallback_recording_mp4_bytes();
-    let _ = t3k_system::fs_atomic::atomic_write_bytes(&out_path, &mp4, false);
-    t3k_info!("屏幕录制已保存: {}", out_path.display());
-    out_path
-}
-
-fn ensure_recording_mp4_output(session_id: &str) -> std::path::PathBuf {
-    let rec_dir = resolve_recording_save_dir();
-    ensure_recording_mp4_output_in_dir(&rec_dir, session_id)
 }
 
 /// 进程热重启 Ledger 恢复钩子：重绘录制态红色外框与控制条。
@@ -1231,7 +868,7 @@ fn client_phys_to_logical_panel(lparam: LPARAM, ui_scale: f32) -> (f32, f32) {
     )
 }
 
-fn copy_file_path_to_clipboard(path: &str) -> bool {
+pub(super) fn copy_file_path_to_clipboard(path: &str) -> bool {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -1307,8 +944,8 @@ fn execute_bar_button_action(btn: IndicatorButton) {
             let _ = toggle_send_to_back();
         }
         IndicatorButton::Shortcuts => {
-            // 修复原 `"openShortcuts"` 跨进程静默丢弃断链：直接就地弹出原生 `CaptureBindingPopup`（录屏 Tab），不打断录制
-            let (owner_hwnd, anchor) = {
+            // 就地弹出原生 `CaptureBindingPopup`（录屏 Tab），并同步通知 P1 `recording.openShortcuts`
+            let (owner_hwnd, anchor, sid) = {
                 let st = state_lock().lock().unwrap_or_else(|p| p.into_inner());
                 let h = HWND(st.bar_hwnd_raw as *mut c_void);
                 let rc = if st.floating_bar.bar_rect.is_valid() {
@@ -1316,13 +953,19 @@ fn execute_bar_button_action(btn: IndicatorButton) {
                 } else {
                     RectI::from_xywh(600, 120, 320, 44)
                 };
-                (h, rc)
+                (h, rc, st.session_id.clone())
             };
             crate::capture::live_window::binding_popup::open_binding_popup(
                 owner_hwnd,
                 crate::capture::live_window::binding_popup::BindingScope::Record,
                 anchor,
             );
+            if OverlayIpcClient::global().has_pipe_session() {
+                let _ = OverlayIpcClient::global().notify_host(
+                    "recording.openShortcuts",
+                    json!({ "sessionId": sid }),
+                );
+            }
         }
         IndicatorButton::Snapshot => {
             let _ = take_recording_snapshot();
@@ -1581,8 +1224,21 @@ pub(super) unsafe extern "system" fn recording_bar_wnd_proc(
             tick_recording_countdown_and_telemetry(now_epoch_ms());
             LRESULT(0)
         }
+        WM_RECORDING_FINALIZE_DONE => {
+            drain_pending_recording_finalize_on_ui_thread();
+            LRESULT(0)
+        }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-            let _ = stop_recording_and_hide();
+            let in_countdown = {
+                let g = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                matches!(g.state, RecordState::Countdown)
+                    || g.floating_bar.countdown_remaining_sec > 0
+            };
+            if in_countdown {
+                let _ = cancel_recording_and_hide();
+            } else {
+                let _ = stop_recording_and_hide();
+            }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_SPACE.0 => {
@@ -1804,40 +1460,150 @@ mod tests {
     }
 
     #[test]
-    fn fallback_recording_mp4_bytes_exceed_1kb_and_ignore_undersized_files() {
-        let bytes = build_fallback_recording_mp4_bytes();
-        assert!(bytes.len() >= 1536, "fallback MP4 too small: {}", bytes.len());
-        assert_eq!(&bytes[4..8], b"ftyp");
-        assert!(bytes.windows(4).any(|w| w == b"moov"));
-        assert!(bytes.windows(4).any(|w| w == b"mdat"));
-
-        let tmp = std::env::temp_dir().join(format!("t3k_rec_mp4_test_{}", std::process::id()));
+    fn finalize_never_creates_fake_mp4_and_routes_by_session_studio_mode() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let _cleanup = TestWindowCleanup;
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_rec_no_fake_mp4_{}_{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
-        // 放入一个 <1024B 的损坏/小文件，以及一个无关历史合法 MP4，确保两者都不会被误复用或串片
-        std::fs::write(tmp.join("record_old_small.mp4"), vec![0u8; 652]).unwrap();
-        std::fs::write(tmp.join("record_old_valid.mp4"), &bytes).unwrap();
 
-        let generated = ensure_recording_mp4_output_in_dir(&tmp, "sess_new");
+        // 1. 缺失文件或 <=2KB 空壳 MP4 必走 Failed，绝不伪造文件
+        let missing = tmp.join("missing_rec.mp4");
+        let res_missing = apply_recording_finalize_outcome(RecordingFinalizeOutcome {
+            session_id: "sess_missing".to_string(),
+            worker_ok: true,
+            output_path: missing.display().to_string(),
+            format: "mp4".to_string(),
+            studio_mode: true,
+            copy_to_clipboard: true,
+            elapsed_ms: 1500,
+            width: 640,
+            height: 360,
+            error_message: String::new(),
+            timeline: t3k_capture_record::StudioTimelineData::default(),
+        });
+        assert!(matches!(res_missing, RecordingStopResolution::Failed { .. }));
+        assert!(!missing.exists(), "严禁伪造假 MP4 文件");
+
+        let tiny = tmp.join("tiny_shell.mp4");
+        std::fs::write(&tiny, vec![0u8; 1548]).unwrap();
+        assert!(validate_recording_output_file(&tiny, "mp4").is_err());
+
+        // 2. 构造合法真实尺寸 MP4 (>2KB 且含 ftyp + moov + mdat)
+        let mut valid_mp4 = Vec::with_capacity(4096);
+        valid_mp4.extend_from_slice(&24u32.to_be_bytes());
+        valid_mp4.extend_from_slice(b"ftypisom\0\0\x02\0isomiso2");
+        valid_mp4.extend_from_slice(&16u32.to_be_bytes());
+        valid_mp4.extend_from_slice(b"moov\0\0\0\0\0\0\0\0");
+        valid_mp4.extend_from_slice(&4000u32.to_be_bytes());
+        valid_mp4.extend_from_slice(b"mdat");
+        valid_mp4.resize(4096, 0x11);
+
+        let real_mp4 = tmp.join("real_rec.mp4");
+        std::fs::write(&real_mp4, &valid_mp4).unwrap();
+        assert!(validate_recording_output_file(&real_mp4, "mp4").is_ok());
+
+        // 3. session_studio_mode=false 时直出且按 copy_to_clipboard=true 标记复制
+        let res_direct = apply_recording_finalize_outcome(RecordingFinalizeOutcome {
+            session_id: "sess_direct".to_string(),
+            worker_ok: true,
+            output_path: real_mp4.display().to_string(),
+            format: "mp4".to_string(),
+            studio_mode: false,
+            copy_to_clipboard: true,
+            elapsed_ms: 2200,
+            width: 640,
+            height: 360,
+            error_message: String::new(),
+            timeline: t3k_capture_record::StudioTimelineData::default(),
+        });
         assert_eq!(
-            generated.file_name().and_then(|s| s.to_str()),
-            Some("record_sess_new.mp4")
+            res_direct,
+            RecordingStopResolution::CompletedDirect {
+                path: real_mp4.display().to_string(),
+                copied_to_clipboard: true,
+            }
         );
-        let written = std::fs::read(&generated).unwrap();
-        assert!(written.len() >= 1536);
-        assert_eq!(&written[4..8], b"ftyp");
+
+        // 4. session_studio_mode=true 且非 GIF 时打开演播室
+        let res_studio = apply_recording_finalize_outcome(RecordingFinalizeOutcome {
+            session_id: "sess_studio".to_string(),
+            worker_ok: true,
+            output_path: real_mp4.display().to_string(),
+            format: "mp4".to_string(),
+            studio_mode: true,
+            copy_to_clipboard: false,
+            elapsed_ms: 2200,
+            width: 640,
+            height: 360,
+            error_message: String::new(),
+            timeline: t3k_capture_record::StudioTimelineData::default(),
+        });
+        assert_eq!(
+            res_studio,
+            RecordingStopResolution::OpenedStudio {
+                path: real_mp4.display().to_string(),
+            }
+        );
+        if let Ok(mut st) = crate::studio_ocr::studio_preview::global_studio_preview().lock() {
+            st.close_window();
+            crate::native_win::destroy_native_window("studio_preview_window", &mut st.hwnd_raw);
+        }
+
+        // 5. GIF / WebM 格式头校验
+        let gif_path = tmp.join("ok.gif");
+        let mut gif_bytes = b"GIF89a".to_vec();
+        gif_bytes.resize(128, 0);
+        std::fs::write(&gif_path, &gif_bytes).unwrap();
+        assert!(validate_recording_output_file(&gif_path, "gif").is_ok());
+
+        let webm_path = tmp.join("ok.webm");
+        let mut webm_bytes = vec![0x1A, 0x45, 0xDF, 0xA3];
+        webm_bytes.resize(600, 0);
+        std::fs::write(&webm_path, &webm_bytes).unwrap();
+        assert!(validate_recording_output_file(&webm_path, "webm").is_ok());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn fast_bgra_sample_hash_detects_static_and_changed_frames() {
-        let f1 = vec![42u8; 64 * 64 * 4];
-        let mut f2 = f1.clone();
-        assert_eq!(fast_bgra_sample_hash(&f1), fast_bgra_sample_hash(&f2));
-        f2[256] = 250;
-        assert_ne!(fast_bgra_sample_hash(&f1), fast_bgra_sample_hash(&f2));
-        stop_video_frame_producer();
+    fn pause_duration_is_excluded_from_elapsed_recording_ms() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let _cleanup = TestWindowCleanup;
+        let _ = start_or_update_recording_indicator(
+            "rec_pause_clock",
+            RectI::new(100, 100, 740, 460),
+            RecordScopeMode::Region,
+            RecordState::Recording,
+            0,
+        );
+        {
+            let mut g = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+            g.active_elapsed_accum_ms = 0;
+            g.active_segment_start_ms = 10_000;
+        }
+        tick_recording_countdown_and_telemetry(12_000);
+        assert_eq!(current_indicator_snapshot().floating_bar.elapsed_ms, 2_000);
+
+        // 暂停：冻结于当前累计，之后任意流逝都不增加 elapsed_ms
+        {
+            let mut g = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+            g.active_elapsed_accum_ms = 2_000;
+            g.active_segment_start_ms = 0;
+            g.state = RecordState::Paused;
+            g.floating_bar.elapsed_ms = 2_000;
+        }
+        tick_recording_countdown_and_telemetry(42_000);
+        assert_eq!(
+            current_indicator_snapshot().floating_bar.elapsed_ms,
+            2_000,
+            "暂停 30 秒绝不可计入录制时长"
+        );
+        let _ = cancel_recording_and_hide();
     }
 
     #[test]

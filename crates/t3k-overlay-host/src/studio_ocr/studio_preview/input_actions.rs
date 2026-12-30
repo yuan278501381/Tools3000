@@ -8,9 +8,76 @@ use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_MAXIMIZE, SW_RESTORE,
 use super::drawers::DrawerTab;
 use super::input::{DragState, is_ctrl_down, is_shift_down};
 use super::render::StudioHitLayout;
+use super::stage_render::{compute_stage_shell_rect, evaluate_stage_camera_crop_for};
 use super::{InlineEditTarget, StudioPreviewWindow};
 
 impl StudioPreviewWindow {
+    /// 与 `stage_render::draw_stage` 完全同源：把归一化视频坐标 `(0..1, 0..1)` 映射为舞台 DIP 像素坐标。
+    pub(super) fn stage_video_norm_to_dip(
+        &self,
+        lo: &StudioHitLayout,
+        cur_ms: i64,
+        nx: f32,
+        ny: f32,
+    ) -> (f32, f32) {
+        let shell = compute_stage_shell_rect(
+            lo.canvas_rect,
+            self.render_config.padding_ratio,
+            self.raw_mode_preview,
+        );
+        let cam = evaluate_stage_camera_crop_for(
+            self.source_width,
+            self.source_height,
+            &self.render_config,
+            &self.timeline,
+            self.raw_mode_preview,
+            self.playing,
+            cur_ms,
+            self.selected_zoom_idx,
+        );
+        let sw = self.source_width.max(16) as f32;
+        let sh = self.source_height.max(16) as f32;
+        let sh_w = (shell.right - shell.left).max(1.0);
+        let sh_h = (shell.bottom - shell.top).max(1.0);
+        let u = (nx * sw - cam.crop_x) / cam.crop_w.max(1.0);
+        let v = (ny * sh - cam.crop_y) / cam.crop_h.max(1.0);
+        (shell.left + u * sh_w, shell.top + v * sh_h)
+    }
+
+    /// 与 `stage_render::draw_stage` 严格互逆：把舞台 DIP 点击坐标逆映射回归一化视频坐标 `(0..1, 0..1)`。
+    pub(super) fn stage_dip_to_video_norm(
+        &self,
+        lo: &StudioHitLayout,
+        cur_ms: i64,
+        lx: f32,
+        ly: f32,
+    ) -> (f32, f32) {
+        let shell = compute_stage_shell_rect(
+            lo.canvas_rect,
+            self.render_config.padding_ratio,
+            self.raw_mode_preview,
+        );
+        let cam = evaluate_stage_camera_crop_for(
+            self.source_width,
+            self.source_height,
+            &self.render_config,
+            &self.timeline,
+            self.raw_mode_preview,
+            self.playing,
+            cur_ms,
+            self.selected_zoom_idx,
+        );
+        let sw = self.source_width.max(16) as f32;
+        let sh = self.source_height.max(16) as f32;
+        let sh_w = (shell.right - shell.left).max(1.0);
+        let sh_h = (shell.bottom - shell.top).max(1.0);
+        let u = (lx - shell.left) / sh_w;
+        let v = (ly - shell.top) / sh_h;
+        let nx = safe_clamp_f32((cam.crop_x + u * cam.crop_w) / sw, 0.01, 0.99);
+        let ny = safe_clamp_f32((cam.crop_y + v * cam.crop_h) / sh, 0.01, 0.99);
+        (nx, ny)
+    }
+
     pub(super) fn handle_stage_mouse_down(
         &mut self,
         hwnd: HWND,
@@ -20,16 +87,16 @@ impl StudioPreviewWindow {
     ) {
         let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
         let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
-        let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.02, 0.98);
-        let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.02, 0.98);
+        let canvas_nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.02, 0.98);
+        let canvas_ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.02, 0.98);
 
         if self.active_drawer == DrawerTab::Camera
             && let Some(zi) = self.selected_zoom_idx
             && zi < self.timeline.zoom_segments.len()
         {
             self.push_undo_snapshot();
-            self.timeline.zoom_segments[zi].focus_x = nx * (self.source_width.max(16) as f32);
-            self.timeline.zoom_segments[zi].focus_y = ny * (self.source_height.max(16) as f32);
+            self.timeline.zoom_segments[zi].focus_x = canvas_nx * (self.source_width.max(16) as f32);
+            self.timeline.zoom_segments[zi].focus_y = canvas_ny * (self.source_height.max(16) as f32);
             self.drag_state = DragState::StageZoomFocus { idx: zi };
             unsafe {
                 let _ = SetCapture(hwnd);
@@ -39,9 +106,9 @@ impl StudioPreviewWindow {
 
         if self.active_drawer == DrawerTab::Watermark && self.render_config.watermark.enabled {
             self.render_config.watermark.anchor = 4;
-            self.render_config.watermark.custom_norm_x = nx;
-            self.render_config.watermark.custom_norm_y = ny;
-            self.has_unsaved_edits = true;
+            self.render_config.watermark.custom_norm_x = canvas_nx;
+            self.render_config.watermark.custom_norm_y = canvas_ny;
+            self.mark_dirty_for_autosave();
             self.drag_state = DragState::StageWatermarkMove;
             unsafe {
                 let _ = SetCapture(hwnd);
@@ -49,18 +116,20 @@ impl StudioPreviewWindow {
             return;
         }
 
-        let cur_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
-        // 优先检测已选中标注的起止/角点拖拽调节手柄（半径 11 DIP）
+        let cur_ms = t3k_capture_record::StudioTimelineAnalyzer::map_kept_to_source_ms(
+            &self.video_clips,
+            (self.playhead_sec * 1000.0).round().max(0.0) as i64,
+        );
+        let (nx, ny) = self.stage_dip_to_video_norm(lo, cur_ms, lx, ly);
+        // 优先检测已选中标注的起止/角点拖拽调节手柄（半径 11 DIP，与缩放后渲染坐标 1:1 对齐）
         if let Some(sel_idx) = self.selected_annot_idx
             && let Some(ann) = self.timeline.annotations.get(sel_idx)
             && ann.enabled
             && cur_ms >= ann.start_ms
             && cur_ms <= ann.end_ms
         {
-            let hx0 = lo.canvas_rect.left + ann.x0 * cw;
-            let hy0 = lo.canvas_rect.top + ann.y0 * ch;
-            let hx1 = lo.canvas_rect.left + ann.x1 * cw;
-            let hy1 = lo.canvas_rect.top + ann.y1 * ch;
+            let (hx0, hy0) = self.stage_video_norm_to_dip(lo, cur_ms, ann.x0, ann.y0);
+            let (hx1, hy1) = self.stage_video_norm_to_dip(lo, cur_ms, ann.x1, ann.y1);
             if (lx - hx0).hypot(ly - hy0) <= 11.0 {
                 self.push_undo_snapshot();
                 self.drag_state = DragState::StageAnnotResizeStart { idx: sel_idx };
@@ -120,7 +189,9 @@ impl StudioPreviewWindow {
 
     pub(crate) fn toggle_preview_mute(&mut self) {
         self.preview_muted = !self.preview_muted;
+        self.render_config.audio_muted = self.preview_muted;
         self.audio_player.set_muted(self.preview_muted);
+        self.mark_dirty_for_autosave();
     }
 
     pub(crate) fn toggle_maximize_restore(&mut self, hwnd: HWND) {
@@ -275,16 +346,12 @@ impl StudioPreviewWindow {
             0x4D => self.toggle_preview_mute(),
             VK_HOME => {
                 self.playhead_sec = 0.0;
-                self.audio_player
-                    .sync_playback(self.playing, 0.0, self.playback_speed as f32, true);
-                let _ = self.decoder.decode_frame_at_sec(0.0);
+                self.sync_preview_media_at_playhead(true);
             }
             VK_END => {
-                let dur = self.decoder.duration_sec.max(0.5);
+                let dur = self.kept_duration_sec();
                 self.playhead_sec = dur;
-                self.audio_player
-                    .sync_playback(self.playing, dur, self.playback_speed as f32, true);
-                let _ = self.decoder.decode_frame_at_sec(dur);
+                self.sync_preview_media_at_playhead(true);
             }
             VK_OEM_PLUS | VK_ADD if ctrl => {
                 self.timeline_zoom = safe_clamp_f32(self.timeline_zoom + 0.5, 1.0, 6.0);
@@ -342,7 +409,10 @@ impl StudioPreviewWindow {
             InlineEditTarget::AnnotationText(idx) => {
                 if let Some(item) = self.timeline.annotations.get_mut(idx) {
                     item.text = self.inline_edit.buffer.clone();
-                    self.has_unsaved_edits = true;
+                    if item.kind == t3k_capture_record::StudioAnnotationKind::StepBadge {
+                        item.custom_step_text = true;
+                    }
+                    self.mark_dirty_for_autosave();
                 }
             }
         }
