@@ -26,10 +26,10 @@ use t3k_gesture::{
     KeyStroke as GestureKeyStroke, MouseEventType, TriggerMode as GestureTriggerMode,
 };
 use t3k_hooks::constants::{
-    APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN, TAG_INTERNAL_MOUSE,
-    TAG_INTERNAL_REMAPPER, TAG_INTERNAL_TEXT_EXPANDER, TAG_REMAPPER_OUTPUT, VK_BACK, VK_CAPITAL,
-    VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RETURN,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
+    APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN, TAG_INTERNAL_KB,
+    TAG_INTERNAL_MOUSE, TAG_INTERNAL_REMAPPER, TAG_INTERNAL_TEXT_EXPANDER, TAG_REMAPPER_OUTPUT,
+    VK_BACK, VK_CAPITAL, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use t3k_ipc::{AutoStartPolicy, FrameShmHeader, MessageBridge, SharedMemoryMapping};
 use t3k_logging::t3k_warn;
@@ -865,10 +865,22 @@ pub fn execute_gesture_action<F>(
             send_gesture_keystroke(&action.key_stroke);
         }
         GestureActionType::SendText => {
-            send_unicode_text(&action.text, TAG_REMAPPER_OUTPUT, action.send_text_shift_enter);
+            send_unicode_text(&action.text, TAG_INTERNAL_KB, action.send_text_shift_enter);
         }
         GestureActionType::BuiltinCommand => {
             match action.builtin_cmd {
+                GestureBuiltinCommand::NavigateBack => {
+                    send_combo(APP_MOD_MASK_ALT, 0, 0x25, TAG_INTERNAL_KB);
+                }
+                GestureBuiltinCommand::NavigateForward => {
+                    send_combo(APP_MOD_MASK_ALT, 0, 0x27, TAG_INTERNAL_KB);
+                }
+                GestureBuiltinCommand::OpenTaskManager => {
+                    send_combo(APP_MOD_MASK_CTRL | APP_MOD_MASK_SHIFT, 0, 0x1B, TAG_INTERNAL_KB);
+                }
+                GestureBuiltinCommand::OpenClipboardHistory => {
+                    dispatch_hotkey("Toggle Clipboard");
+                }
                 GestureBuiltinCommand::TakeScreenshot
                 | GestureBuiltinCommand::TakeScreenshotFromGestureBounds => {
                     dispatch_hotkey("Screenshot");
@@ -885,11 +897,11 @@ pub fn execute_gesture_action<F>(
                 GestureBuiltinCommand::QuickTranslate => {
                     dispatch_hotkey("Translate Selection");
                 }
-                GestureBuiltinCommand::OpenClipboardHistory => {
-                    dispatch_hotkey("Toggle Clipboard");
-                }
                 other => {
-                    let mapped_code = format!("builtin.{}", other.as_code());
+                    let mapped_code = other
+                        .to_actions_bus_code()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("builtin.{}", other.as_code()));
                     execute_builtin_command_code(&mapped_code, &action.builtin_param, &bus_c, &br_c);
                 }
             }
@@ -955,7 +967,7 @@ fn send_gesture_keystroke(ks: &GestureKeyStroke) {
     if (ks.modifiers & t3k_gesture::constants::MOUSE_MOD_WIN) != 0 {
         mods |= APP_MOD_MASK_WIN;
     }
-    send_combo(mods, 0, vk, TAG_REMAPPER_OUTPUT);
+    send_combo(mods, 0, vk, TAG_INTERNAL_KB);
 }
 
 // ── 3. Keycast 组合键格式化 & TextExpander 键盘布局字符翻译 ─────────────────────

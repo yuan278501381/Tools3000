@@ -1889,7 +1889,8 @@ mod tests {
         assert!(out.iter().any(|e| matches!(
             e,
             EngineEffect::ExecuteAction { action, .. }
-            if action.builtin_cmd == BuiltinCommand::CloseTab
+            if action.action_type == ActionType::SendKeys
+                && action.key_stroke == t3k_gesture::KeyStroke::parse_str("Ctrl+W")
         )));
         assert!(!out.iter().any(|e| matches!(e, EngineEffect::ReinjectClick { .. })));
     }
@@ -1909,7 +1910,8 @@ mod tests {
         assert!(out.iter().any(|e| matches!(
             e,
             EngineEffect::ExecuteAction { action, .. }
-            if action.builtin_cmd == BuiltinCommand::NavigateBack
+            if action.action_type == ActionType::SendKeys
+                && action.key_stroke == t3k_gesture::KeyStroke::parse_str("Alt+Left")
         )));
         assert!(!out.iter().any(|e| matches!(e, EngineEffect::ReinjectClick { .. })));
     }

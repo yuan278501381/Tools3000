@@ -106,10 +106,24 @@ pub enum BuiltinCommand {
     CaptureRegionOcrSilentCopy = 51,
     CaptureRegionOcrSilentCopyFromGestureBounds = 52,
     ToggleDesktopIcons = 53,
+    WindowKitNextZone = 54,
+    WindowKitPrevZone = 55,
+    WindowKitRestoreZone = 56,
+    WindowKitMoveNextMonitor = 57,
+    WindowKitMinimizeToTray = 58,
+    WindowKitQuickSwitch = 59,
+    WindowKitOpenLayoutEditor = 60,
+    WindowKitApplyLayout = 61,
+    WindowKitLaunchWorkspace = 62,
+    WindowKitStartWorkspaceCapture = 63,
+    WindowKitRestoreAllTray = 64,
+    WindowKitRescueOffscreen = 65,
+    FileLocksmith = 66,
+    QuickLook = 67,
 }
 
 impl BuiltinCommand {
-    pub const MAX_INDEX: i32 = 53;
+    pub const MAX_INDEX: i32 = 67;
 
     pub const fn from_index(idx: i32) -> Option<Self> {
         match idx {
@@ -167,11 +181,25 @@ impl BuiltinCommand {
             51 => Some(Self::CaptureRegionOcrSilentCopy),
             52 => Some(Self::CaptureRegionOcrSilentCopyFromGestureBounds),
             53 => Some(Self::ToggleDesktopIcons),
+            54 => Some(Self::WindowKitNextZone),
+            55 => Some(Self::WindowKitPrevZone),
+            56 => Some(Self::WindowKitRestoreZone),
+            57 => Some(Self::WindowKitMoveNextMonitor),
+            58 => Some(Self::WindowKitMinimizeToTray),
+            59 => Some(Self::WindowKitQuickSwitch),
+            60 => Some(Self::WindowKitOpenLayoutEditor),
+            61 => Some(Self::WindowKitApplyLayout),
+            62 => Some(Self::WindowKitLaunchWorkspace),
+            63 => Some(Self::WindowKitStartWorkspaceCapture),
+            64 => Some(Self::WindowKitRestoreAllTray),
+            65 => Some(Self::WindowKitRescueOffscreen),
+            66 => Some(Self::FileLocksmith),
+            67 => Some(Self::QuickLook),
             _ => None,
         }
     }
 
-    /// 精确映射原版 C++ `BuiltinCommandBus.h` 枚举编号 (`0..=62`)，100% 兼容老 `config.json` 与 GPUI 设置页。
+    /// 精确映射原版 C++ `BuiltinCommandBus.h` 枚举编号 (`0..=64`)，100% 兼容老 `config.json` 与 GPUI 设置页。
     pub const fn from_cpp_index(idx: i32) -> Option<Self> {
         match idx {
             0 => Some(Self::CloseWindow),
@@ -205,6 +233,18 @@ impl BuiltinCommand {
             29 => Some(Self::BrightnessUp),
             30 => Some(Self::BrightnessDown),
             31 => Some(Self::QuickTranslate),
+            32 => Some(Self::WindowKitNextZone),
+            33 => Some(Self::WindowKitPrevZone),
+            34 => Some(Self::WindowKitRestoreZone),
+            35 => Some(Self::WindowKitMoveNextMonitor),
+            36 => Some(Self::WindowKitMinimizeToTray),
+            37 => Some(Self::WindowKitQuickSwitch),
+            38 => Some(Self::WindowKitOpenLayoutEditor),
+            39 => Some(Self::WindowKitApplyLayout),
+            40 => Some(Self::WindowKitLaunchWorkspace),
+            41 => Some(Self::WindowKitStartWorkspaceCapture),
+            42 => Some(Self::WindowKitRestoreAllTray),
+            43 => Some(Self::WindowKitRescueOffscreen),
             44 => Some(Self::AppVolumeUp),
             45 => Some(Self::AppVolumeDown),
             46 => Some(Self::AppVolumeMute),
@@ -224,6 +264,12 @@ impl BuiltinCommand {
             60 => Some(Self::TakeScreenshotFromGestureBounds),
             61 => Some(Self::CaptureRegionOcrSilentCopyFromGestureBounds),
             62 => Some(Self::ToggleDesktopIcons),
+            63 => Some(Self::FileLocksmith),
+            64 => Some(Self::QuickLook),
+            100 => Some(Self::NavigateBack),
+            101 => Some(Self::NavigateForward),
+            102 => Some(Self::OpenClipboardHistory),
+            103 => Some(Self::OpenTaskManager),
             _ => None,
         }
     }
@@ -261,6 +307,18 @@ impl BuiltinCommand {
             Self::BrightnessUp => 29,
             Self::BrightnessDown => 30,
             Self::QuickTranslate => 31,
+            Self::WindowKitNextZone => 32,
+            Self::WindowKitPrevZone => 33,
+            Self::WindowKitRestoreZone => 34,
+            Self::WindowKitMoveNextMonitor => 35,
+            Self::WindowKitMinimizeToTray => 36,
+            Self::WindowKitQuickSwitch => 37,
+            Self::WindowKitOpenLayoutEditor => 38,
+            Self::WindowKitApplyLayout => 39,
+            Self::WindowKitLaunchWorkspace => 40,
+            Self::WindowKitStartWorkspaceCapture => 41,
+            Self::WindowKitRestoreAllTray => 42,
+            Self::WindowKitRescueOffscreen => 43,
             Self::AppVolumeUp => 44,
             Self::AppVolumeDown => 45,
             Self::AppVolumeMute => 46,
@@ -280,10 +338,93 @@ impl BuiltinCommand {
             Self::TakeScreenshotFromGestureBounds => 60,
             Self::CaptureRegionOcrSilentCopyFromGestureBounds => 61,
             Self::ToggleDesktopIcons => 62,
+            Self::FileLocksmith => 63,
+            Self::QuickLook => 64,
             Self::NavigateBack => 100,
             Self::NavigateForward => 101,
             Self::OpenClipboardHistory => 102,
             Self::OpenTaskManager => 103,
+        }
+    }
+
+    /// 精确映射到 `t3k_actions::BUILTIN_COMMAND_CATALOG` 的规范 `builtin.*` 代码（SSOT）。
+    ///
+    /// 返回 `None` 的仅限 4 项早期兼容扩展枚举（`NavigateBack`/`NavigateForward`/`OpenClipboardHistory`/`OpenTaskManager`），
+    /// 由上层执行器走专属快捷键或 RPC 通道执行，杜绝任何「命名失配静默蒸发」。
+    pub const fn to_actions_bus_code(self) -> Option<&'static str> {
+        match self {
+            Self::CloseWindow => Some("builtin.close_window"),
+            Self::CloseTab => Some("builtin.close_tab"),
+            Self::MaximizeRestoreWindow => Some("builtin.maximize_window"),
+            Self::MinimizeWindow => Some("builtin.minimize_window"),
+            Self::RestoreWindow => Some("builtin.restore_window"),
+            Self::ShowDesktop => Some("builtin.show_desktop"),
+            Self::SwitchDesktop => Some("builtin.switch_desktop"),
+            Self::TaskView => Some("builtin.task_view"),
+            Self::LockScreen => Some("builtin.lock_screen"),
+            Self::PauseGestures => Some("builtin.pause_gestures"),
+            Self::TakeScreenshot => Some("builtin.screenshot"),
+            Self::StartRecording => Some("builtin.start_recording"),
+            Self::ReopenClosedTab => Some("builtin.restore_closed_tab"),
+            Self::ToggleAlwaysOnTop => Some("builtin.toggle_topmost"),
+            Self::ToggleWindowTransparency => Some("builtin.toggle_transparency"),
+            Self::WebSearch => Some("builtin.web_search"),
+            Self::ToggleSearch => Some("builtin.toggle_search"),
+            Self::PasteAsPin => Some("builtin.paste_as_pin"),
+            Self::MediaNext => Some("builtin.media_next"),
+            Self::MediaPrev => Some("builtin.media_prev"),
+            Self::MediaPlayPause => Some("builtin.media_play_pause"),
+            Self::VolumeUp => Some("builtin.volume_up"),
+            Self::VolumeDown => Some("builtin.volume_down"),
+            Self::VolumeMute => Some("builtin.volume_mute"),
+            Self::PrevVirtualDesktop => Some("builtin.prev_virtual_desktop"),
+            Self::NextVirtualDesktop => Some("builtin.next_virtual_desktop"),
+            Self::DeleteKey => Some("builtin.delete_key"),
+            Self::BackspaceKey => Some("builtin.backspace_key"),
+            Self::BrightnessUp => Some("builtin.brightness_up"),
+            Self::BrightnessDown => Some("builtin.brightness_down"),
+            Self::QuickTranslate => Some("builtin.quick_translate"),
+            Self::WindowKitNextZone => Some("builtin.windowkit_next_zone"),
+            Self::WindowKitPrevZone => Some("builtin.windowkit_prev_zone"),
+            Self::WindowKitRestoreZone => Some("builtin.windowkit_restore_zone"),
+            Self::WindowKitMoveNextMonitor => Some("builtin.windowkit_move_next_monitor"),
+            Self::WindowKitMinimizeToTray => Some("builtin.windowkit_minimize_to_tray"),
+            Self::WindowKitQuickSwitch => Some("builtin.window_quick_switch"),
+            Self::WindowKitOpenLayoutEditor => Some("builtin.windowkit_open_layout_editor"),
+            Self::WindowKitApplyLayout => Some("builtin.windowkit_apply_layout"),
+            Self::WindowKitLaunchWorkspace => Some("builtin.windowkit_launch_workspace"),
+            Self::WindowKitStartWorkspaceCapture => Some("builtin.windowkit_start_workspace_capture"),
+            Self::WindowKitRestoreAllTray => Some("builtin.windowkit_restore_all_tray"),
+            Self::WindowKitRescueOffscreen => Some("builtin.windowkit_rescue_offscreen"),
+            Self::AppVolumeUp => Some("builtin.app_volume_up"),
+            Self::AppVolumeDown => Some("builtin.app_volume_down"),
+            Self::AppVolumeMute => Some("builtin.app_volume_mute"),
+            Self::ShowStartMenu => Some("builtin.show_start_menu"),
+            Self::ScrollToTop => Some("builtin.scroll_to_top"),
+            Self::ScrollToBottom => Some("builtin.scroll_to_bottom"),
+            Self::DisableGesturesForCurrentApp => Some("builtin.disable_gestures_for_current_app"),
+            Self::TranslateInPlaceReplace => Some("builtin.translate_in_place_replace"),
+            Self::OpenSuperPanel => Some("builtin.open_super_panel"),
+            Self::OcrCapture => Some("builtin.capture_region_ocr"),
+            Self::CaptureRegionTranslate => Some("builtin.capture_region_translate"),
+            Self::ExecuteWorkflow => Some("builtin.execute_workflow"),
+            Self::OpenTodo => Some("builtin.open_todo"),
+            Self::ToggleScreenAnnotator => Some("builtin.toggle_screen_annotator"),
+            Self::ConvertChineseScript => Some("builtin.convert_chinese_script"),
+            Self::CaptureRegionOcrSilentCopy => Some("builtin.capture_region_ocr_silent_copy"),
+            Self::TakeScreenshotFromGestureBounds => {
+                Some("builtin.take_screenshot_from_gesture_bounds")
+            }
+            Self::CaptureRegionOcrSilentCopyFromGestureBounds => {
+                Some("builtin.capture_region_ocr_silent_copy_from_gesture_bounds")
+            }
+            Self::ToggleDesktopIcons => Some("builtin.toggle_desktop_icons"),
+            Self::FileLocksmith => Some("builtin.file_locksmith"),
+            Self::QuickLook => Some("builtin.quicklook"),
+            Self::NavigateBack
+            | Self::NavigateForward
+            | Self::OpenClipboardHistory
+            | Self::OpenTaskManager => None,
         }
     }
 
@@ -345,6 +486,20 @@ impl BuiltinCommand {
                 "capture_region_ocr_silent_copy_from_gesture_bounds"
             }
             Self::ToggleDesktopIcons => "toggle_desktop_icons",
+            Self::WindowKitNextZone => "windowkit_next_zone",
+            Self::WindowKitPrevZone => "windowkit_prev_zone",
+            Self::WindowKitRestoreZone => "windowkit_restore_zone",
+            Self::WindowKitMoveNextMonitor => "windowkit_move_next_monitor",
+            Self::WindowKitMinimizeToTray => "windowkit_minimize_to_tray",
+            Self::WindowKitQuickSwitch => "window_quick_switch",
+            Self::WindowKitOpenLayoutEditor => "windowkit_open_layout_editor",
+            Self::WindowKitApplyLayout => "windowkit_apply_layout",
+            Self::WindowKitLaunchWorkspace => "windowkit_launch_workspace",
+            Self::WindowKitStartWorkspaceCapture => "windowkit_start_workspace_capture",
+            Self::WindowKitRestoreAllTray => "windowkit_restore_all_tray",
+            Self::WindowKitRescueOffscreen => "windowkit_rescue_offscreen",
+            Self::FileLocksmith => "file_locksmith",
+            Self::QuickLook => "quicklook",
         }
     }
 
@@ -354,19 +509,24 @@ impl BuiltinCommand {
             return Self::from_cpp_index(idx).or_else(|| Self::from_index(idx));
         }
         let lower = trimmed.to_ascii_lowercase();
-        match lower.as_str() {
-            "capture" | "take_screenshot" | "takescreenshot" => Some(Self::TakeScreenshot),
+        let stripped = lower.strip_prefix("builtin.").unwrap_or(&lower);
+        match stripped {
+            "capture" | "screenshot" | "take_screenshot" | "takescreenshot" => {
+                Some(Self::TakeScreenshot)
+            }
             "search" | "toggle_search" | "togglesearch" => Some(Self::ToggleSearch),
             "translate" | "quick_translate" | "quicktranslate" => Some(Self::QuickTranslate),
             "close_window" | "closewindow" => Some(Self::CloseWindow),
             "minimize_window" | "minimizewindow" => Some(Self::MinimizeWindow),
-            "maximize_restore_window" | "maximizerestorewindow" | "maximizewindow" => {
-                Some(Self::MaximizeRestoreWindow)
-            }
+            "maximize_restore_window"
+            | "maximizerestorewindow"
+            | "maximize_window"
+            | "maximizewindow" => Some(Self::MaximizeRestoreWindow),
             "restore_window" | "restorewindow" => Some(Self::RestoreWindow),
-            "toggle_always_on_top" | "togglealwaysontop" | "toggletopmost" => {
-                Some(Self::ToggleAlwaysOnTop)
-            }
+            "toggle_always_on_top"
+            | "togglealwaysontop"
+            | "toggle_topmost"
+            | "toggletopmost" => Some(Self::ToggleAlwaysOnTop),
             "show_desktop" | "showdesktop" => Some(Self::ShowDesktop),
             "task_view" | "taskview" => Some(Self::TaskView),
             "switch_desktop" | "switchdesktop" => Some(Self::SwitchDesktop),
@@ -407,9 +567,10 @@ impl BuiltinCommand {
             "lock_screen" | "lockscreen" => Some(Self::LockScreen),
             "open_task_manager" | "opentaskmanager" => Some(Self::OpenTaskManager),
             "pause_gestures" | "pausegestures" => Some(Self::PauseGestures),
-            "toggle_window_transparency" | "togglewindowtransparency" => {
-                Some(Self::ToggleWindowTransparency)
-            }
+            "toggle_window_transparency"
+            | "togglewindowtransparency"
+            | "toggle_transparency"
+            | "toggletransparency" => Some(Self::ToggleWindowTransparency),
             "web_search" | "websearch" => Some(Self::WebSearch),
             "paste_as_pin" | "pasteaspin" => Some(Self::PasteAsPin),
             "delete_key" | "deletekey" => Some(Self::DeleteKey),
@@ -436,6 +597,36 @@ impl BuiltinCommand {
             }
             "convert_chinese_script" | "convertchinesescript" => Some(Self::ConvertChineseScript),
             "toggle_desktop_icons" | "toggledesktopicons" => Some(Self::ToggleDesktopIcons),
+            "windowkit_next_zone" | "windowkitnextzone" => Some(Self::WindowKitNextZone),
+            "windowkit_prev_zone" | "windowkitprevzone" => Some(Self::WindowKitPrevZone),
+            "windowkit_restore_zone" | "windowkitrestorezone" => Some(Self::WindowKitRestoreZone),
+            "windowkit_move_next_monitor" | "windowkitmovenextmonitor" => {
+                Some(Self::WindowKitMoveNextMonitor)
+            }
+            "windowkit_minimize_to_tray" | "windowkitminimizetotray" => {
+                Some(Self::WindowKitMinimizeToTray)
+            }
+            "window_quick_switch" | "windowkit_quick_switch" | "windowkitquickswitch" => {
+                Some(Self::WindowKitQuickSwitch)
+            }
+            "windowkit_open_layout_editor" | "windowkitopenlayouteditor" => {
+                Some(Self::WindowKitOpenLayoutEditor)
+            }
+            "windowkit_apply_layout" | "windowkitapplylayout" => Some(Self::WindowKitApplyLayout),
+            "windowkit_launch_workspace" | "windowkitlaunchworkspace" => {
+                Some(Self::WindowKitLaunchWorkspace)
+            }
+            "windowkit_start_workspace_capture" | "windowkitstartworkspacecapture" => {
+                Some(Self::WindowKitStartWorkspaceCapture)
+            }
+            "windowkit_restore_all_tray" | "windowkitrestorealltray" => {
+                Some(Self::WindowKitRestoreAllTray)
+            }
+            "windowkit_rescue_offscreen" | "windowkitrescueoffscreen" => {
+                Some(Self::WindowKitRescueOffscreen)
+            }
+            "file_locksmith" | "filelocksmith" => Some(Self::FileLocksmith),
+            "quicklook" | "quick_look" => Some(Self::QuickLook),
             _ => None,
         }
     }
@@ -499,9 +690,24 @@ pub struct KeyStroke {
 }
 
 impl KeyStroke {
+    /// 1:1 复刻 `v1.7.25` `GestureAction.cpp` 全键表解析：
+    /// 完整覆盖修饰键、导航键、多媒体/音量/浏览器专键、功能键 F1..F24、小键盘、OEM 标点与十六进制 VK。
     pub fn parse_str(raw: &str) -> Self {
         let mut ks = Self::default();
-        for part in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return ks;
+        }
+        // 处理以 `+` 作为主键的特殊写法（如 `"+"` 或 `"Ctrl++"`）
+        let (body, trailing_plus_key) = if trimmed == "+" {
+            ("", true)
+        } else if let Some(prefix) = trimmed.strip_suffix("++") {
+            (prefix, true)
+        } else {
+            (trimmed, false)
+        };
+
+        for part in body.split('+').map(str::trim).filter(|s| !s.is_empty()) {
             let up = part.to_ascii_uppercase();
             match up.as_str() {
                 "CTRL" | "CONTROL" => ks.modifiers |= MOUSE_MOD_CTRL,
@@ -511,17 +717,68 @@ impl KeyStroke {
                 "ESC" | "ESCAPE" => ks.virtual_key = 0x1B,
                 "TAB" => ks.virtual_key = 0x09,
                 "ENTER" | "RETURN" => ks.virtual_key = 0x0D,
-                "SPACE" => ks.virtual_key = 0x20,
+                "SPACE" | "SPACEBAR" => ks.virtual_key = 0x20,
                 "BACKSPACE" | "BACK" => ks.virtual_key = 0x08,
                 "DELETE" | "DEL" => ks.virtual_key = 0x2E,
-                "LEFT" => ks.virtual_key = 0x25,
-                "UP" => ks.virtual_key = 0x26,
-                "RIGHT" => ks.virtual_key = 0x27,
-                "DOWN" => ks.virtual_key = 0x28,
+                "INSERT" | "INS" => ks.virtual_key = 0x2D,
+                "LEFT" | "ARROWLEFT" => ks.virtual_key = 0x25,
+                "UP" | "ARROWUP" => ks.virtual_key = 0x26,
+                "RIGHT" | "ARROWRIGHT" => ks.virtual_key = 0x27,
+                "DOWN" | "ARROWDOWN" => ks.virtual_key = 0x28,
                 "HOME" => ks.virtual_key = 0x24,
                 "END" => ks.virtual_key = 0x23,
                 "PGUP" | "PAGEUP" => ks.virtual_key = 0x21,
                 "PGDN" | "PAGEDOWN" => ks.virtual_key = 0x22,
+                "PRINTSCREEN" | "PRTSC" | "PRTSCN" | "SNAPSHOT" => ks.virtual_key = 0x2C,
+                "SCROLLLOCK" | "SCROLL" => ks.virtual_key = 0x91,
+                "PAUSE" | "BREAK" => ks.virtual_key = 0x13,
+                "CAPSLOCK" | "CAPS" => ks.virtual_key = 0x14,
+                "NUMLOCK" => ks.virtual_key = 0x90,
+                "APPS" | "CONTEXTMENU" => ks.virtual_key = 0x5D,
+                // 多媒体与音量键
+                "VOLUMEMUTE" | "MUTE" => ks.virtual_key = 0xAD,
+                "VOLUMEDOWN" | "VOLDOWN" => ks.virtual_key = 0xAE,
+                "VOLUMEUP" | "VOLUP" => ks.virtual_key = 0xAF,
+                "MEDIANEXT" | "MEDIANEXTTRACK" => ks.virtual_key = 0xB0,
+                "MEDIAPREV" | "MEDIAPREVTRACK" | "MEDIAPREVIOUS" => ks.virtual_key = 0xB1,
+                "MEDIASTOP" => ks.virtual_key = 0xB2,
+                "MEDIAPLAYPAUSE" | "PLAYPAUSE" => ks.virtual_key = 0xB3,
+                // 浏览器专用硬件键
+                "BROWSERBACK" => ks.virtual_key = 0xA6,
+                "BROWSERFORWARD" => ks.virtual_key = 0xA7,
+                "BROWSERREFRESH" => ks.virtual_key = 0xA8,
+                "BROWSERSTOP" => ks.virtual_key = 0xA9,
+                "BROWSERSEARCH" => ks.virtual_key = 0xAA,
+                "BROWSERFAVORITES" => ks.virtual_key = 0xAB,
+                "BROWSERHOME" => ks.virtual_key = 0xAC,
+                // 小键盘
+                "NUM0" | "NUMPAD0" => ks.virtual_key = 0x60,
+                "NUM1" | "NUMPAD1" => ks.virtual_key = 0x61,
+                "NUM2" | "NUMPAD2" => ks.virtual_key = 0x62,
+                "NUM3" | "NUMPAD3" => ks.virtual_key = 0x63,
+                "NUM4" | "NUMPAD4" => ks.virtual_key = 0x64,
+                "NUM5" | "NUMPAD5" => ks.virtual_key = 0x65,
+                "NUM6" | "NUMPAD6" => ks.virtual_key = 0x66,
+                "NUM7" | "NUMPAD7" => ks.virtual_key = 0x67,
+                "NUM8" | "NUMPAD8" => ks.virtual_key = 0x68,
+                "NUM9" | "NUMPAD9" => ks.virtual_key = 0x69,
+                "NUM*" | "NUMPAD*" | "MULTIPLY" => ks.virtual_key = 0x6A,
+                "NUM+" | "NUMPAD+" | "ADD" => ks.virtual_key = 0x6B,
+                "NUM-" | "NUMPAD-" | "SUBTRACT" => ks.virtual_key = 0x6D,
+                "NUM." | "NUMPAD." | "DECIMAL" => ks.virtual_key = 0x6E,
+                "NUM/" | "NUMPAD/" | "DIVIDE" => ks.virtual_key = 0x6F,
+                // 常用 OEM 标点键
+                "=" | "EQUAL" | "PLUS" | "OEMPLUS" => ks.virtual_key = 0xBB,
+                "-" | "MINUS" | "OEMMINUS" => ks.virtual_key = 0xBD,
+                "," | "COMMA" | "OEMCOMMA" => ks.virtual_key = 0xBC,
+                "." | "PERIOD" | "OEMPERIOD" => ks.virtual_key = 0xBE,
+                ";" | "SEMICOLON" | "OEM1" => ks.virtual_key = 0xBA,
+                "/" | "SLASH" | "OEM2" => ks.virtual_key = 0xBF,
+                "`" | "~" | "BACKQUOTE" | "TILDE" | "OEM3" => ks.virtual_key = 0xC0,
+                "[" | "BRACKETLEFT" | "OEM4" => ks.virtual_key = 0xDB,
+                "\\" | "BACKSLASH" | "OEM5" => ks.virtual_key = 0xDC,
+                "]" | "BRACKETRIGHT" | "OEM6" => ks.virtual_key = 0xDD,
+                "'" | "QUOTE" | "OEM7" => ks.virtual_key = 0xDE,
                 _ => {
                     if up.len() == 1 {
                         let b = up.as_bytes()[0];
@@ -533,9 +790,17 @@ impl KeyStroke {
                         && (1..=24).contains(&n)
                     {
                         ks.virtual_key = 0x6F + n;
+                    } else if let Some(hex) = up.strip_prefix("0X").or_else(|| up.strip_prefix("VK_"))
+                        && let Ok(v) = u16::from_str_radix(hex, 16)
+                        && (1..=0xFE).contains(&v)
+                    {
+                        ks.virtual_key = v;
                     }
                 }
             }
+        }
+        if trailing_plus_key {
+            ks.virtual_key = 0xBB;
         }
         ks
     }
@@ -556,17 +821,59 @@ impl KeyStroke {
         }
         let key_name = match self.virtual_key {
             0 => String::new(),
-            0x1B => "Esc".to_string(),
+            0x08 => "Backspace".to_string(),
             0x09 => "Tab".to_string(),
             0x0D => "Enter".to_string(),
+            0x13 => "Pause".to_string(),
+            0x14 => "CapsLock".to_string(),
+            0x1B => "Escape".to_string(),
             0x20 => "Space".to_string(),
-            0x08 => "Backspace".to_string(),
-            0x2E => "Delete".to_string(),
+            0x21 => "PageUp".to_string(),
+            0x22 => "PageDown".to_string(),
+            0x23 => "End".to_string(),
+            0x24 => "Home".to_string(),
             0x25 => "Left".to_string(),
             0x26 => "Up".to_string(),
             0x27 => "Right".to_string(),
             0x28 => "Down".to_string(),
+            0x2C => "PrintScreen".to_string(),
+            0x2D => "Insert".to_string(),
+            0x2E => "Delete".to_string(),
+            0x5D => "Apps".to_string(),
+            0x60..=0x69 => format!("Num{}", self.virtual_key - 0x60),
+            0x6A => "Num*".to_string(),
+            0x6B => "Num+".to_string(),
+            0x6D => "Num-".to_string(),
+            0x6E => "Num.".to_string(),
+            0x6F => "Num/".to_string(),
             0x70..=0x87 => format!("F{}", self.virtual_key - 0x6F),
+            0x90 => "NumLock".to_string(),
+            0x91 => "ScrollLock".to_string(),
+            0xA6 => "BrowserBack".to_string(),
+            0xA7 => "BrowserForward".to_string(),
+            0xA8 => "BrowserRefresh".to_string(),
+            0xA9 => "BrowserStop".to_string(),
+            0xAA => "BrowserSearch".to_string(),
+            0xAB => "BrowserFavorites".to_string(),
+            0xAC => "BrowserHome".to_string(),
+            0xAD => "VolumeMute".to_string(),
+            0xAE => "VolumeDown".to_string(),
+            0xAF => "VolumeUp".to_string(),
+            0xB0 => "MediaNext".to_string(),
+            0xB1 => "MediaPrev".to_string(),
+            0xB2 => "MediaStop".to_string(),
+            0xB3 => "MediaPlayPause".to_string(),
+            0xBA => ";".to_string(),
+            0xBB => "=".to_string(),
+            0xBC => ",".to_string(),
+            0xBD => "-".to_string(),
+            0xBE => ".".to_string(),
+            0xBF => "/".to_string(),
+            0xC0 => "`".to_string(),
+            0xDB => "[".to_string(),
+            0xDC => "\\".to_string(),
+            0xDD => "]".to_string(),
+            0xDE => "'".to_string(),
             v if (b'0' as u16..=b'9' as u16).contains(&v)
                 || (b'A' as u16..=b'Z' as u16).contains(&v) =>
             {
@@ -580,7 +887,7 @@ impl KeyStroke {
         parts.join("+")
     }
 
-    /// 判断是否为系统级全局快捷键（Win+* / Alt+Tab / Ctrl+Shift+Esc），无需前置激活普通应用窗。
+    /// 判断是否为系统级全局快捷键（Win+* / Alt+Tab / Ctrl+Shift+Esc / 多媒体与音量键），无需前置激活普通应用窗。
     pub const fn is_global_action(&self) -> bool {
         if (self.modifiers & MOUSE_MOD_WIN) != 0 {
             return true;
@@ -588,9 +895,13 @@ impl KeyStroke {
         if (self.modifiers & MOUSE_MOD_ALT) != 0 && self.virtual_key == 0x09 {
             return true;
         }
-        (self.modifiers & MOUSE_MOD_CTRL) != 0
+        if (self.modifiers & MOUSE_MOD_CTRL) != 0
             && (self.modifiers & MOUSE_MOD_SHIFT) != 0
             && self.virtual_key == 0x1B
+        {
+            return true;
+        }
+        matches!(self.virtual_key, 0xAD..=0xB3)
     }
 }
 
@@ -789,7 +1100,11 @@ impl GestureAction {
         if let Some(s) = obj.get("text").and_then(serde_json::Value::as_str) {
             act.text = s.to_string();
         }
-        if let Some(b) = obj.get("sendTextShiftEnter").and_then(serde_json::Value::as_bool) {
+        if let Some(b) = obj
+            .get("sendTextShiftEnter")
+            .or_else(|| obj.get("shiftEnter"))
+            .and_then(serde_json::Value::as_bool)
+        {
             act.send_text_shift_enter = b;
         }
         Some(act)
@@ -816,6 +1131,7 @@ impl GestureAction {
             "shellWorkingDir": self.shell_working_dir,
             "text": self.text,
             "sendTextShiftEnter": self.send_text_shift_enter,
+            "shiftEnter": self.send_text_shift_enter,
         })
     }
 

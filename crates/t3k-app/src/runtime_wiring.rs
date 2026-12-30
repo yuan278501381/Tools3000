@@ -441,6 +441,11 @@ impl P1RuntimeCoordinator {
             Arc::clone(&coord.gesture_packet_count),
         );
         *coord.gesture_runtime.lock().unwrap_or_else(|p| p.into_inner()) = Some(gesture_rt);
+        crate::gesture_runtime::action_dispatch::attach_gesture_config_persistence(
+            &coord.gesture_shared,
+            &coord.config_store,
+            &coord.mouse_hook,
+        );
 
         coord.register_thirty_three_global_hotkeys(&coord.hotkeys);
         coord.hotkeys.sync_policies_from_config(&coord.config_store);
@@ -480,7 +485,14 @@ impl P1RuntimeCoordinator {
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/gesture") || key.starts_with("/hotCorner") || key.starts_with("/plugins/gesture") || key == "/search/pipeToken" {
                 c_watch.sync_gesture_keep_warm_from_config();
-                runtime_inbound::sync_gesture_and_hotcorner_from_config(&c_watch);
+                if !crate::gesture_runtime::action_dispatch::is_gesture_config_echo_suppressed() {
+                    runtime_inbound::sync_gesture_and_hotcorner_from_config(&c_watch);
+                }
+                crate::gesture_runtime::action_dispatch::sync_gesture_hook_policy_and_env_flags(
+                    &c_watch.gesture_shared,
+                    &c_watch.config_store,
+                    &c_watch.mouse_hook,
+                );
             }
             if key == WILDCARD_NOTIFICATION_KEY || key == "/stats" || key.starts_with("/stats/") {
                 sync_atomic_stats_from_config_store(&c_watch.config_store, &c_watch.stats);
