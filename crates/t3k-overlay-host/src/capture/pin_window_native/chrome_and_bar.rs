@@ -1225,6 +1225,9 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
     };
     inst.floating_bar.win_rect = win_rect;
 
+    let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut inst.floating_bar.hwnd_raw,
         CLASS_PIN_FLOATING_BAR,
@@ -1234,9 +1237,13 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
         win_rect,
         false,
         true,
-        false,
+        hide_assist,
         inst.pin_id as isize,
     )?;
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     register_hwnd_pin_id(hwnd, inst.pin_id);
 
     let snap = OverlayThemeHub::global().snapshot();

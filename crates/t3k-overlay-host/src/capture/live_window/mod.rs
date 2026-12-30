@@ -81,8 +81,8 @@ use crate::dcomp_presenter::{DCompPresenter, FlipModelDirtyTracker};
 use crate::ipc_client::OverlayIpcClient;
 use crate::layered_presenter::LayeredPresenter;
 use crate::native_win::{
-    apply_display_affinity, apply_focus_assist_avoidance_rect, crop_image_buf,
-    full_virtual_screen_rect, now_epoch_ms, to_wide_null, with_overlay_gfx,
+    apply_focus_assist_avoidance_rect, crop_image_buf, full_virtual_screen_rect, now_epoch_ms,
+    to_wide_null, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::surface_host::{
@@ -550,7 +550,10 @@ pub(super) fn create_or_recreate_capture_hwnd(
 
     CAPTURE_HWND.store(hwnd.0 as isize, Ordering::Release);
     CAPTURE_EX_NOREDIR.store(prefer_dcomp, Ordering::Release);
-    apply_display_affinity(hwnd, false);
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     Ok(hwnd)
 }
 

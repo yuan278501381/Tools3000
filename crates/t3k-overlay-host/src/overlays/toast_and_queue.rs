@@ -303,6 +303,9 @@ impl ToastHostOverlay {
 
     fn render_toast(&mut self) -> Result<(), String> {
         let rect = self.rect;
+        let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_TOAST_OVERLAY,
@@ -312,9 +315,13 @@ impl ToastHostOverlay {
             rect,
             true,
             true,
-            false,
+            hide_assist,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let snap = OverlayThemeHub::global().snapshot();
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale(Some(hwnd));
@@ -927,6 +934,9 @@ impl PasteQueueHostOverlay {
 
     fn render_queue(&mut self) -> Result<(), String> {
         let rect = self.rect;
+        let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_PASTE_QUEUE_OVERLAY,
@@ -936,9 +946,13 @@ impl PasteQueueHostOverlay {
             rect,
             false,
             true,
-            false,
+            hide_assist,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let snap = OverlayThemeHub::global().snapshot();
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale(Some(hwnd));

@@ -1585,6 +1585,9 @@ impl ScreenAnnotatorHostOverlay {
             (tip_w + sp * 2.0).ceil() as i32,
             (tip_h + sp * 2.0).ceil() as i32,
         );
+        let hide_tb = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::AnnotatorToolbar,
+        );
         let Ok(tt_hwnd) = ensure_dcomp_popup_window(
             &mut self.toolbar_tooltip_hwnd_raw,
             CLASS_ANNOTATOR_TOOLBAR_TOOLTIP,
@@ -1594,11 +1597,15 @@ impl ScreenAnnotatorHostOverlay {
             pop_rect,
             true,
             true,
-            false,
+            hide_tb,
             0,
         ) else {
             return;
         };
+        crate::capture_visibility::apply_category_display_affinity(
+            tt_hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::AnnotatorToolbar,
+        );
         let snap = OverlayThemeHub::global().snapshot();
         let bq = crate::native_win::make_backdrop_query(pop_rect, &snap);
         let _ = present_dcomp_or_layered_glass_window(
@@ -1700,6 +1707,9 @@ impl ScreenAnnotatorHostOverlay {
             pos
         };
 
+        let hide_tb = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::AnnotatorToolbar,
+        );
         let hwnd = ensure_dcomp_popup_window(
             &mut self.toolbar_hwnd_raw,
             CLASS_ANNOTATOR_TOOLBAR,
@@ -1709,9 +1719,13 @@ impl ScreenAnnotatorHostOverlay {
             rect,
             false,
             true,
-            false, // WDA_NONE：对齐 main:ScreenAnnotatorOverlay.cpp:81，允许截图/录屏捕获画板与工具栏
+            hide_tb,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::AnnotatorToolbar,
+        );
         // 内核级 Owner Z-Order 绑定：确保工具栏恒稳浮于画布上方，绝不被画布反超遮挡
         if self.hwnd_raw != 0 {
             let canvas_h = HWND(self.hwnd_raw as *mut c_void);

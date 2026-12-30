@@ -1820,6 +1820,9 @@ fn present_hint_window(
     alpha: u8,
 ) -> Result<(), String> {
     let mut raw = HINT_HWND.load(Ordering::Acquire) as usize;
+    let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut raw,
         CLASS_SHORTCUT_HINT_OVERLAY,
@@ -1829,9 +1832,13 @@ fn present_hint_window(
         rect,
         false,
         true,
-        false,
+        hide_assist,
         0,
     )?;
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     HINT_HWND.store(hwnd.0 as isize, Ordering::Release);
 
     // 经通用 DComp B 档硬件表面呈递（不抓桌面白毛玻璃，保留纯正 Obsidian Ink 透黑与柔和外投影）

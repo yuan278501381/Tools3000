@@ -1195,6 +1195,9 @@ impl KeycastHostOverlay {
             return Ok(());
         }
         // 1:1 对齐 main:KeycastOverlay.cpp:225 — 经通用 DComp B 档硬件表面呈递，默认允许截取并支持热切防捕获
+        let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_KEYCAST_OVERLAY,
@@ -1204,9 +1207,13 @@ impl KeycastHostOverlay {
             rect,
             !self.alt_drag.interactive_hit_test,
             true,
-            false,
+            hide_assist,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
 
         let tokens = self.current_style_tokens();
         let settings = self.machine.settings().clone();

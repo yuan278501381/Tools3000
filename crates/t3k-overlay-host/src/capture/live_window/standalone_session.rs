@@ -870,6 +870,7 @@ pub fn handle_ipc_edit_image_with_sidecar(payload: &Value) {
 
 /// IPC `("capture", "toolbarConfigChanged")` 跨进程实时热刷入口（供 `ipc_dispatch.rs` 单行调用）。
 pub fn handle_ipc_toolbar_config_changed(payload: &Value) {
+    crate::capture_visibility::apply_from_ipc_payload(payload);
     let active = CaptureOverlayMultiMonitor::global()
         .lock()
         .ok()

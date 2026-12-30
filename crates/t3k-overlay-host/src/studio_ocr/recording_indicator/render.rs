@@ -140,11 +140,9 @@ fn should_hide_indicator_in_capture(completed: bool) -> bool {
     if completed {
         return false;
     }
-    let cfg = crate::native_win::load_sandbox_config();
-    cfg.get("recording")
-        .and_then(|r| r.get("hideIndicatorInCapture"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
+    crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::RecordingIndicator,
+    )
 }
 
 /// 渲染穿透录制边框窗 (`Tools3000_RecordingIndicatorBorder`)：
@@ -177,6 +175,10 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
     ) else {
         return;
     };
+    crate::capture_visibility::apply_category_display_affinity(
+        b_hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::RecordingIndicator,
+    );
 
     // 1.2 秒呼吸周期
     let phase = ((now_ms % 1200) as f32) / 1200.0;
@@ -431,6 +433,12 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
     ) else {
         return;
     };
+    if !guard.completed {
+        crate::capture_visibility::apply_category_display_affinity(
+            bar_hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::RecordingIndicator,
+        );
+    }
 
     let snap = OverlayThemeHub::global().snapshot();
     let mut bq = make_backdrop_query(win_rect, &snap);

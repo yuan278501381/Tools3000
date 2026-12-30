@@ -995,6 +995,7 @@ pub fn destroy_native_window(tag: &str, hwnd_raw: &mut usize) {
     if raw == 0 {
         return;
     }
+    crate::capture_visibility::unregister_window(raw);
     crate::dcomp_surface::destroy_dcomp_presenter_for_hwnd(raw);
     NATIVE_PRESENTERS.with(|cell| {
         if let Some(mut pres) = cell.borrow_mut().remove(&(raw as isize)) {

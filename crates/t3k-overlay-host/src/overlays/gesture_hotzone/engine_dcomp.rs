@@ -55,11 +55,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
     RegisterClassExW, SC_CONTEXTHELP, SC_KEYMENU, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetPropW,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, WDA_NONE,
-    WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSCOMMAND, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetPropW, SetWindowPos,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_HELP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSCOMMAND,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -315,6 +314,8 @@ pub enum GestureRenderCmd {
     /// 在全屏录制横幅常驻期间仅清空已绘轨迹线、保留顶部横幅（1:1 对齐 `clearTrailForScreenRecord`）。
     #[allow(dead_code)]
     ClearTrailForScreenRecord,
+    /// 热同步手势 DComp 覆盖层防捕获显示亲和性（响应 `/capture/hideGestureTrailInCapture` 开关变更）。
+    RefreshDisplayAffinity,
     Shutdown,
 }
 
@@ -369,6 +370,13 @@ impl GestureRenderEngine {
     pub fn request_stage2_release(&self) {
         self.stage2_release_requested.store(true, Ordering::Release);
         self.wake();
+    }
+
+    /// 若独立手势渲染线程已启动，投递防捕获显示亲和性热刷新指令（零阻塞，不拉起空闲未启动线程）。
+    pub fn refresh_display_affinity(&self) {
+        if self.started.load(Ordering::Acquire) {
+            self.send(GestureRenderCmd::RefreshDisplayAffinity);
+        }
     }
 
     #[allow(dead_code)]
@@ -765,7 +773,10 @@ fn create_dcomp_overlay_window(virt: ScreenRect) -> Result<(HWND, HWND, bool), S
             (&disable_trans as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
         );
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+        let hide_gesture = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
+        );
+        crate::native_win::apply_display_affinity(hwnd, hide_gesture);
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
 
@@ -876,6 +887,18 @@ fn run_gesture_render_thread(
         for cmd in local_cmds.drain(..) {
             match cmd {
                 GestureRenderCmd::Shutdown => break 'render_loop,
+                GestureRenderCmd::RefreshDisplayAffinity => {
+                    let hide_gesture = crate::capture_visibility::should_exclude_from_capture(
+                        crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
+                    );
+                    crate::native_win::apply_display_affinity(hwnd, hide_gesture);
+                    if st.layered_fallback_hwnd != 0 {
+                        crate::native_win::apply_display_affinity(
+                            HWND(st.layered_fallback_hwnd as *mut c_void),
+                            hide_gesture,
+                        );
+                    }
+                }
                 GestureRenderCmd::Configure { style, .. } => {
                     st.style = style;
                 }
