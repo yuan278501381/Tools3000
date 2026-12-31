@@ -1138,6 +1138,10 @@ impl P1RuntimeCoordinator {
         &self.clipboard_mgr
     }
 
+    pub fn stats(&self) -> &Arc<AtomicInputStats> {
+        &self.stats
+    }
+
     pub fn kbd_remapper(&self) -> &Arc<KeyboardRemapperController> {
         &self.kbd_remapper
     }

@@ -368,6 +368,7 @@ pub(crate) fn handle_resident_inbound(
             || (target == "clipboard"
                 && (method == "hoverPreviewHide" || action_hint == "hoverPreviewHide"))
         {
+            crate::clipboard_ui_bridge::set_active_hover_preview_image_id(0);
             if coord
                 .registry()
                 .resident_pid(ResidentRole::OverlayHost)
@@ -1594,6 +1595,17 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
             }
         }
         _ => {
+            if matches!(name, "Pin Paste" | "Pin From Clipboard")
+                && crate::clipboard_ui_bridge::try_consume_contextual_clipboard_pin_paste(coord)
+            {
+                coord.compliance().record_audit(
+                    "hotkey.triggered",
+                    name,
+                    "dispatched_clipboard_context_pin",
+                    "L0",
+                );
+                return;
+            }
             let _requires_fg = prepare_overlay_hotkey_resident(
                 coord.registry(),
                 Some(Arc::clone(coord.bridge())),

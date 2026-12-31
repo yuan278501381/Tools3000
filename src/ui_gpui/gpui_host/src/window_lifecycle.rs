@@ -548,6 +548,7 @@ pub(crate) fn run_memory_governance_tick(
         reap_if_idle_hidden(&mut g.settings, &mut g.settings_hidden_since, TITLE_SETTINGS, settings_has_lease, now, quicklook_delay, &mut handles_to_destroy);
         {
             let mut cst = g.clipboard_state.borrow_mut();
+            let had_clipboard_window = cst.window.is_some();
             reap_if_idle_hidden(
                 &mut cst.window,
                 &mut g.clipboard_hidden_since,
@@ -557,6 +558,10 @@ pub(crate) fn run_memory_governance_tick(
                 quicklook_delay,
                 &mut handles_to_destroy,
             );
+            if had_clipboard_window && cst.window.is_none() {
+                views::clipboard::win32_bridge::set_active_hwnd(0);
+                views::clipboard::win32_bridge::cleanup_thread_local_sinks();
+            }
         }
 
         // 4. 检测并回收已隐藏的全局秒搜窗口（严格遵守 /search/keepWindowResident 开关）

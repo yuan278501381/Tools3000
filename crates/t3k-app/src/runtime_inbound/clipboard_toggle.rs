@@ -77,7 +77,7 @@ pub(crate) fn find_clipboard_window_hwnd(gpui_pid: Option<u32>) -> Option<HWND> 
     ctx.hwnd
 }
 
-pub(super) fn query_clipboard_window_rect(gpui_pid: Option<u32>) -> Option<(i32, i32, i32, i32)> {
+pub(crate) fn query_clipboard_window_rect(gpui_pid: Option<u32>) -> Option<(i32, i32, i32, i32)> {
     let hwnd = find_clipboard_window_hwnd(gpui_pid)?;
     if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
         return None;
@@ -452,6 +452,9 @@ pub(super) fn handle_clipboard_hover_preview_show(
     coord: &Arc<P1RuntimeCoordinator>,
     payload: &Value,
 ) {
+    if !crate::clipboard_ui_bridge::is_clipboard_ready_for_hover_preview() {
+        return;
+    }
     let Some(item_id) = payload
         .get("id")
         .and_then(|v| v.as_u64().or_else(|| v.as_i64().filter(|&n| n >= 0).map(|n| n as u64)))
@@ -461,6 +464,15 @@ pub(super) fn handle_clipboard_hover_preview_show(
     let Some(raw_item_json) = coord.clipboard_mgr().get_item_json(item_id) else {
         return;
     };
+    let is_image_item = raw_item_json
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|k| k.eq_ignore_ascii_case("image"));
+    crate::clipboard_ui_bridge::set_active_hover_preview_image_id(if is_image_item {
+        item_id
+    } else {
+        0
+    });
     let item_json =
         hydrate_clipboard_hover_item_paths(raw_item_json, &coord.clipboard_mgr().blobs_dir());
     let gpui_pid = coord.registry().resident_pid(ResidentRole::GpuiHost);

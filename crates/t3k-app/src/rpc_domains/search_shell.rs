@@ -250,6 +250,11 @@ fn shell_execute_verb(_verb: Option<&str>, _file: &str, _params: Option<&str>) -
     Err("ShellExecuteExW only supported on Windows".to_string())
 }
 
+/// 跨模块复用：通过 Medium-IL 降权壳层（`IShellDispatch2` / Explorer Token）优先打开本地文件，回退 `ShellExecuteExW`。
+pub(crate) fn open_path_via_system_shell_demoted(file: &str) -> Result<(), String> {
+    shell_execute_verb(Some("open"), file, None)
+}
+
 fn execute_whitelisted_system_command(cmd_id: &str, as_admin: bool, dry_run: bool) -> Result<Value, RpcError> {
     let spec = t3k_search::find_system_command_by_id(cmd_id).ok_or_else(|| {
         RpcError::new(

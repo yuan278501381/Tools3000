@@ -454,7 +454,7 @@ impl ClipboardHoverPreviewItem {
             timestamp_label: get_str(&["timestamp", "timeLabel"]),
             language_hint: get_str(&["language"]),
             note: get_str(&["note", "remark"]).trim().to_string(),
-            file_size_bytes: get_u64(&["fileSize", "sizeBytes", "bytes"]),
+            file_size_bytes: get_u64(&["byteSize", "fileSize", "sizeBytes", "bytes"]),
             has_alpha: false,
             char_count,
             line_count,
@@ -1078,7 +1078,11 @@ impl ClipboardHoverPreviewWindow {
         self.rect = Self::compute_dock_rect(&item, popup_rect, anchor_y_px, work_area, s);
         self.item = item;
         self.visible = true;
-        let _ = self.render_preview();
+        if let Err(err) = self.render_preview() {
+            t3k_logging::t3k_warn!("ClipboardHoverPreview render_preview failed: {err}");
+            self.visible = false;
+            return;
+        }
         if self.hwnd_raw != 0 {
             let hwnd = HWND(self.hwnd_raw as *mut c_void);
             unsafe {
@@ -1600,5 +1604,20 @@ mod tests {
         })
         .expect("long vertical hover preview offscreen");
         assert!(rendered_img.as_bytes().iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn hover_preview_item_from_json_reads_byte_size_field() {
+        let item = ClipboardHoverPreviewItem::from_json(&serde_json::json!({
+            "id": 99,
+            "kind": "image",
+            "byteSize": 5_872_025,
+            "imageWidth": 3011,
+            "imageHeight": 1483,
+            "imagePath": "C:\\tmp\\demo.png"
+        }));
+        assert_eq!(item.file_size_bytes, 5_872_025);
+        assert_eq!(item.image_width, 3011);
+        assert_eq!(item.image_height, 1483);
     }
 }

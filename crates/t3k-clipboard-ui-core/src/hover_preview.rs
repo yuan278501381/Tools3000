@@ -17,13 +17,26 @@ pub const HOVER_PREVIEW_HIDE_GRACE_MS: u64 = 70;
 /// 残留 hover 态瞬间重派幽灵悬停预览，同时小于 HOVER_PREVIEW_OPEN_DELAY_MS 不伤正常悬停体验。
 pub const HOVER_PREVIEW_POST_DRAG_SUPPRESS_MS: u64 = 250;
 
-/// 判定当前剪贴板设置下是否允许卡片悬停窗外放大预览 (#160)
-pub fn hover_preview_allowed_for_settings(settings: &SettingsPayload) -> bool {
+/// 判定当前剪贴板有效分栏状态下是否允许卡片悬停窗外放大预览 (#160)。
+/// 当右侧预览栏因窗口宽度 `<= 540px` 自动收起时，即便设置开启 `show_preview_pane`，
+/// 也应自动放行窗外悬停放大预览，避免出现「既无右侧预览栏又无悬停大图」的真空区。
+pub fn hover_preview_allowed_for_effective_pane(
+    settings: &SettingsPayload,
+    preview_pane_effectively_visible: bool,
+) -> bool {
     match settings.hover_preview_mode.trim() {
         "off" => false,
         "always" => true,
-        _ => !settings.show_preview_pane || settings.minimal_mode,
+        _ => !preview_pane_effectively_visible || settings.minimal_mode,
     }
+}
+
+/// 判定当前剪贴板设置下是否允许卡片悬停窗外放大预览 (#160)
+pub fn hover_preview_allowed_for_settings(settings: &SettingsPayload) -> bool {
+    hover_preview_allowed_for_effective_pane(
+        settings,
+        settings.show_preview_pane && !settings.minimal_mode,
+    )
 }
 
 /// 唯一事实源：判定当前是否存在模态/上下文浮层遮挡卡片列表，应当暂时静默悬停放大预览。
@@ -97,6 +110,35 @@ impl HoverPreviewState {
         self.suppress_until.is_some_and(|until| now < until)
     }
 
+    /// 延迟预约定时器触发时的统一二次核验（显式传入实时右侧预览栏可见性，支持窄窗自动放行悬停预览）
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_commit_scheduled_open_effective_with_gen(
+        &mut self,
+        timer_gen: u64,
+        id: u64,
+        settings: &SettingsPayload,
+        preview_pane_effectively_visible: bool,
+        overlay_blocking: bool,
+        dragging: bool,
+        cursor_inside_window: bool,
+        runtime_visible: bool,
+        now: Instant,
+    ) -> bool {
+        if timer_gen != self.open_timer_gen {
+            return false;
+        }
+        self.try_commit_scheduled_open_effective(
+            id,
+            settings,
+            preview_pane_effectively_visible,
+            overlay_blocking,
+            dragging,
+            cursor_inside_window,
+            runtime_visible,
+            now,
+        )
+    }
+
     /// 延迟预约定时器触发时的统一二次核验（校验单调 `timer_gen` 与全部实时边界，防陈旧定时器/拖拽/离窗幽灵弹框）
     #[allow(clippy::too_many_arguments)]
     pub fn try_commit_scheduled_open_with_gen(
@@ -110,18 +152,48 @@ impl HoverPreviewState {
         runtime_visible: bool,
         now: Instant,
     ) -> bool {
-        if timer_gen != self.open_timer_gen {
-            return false;
-        }
-        self.try_commit_scheduled_open(
+        self.try_commit_scheduled_open_effective_with_gen(
+            timer_gen,
             id,
             settings,
+            settings.show_preview_pane && !settings.minimal_mode,
             overlay_blocking,
             dragging,
             cursor_inside_window,
             runtime_visible,
             now,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_commit_scheduled_open_effective(
+        &mut self,
+        id: u64,
+        settings: &SettingsPayload,
+        preview_pane_effectively_visible: bool,
+        overlay_blocking: bool,
+        dragging: bool,
+        cursor_inside_window: bool,
+        runtime_visible: bool,
+        now: Instant,
+    ) -> bool {
+        self.cancel_open_timer();
+        if self.pending_id == id
+            && !overlay_blocking
+            && !dragging
+            && cursor_inside_window
+            && !self.is_suppressed_at(now)
+            && hover_preview_allowed_for_effective_pane(settings, preview_pane_effectively_visible)
+            && runtime_visible
+        {
+            self.active_id = id;
+            true
+        } else {
+            if self.pending_id == id {
+                self.pending_id = 0;
+            }
+            false
+        }
     }
 
     /// 延迟预约定时器触发时的统一二次核验（不带外部代际号，兼容直接状态推进）
@@ -136,23 +208,16 @@ impl HoverPreviewState {
         runtime_visible: bool,
         now: Instant,
     ) -> bool {
-        self.cancel_open_timer();
-        if self.pending_id == id
-            && !overlay_blocking
-            && !dragging
-            && cursor_inside_window
-            && !self.is_suppressed_at(now)
-            && hover_preview_allowed_for_settings(settings)
-            && runtime_visible
-        {
-            self.active_id = id;
-            true
-        } else {
-            if self.pending_id == id {
-                self.pending_id = 0;
-            }
-            false
-        }
+        self.try_commit_scheduled_open_effective(
+            id,
+            settings,
+            settings.show_preview_pane && !settings.minimal_mode,
+            overlay_blocking,
+            dragging,
+            cursor_inside_window,
+            runtime_visible,
+            now,
+        )
     }
 
     /// 预约宽限隐藏定时器：返回新的单调 `hide_timer_gen`，到期后回传给 `try_commit_scheduled_hide`
@@ -197,7 +262,29 @@ impl HoverPreviewState {
         now: Instant,
         item: Option<&ClipboardItemDto>,
     ) -> HoverEnterDecision {
-        if !hover_preview_allowed_for_settings(settings)
+        self.plan_hover_enter_effective_at(
+            settings,
+            settings.show_preview_pane && !settings.minimal_mode,
+            overlay_blocking,
+            dragging,
+            cursor_inside_window,
+            now,
+            item,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_hover_enter_effective_at(
+        &mut self,
+        settings: &SettingsPayload,
+        preview_pane_effectively_visible: bool,
+        overlay_blocking: bool,
+        dragging: bool,
+        cursor_inside_window: bool,
+        now: Instant,
+        item: Option<&ClipboardItemDto>,
+    ) -> HoverEnterDecision {
+        if !hover_preview_allowed_for_effective_pane(settings, preview_pane_effectively_visible)
             || overlay_blocking
             || dragging
             || !cursor_inside_window
@@ -539,5 +626,42 @@ mod tests {
         assert!(st.try_commit_scheduled_hide(hide_gen2));
         assert_eq!(st.active_id, 0);
         assert!(!st.try_commit_scheduled_hide(hide_gen2));
+    }
+
+    #[test]
+    fn narrow_window_collapsed_preview_pane_enables_hover_preview_in_single_only_mode() {
+        let mut s = SettingsPayload {
+            show_preview_pane: true,
+            minimal_mode: false,
+            hover_preview_mode: "single_only".to_string(),
+            ..Default::default()
+        };
+
+        // 宽窗双栏可见时 single_only 禁止悬停浮窗；窄窗自动收起右侧栏（effective=false）时立即放行
+        assert!(!hover_preview_allowed_for_effective_pane(&s, true));
+        assert!(hover_preview_allowed_for_effective_pane(&s, false));
+
+        let img = ClipboardItemDto {
+            id: 501,
+            kind: "image".to_string(),
+            image_width: 640,
+            image_height: 480,
+            image_file: "narrow.png".to_string(),
+            ..Default::default()
+        };
+        let mut st = HoverPreviewState::default();
+        let now = Instant::now();
+        let open_gen = match st.plan_hover_enter_effective_at(&s, false, false, false, true, now, Some(&img)) {
+            HoverEnterDecision::ScheduleOpen { item_id: 501, timer_gen } => timer_gen,
+            other => panic!("expected ScheduleOpen(501) when narrow pane collapsed, got {other:?}"),
+        };
+        assert!(st.try_commit_scheduled_open_effective_with_gen(
+            open_gen, 501, &s, false, false, false, true, true, now
+        ));
+        assert_eq!(st.active_id, 501);
+
+        // 显式关闭 hover_preview_mode="off" 时即使窄窗也绝不弹出
+        s.hover_preview_mode = "off".to_string();
+        assert!(!hover_preview_allowed_for_effective_pane(&s, false));
     }
 }

@@ -28,6 +28,16 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2026-12-31] 历史剪贴板图片预览、无焦 `Space` 看图、悬停放大浮窗与截图 `CF_HDROP` 全链路回归根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **实机根因（对照 `v1.7.25` 查出 7 项协同倒退）**：
+  1. **默认无焦点悬浮态按 `Space` 看图 100% 失效 (`overlay_nav.rs`, `actions.rs`)**：默认 `autoFocusSearchOnShow=false` 以 `WS_EX_NOACTIVATE` 无焦态弹出，悬停浮窗底栏明示 `Space 查看原图`，但 `overlay_nav.rs` 未消费 `VK_SPACE` 反而触发礼貌退让放行空格；现依据 `active_hover_preview_image_id`（优先打开眼睛正悬停的图片）与 `active_preview_image_id` 精准放行无焦 `Space` 看图，非图片条目维持礼貌退让不干扰后台输入空格，聚焦态 `actions.rs` 亦同步优先打开悬停图片；
+  2. **`open_image_in_viewer` 找错 exe 名且在无 COM IPC 读线程同步调 High-IL `ShellExecuteW` (`clipboard_win32.rs`, `inbound_events.rs`, `search_shell.rs`)**：此前写死查找不存在的 `Tools3000_Viewer.exe`（实为 `EXE_VIEWER = Tools3000_Picasa_Viewer.exe`）且未查询系统默认关联；现改为独立具名后台线程 `t3k-clip-open-viewer` + 动态 `LoadLibraryExW("shlwapi.dll")::AssocQueryStringW`（零冷启动静态 DLL 污染）+ 纯策略 `resolve_image_open_strategy`：未关联或关联内置看图器直走 Medium-IL 降权 `spawn_viewer_demoted` 并记 `use_pv`，第三方关联走 `AllowSetForegroundWindow(ASFW_ANY)` + Medium-IL 降权 Shell 并在失败时兜底内置看图器；
+  3. **冷启首次切单/双栏宽度静默失效与窄窗预览盲区 (`clipboard_ui_bridge/mod.rs`, `hover_preview.rs`, `actions.rs`, `ipc_handlers.rs`)**：`show_clipboard_window_with_sync` 未初始化 `g.last_window_rect` 导致首次切预览栏宽被 `apply_adaptive_mode_width_resize` 静默跳过，现同步初始化并以 `query_clipboard_window_rect` 兜底；同时引入 `hover_preview_allowed_for_effective_pane(settings, show_preview_pane_effective())`，当窗口拖窄 `<= 540px` 右侧栏自动收起时自动放行窗外悬停放大预览；
+  4. **150% DPI 冷启缩略图键错配与闲置回收句柄残留 (`ipc_handlers.rs`, `list_pane.rs`, `window_lifecycle.rs`)**：`prepare_show_payload_state` 与 `finalize_after_show` 更新 `self.dpi` 后立即 `prefetch_visible_thumbs()`，`list_pane.rs` 与 `media.rs` 缩略图 clamp 统一为 `(32, 320)/(24, 240)`，闲置回收剪贴板窗时同步清零 `active_hwnd` 与 `cleanup_thread_local_sinks()`；
+  5. **悬停预览浮窗容错、字段与生命周期门卫 (`clipboard_hover_preview.rs`, `clipboard_toggle.rs`, `clipboard_ui_bridge/mod.rs`)**：补入 `"byteSize"` 兼容，移除 `render_preview()` 静默吞错改为 `t3k_warn!` + 回置 `visible=false`；隐藏剪贴板时仅在 OverlayHost 运行中联动 `hoverPreviewHide`；P1 `handle_clipboard_hover_preview_show` 增设 `visible && !in_size_move && !in_native_drag && !in_modal_dialog` 门卫；
+  6. **恢复 `v1.7.25` 剪贴板选中图片按 `F3` 上下文贴图 (`clipboard_ui_bridge/mod.rs`, `runtime_inbound/mod.rs`)**：新增 `should_consume_contextual_clipboard_pin_paste` / `try_consume_contextual_clipboard_pin_paste`，剪贴板可见且选中图片且 `(!pinned || focused)` 时优先直接贴出该图；
+  7. **截图 `copyAsDropFile` `CF_HDROP` 归类回归 (`t3k-clipboard/src/policy.rs`)**：新增 `should_prefer_image_over_drop_files`，带 `pin_meta` 或 `PNG` 位于 `CF_HDROP` 之前时优先 `CaptureImage` 保留缩略图与预览，资源管理器纯 `CF_HDROP` 文件复制仍归 `CaptureFiles`。
+
 ### [2026-12-31] 全量 158 项历史回归盘点、分模块实测与 39 项纯 Rust 回退缺陷闭环修复 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **全量盘点与对照基线**：以 `main` 正式版 `v1.7.25`（`9eec2256`）为正确行为基线，分 10 片全量遍历会话 `bf7932ce-c08e-4c7b-b31d-8ea02bcd098d` 完整逐字稿（149,586 行）、工程活记忆与归档记忆，去重定稿 `HIST-001`..`HIST-158` 共 158 项规范条目并按 `B1..B9` 9 大功能域零抽样逐项实测（初查：`113` 已对齐、`38` 部分回退、`1` 仍存在、`0` 彻底丢失、`6` 受限未实测）。
 - **39 项回退缺陷全量根治与防回退加固（`101 M + 5 ??`，净增 `+85` 条单测至 `2,440 passed`）**：

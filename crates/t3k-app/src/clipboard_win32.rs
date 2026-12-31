@@ -1980,7 +1980,37 @@ pub fn open_folder_and_select(path_str: &str) -> bool {
     rc > 32
 }
 
-/// 使用同目录 `Tools3000_Viewer.exe`（存在时）或系统关联看图器打开图片文件。
+/// 图片打开策略：尊重系统默认关联，若未关联或关联本身即内置看图器则直接走降权内置看图器。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageOpenStrategy {
+    BuiltinPicasaViewer,
+    SystemDefaultAssociation,
+}
+
+/// 依据扩展名系统默认关联可执行文件路径决定看图策略（纯函数，1:1 对齐 `v1.7.25`）。
+pub fn resolve_image_open_strategy(
+    associated_exe: Option<&str>,
+    picasa_exe_name: &str,
+) -> ImageOpenStrategy {
+    let Some(raw) = associated_exe else {
+        return ImageOpenStrategy::BuiltinPicasaViewer;
+    };
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return ImageOpenStrategy::BuiltinPicasaViewer;
+    }
+    let matches_picasa = Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(picasa_exe_name));
+    if matches_picasa {
+        ImageOpenStrategy::BuiltinPicasaViewer
+    } else {
+        ImageOpenStrategy::SystemDefaultAssociation
+    }
+}
+
+/// 同步兜底入口：使用同目录内置看图器 (`Tools3000_Picasa_Viewer.exe`) 或系统关联看图器打开图片文件。
 pub fn open_image_in_viewer(image_path: &Path) -> bool {
     if !image_path.is_file() {
         return false;
@@ -1988,28 +2018,20 @@ pub fn open_image_in_viewer(image_path: &Path) -> bool {
     if let Ok(cur_exe) = std::env::current_exe()
         && let Some(dir) = cur_exe.parent()
     {
-        let viewer = dir.join("Tools3000_Viewer.exe");
-        if viewer.is_file() {
-            let mut cmd = std::process::Command::new(&viewer);
-            cmd.arg(image_path);
-            if cmd.spawn().is_ok() {
-                return true;
-            }
+        let viewer = dir.join(crate::managed_registry::EXE_VIEWER);
+        if viewer.is_file()
+            && std::process::Command::new(&viewer)
+                .arg(image_path)
+                .spawn()
+                .is_ok()
+        {
+            return true;
         }
     }
-    let verb = to_wide_null("open");
-    let file = to_wide_null(&image_path.to_string_lossy());
-    let rc = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-        )
-    };
-    rc > 32
+    crate::rpc_domains::search_shell::open_path_via_system_shell_demoted(
+        &image_path.to_string_lossy(),
+    )
+    .is_ok()
 }
 
 #[cfg(test)]

@@ -1278,8 +1278,8 @@ fn render_card_row(
     let thumb_handle = if is_image && !item.image_file.is_empty() {
         let key = ImageCacheKey {
             file_name: item.image_file.clone(),
-            max_w: thumb_w_px.clamp(24, 320),
-            max_h: thumb_h_px.clamp(20, 240),
+            max_w: thumb_w_px.clamp(32, 320),
+            max_h: thumb_h_px.clamp(24, 240),
         };
         view.image_handles.get_cached_thumb(&key)
     } else {

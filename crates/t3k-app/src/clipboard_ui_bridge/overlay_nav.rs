@@ -613,6 +613,7 @@ pub const fn evaluate_overlay_nav_key_down(
     pinned: bool,
     undo_toast_active: bool,
     armed: bool,
+    has_active_preview_image: bool,
 ) -> OverlayNavKeyDownDecision {
     if !armed {
         return OverlayNavKeyDownDecision {
@@ -622,6 +623,21 @@ pub const fn evaluate_overlay_nav_key_down(
         };
     }
     let mut cmd = resolve_overlay_nav_command(vk, ctrl, alt, shift, win, pinned);
+    if cmd.is_none()
+        && has_active_preview_image
+        && !ctrl
+        && !alt
+        && !shift
+        && !win
+        && vk == 0x20
+    {
+        cmd = Some(OverlayNavCommand {
+            nav_key: "Space",
+            digit: 0,
+            need_interactive_focus: false,
+            suppress_alt_menu: false,
+        });
+    }
     if cmd.is_none() && undo_toast_active && ctrl && !alt && !shift && !win && vk == b'Z' as u32 {
         cmd = Some(OverlayNavCommand {
             nav_key: "UndoTrash",
@@ -1270,7 +1286,16 @@ fn handle_overlay_nav_keyboard_event(
         return true;
     }
 
-    let (visible, focused, pinned, in_native_drag, in_size_move, show_epoch) = bridge_ui_state()
+    let (
+        visible,
+        focused,
+        pinned,
+        in_native_drag,
+        in_size_move,
+        show_epoch,
+        active_preview_image_id,
+        active_hover_preview_image_id,
+    ) = bridge_ui_state()
         .try_lock()
         .map(|g| {
             (
@@ -1280,9 +1305,11 @@ fn handle_overlay_nav_keyboard_event(
                 g.in_native_drag,
                 g.in_size_move,
                 g.current_show_epoch,
+                g.active_preview_image_id,
+                g.active_hover_preview_image_id,
             )
         })
-        .unwrap_or((false, false, false, false, false, 0));
+        .unwrap_or((false, false, false, false, false, 0, 0, 0));
 
     if !visible {
         return false;
@@ -1339,6 +1366,7 @@ fn handle_overlay_nav_keyboard_event(
 
     let undo_deadline = rt.undo_toast_deadline_ms.load(Ordering::Acquire);
     let undo_active = undo_deadline > 0 && now_ms < undo_deadline;
+    let has_preview_image = active_hover_preview_image_id != 0 || active_preview_image_id != 0;
     let dec = evaluate_overlay_nav_key_down(
         ev.vk_code,
         ctrl,
@@ -1348,6 +1376,7 @@ fn handle_overlay_nav_keyboard_event(
         pinned,
         undo_active,
         armed_now,
+        has_preview_image,
     );
     if !dec.next_armed {
         rt.keyboard_nav_armed.store(false, Ordering::Release);
@@ -1367,6 +1396,10 @@ fn handle_overlay_nav_keyboard_event(
     }
 
     let c = Arc::clone(coord);
+    if cmd.nav_key == "Space" && active_hover_preview_image_id != 0 {
+        super::inbound_events::open_clipboard_image_item_async(&c, active_hover_preview_image_id);
+        return true;
+    }
     let payload = json!({
         "key": cmd.nav_key,
         "shift": shift,
@@ -1932,23 +1965,30 @@ mod tests {
     #[test]
     fn overlay_nav_polite_disarm_and_alt_digit_suppress_alt_menu_match_main_policy() {
         // Alt+1 速贴消费并中和 Alt 菜单
-        let d1 = evaluate_overlay_nav_key_down(b'1' as u32, false, true, false, false, false, false, true);
+        let d1 = evaluate_overlay_nav_key_down(b'1' as u32, false, true, false, false, false, false, true, false);
         assert!(d1.consume && d1.next_armed);
         assert_eq!(d1.command.unwrap().nav_key, "AltDigit");
         assert_eq!(d1.command.unwrap().digit, 1);
         assert!(d1.command.unwrap().suppress_alt_menu);
 
         // 普通打字 'A' 不消费且触发 #560 礼貌退让
-        let d2 = evaluate_overlay_nav_key_down(b'A' as u32, false, false, false, false, false, false, true);
+        let d2 = evaluate_overlay_nav_key_down(b'A' as u32, false, false, false, false, false, false, true, false);
         assert!(!d2.consume && !d2.next_armed);
 
         // 退让后连 Enter 也 100% 放行给外部前台应用
-        let d3 = evaluate_overlay_nav_key_down(0x0D, false, false, false, false, false, false, false);
+        let d3 = evaluate_overlay_nav_key_down(0x0D, false, false, false, false, false, false, false, true);
         assert!(!d3.consume && !d3.next_armed);
 
         // 撤销条存活期间 Ctrl+Z 消费 UndoTrash
-        let d4 = evaluate_overlay_nav_key_down(b'Z' as u32, true, false, false, false, false, true, true);
+        let d4 = evaluate_overlay_nav_key_down(b'Z' as u32, true, false, false, false, false, true, true, false);
         assert!(d4.consume && d4.command.unwrap().nav_key == "UndoTrash");
+
+        // 无焦点悬浮态：当前选中/悬停图片时按 Space 一键消费看图；非图片时礼貌退让放行空格
+        let d_space_img = evaluate_overlay_nav_key_down(0x20, false, false, false, false, false, false, true, true);
+        assert!(d_space_img.consume && d_space_img.next_armed);
+        assert_eq!(d_space_img.command.unwrap().nav_key, "Space");
+        let d_space_txt = evaluate_overlay_nav_key_down(0x20, false, false, false, false, false, false, true, false);
+        assert!(!d_space_txt.consume && !d_space_txt.next_armed);
 
         // 贴图后隐藏策略 (#472)
         assert!(!should_hide_clipboard_after_pin(true, true, true, true));

@@ -136,6 +136,37 @@ pub fn should_prefer_text_over_delayed_dib(
     matches!((first_text_pos, first_dib_pos), (Some(t), Some(d)) if t < d)
 }
 
+/// 判断当剪贴板同时包含图片格式（PNG/DIB）与 `CF_HDROP` 时，是否应优先识别为图片而非文件列表。
+///
+/// 典型场景：截图工具/贴图工具开启 `copyAsDropFile` 时，会先写入 `PNG` / `Tools3000_PinMetadata`，
+/// 再附加临时 `.png` 的 `CF_HDROP` 供微信/浏览器直接拖放；而从资源管理器复制真实图片文件时
+/// 剪贴板仅含 `CF_HDROP`（无 `PNG`/`DIB`），仍归类为 `CaptureFiles`。
+pub fn should_prefer_image_over_drop_files(
+    format_order: &[u32],
+    summary: &ClipboardFormatSummary,
+    capture_images: bool,
+    fmt_png: u32,
+    fmt_pin_meta: u32,
+) -> bool {
+    if !capture_images || !(summary.has_png || summary.has_dib) {
+        return false;
+    }
+    if summary.has_pin_meta {
+        return true;
+    }
+    if fmt_pin_meta != 0 && format_order.contains(&fmt_pin_meta) {
+        return true;
+    }
+    if summary.has_png && fmt_png != 0 {
+        let png_pos = format_order.iter().position(|&f| f == fmt_png);
+        let hdrop_pos = format_order.iter().position(|&f| f == CF_HDROP_ID);
+        if matches!((png_pos, hdrop_pos), (Some(p), Some(h)) if p < h) {
+            return true;
+        }
+    }
+    false
+}
+
 /// 综合格式枚举顺序与来源进程决定零侵入采集策略。
 pub fn decide_clipboard_capture_policy(
     format_order: &[u32],
@@ -151,6 +182,15 @@ pub fn decide_clipboard_capture_policy(
 
     if is_spreadsheet && has_text && !summary.has_pin_meta {
         return ClipboardCaptureDecision::CapturePlainTextOnly;
+    }
+    if should_prefer_image_over_drop_files(
+        format_order,
+        summary,
+        capture_images,
+        fmt_png,
+        fmt_pin_meta,
+    ) {
+        return ClipboardCaptureDecision::CaptureImage;
     }
     if capture_files && summary.has_files && format_order.contains(&CF_HDROP_ID) {
         return ClipboardCaptureDecision::CaptureFiles;
@@ -601,6 +641,85 @@ mod tests {
         assert_eq!(
             gate.evaluate_update(42, 1200),
             DebounceDecision::DuplicateSequence
+        );
+    }
+
+    #[test]
+    fn screenshot_copy_as_drop_file_prefers_image_while_explorer_file_copy_stays_files() {
+        const FMT_PNG: u32 = 49160;
+        const FMT_PIN_META: u32 = 49200;
+
+        // 1. 截图/贴图带 pin_meta + CF_HDROP + PNG -> 优先 CaptureImage（保留缩略图与大图预览）
+        let pin_summary = ClipboardFormatSummary {
+            has_png: true,
+            has_dib: true,
+            has_files: true,
+            has_pin_meta: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_clipboard_capture_policy(
+                &[CF_HDROP_ID, FMT_PNG, CF_DIB_ID, FMT_PIN_META],
+                &pin_summary,
+                "Tools3000_Overlay.exe",
+                true,
+                true,
+                FMT_PNG,
+                FMT_PIN_META,
+            ),
+            ClipboardCaptureDecision::CaptureImage
+        );
+
+        // 2. 第三方截图软件先写 PNG 再附带临时 CF_HDROP（无 pin_meta）-> 优先 CaptureImage
+        let png_first_summary = ClipboardFormatSummary {
+            has_png: true,
+            has_dib: true,
+            has_files: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_clipboard_capture_policy(
+                &[FMT_PNG, CF_DIB_ID, CF_HDROP_ID],
+                &png_first_summary,
+                "snipaste.exe",
+                true,
+                true,
+                FMT_PNG,
+                FMT_PIN_META,
+            ),
+            ClipboardCaptureDecision::CaptureImage
+        );
+
+        // 3. 资源管理器复制真实 PNG 文件（仅 CF_HDROP，无 PNG/DIB）-> 仍归类 CaptureFiles
+        let explorer_summary = ClipboardFormatSummary {
+            has_files: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_clipboard_capture_policy(
+                &[CF_HDROP_ID],
+                &explorer_summary,
+                "explorer.exe",
+                true,
+                true,
+                FMT_PNG,
+                FMT_PIN_META,
+            ),
+            ClipboardCaptureDecision::CaptureFiles
+        );
+
+        // 4. 若用户关闭了 capture_images，即使 PNG 在前也应回落 CaptureFiles
+        assert_eq!(
+            decide_clipboard_capture_policy(
+                &[FMT_PNG, CF_HDROP_ID],
+                &png_first_summary,
+                "snipaste.exe",
+                false,
+                true,
+                FMT_PNG,
+                FMT_PIN_META,
+            ),
+            ClipboardCaptureDecision::CaptureFiles
         );
     }
 }
