@@ -799,7 +799,6 @@ Name: "autostart"; Description: "{cm:AutoStartProgram}"; GroupDescription: "{cm:
 ; 彻底修复管理员权限安装后 runasoriginaluser 降权启动触发 CreateProcess 代码 5（拒绝访问）
 Name: "{app}"; Permissions: users-readexec
 Name: "{app}\resources"; Permissions: users-readexec
-Name: "{app}\i18n\locales"; Permissions: users-readexec
 
 [Files]
 ; 纯 Rust 2024 终局 7 大可执行产物（静态链接 CRT，0 C++ / 0 vcpkg / 0 Slint / 0 WindowKit 依赖；禁用 restartreplace，改由全目录清场 + NTFS Rename-Aside 实现 100% 物理零重启覆盖）
@@ -814,13 +813,13 @@ Source: "{#DeployDir}\tools3000-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DeployDir}\resources\fonts\noto-sans-sc-500.woff2"; DestDir: "{app}\resources\fonts"; Flags: ignoreversion uninsrestartdelete
 ; 离线简繁互转 OpenCC 压缩词典包（必选分发资产）
 Source: "{#DeployDir}\resources\opencc\t3k_opencc.bin"; DestDir: "{app}\resources\opencc"; Flags: ignoreversion uninsrestartdelete
-; 运行期 16 语种词典（必选分发资产）
-Source: "{#DeployDir}\i18n\locales\*.json"; DestDir: "{app}\i18n\locales"; Flags: ignoreversion uninsrestartdelete
-; 其余全量资源与许可证文件（排除已明确声明的 EXE/字体/词典/语种 JSON 及历史测试/调试/废弃产物，且绝不配置 ProgramData users-modify）
-Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_GpuiHost.exe,Tools3000_Overlay.exe,Tools3000_Worker.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,tools3000-cli.exe,Tools3000_WindowKit.exe,Tools3000_MediaWorker.exe,noto-sans-sc-500.woff2,t3k_opencc.bin,i18n\locales\*.json"
+; 其余全量资源与许可证文件（16 语种词典与更新日志均已编译期 flate2 压缩内嵌，彻底免除 15MB+ 冗余磁盘明文；排除历史测试/调试/废弃产物，且绝不配置 ProgramData users-modify）
+Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_GpuiHost.exe,Tools3000_Overlay.exe,Tools3000_Worker.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,tools3000-cli.exe,Tools3000_WindowKit.exe,Tools3000_MediaWorker.exe,noto-sans-sc-500.woff2,t3k_opencc.bin,i18n\locales\*.json,resources\generated\*.json"
 
 [InstallDelete]
-; 覆盖升级时强制清零已退役 C++ / Slint / WindowKit / MediaWorker 二进制与旧插件目录
+; 覆盖升级时强制清零已退役 C++ / Slint / WindowKit / MediaWorker 二进制、旧插件目录与旧版冗余磁盘明文多语种/更新日志
+Type: filesandordirs; Name: "{app}\i18n"
+Type: filesandordirs; Name: "{app}\resources\generated"
 Type: files; Name: "{app}\Tools3000Core.dll"
 Type: files; Name: "{app}\Tools3000_ClipboardUi.dll"
 Type: files; Name: "{app}\Tools3000_WindowKit.exe"
@@ -3326,12 +3325,11 @@ begin
   AppendUniquePathItem(Files, 'tools3000-cli.exe');
   AppendUniquePathItem(Files, 'resources\fonts\noto-sans-sc-500.woff2');
   AppendUniquePathItem(Files, 'resources\opencc\t3k_opencc.bin');
-  AppendUniquePathItem(Files, 'i18n\locales\en.json');
-  AppendUniquePathItem(Files, 'i18n\locales\zh.json');
+  AppendUniquePathItem(Files, 'resources\locales\native\zh-CN.json');
   AppendUniquePathItem(Files, 'LICENSE');
   AppendUniquePathItem(Files, 'VERSION');
 end;
-#pragma message "[OK] Pure Rust SSOT payload integrity manifest verified (7 final executables + runtime assets/i18n)"
+#pragma message "[OK] Pure Rust SSOT payload integrity manifest verified (7 final executables + runtime assets)"
 
 function IsInstalledPayloadFileHealthy(const FullPath: String; var FailureReason: String): Boolean;
 var

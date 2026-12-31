@@ -11,9 +11,11 @@ name = "tools3000_settings_model"
 crate-type = ["rlib"]
 
 [dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 serde.workspace = true
 serde_json.workspace = true
 tools3000_design_tokens = { path = "../design_tokens" }
 
 [build-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 serde_json.workspace = true

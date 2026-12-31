@@ -299,12 +299,33 @@ pub fn on_all_windows_closed_explicit_cold_path() {
 }
 
 fn on_all_windows_closed_cold_path_inner(force_explicit: bool) {
-    crate::ui_native::purge_idle_windows();
+    // 1. 协同释放 3 路渲染线程（WM / ui_native / Gesture）持有的全部 DComp/D2D 强引用，
+    //    确保最后调用 SharedGpuContext::release_idle_devices_if_unused() 时 dcomp=1/1, d2d=1/1 真正归零！
+    crate::window_manager::runtime::purge_idle_window_manager_surfaces_for_l2();
+    let _ = crate::ui_native::purge_idle_windows_sync(150);
+    let _ = crate::overlays::gesture_hotzone::GestureRenderEngine::global()
+        .request_stage2_release_sync(150);
+
+    // 2. 释放隐藏态 PinZoomStage / CaptureLiveWindow 与全部 TLS 位图/字形/图元缓存
+    if crate::capture::pin_windows::live_pin_count() == 0 {
+        crate::capture::pin_window_native::wheel_zoom_stage::release_pin_zoom_stage(0);
+    }
+    if visible_window_count() == 0 {
+        crate::capture::live_window::destroy_live_capture_windows();
+    }
     crate::capture::markup_d2d::clear_roi_bitmap_cache();
     crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+    t3k_capture_markup::clear_text_raster_tls_cache();
+    crate::studio_ocr::ocr_result::render::release_ocr_thread_local_caches();
+    crate::capture::collage_editor::render::release_collage_icon_cache();
+    crate::studio_ocr::studio_preview::release_studio_thread_local_caches();
     crate::render::d2d::clear_render_caches();
+
+    // 3. 释放主线程 DCOMP_WINDOWS / Native SharedGraphics / WM SharedGraphics
     crate::native_win::release_native_shared_gfx_cold_path();
     crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
+
+    // 4. 全进程 3 线程 COM 强引用归零校验并彻底释放闲置 GPU 设备与修剪工作集
     let gpu_zeroed = SharedGpuContext::global().release_idle_devices_if_unused();
     let now_ms = crate::native_win::now_epoch_ms();
     let private_bytes = sample_process_memory_counters().private_bytes;

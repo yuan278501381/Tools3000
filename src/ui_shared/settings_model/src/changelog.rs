@@ -256,11 +256,11 @@ pub fn strip_markdown_inline(input: &str) -> String {
     s
 }
 
-/// 获取编译期嵌入的全量结构化更新日志（O(1) OnceLock 单例，0 磁盘 I/O）
+/// 获取编译期嵌入的全量结构化更新日志（O(1) OnceLock 单例，惰性解压 0 磁盘 I/O）
 pub fn structured_changelog() -> &'static StructuredChangelog {
     static CACHE: OnceLock<StructuredChangelog> = OnceLock::new();
     CACHE.get_or_init(|| {
-        serde_json::from_str::<StructuredChangelog>(crate::i18n::STRUCTURED_CHANGELOG_JSON)
+        serde_json::from_str::<StructuredChangelog>(crate::i18n::structured_changelog_json())
             .unwrap_or_default()
     })
 }

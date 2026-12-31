@@ -9,7 +9,7 @@ pub use catalog::*;
 pub use changelog::*;
 pub use hotkey_advisory::*;
 pub use i18n::{
-    lookup_builtin, OfflineReleaseNote, SettingsI18n, OFFLINE_RELEASE_NOTES,
-    STRUCTURED_CHANGELOG_JSON,
+    lookup_builtin, offline_release_notes, structured_changelog_json, OfflineReleaseNote,
+    SettingsI18n,
 };
 pub use schema::*;

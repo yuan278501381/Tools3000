@@ -228,13 +228,17 @@ function Invoke-BuildArch {
             Copy-Item -LiteralPath $src -Destination (Join-Path $PackageDir $t.Bin) -Force
         }
 
-        foreach ($SubDir in @("resources", "i18n\locales")) {
+        foreach ($SubDir in @("resources")) {
             $srcDir = Join-Path $ProjectRoot $SubDir
             if (Test-Path -LiteralPath $srcDir) {
                 $dstDir = Join-Path $PackageDir $SubDir
                 New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
                 Copy-Item -Path (Join-Path $srcDir "*") -Destination $dstDir -Recurse -Force
             }
+        }
+        $RedundantGeneratedDir = Join-Path $PackageDir "resources\generated"
+        if (Test-Path -LiteralPath $RedundantGeneratedDir) {
+            Remove-Item -LiteralPath $RedundantGeneratedDir -Recurse -Force
         }
         foreach ($LicFile in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
             $p = Join-Path $ProjectRoot $LicFile

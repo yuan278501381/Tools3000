@@ -81,8 +81,9 @@ fn current_idle_release_grace_ms() -> u64 {
     overlay_compositor_idle_release_ms().clamp(1_000, 120_000)
 }
 
-/// P3 主消息循环 L2 超长空闲深度设备销毁阈值（5 分钟完全无交互才销毁核心 GPU 设备壳至 all_zero=true）。
-const IDLE_L2_DEEP_RELEASE_MS: u64 = 300_000;
+/// P3 主消息循环 L2 超长空闲深度设备销毁阈值（90 秒完全无交互销毁核心 GPU 设备壳至 all_zero=true，
+/// 前 15~45 秒 L1 保持热设备壳保 F1 截图/手势 0ms 瞬开）。
+const IDLE_L2_DEEP_RELEASE_MS: u64 = 90_000;
 
 /// 关闭 Windows 11 后台 EcoQoS 电源降频节流并提升进程调度基座至 `ABOVE_NORMAL_PRIORITY_CLASS`，
 /// 确保 CPU 100% 满载下全部原生浮层与手势 DComp 渲染线程稳定抢占物理性能核而不卡段（对标 WGestures 2）。

@@ -252,14 +252,18 @@ foreach ($t in $BuildTargets) {
     $DeployedBins.Add($dstExe)
 }
 
-# 4. 同步静态资产与许可证清单至 deploy_dist/
-foreach ($SubDir in @("resources", "i18n\locales")) {
+# 4. 同步静态资产与许可证清单至 deploy_dist/（16 语种词典与更新日志均已编译期 flate2 压缩内嵌进 GpuiHost，不再冗余铺设 15MB+ 明文 JSON）
+foreach ($SubDir in @("resources")) {
     $srcDir = Join-Path $ScriptDir $SubDir
     if (Test-Path -LiteralPath $srcDir) {
         $dstDir = Join-Path $DistDir $SubDir
         New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
         Copy-Item -Path (Join-Path $srcDir "*") -Destination $dstDir -Recurse -Force
     }
+}
+$RedundantGeneratedDir = Join-Path $DistDir "resources\generated"
+if (Test-Path -LiteralPath $RedundantGeneratedDir) {
+    Remove-Item -LiteralPath $RedundantGeneratedDir -Recurse -Force
 }
 foreach ($LicFile in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
     $p = Join-Path $ScriptDir $LicFile

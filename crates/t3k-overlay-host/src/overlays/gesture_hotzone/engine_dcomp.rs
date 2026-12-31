@@ -87,8 +87,8 @@ use crate::theme_sync::OverlayThemeHub;
 pub const CLASS_GESTURE_DCOMP_OVERLAY: &str = "Tools3000_GestureOverlay";
 
 const IDLE_SURFACE_RELEASE_DELAY: Duration = Duration::from_secs(15);
-/// L2 超长完全空闲深度销毁阈值（5 分钟无任何绘制时才销毁 DCompCompositorState 与 GPU 设备壳至 all_zero=true）。
-const IDLE_DEEP_L2_RELEASE_DELAY: Duration = Duration::from_secs(300);
+/// L2 超长完全空闲深度销毁阈值（90 秒无任何绘制时销毁 DCompCompositorState 与 GPU 设备壳至 all_zero=true）。
+const IDLE_DEEP_L2_RELEASE_DELAY: Duration = Duration::from_secs(90);
 const STALE_DRAWING_WATCHDOG_MS: u64 = 10_000;
 
 /// P3 高优手势渲染线程直连 P1 32KB 无锁手势轨迹 SHM 环 + Win32 NamedWakeEvent 消费端。
@@ -316,6 +316,10 @@ pub enum GestureRenderCmd {
     ClearTrailForScreenRecord,
     /// 热同步手势 DComp 覆盖层防捕获显示亲和性（响应 `/capture/hideGestureTrailInCapture` 开关变更）。
     RefreshDisplayAffinity,
+    /// L2 深度冷路径同步归零：由主 UI 线程在释放全进程 `SharedGpuContext` 前同步等待本线程 drop `DCompCompositorState`。
+    Stage2ReleaseSync {
+        done: Arc<(Mutex<bool>, Condvar)>,
+    },
     Shutdown,
 }
 
@@ -370,6 +374,35 @@ impl GestureRenderEngine {
     pub fn request_stage2_release(&self) {
         self.stage2_release_requested.store(true, Ordering::Release);
         self.wake();
+    }
+
+    /// 供主 UI 线程在 L2 深度释放 `SharedGpuContext` 前同步等待手势线程 drop `DCompCompositorState`（上限 `timeout_ms`，绝不死锁）。
+    pub fn request_stage2_release_sync(&self, timeout_ms: u64) -> bool {
+        if !self.started.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.has_active_or_pending_work() {
+            return false;
+        }
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        {
+            let (lock, cv) = &*self.queue;
+            let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
+            g.cmds.push_back(GestureRenderCmd::Stage2ReleaseSync {
+                done: Arc::clone(&done),
+            });
+            cv.notify_one();
+        }
+        self.wake();
+        let (dlock, dcv) = &*done;
+        let guard = dlock.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
+            return true;
+        }
+        let (g2, _) = dcv
+            .wait_timeout_while(guard, Duration::from_millis(timeout_ms), |v| !*v)
+            .unwrap_or_else(|p| p.into_inner());
+        *g2
     }
 
     /// 若独立手势渲染线程已启动，投递防捕获显示亲和性热刷新指令（零阻塞，不拉起空闲未启动线程）。
@@ -887,6 +920,21 @@ fn run_gesture_render_thread(
         for cmd in local_cmds.drain(..) {
             match cmd {
                 GestureRenderCmd::Shutdown => break 'render_loop,
+                GestureRenderCmd::Stage2ReleaseSync { done } => {
+                    if !st.is_drawing && !st.is_fading && !st.screen_record_banner_active {
+                        if let Some(mut c) = compositor.take() {
+                            c.release_surfaces_and_trim();
+                            drop(c);
+                        }
+                        gfx.invalidate_dc_target();
+                        idle_comp_since = None;
+                        idle_surface_since = None;
+                    }
+                    let (dlock, dcv) = &*done;
+                    let mut g = dlock.lock().unwrap_or_else(|p| p.into_inner());
+                    *g = true;
+                    dcv.notify_all();
+                }
                 GestureRenderCmd::RefreshDisplayAffinity => {
                     let hide_gesture = crate::capture_visibility::should_exclude_from_capture(
                         crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
