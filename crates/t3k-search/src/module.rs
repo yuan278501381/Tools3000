@@ -398,6 +398,13 @@ impl SearchFeatureModule {
         &self.catalog
     }
 
+    /// 热更新可检索工作区集合（由窗口管理模块保存/捕获工作区后实时推入，0 服务唤醒）。
+    pub fn set_searchable_workspaces(&self, workspaces: Vec<crate::catalog::SearchableWorkspaceEntry>) {
+        if let Ok(mut cat) = self.catalog.lock() {
+            cat.workspaces = workspaces;
+        }
+    }
+
     pub fn folder_worker(&self) -> &Arc<UserFolderIndexWorker> {
         &self.folder_worker
     }
@@ -689,14 +696,25 @@ fn query_local_prefix_hits(
             Some(&cat.bookmark_filter),
             cfg.pinyin_enabled,
         ),
-        QueryPrefixKind::Command => search_system_commands(
-            &parsed.clean_query,
-            limit,
-            true,
-            false,
-            true,
-            cfg.pinyin_enabled,
-        ),
+        QueryPrefixKind::Command => {
+            let mut hits = crate::catalog::search_workspaces(
+                &cat.workspaces,
+                &parsed.clean_query,
+                limit,
+                true,
+                cfg.pinyin_enabled,
+            );
+            hits.extend(search_system_commands(
+                &parsed.clean_query,
+                limit,
+                true,
+                false,
+                true,
+                cfg.pinyin_enabled,
+            ));
+            hits.truncate(limit);
+            hits
+        }
         QueryPrefixKind::Setting => search_system_commands(
             &parsed.clean_query,
             limit,

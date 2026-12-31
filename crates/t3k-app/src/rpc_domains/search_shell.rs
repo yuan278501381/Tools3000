@@ -874,6 +874,38 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             return Ok(res);
         }
 
+        // 1b) 窗口管理工作区一键拉起 ws://<workspaceId>
+        if raw.len() > 5 && raw[..5].eq_ignore_ascii_case("ws://") {
+            let ws_id = raw[5..].trim();
+            if ws_id.is_empty() {
+                return Err(RpcError::new("INVALID_PARAMS", "missing workspace id in ws:// URI"));
+            }
+            if !dry_run {
+                let launch_res = br_of.dispatch_sync(RpcRequest {
+                    method: "windowManager.launchWorkspace".to_string(),
+                    trace_id: req.trace_id.clone(),
+                    payload: json!({ "workspaceId": ws_id }),
+                });
+                if !launch_res.ok {
+                    return Err(launch_res.error.unwrap_or_else(|| {
+                        RpcError::new("LAUNCH_WORKSPACE_FAILED", format!("failed to launch workspace '{ws_id}'"))
+                    }));
+                }
+            }
+            let _ = br_of.dispatch_sync(RpcRequest {
+                method: "search.recordRun".to_string(),
+                trace_id: req.trace_id.clone(),
+                payload: json!({ "path": format!("ws://{ws_id}") }),
+            });
+            return Ok(json!({
+                "success": true,
+                "path": format!("ws://{ws_id}"),
+                "workspaceId": ws_id,
+                "kind": "workspace",
+                "dryRun": dry_run,
+            }));
+        }
+
         // 2) 安全 HTTP/HTTPS 网址（书签/网页直达）
         let low = raw.to_ascii_lowercase();
         if low.starts_with("http://") || low.starts_with("https://") {

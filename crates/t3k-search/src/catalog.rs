@@ -647,11 +647,80 @@ pub fn default_frecency_storage_path() -> Option<PathBuf> {
     )
 }
 
+/// 可检索工作区条目（由窗口管理单一事实源实时同步，供全局搜索离线瞬搜并通过 `ws://<id>` 一键拉起）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchableWorkspaceEntry {
+    pub id: String,
+    pub name: String,
+    pub app_count: usize,
+    pub app_summary: String,
+}
+
+/// 在工作区集合中执行名称 + 拼音 + 应用摘要模糊检索（返回 `ws://<id>` 协议条目）。
+pub fn search_workspaces(
+    entries: &[SearchableWorkspaceEntry],
+    raw_query: &str,
+    limit: usize,
+    allow_empty_query: bool,
+    pinyin_enabled: bool,
+) -> Vec<Value> {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() && !allow_empty_query {
+        return Vec::new();
+    }
+    let q_lower = trimmed.to_lowercase();
+    let generic_ws = matches!(q_lower.as_str(), "ws" | "workspace" | "workspaces" | "工作区");
+    let mut scored: Vec<(i32, &SearchableWorkspaceEntry)> = Vec::new();
+    for entry in entries {
+        if entry.id.trim().is_empty() || entry.name.trim().is_empty() {
+            continue;
+        }
+        if trimmed.is_empty() {
+            scored.push((480, entry));
+            continue;
+        }
+        let mut score = score_text_relevance(&entry.name, trimmed, pinyin_enabled);
+        if !entry.app_summary.is_empty() {
+            let sub_score = score_text_relevance(&entry.app_summary, trimmed, pinyin_enabled);
+            if sub_score > 0 {
+                score = score.max((sub_score * 8) / 10);
+            }
+        }
+        if generic_ws {
+            score = score.max(820);
+        }
+        if score > 0 {
+            scored.push((score, entry));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(score, e)| {
+            json!({
+                "name": e.name,
+                "path": format!("ws://{}", e.id),
+                "subtitle": e.app_summary,
+                "workspaceId": e.id,
+                "appCount": e.app_count,
+                "isDirectory": false,
+                "resultType": "command",
+                "commandCategory": "workspace",
+                "score": score as f64,
+                "launcherScore": score,
+            })
+        })
+        .collect()
+}
+
 /// 多源融合索引目录（进程内离线状态仓，供 `SearchFeatureModule` 统一编排）。
 #[derive(Default)]
 pub struct SearchCatalog {
     pub apps: Vec<InstalledAppEntry>,
     pub bookmarks: Vec<BookmarkEntry>,
+    pub workspaces: Vec<SearchableWorkspaceEntry>,
     pub pinned_items: Value,
     pub frecency: HashMap<String, FrecencyRecord>,
     pub bookmark_filter: BookmarkFilterConfig,
@@ -664,6 +733,7 @@ impl SearchCatalog {
         Self {
             apps: Vec::new(),
             bookmarks: Vec::new(),
+            workspaces: Vec::new(),
             pinned_items: Value::Array(Vec::new()),
             frecency: HashMap::new(),
             bookmark_filter: BookmarkFilterConfig::default(),
@@ -898,7 +968,18 @@ impl SearchCatalog {
         let cmds = if dis_set.contains("command") {
             Vec::new()
         } else {
-            search_system_commands(trimmed, limit, false, false, prefer_chinese, pinyin_enabled)
+            let mut merged_cmds =
+                search_system_commands(trimmed, limit, false, false, prefer_chinese, pinyin_enabled);
+            if !self.workspaces.is_empty() {
+                merged_cmds.extend(search_workspaces(
+                    &self.workspaces,
+                    trimmed,
+                    limit,
+                    false,
+                    pinyin_enabled,
+                ));
+            }
+            merged_cmds
         };
         let bms = if dis_set.contains("bookmark") {
             Vec::new()

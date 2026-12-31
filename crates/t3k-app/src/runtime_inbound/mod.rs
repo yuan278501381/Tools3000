@@ -640,6 +640,7 @@ pub(crate) fn handle_resident_inbound(
                 | "quickSwitchBounds"
                 | "openManager"
                 | "runtimeState"
+                | "alwaysOnTopResult"
         )
     {
         crate::window_manager_ctrl::handle_overlay_window_manager_event(

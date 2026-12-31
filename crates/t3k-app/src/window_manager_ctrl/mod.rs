@@ -9,13 +9,14 @@
 //! - 全部 6 路 P3 -> P1 反向事件闭环：`workspaceCaptured` / `editorResult` / `dialogJump` /
 //!   `quickSwitchBounds` / `openManager` / `runtimeState`，并协调设置窗自动隐藏与恢复。
 
+pub mod hook_state;
 pub mod hotkeys_and_hooks;
 pub mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -52,6 +53,7 @@ pub use self::schema::{
 static ONESHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 static SETTINGS_HIDDEN_FOR_CAPTURE: AtomicBool = AtomicBool::new(false);
 static SETTINGS_HIDDEN_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAST_PUSHED_MUTED_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
 
 #[inline]
 fn unix_now_secs() -> i64 {
@@ -191,6 +193,8 @@ fn find_visible_settings_hwnd_for_pid(_target_pid: u32) -> isize {
 pub fn push_window_manager_config_to_overlay(coord: &P1RuntimeCoordinator) {
     let (enabled, settings) = load_normalized_wm_state(coord.config_store());
     WindowManagerLiveState::global().refresh_from_settings(enabled, &settings);
+    sync_searchable_workspaces_to_search(coord);
+    LAST_PUSHED_MUTED_FLAGS.store(u32::MAX, Ordering::Release);
 
     if coord
         .registry()
@@ -210,6 +214,97 @@ pub fn push_window_manager_config_to_overlay(coord: &P1RuntimeCoordinator) {
             "windowManager",
             "syncConfig",
             json!({ "configJson": payload.to_string(), "config": payload }),
+        ),
+        OutboundPriority::ControlHigh,
+    );
+}
+
+/// 将 `/windowManager/settings/workspaces/items` 实时同步至全局搜索离线目录，
+/// 1:1 复刻正式版 `listSearchableWorkspacesJson` 能力（支持拼音搜索工作区并经 `ws://<id>` 一键拉起）。
+pub fn sync_searchable_workspaces_to_search(coord: &P1RuntimeCoordinator) {
+    let (enabled, settings) = load_normalized_wm_state(coord.config_store());
+    let ws_enabled = enabled
+        && settings
+            .pointer("/features/workspaces")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let mut entries = Vec::new();
+    if ws_enabled
+        && let Some(items) = settings
+            .pointer("/workspaces/items")
+            .and_then(Value::as_array)
+    {
+        for item in items {
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let apps = item
+                .get("apps")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let names: Vec<String> = apps
+                .iter()
+                .filter_map(|a| {
+                    a.get("appName")
+                        .or_else(|| a.get("name"))
+                        .or_else(|| a.get("processName"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .take(4)
+                .collect();
+            entries.push(t3k_search::SearchableWorkspaceEntry {
+                id: id.to_string(),
+                name: name.to_string(),
+                app_count: apps.len(),
+                app_summary: names.join(", "),
+            });
+        }
+    }
+    coord.sync_searchable_workspaces(entries);
+}
+
+/// 仅当全屏或远控静音位发生变化时增量推送 `windowManager.setMutedFlags` 至 P3，零冗余 IPC。
+pub fn sync_window_manager_muted_flags(
+    coord: &P1RuntimeCoordinator,
+    fullscreen: bool,
+    remote: bool,
+) {
+    let bits: u32 = (if fullscreen { 1 << 0 } else { 0 }) | (if remote { 1 << 1 } else { 0 });
+    let prev = LAST_PUSHED_MUTED_FLAGS.swap(bits, Ordering::AcqRel);
+    if prev == bits {
+        return;
+    }
+    if coord
+        .registry()
+        .resident_pid(ResidentRole::OverlayHost)
+        .is_none()
+    {
+        return;
+    }
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd(
+            "windowManager",
+            "setMutedFlags",
+            json!({
+                "flags": bits,
+                "fullscreen": fullscreen,
+                "remote": remote,
+            }),
         ),
         OutboundPriority::ControlHigh,
     );
@@ -852,6 +947,9 @@ pub fn handle_overlay_window_manager_event(
             WindowManagerLiveState::global()
                 .apply_overlay_runtime_state(payload, coord.arbitrator());
         }
+        "alwaysOnTopResult" => {
+            handle_always_on_top_result_event(coord, payload);
+        }
         "workspaceCaptured" => {
             handle_workspace_captured_event(coord, payload);
         }
@@ -892,6 +990,39 @@ pub fn handle_overlay_window_manager_event(
         }
         _ => {}
     }
+}
+
+/// 格式化 `alwaysOnTopResult` 状态码轻提示文案（严格零 Emoji，按语言自适应简体中文 / 英文）。
+pub(crate) fn format_always_on_top_toast_text(code: u64, ui_lang: &str) -> Option<&'static str> {
+    let is_zh = ui_lang.is_empty()
+        || ui_lang.eq_ignore_ascii_case("auto")
+        || ui_lang.to_ascii_lowercase().starts_with("zh");
+    match (code, is_zh) {
+        (1, true) => Some("已置顶当前窗口"),
+        (1, false) => Some("Window pinned on top"),
+        (2, true) => Some("已取消窗口置顶"),
+        (2, false) => Some("Window unpinned"),
+        (3, true) => Some("置顶失败：目标窗口需要管理员权限"),
+        (3, false) => Some("Pin failed: target window requires administrator privileges"),
+        _ => None,
+    }
+}
+
+fn handle_always_on_top_result_event(coord: &P1RuntimeCoordinator, payload: &Value) {
+    let code = payload.get("code").and_then(Value::as_u64).unwrap_or(0);
+    let ui_lang = coord
+        .config_store()
+        .get_value("/general/language")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let Some(text) = format_always_on_top_toast_text(code, &ui_lang) else {
+        return;
+    };
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd("toast", "show", json!({ "text": text })),
+        OutboundPriority::Normal,
+    );
 }
 
 /// 1:1 对齐 C++ `WindowKitController::handleWorkspaceCaptureResult`：
@@ -1692,5 +1823,66 @@ mod tests {
         assert_eq!(cleaned["removedCount"], json!(1));
         let audit_after = audit_window_manager_bindings(&coord);
         assert_eq!(audit_after["totalBindings"], json!(0));
+    }
+
+    #[test]
+    fn cross_module_searchable_workspaces_and_always_on_top_toast_contract() {
+        let root = make_test_root("wm_cross_module");
+        let coord = root.coordinator();
+        let _ = update_window_manager_settings(
+            &coord,
+            &root.compliance(),
+            &root.domain_sync(),
+            &json!({
+                "enabled": true,
+                "settings": {
+                    "features": { "workspaces": true },
+                    "workspaces": {
+                        "items": [{
+                            "id": "ws-dev-1",
+                            "name": "前端研发工作区",
+                            "apps": [{ "appName": "VS Code" }, { "appName": "Chrome" }]
+                        }]
+                    }
+                }
+            }),
+        )
+        .unwrap();
+
+        // 1. 全局搜索离线瞬搜命中工作区（支持中文拼音与 ws:// 协议）
+        let hits_resp = root.bridge().dispatch_sync(RpcRequest {
+            method: "search.queryLocalInstant".to_string(),
+            trace_id: "t-ws-search".to_string(),
+            payload: json!({ "query": "qdyf", "limit": 10 }),
+        });
+        assert!(hits_resp.ok, "queryLocalInstant must succeed: {:?}", hits_resp.error);
+        let hits = hits_resp.data.expect("queryLocalInstant data");
+        let arr = hits["results"].as_array().expect("results array");
+        assert!(
+            arr.iter()
+                .any(|r| r["path"] == json!("ws://ws-dev-1") && r["commandCategory"] == json!("workspace")),
+            "expected workspace ws://ws-dev-1 in local search results, got: {arr:?}"
+        );
+
+        // 2. search.openFile 识别 ws:// 协议
+        let open_resp = root.bridge().dispatch_sync(RpcRequest {
+            method: "search.openFile".to_string(),
+            trace_id: "t-ws-open".to_string(),
+            payload: json!({ "path": "ws://ws-dev-1", "dryRunForTest": true }),
+        });
+        assert!(open_resp.ok, "openFile ws:// must succeed: {:?}", open_resp.error);
+        let open_res = open_resp.data.expect("openFile ws:// data");
+        assert_eq!(open_res["kind"], json!("workspace"));
+        assert_eq!(open_res["workspaceId"], json!("ws-dev-1"));
+
+        // 3. alwaysOnTopResult 文案严格 0 Emoji 且区分中英文及提权失败
+        assert_eq!(format_always_on_top_toast_text(1, "zh-CN"), Some("已置顶当前窗口"));
+        assert_eq!(format_always_on_top_toast_text(2, "zh-CN"), Some("已取消窗口置顶"));
+        assert_eq!(
+            format_always_on_top_toast_text(3, "zh-CN"),
+            Some("置顶失败：目标窗口需要管理员权限")
+        );
+        assert_eq!(format_always_on_top_toast_text(1, "en-US"), Some("Window pinned on top"));
+        assert_eq!(format_always_on_top_toast_text(99, "zh-CN"), None);
     }
 }

@@ -895,6 +895,7 @@ impl HostCompositionRoot {
             search_mod.spawn_background_local_catalog_scan();
         }
         self.coordinator.set_search_module(Arc::clone(&search_mod), search_sid, search_portable);
+        crate::window_manager_ctrl::sync_searchable_workspaces_to_search(&self.coordinator);
         self.register_extension_module(Box::new(SharedSearchModule(search_mod)))
             .map_err(|e| format!("注册 search 失败: {e}"))?;
         if !probe_mode

@@ -604,6 +604,8 @@ pub struct KeyboardHookEvent {
     pub now_tick_ms: u64,
     /// 可选实时系统逻辑修饰键位图（4 位：`APP_MOD_MASK_*`）；离线单测直接注入，不依赖宿主机物理按键。
     pub live_logical_mod_mask: u8,
+    /// 原始 Win32 `KBDLLHOOKSTRUCT.flags`（含 `LLKHF_EXTENDED=0x01` / `LLKHF_INJECTED=0x10` / `LLKHF_ALTDOWN=0x20`）。
+    pub ll_flags: u32,
 }
 
 /// 底层键盘钩子事件裁决结果。

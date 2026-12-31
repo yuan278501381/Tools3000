@@ -605,6 +605,22 @@ impl Drop for DedicatedHookActiveCallGuard {
     }
 }
 
+/// 解析 `WH_MOUSE_LL` 事件单调时间戳：优先消费内核 `MSLLHOOKSTRUCT.time`，
+/// 仅当内核字段为 `0`（极少数虚拟鼠标驱动）时回退 `GetTickCount64()` 低 32 位；
+/// 严禁在无消息队消费的独立钩子线程上调用 `GetMessageTime()`（否则时间戳永久冻结为常量，
+/// 会直接导致 `Alt+拖拽` 8ms/4ms 节流 100% 丢弃所有移动事件，并破坏划词双击与摇晃寻光标计时）。
+#[inline]
+pub const fn resolve_low_level_mouse_timestamp_ms(
+    kernel_time_ms: u32,
+    fallback_tick_ms: u32,
+) -> u32 {
+    if kernel_time_ms != 0 {
+        kernel_time_ms
+    } else {
+        fallback_tick_ms
+    }
+}
+
 unsafe extern "system" fn dedicated_low_level_keyboard_proc(
     code: i32,
     wparam: windows::Win32::Foundation::WPARAM,
@@ -615,9 +631,9 @@ unsafe extern "system" fn dedicated_low_level_keyboard_proc(
     };
     use crate::keyboard_hook::{KeyboardDispatchOutcome, KeyboardHookEvent};
     use windows::Win32::System::SystemInformation::GetTickCount64;
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, KF_EXTENDED, KF_UP, LLKHF_INJECTED, WM_KEYUP,
+        CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, KF_UP, LLKHF_ALTDOWN, LLKHF_INJECTED, WM_KEYUP,
         WM_SYSKEYUP,
     };
 
@@ -632,20 +648,23 @@ unsafe extern "system" fn dedicated_low_level_keyboard_proc(
             let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
             let msg = wparam.0 as u32;
             let is_key_up = msg == WM_KEYUP || msg == WM_SYSKEYUP || (info.flags.0 & KF_UP) != 0;
-            let _is_ext = (info.flags.0 & KF_EXTENDED) != 0;
             let is_injected = (info.flags.0 & LLKHF_INJECTED.0) != 0;
             let mut live_mod = 0u8;
             unsafe {
-                if GetKeyState(0x11) < 0 {
+                if (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0 {
                     live_mod |= APP_MOD_MASK_CTRL;
                 }
-                if GetKeyState(0x12) < 0 {
+                if (GetAsyncKeyState(0x12) as u16 & 0x8000) != 0
+                    || (info.flags.0 & LLKHF_ALTDOWN.0) != 0
+                {
                     live_mod |= APP_MOD_MASK_ALT;
                 }
-                if GetKeyState(0x10) < 0 {
+                if (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0 {
                     live_mod |= APP_MOD_MASK_SHIFT;
                 }
-                if GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0 {
+                if ((GetAsyncKeyState(0x5B) as u16 & 0x8000) != 0)
+                    || ((GetAsyncKeyState(0x5C) as u16 & 0x8000) != 0)
+                {
                     live_mod |= APP_MOD_MASK_WIN;
                 }
             }
@@ -657,6 +676,7 @@ unsafe extern "system" fn dedicated_low_level_keyboard_proc(
                 extra_info: info.dwExtraInfo,
                 now_tick_ms: unsafe { GetTickCount64() },
                 live_logical_mod_mask: live_mod,
+                ll_flags: info.flags.0,
             };
             let outcome = target.keyboard.dispatch_event(ev);
             if matches!(
@@ -679,8 +699,9 @@ unsafe extern "system" fn dedicated_low_level_mouse_proc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageTime, HHOOK, LLMHF_INJECTED, MSLLHOOKSTRUCT,
+        CallNextHookEx, HHOOK, LLMHF_INJECTED, MSLLHOOKSTRUCT,
     };
 
     if code >= 0
@@ -699,7 +720,10 @@ unsafe extern "system" fn dedicated_low_level_mouse_proc(
                 mouse_data: info.mouseData,
                 is_injected: (info.flags & LLMHF_INJECTED) != 0,
                 extra_info: info.dwExtraInfo,
-                timestamp_ms: unsafe { GetMessageTime() } as u32,
+                timestamp_ms: resolve_low_level_mouse_timestamp_ms(
+                    info.time,
+                    unsafe { GetTickCount64() } as u32,
+                ),
             };
             if target.mouse.dispatch_event(ev) {
                 return windows::Win32::Foundation::LRESULT(1);
@@ -1034,5 +1058,15 @@ mod tests {
         assert_eq!(classify_mouse_stream_event(WM_MBUTTONDOWN, 0), Some((2, 3)));
         assert_eq!(classify_mouse_stream_event(WM_MOUSEWHEEL, 0), Some((4, 0)));
         assert_eq!(classify_mouse_stream_event(WM_MOUSEHWHEEL, 0), Some((4, 1)));
+    }
+
+    #[test]
+    fn low_level_mouse_timestamp_uses_kernel_time_and_falls_back_when_zero() {
+        assert_eq!(resolve_low_level_mouse_timestamp_ms(123_456, 999_999), 123_456);
+        assert_eq!(resolve_low_level_mouse_timestamp_ms(0, 777_888), 777_888);
+        // 验证连续内核时间戳单调递增不会被 GetMessageTime 冻结
+        let t1 = resolve_low_level_mouse_timestamp_ms(10_000, 10_000);
+        let t2 = resolve_low_level_mouse_timestamp_ms(10_008, 10_008);
+        assert_eq!(t2.wrapping_sub(t1), 8);
     }
 }

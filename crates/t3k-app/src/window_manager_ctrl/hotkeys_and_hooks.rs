@@ -10,7 +10,7 @@
 //!   Alt/标题栏滚轮改透明度、拖拽中右键切吸附与滚轮循环切布局。
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 
@@ -18,9 +18,8 @@ use serde_json::{Value, json};
 use t3k_hooks::arbitrator::{KeyboardSlotKind, MouseSlotKind, input_context_bits};
 use t3k_hooks::constants::{
     APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN,
-    TAG_INTERNAL_KB, TAG_INTERNAL_MOUSE, TAG_REMAPPER_OUTPUT, VK_BACK, VK_CONTROL, VK_DOWN,
-    VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
-    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    TAG_INTERNAL_KB, TAG_INTERNAL_MOUSE, TAG_REMAPPER_OUTPUT, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use t3k_hooks::keyboard_hook::{HookHotkeyCallback, suppress_alt_menu_activation};
 use t3k_hooks::{HotkeyDef, ModKey};
@@ -31,6 +30,17 @@ use crate::input_exec::monotonic_ms;
 use crate::managed_registry::ResidentRole;
 use crate::runtime_wiring::P1RuntimeCoordinator;
 
+use super::hook_state::{
+    AsyncModSnapshot, HookQsDecision, PHYS_MOD_LALT, PHYS_MOD_RALT, PhysModTracker,
+    SAME_APP_MOD_ALT, SAME_APP_MOD_CTRL, SAME_APP_MOD_SHIFT, SAME_APP_MOD_WIN,
+    evaluate_quick_switch_hook_step, is_japanese_ime_hankaku_conflict,
+    is_point_in_local_titlebar_band, is_system_shell_desktop_class,
+    is_tools3000_interactive_overlay_class, is_windows_native_task_switcher_class,
+    reconcile_native_alt_tab_session_before_dispatch, resolve_effective_mods,
+    should_emit_alt_drag_move, should_intercept_snap_wheel,
+    should_reset_native_alt_tab_session_on_alt_up, should_send_alt_menu_suppress_mask,
+    should_send_alt_up_fallback_mask, should_trigger_alt_release_commit,
+};
 use super::schema::{WINDOW_MANAGER_HOTKEY_SPECS, has_any_active_feature, load_normalized_wm_state};
 
 // ── 1. 原子特性标志位图（热路径 <2ns 读取）──────────────────────────────────
@@ -52,14 +62,24 @@ pub struct WindowManagerLiveState {
     same_app_mods: AtomicU32,
     qs_open: AtomicBool,
     qs_search_locked: AtomicBool,
+    qs_has_query: AtomicBool,
     qs_alt_session: AtomicBool,
     qs_same_app_session: AtomicBool,
     snap_overlay_visible: AtomicBool,
+    snap_dragging: AtomicBool,
+    has_multiple_snap_layouts: AtomicBool,
+    snap_right_click_swallow_up: AtomicBool,
     alt_drag_active: AtomicBool,
     alt_drag_is_resize: AtomicBool,
-    last_alt_drag_move_ms: AtomicU64,
+    alt_drag_has_sent_move: AtomicBool,
+    last_alt_drag_move_ms: AtomicU32,
+    last_alt_drag_x: AtomicI32,
+    last_alt_drag_y: AtomicI32,
+    last_alt_drag_sent_x: AtomicI32,
+    last_alt_drag_sent_y: AtomicI32,
     pinned_count: AtomicU32,
     tray_minimized_count: AtomicU32,
+    phys_tracker: Mutex<PhysModTracker>,
     alt_drag_excluded: RwLock<HashSet<String>>,
     registered_hotkeys: Mutex<BTreeMap<String, String>>,
 }
@@ -72,14 +92,24 @@ impl WindowManagerLiveState {
             same_app_mods: AtomicU32::new(APP_MOD_MASK_ALT as u32),
             qs_open: AtomicBool::new(false),
             qs_search_locked: AtomicBool::new(false),
+            qs_has_query: AtomicBool::new(false),
             qs_alt_session: AtomicBool::new(false),
             qs_same_app_session: AtomicBool::new(false),
             snap_overlay_visible: AtomicBool::new(false),
+            snap_dragging: AtomicBool::new(false),
+            has_multiple_snap_layouts: AtomicBool::new(true),
+            snap_right_click_swallow_up: AtomicBool::new(false),
             alt_drag_active: AtomicBool::new(false),
             alt_drag_is_resize: AtomicBool::new(false),
-            last_alt_drag_move_ms: AtomicU64::new(0),
+            alt_drag_has_sent_move: AtomicBool::new(false),
+            last_alt_drag_move_ms: AtomicU32::new(0),
+            last_alt_drag_x: AtomicI32::new(0),
+            last_alt_drag_y: AtomicI32::new(0),
+            last_alt_drag_sent_x: AtomicI32::new(0),
+            last_alt_drag_sent_y: AtomicI32::new(0),
             pinned_count: AtomicU32::new(0),
             tray_minimized_count: AtomicU32::new(0),
+            phys_tracker: Mutex::new(PhysModTracker::default()),
             alt_drag_excluded: RwLock::new(HashSet::new()),
             registered_hotkeys: Mutex::new(BTreeMap::new()),
         }
@@ -168,6 +198,23 @@ impl WindowManagerLiveState {
         }
         self.flags.store(bits, Ordering::Release);
 
+        if let Some(arr) = settings
+            .pointer("/snapZones/layouts")
+            .and_then(Value::as_array)
+        {
+            let non_empty = arr
+                .iter()
+                .filter(|l| {
+                    l.get("type")
+                        .and_then(Value::as_str)
+                        .map(|t| !t.eq_ignore_ascii_case("none"))
+                        .unwrap_or(true)
+                })
+                .count();
+            self.has_multiple_snap_layouts
+                .store(non_empty > 1, Ordering::Release);
+        }
+
         let mut excl = HashSet::new();
         if let Some(arr) = settings
             .pointer("/altDrag/excludedApps")
@@ -200,16 +247,38 @@ impl WindowManagerLiveState {
                 self.qs_alt_session.store(false, Ordering::Release);
                 self.qs_same_app_session.store(false, Ordering::Release);
                 self.qs_search_locked.store(false, Ordering::Release);
+                self.qs_has_query.store(false, Ordering::Release);
                 arbitrator.set_context_bit(input_context_bits::QUICK_SWITCH_SEARCH_LOCKED, false);
+                if let Ok(mut tr) = self.phys_tracker.try_lock() {
+                    tr.qs_alt_session_start_ms = 0;
+                    tr.alt_menu_mask_sent = false;
+                }
             }
         }
         if let Some(locked) = payload.get("qsSearchLocked").and_then(Value::as_bool) {
             self.qs_search_locked.store(locked, Ordering::Release);
             arbitrator.set_context_bit(input_context_bits::QUICK_SWITCH_SEARCH_LOCKED, locked);
         }
+        if let Some(has_q) = payload.get("qsHasQuery").and_then(Value::as_bool) {
+            self.qs_has_query.store(has_q, Ordering::Release);
+        }
         if let Some(snap_vis) = payload.get("snapOverlayVisible").and_then(Value::as_bool) {
             self.snap_overlay_visible
                 .store(snap_vis, Ordering::Release);
+        }
+        if let Some(snap_drag) = payload.get("snapDragging").and_then(Value::as_bool) {
+            self.snap_dragging.store(snap_drag, Ordering::Release);
+            if !snap_drag {
+                self.snap_right_click_swallow_up
+                    .store(false, Ordering::Release);
+            }
+        }
+        if let Some(multi) = payload
+            .get("hasMultipleSnapLayouts")
+            .and_then(Value::as_bool)
+        {
+            self.has_multiple_snap_layouts
+                .store(multi, Ordering::Release);
         }
         if let Some(pinned) = payload.get("pinnedCount").and_then(Value::as_u64) {
             self.pinned_count.store(pinned as u32, Ordering::Release);
@@ -224,11 +293,19 @@ impl WindowManagerLiveState {
     pub fn reset_transient_overlay_state(&self) {
         self.qs_open.store(false, Ordering::Release);
         self.qs_search_locked.store(false, Ordering::Release);
+        self.qs_has_query.store(false, Ordering::Release);
         self.qs_alt_session.store(false, Ordering::Release);
         self.qs_same_app_session.store(false, Ordering::Release);
         self.snap_overlay_visible.store(false, Ordering::Release);
+        self.snap_dragging.store(false, Ordering::Release);
+        self.snap_right_click_swallow_up
+            .store(false, Ordering::Release);
         self.alt_drag_active.store(false, Ordering::Release);
         self.alt_drag_is_resize.store(false, Ordering::Release);
+        self.alt_drag_has_sent_move.store(false, Ordering::Release);
+        if let Ok(mut tr) = self.phys_tracker.try_lock() {
+            tr.reset_transient();
+        }
     }
 
     pub fn pinned_count(&self) -> u32 {
@@ -491,29 +568,25 @@ fn is_modifier_vk(vk: u32) -> bool {
 }
 
 #[inline]
-fn is_qs_nav_vk(vk: u32) -> bool {
-    matches!(
-        vk,
-        VK_UP
-            | VK_DOWN
-            | VK_LEFT
-            | VK_RIGHT
-            | VK_RETURN
-            | VK_ESCAPE
-            | VK_BACK
-            | VK_SPACE
-            | 0x31..=0x39 // '1'..'9'
-            | 0x61..=0x69 // Numpad 1..9
-            | 0x57 // 'W' close window
-            | 0x54 // 'T' toggle pin
-            | 0x4D // 'M' minimize to tray
-            | 0x46 // 'F' focus search
-            | 0xBF // '/' focus search
-    )
+const fn app_mod_mask_to_same_app_mods(app_mask: u8) -> u32 {
+    let mut out = 0u32;
+    if (app_mask & APP_MOD_MASK_ALT) != 0 {
+        out |= SAME_APP_MOD_ALT;
+    }
+    if (app_mask & APP_MOD_MASK_CTRL) != 0 {
+        out |= SAME_APP_MOD_CTRL;
+    }
+    if (app_mask & APP_MOD_MASK_SHIFT) != 0 {
+        out |= SAME_APP_MOD_SHIFT;
+    }
+    if (app_mask & APP_MOD_MASK_WIN) != 0 {
+        out |= SAME_APP_MOD_WIN;
+    }
+    out
 }
 
 /// 挂载 P1 `InputArbitrator` 的 `KeyboardSlotKind::ContextPriority` 与 `MouseSlotKind::PreIntercept` 槽位，
-/// 将 Alt+Tab / 同应用速切 / QuickSwitch 导航 / Alt+拖拽 / 透明度滚轮 / 分屏右键与滚轮切布局 100% 接通至 P3。
+/// 将 Alt+Tab / 同应用速切 / QuickSwitch 全量键盘导航 / Alt+拖拽 / 零阻塞透明度滚轮 / 分屏右键与滚轮切布局 100% 接通至 P3。
 pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
     let (enabled, settings) = load_normalized_wm_state(coord.config_store());
     WindowManagerLiveState::global().refresh_from_settings(enabled, &settings);
@@ -537,19 +610,71 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
             }
 
             let vk = ev.vk_code;
-            let mods = ev.live_logical_mod_mask;
-            let alt_down = (mods & APP_MOD_MASK_ALT) != 0;
-            let ctrl_down = (mods & APP_MOD_MASK_CTRL) != 0;
-            let shift_down = (mods & APP_MOD_MASK_SHIFT) != 0;
-            let win_down = (mods & APP_MOD_MASK_WIN) != 0;
+            let is_up = ev.is_key_up;
+            let is_down = !is_up;
+            let now_ms = ev.now_tick_ms as u32;
+            let async_mods = query_async_mods_win32(ev.live_logical_mod_mask);
+            let ctx_bits = c_kb.arbitrator().context_bits();
+            let muted_now = (ctx_bits
+                & (input_context_bits::FULLSCREEN | input_context_bits::REMOTE_SESSION))
+                != 0;
 
-            // A. 松开修饰键 -> 结束 Alt+Tab 或同应用切换会话（放行物理修饰键本身防止卡键）
-            if ev.is_key_up {
-                if is_alt_vk(vk) && live.qs_alt_session.swap(false, Ordering::AcqRel) {
-                    send_wm_input_to_overlay_nonblocking(&c_kb, "inputAltReleased", json!({}));
-                } else if is_modifier_vk(vk)
-                    && live.qs_same_app_session.load(Ordering::Acquire)
-                {
+            let mut tracker = live
+                .phys_tracker
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let prev_phys = tracker.record_key_event(
+                vk,
+                ev.scan_code,
+                ev.ll_flags,
+                now_ms,
+                is_down,
+                is_up,
+            );
+
+            // 陈旧物理修饰键 60ms/250ms 自愈 + 卡滞 Alt 会话自动收尾
+            let qs_alt_active_now = live.qs_alt_session.load(Ordering::Acquire);
+            if tracker.heal_and_check_stale_session(now_ms, async_mods, qs_alt_active_now) {
+                live.qs_alt_session.store(false, Ordering::Release);
+                tracker.qs_alt_session_start_ms = 0;
+                tracker.alt_menu_mask_sent = false;
+                drop(tracker);
+                send_wm_input_to_overlay_nonblocking(&c_kb, "inputAltReleased", json!({}));
+                return false;
+            }
+
+            // A. 松开修饰键 -> 结束 Alt+Tab / 同应用切换会话 + Alt 菜单栏抑制兜底（放行物理修饰键本身防止卡键）
+            if is_up {
+                let qs_open_now = live.qs_open.load(Ordering::Acquire);
+                let qs_alt_now = live.qs_alt_session.load(Ordering::Acquire);
+                if should_reset_native_alt_tab_session_on_alt_up(
+                    vk,
+                    true,
+                    ev.is_injected,
+                    ev.extra_info,
+                    tracker.phys_mods,
+                    async_mods.lalt,
+                    async_mods.ralt,
+                ) {
+                    tracker.native_session.active = false;
+                    tracker.native_session.last_active_time_ms = 0;
+                }
+
+                let (trigger_alt_release, healed_phys) = should_trigger_alt_release_commit(
+                    vk,
+                    true,
+                    ev.is_injected,
+                    ev.extra_info,
+                    tracker.phys_mods,
+                    async_mods.lalt,
+                    async_mods.ralt,
+                    qs_open_now,
+                    qs_alt_now,
+                );
+                tracker.phys_mods = healed_phys;
+
+                let mut release_same_app = false;
+                if is_modifier_vk(vk) && live.qs_same_app_session.load(Ordering::Acquire) {
                     let req_mods = live.same_app_mods.load(Ordering::Relaxed) as u8;
                     let released_req = ((req_mods & APP_MOD_MASK_ALT) != 0 && is_alt_vk(vk))
                         || ((req_mods & APP_MOD_MASK_CTRL) != 0
@@ -557,66 +682,140 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                         || ((req_mods & APP_MOD_MASK_WIN) != 0
                             && matches!(vk, VK_LWIN | VK_RWIN));
                     if released_req && live.qs_same_app_session.swap(false, Ordering::AcqRel) {
-                        send_wm_input_to_overlay_nonblocking(&c_kb, "inputAltReleased", json!({}));
+                        release_same_app = true;
                     }
+                }
+
+                let need_alt_up_mask = is_alt_vk(vk)
+                    && (tracker.phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
+                    && should_send_alt_up_fallback_mask(
+                        tracker.alt_menu_mask_sent,
+                        tracker.mouse_alt_combo_pending,
+                        trigger_alt_release || release_same_app,
+                    );
+                if is_alt_vk(vk) && (tracker.phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0 {
+                    tracker.alt_menu_mask_sent = false;
+                    tracker.mouse_alt_combo_pending = false;
+                    tracker.qs_alt_session_start_ms = 0;
+                }
+                if trigger_alt_release {
+                    live.qs_alt_session.store(false, Ordering::Release);
+                    live.qs_same_app_session.store(false, Ordering::Release);
+                }
+                drop(tracker);
+
+                if need_alt_up_mask {
+                    suppress_alt_menu_activation();
+                }
+                if trigger_alt_release || release_same_app {
+                    send_wm_input_to_overlay_nonblocking(&c_kb, "inputAltReleased", json!({}));
                 }
                 return false;
             }
 
-            // B. 全局 Alt+Tab / Alt+Shift+Tab 接管
-            if (flags & WM_FLAG_QS_ALT_TAB) != 0
-                && vk == VK_TAB
-                && alt_down
-                && !ctrl_down
-                && !win_down
-            {
-                let was_active = live.qs_alt_session.swap(true, Ordering::AcqRel);
-                if !was_active {
-                    suppress_alt_menu_activation();
-                }
-                send_wm_input_to_overlay_nonblocking(
-                    &c_kb,
-                    "inputAltTab",
-                    json!({ "reverse": shift_down, "sameApp": false }),
-                );
-                return true;
-            }
+            // B. 协调原生 Alt+Tab 互斥会话 + 解析融合修饰键（过滤 AltGr 伪 LCtrl）
+            tracker.native_session = reconcile_native_alt_tab_session_before_dispatch(
+                tracker.native_session,
+                vk,
+                is_down,
+                ev.is_injected,
+                prev_phys,
+                tracker.phys_mods,
+                ev.ll_flags,
+                async_mods,
+                now_ms,
+            );
+            let eff_mods = resolve_effective_mods(tracker.phys_mods, ev.ll_flags, async_mods);
 
-            // C. 同应用速切轨道（默认 Alt+`，支持 Shift 反向）
-            if (flags & WM_FLAG_QS_SAME_APP) != 0 {
-                let target_vk = live.same_app_vk.load(Ordering::Relaxed);
-                let target_mods = live.same_app_mods.load(Ordering::Relaxed) as u8;
-                let non_shift_mods = mods & !APP_MOD_MASK_SHIFT;
-                let target_non_shift = target_mods & !APP_MOD_MASK_SHIFT;
-                if vk == target_vk && target_vk != 0 && non_shift_mods == target_non_shift {
-                    let was_active = live.qs_same_app_session.swap(true, Ordering::AcqRel);
-                    if !was_active && (target_mods & APP_MOD_MASK_ALT) != 0 {
+            let qs_enabled = (flags & WM_FLAG_QS_ALT_TAB) != 0;
+            let same_app_enabled = (flags & WM_FLAG_QS_SAME_APP) != 0;
+            let same_app_vk = live.same_app_vk.load(Ordering::Relaxed);
+            let same_app_app_mods = live.same_app_mods.load(Ordering::Relaxed) as u8;
+            let same_app_mods = app_mod_mask_to_same_app_mods(same_app_app_mods);
+            let jis_conflict = if same_app_enabled && vk == same_app_vk {
+                is_japanese_ime_hankaku_conflict(vk, ev.scan_code, foreground_hkl_raw_win32())
+            } else {
+                false
+            };
+
+            let qs_open = live.qs_open.load(Ordering::Acquire);
+            let qs_alt_session = live.qs_alt_session.load(Ordering::Acquire);
+            let qs_search_locked = live.qs_search_locked.load(Ordering::Acquire);
+            let has_query = live.qs_has_query.load(Ordering::Acquire);
+
+            let outcome = evaluate_quick_switch_hook_step(
+                vk,
+                is_down,
+                is_up,
+                eff_mods,
+                muted_now,
+                qs_enabled,
+                same_app_enabled,
+                same_app_vk,
+                same_app_mods,
+                jis_conflict,
+                qs_open,
+                qs_alt_session,
+                qs_search_locked,
+                has_query,
+                tracker.native_session,
+                now_ms,
+                is_foreground_native_switcher_win32,
+            );
+            tracker.native_session = outcome.native_session;
+
+            match outcome.decision {
+                HookQsDecision::PassThrough => false,
+                HookQsDecision::SwallowOnly => true,
+                HookQsDecision::AltTabStep { reverse, same_app } => {
+                    let was_active = if same_app {
+                        live.qs_same_app_session.swap(true, Ordering::AcqRel)
+                    } else {
+                        live.qs_alt_session.swap(true, Ordering::AcqRel)
+                    };
+                    if !was_active {
+                        tracker.qs_alt_session_start_ms = now_ms;
+                    }
+                    let phys_alt_held = (tracker.phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) != 0
+                        || eff_mods.alt;
+                    let fg_cls = foreground_window_class_win32();
+                    let need_mask = !tracker.alt_menu_mask_sent
+                        && should_send_alt_menu_suppress_mask(was_active, phys_alt_held, &fg_cls);
+                    if need_mask {
+                        tracker.alt_menu_mask_sent = true;
+                    }
+                    // 乐观置位 qs_open + QUICK_SWITCH_ACTIVE，彻底消灭跨进程回传 1~3ms 时间窗内的连敲漏键竞态
+                    live.qs_open.store(true, Ordering::Release);
+                    drop(tracker);
+
+                    c_kb.arbitrator()
+                        .set_context_bit(input_context_bits::QUICK_SWITCH_ACTIVE, true);
+                    if eff_mods.alt {
+                        c_kb.arbitrator().notify_alt_combo_consumed();
+                    }
+                    if need_mask {
                         suppress_alt_menu_activation();
                     }
-                    let reverse = shift_down && (target_mods & APP_MOD_MASK_SHIFT) == 0;
                     send_wm_input_to_overlay_nonblocking(
                         &c_kb,
                         "inputAltTab",
-                        json!({ "reverse": reverse, "sameApp": true }),
+                        json!({ "reverse": reverse, "sameApp": same_app }),
                     );
-                    return true;
+                    true
                 }
-            }
-
-            // D. Quick Switch 面板处于可见态时的快捷按键导航（搜索锁激活时放行字符给原生输入框）
-            if live.qs_open.load(Ordering::Acquire) {
-                let search_locked = live.qs_search_locked.load(Ordering::Acquire);
-                if !search_locked && is_qs_nav_vk(vk) {
+                HookQsDecision::QuickSwitchKey { vk: key_vk, mod_mask } => {
+                    drop(tracker);
+                    if eff_mods.alt {
+                        c_kb.arbitrator().notify_alt_combo_consumed();
+                    }
                     send_wm_input_to_overlay_nonblocking(
                         &c_kb,
                         "inputQsKey",
-                        json!({ "vk": vk, "modMask": mods as u32 }),
+                        json!({ "vk": key_vk, "modMask": mod_mask }),
                     );
-                    return true;
+                    true
                 }
             }
-
-            false
         })),
     );
 
@@ -645,7 +844,16 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
             const WM_RBUTTONUP: u32 = 0x0205;
             const WM_MOUSEWHEEL: u32 = 0x020A;
 
-            // A. QuickSwitch 面板外部点击关闭
+            // A. 配对吞噬 SnapZones 右键触发后的 WM_RBUTTONUP，杜绝弹出目标窗右键菜单
+            if ev.msg == WM_RBUTTONUP
+                && live
+                    .snap_right_click_swallow_up
+                    .swap(false, Ordering::AcqRel)
+            {
+                return true;
+            }
+
+            // B. QuickSwitch 面板外部点击关闭
             if live.qs_open.load(Ordering::Acquire)
                 && matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN)
             {
@@ -657,14 +865,20 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                 return false;
             }
 
-            // B. Alt+拖拽移动 / Alt+右键缩放正在进行中
+            // C. Alt+拖拽移动 / Alt+右键缩放正在进行中（240Hz 4ms 节流 + 末帧精准 flush）
             if live.alt_drag_active.load(Ordering::Acquire) {
                 match ev.msg {
                     WM_MOUSEMOVE => {
-                        let now = ev.timestamp_ms as u64;
+                        live.last_alt_drag_x.store(ev.x, Ordering::Relaxed);
+                        live.last_alt_drag_y.store(ev.y, Ordering::Relaxed);
+                        let now = ev.timestamp_ms;
                         let prev = live.last_alt_drag_move_ms.load(Ordering::Relaxed);
-                        if now.saturating_sub(prev) >= 8 {
+                        let sent_any = live.alt_drag_has_sent_move.load(Ordering::Relaxed);
+                        if should_emit_alt_drag_move(now, prev, sent_any) {
                             live.last_alt_drag_move_ms.store(now, Ordering::Relaxed);
+                            live.alt_drag_has_sent_move.store(true, Ordering::Relaxed);
+                            live.last_alt_drag_sent_x.store(ev.x, Ordering::Relaxed);
+                            live.last_alt_drag_sent_y.store(ev.y, Ordering::Relaxed);
                             send_wm_input_to_overlay_nonblocking(
                                 &c_ms,
                                 "inputAltDrag",
@@ -675,6 +889,16 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                     }
                     WM_LBUTTONUP if !live.alt_drag_is_resize.load(Ordering::Relaxed) => {
                         live.alt_drag_active.store(false, Ordering::Release);
+                        live.alt_drag_has_sent_move.store(false, Ordering::Release);
+                        let last_sent_x = live.last_alt_drag_sent_x.load(Ordering::Relaxed);
+                        let last_sent_y = live.last_alt_drag_sent_y.load(Ordering::Relaxed);
+                        if ev.x != last_sent_x || ev.y != last_sent_y {
+                            send_wm_input_to_overlay_nonblocking(
+                                &c_ms,
+                                "inputAltDrag",
+                                json!({ "phase": "move", "x": ev.x, "y": ev.y }),
+                            );
+                        }
                         send_wm_input_to_overlay_nonblocking(
                             &c_ms,
                             "inputAltDrag",
@@ -684,6 +908,16 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                     }
                     WM_RBUTTONUP if live.alt_drag_is_resize.load(Ordering::Relaxed) => {
                         live.alt_drag_active.store(false, Ordering::Release);
+                        live.alt_drag_has_sent_move.store(false, Ordering::Release);
+                        let last_sent_x = live.last_alt_drag_sent_x.load(Ordering::Relaxed);
+                        let last_sent_y = live.last_alt_drag_sent_y.load(Ordering::Relaxed);
+                        if ev.x != last_sent_x || ev.y != last_sent_y {
+                            send_wm_input_to_overlay_nonblocking(
+                                &c_ms,
+                                "inputAltDrag",
+                                json!({ "phase": "move", "x": ev.x, "y": ev.y }),
+                            );
+                        }
                         send_wm_input_to_overlay_nonblocking(
                             &c_ms,
                             "inputAltDrag",
@@ -695,21 +929,40 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                 }
             }
 
-            // C. Alt+左键拖动 / Alt+右键缩放起手
+            // D. Alt+左键拖动 / Alt+右键缩放起手（基于光标下方真实窗口判定，避让自有浮层与桌面）
             if (flags & WM_FLAG_ALT_DRAG) != 0
                 && matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN)
             {
-                let (alt_held, ctrl_held, shift_held, win_held) = query_live_modifiers_win32();
+                let async_mods = query_async_mods_win32(0);
+                let alt_held = async_mods.alt || async_mods.lalt || async_mods.ralt;
+                let ctrl_held = async_mods.lctrl || async_mods.rctrl;
                 let need_ctrl = (flags & WM_FLAG_ALT_DRAG_CTRL) != 0;
-                if alt_held && !shift_held && !win_held && (ctrl_held == need_ctrl) {
-                    let fg_proc = c_ms.foreground_process_name();
-                    if !live.is_alt_drag_excluded(&fg_proc) {
+                if alt_held && !async_mods.shift && !async_mods.win && (ctrl_held == need_ctrl) {
+                    let target_info = window_info_at_point_win32(ev.x, ev.y);
+                    let bypass_class = is_tools3000_interactive_overlay_class(&target_info.class_name)
+                        || is_system_shell_desktop_class(&target_info.class_name);
+                    let target_proc = if !target_info.process_name.is_empty() {
+                        target_info.process_name
+                    } else {
+                        c_ms.foreground_process_name()
+                    };
+                    if !bypass_class && !live.is_alt_drag_excluded(&target_proc) {
                         let is_resize = ev.msg == WM_RBUTTONDOWN;
+                        if let Ok(mut tr) = live.phys_tracker.try_lock() {
+                            tr.mouse_alt_combo_pending = true;
+                            tr.alt_menu_mask_sent = true;
+                        }
+                        c_ms.arbitrator().notify_alt_combo_consumed();
                         suppress_alt_menu_activation();
                         live.alt_drag_is_resize.store(is_resize, Ordering::Release);
-                        live.alt_drag_active.store(true, Ordering::Release);
+                        live.alt_drag_has_sent_move.store(false, Ordering::Release);
                         live.last_alt_drag_move_ms
-                            .store(ev.timestamp_ms as u64, Ordering::Relaxed);
+                            .store(ev.timestamp_ms, Ordering::Relaxed);
+                        live.last_alt_drag_x.store(ev.x, Ordering::Relaxed);
+                        live.last_alt_drag_y.store(ev.y, Ordering::Relaxed);
+                        live.last_alt_drag_sent_x.store(ev.x, Ordering::Relaxed);
+                        live.last_alt_drag_sent_y.store(ev.y, Ordering::Relaxed);
+                        live.alt_drag_active.store(true, Ordering::Release);
                         send_wm_input_to_overlay_nonblocking(
                             &c_ms,
                             "inputAltDrag",
@@ -724,23 +977,31 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                 }
             }
 
-            // D. 拖拽窗口中右键触发分屏吸附（right_click 模式）
+            // E. 拖拽窗口中右键触发分屏吸附（仅在 P3 真实处于拖拽态时拦截，并配对吞掉 WM_RBUTTONUP）
             if (flags & WM_FLAG_SNAP_RIGHT_CLICK) != 0
                 && ev.msg == WM_RBUTTONDOWN
+                && live.snap_dragging.load(Ordering::Acquire)
                 && is_left_button_held_win32()
             {
+                live.snap_right_click_swallow_up
+                    .store(true, Ordering::Release);
                 send_wm_input_to_overlay_nonblocking(&c_ms, "inputSnapRightClick", json!({}));
                 return true;
             }
 
-            // E. 分屏热区可见时滚轮循环切换布局
-            if (flags & WM_FLAG_SNAP_WHEEL_CYCLE) != 0
-                && ev.msg == WM_MOUSEWHEEL
-                && live.snap_overlay_visible.load(Ordering::Acquire)
-            {
+            // F. 分屏热区真正可见且具备多套布局时，滚轮循环切换布局（避免与 Alt+滚轮调透冲突）
+            if (flags & WM_FLAG_SNAP_WHEEL_CYCLE) != 0 && ev.msg == WM_MOUSEWHEEL {
                 let wheel_delta = ((ev.mouse_data >> 16) & 0xFFFF) as u16 as i16;
-                if wheel_delta != 0 {
-                    let step = if wheel_delta > 0 { -1 } else { 1 };
+                let async_mods = query_async_mods_win32(0);
+                let alt_held = async_mods.alt || async_mods.lalt || async_mods.ralt;
+                if let Some(step) = should_intercept_snap_wheel(
+                    live.snap_overlay_visible.load(Ordering::Acquire),
+                    true,
+                    live.has_multiple_snap_layouts.load(Ordering::Acquire),
+                    alt_held,
+                    (flags & WM_FLAG_OPACITY_WHEEL) != 0,
+                    wheel_delta,
+                ) {
                     send_wm_input_to_overlay_nonblocking(
                         &c_ms,
                         "inputSnapCycleLayout",
@@ -750,21 +1011,41 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                 }
             }
 
-            // F. Alt+滚轮 或 标题栏滚轮调整窗口透明度
+            // G. 透明度滚轮（Rule-R1 绝对零 SendMessageTimeoutW！双轨：Alt+滚轮 + 纯本地几何标题栏带滚轮）
             if (flags & WM_FLAG_OPACITY_WHEEL) != 0 && ev.msg == WM_MOUSEWHEEL {
                 let wheel_delta = ((ev.mouse_data >> 16) & 0xFFFF) as u16 as i16;
                 if wheel_delta != 0 {
-                    let (alt_held, ctrl_held, shift_held, win_held) = query_live_modifiers_win32();
-                    let by_alt_wheel = alt_held && !ctrl_held && !shift_held && !win_held;
-                    let by_titlebar = !alt_held
-                        && !ctrl_held
-                        && !shift_held
-                        && !win_held
-                        && is_cursor_over_titlebar_win32(ev.x, ev.y);
-                    if by_alt_wheel || by_titlebar {
-                        if by_alt_wheel {
-                            suppress_alt_menu_activation();
+                    let async_mods = query_async_mods_win32(0);
+                    let alt_held = async_mods.alt || async_mods.lalt || async_mods.ralt;
+                    let ctrl_held = async_mods.lctrl || async_mods.rctrl;
+                    let by_alt_wheel = alt_held && !ctrl_held && !async_mods.shift && !async_mods.win;
+                    let no_mods = !alt_held && !ctrl_held && !async_mods.shift && !async_mods.win;
+
+                    if by_alt_wheel {
+                        let target_info = window_info_at_point_win32(ev.x, ev.y);
+                        // 守护 #393：贴图/截图等 Tools3000 自有浮层保留 Alt+滚轮 1% 精细缩放，仅武装 Alt 菜单防弹标记
+                        if is_tools3000_interactive_overlay_class(&target_info.class_name) {
+                            if let Ok(mut tr) = live.phys_tracker.try_lock() {
+                                tr.mouse_alt_combo_pending = true;
+                            }
+                            c_ms.arbitrator().notify_alt_combo_consumed();
+                            return false;
                         }
+                        if !is_system_shell_desktop_class(&target_info.class_name) {
+                            if let Ok(mut tr) = live.phys_tracker.try_lock() {
+                                tr.mouse_alt_combo_pending = true;
+                                tr.alt_menu_mask_sent = true;
+                            }
+                            c_ms.arbitrator().notify_alt_combo_consumed();
+                            suppress_alt_menu_activation();
+                            send_wm_input_to_overlay_nonblocking(
+                                &c_ms,
+                                "inputOpacityWheel",
+                                json!({ "delta": wheel_delta }),
+                            );
+                            return true;
+                        }
+                    } else if no_mods && is_cursor_over_local_titlebar_win32(ev.x, ev.y) {
                         send_wm_input_to_overlay_nonblocking(
                             &c_ms,
                             "inputOpacityWheel",
@@ -780,23 +1061,50 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
     );
 }
 
+#[derive(Default)]
+struct PointWindowInfo {
+    class_name: String,
+    process_name: String,
+}
+
 #[inline]
-fn query_live_modifiers_win32() -> (bool, bool, bool, bool) {
+fn query_async_mods_win32(fallback_logical: u8) -> AsyncModSnapshot {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+            GetAsyncKeyState, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+            VK_RWIN, VK_SHIFT,
         };
-        let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
-        let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-        let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-        let win = ((GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0)
-            || ((GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0);
-        (alt, ctrl, shift, win)
+        let is_down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+        let lalt = is_down(VK_LMENU.0 as i32);
+        let ralt = is_down(VK_RMENU.0 as i32);
+        let alt = is_down(VK_MENU.0 as i32) || lalt || ralt;
+        let lctrl = is_down(VK_LCONTROL.0 as i32);
+        let rctrl = is_down(VK_RCONTROL.0 as i32);
+        let shift = is_down(VK_SHIFT.0 as i32);
+        let win = is_down(VK_LWIN.0 as i32) || is_down(VK_RWIN.0 as i32);
+        let _ = fallback_logical;
+        AsyncModSnapshot {
+            lalt,
+            ralt,
+            alt,
+            lctrl,
+            rctrl,
+            shift,
+            win,
+        }
     }
     #[cfg(not(windows))]
     {
-        (false, false, false, false)
+        AsyncModSnapshot {
+            lalt: (fallback_logical & APP_MOD_MASK_ALT) != 0,
+            ralt: false,
+            alt: (fallback_logical & APP_MOD_MASK_ALT) != 0,
+            lctrl: (fallback_logical & APP_MOD_MASK_CTRL) != 0,
+            rctrl: false,
+            shift: (fallback_logical & APP_MOD_MASK_SHIFT) != 0,
+            win: (fallback_logical & APP_MOD_MASK_WIN) != 0,
+        }
     }
 }
 
@@ -813,32 +1121,211 @@ fn is_left_button_held_win32() -> bool {
     }
 }
 
-fn is_cursor_over_titlebar_win32(x: i32, y: i32) -> bool {
+fn foreground_window_class_win32() -> String {
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(fg, &mut buf);
+        if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
+fn is_foreground_native_switcher_win32() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 128];
+        let len = GetClassNameW(fg, &mut buf);
+        if len <= 0 {
+            return false;
+        }
+        let cls = String::from_utf16_lossy(&buf[..len as usize]);
+        let proc_name = query_hwnd_process_basename_win32(fg);
+        is_windows_native_task_switcher_class(
+            &cls,
+            (!proc_name.is_empty()).then_some(proc_name.as_str()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn foreground_hkl_raw_win32() -> usize {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, HTCAPTION, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST,
-            WindowFromPoint,
+            GetForegroundWindow, GetWindowThreadProcessId,
         };
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return 0;
+        }
+        let tid = GetWindowThreadProcessId(fg, None);
+        if tid == 0 {
+            return 0;
+        }
+        GetKeyboardLayout(tid).0 as usize
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+#[cfg(windows)]
+unsafe fn query_hwnd_process_basename_win32(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> String {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    use windows::core::PWSTR;
+
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return String::new();
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return String::new();
+    };
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .is_ok()
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok || len == 0 {
+        return String::new();
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string()
+}
+
+fn window_info_at_point_win32(x: i32, y: i32) -> PointWindowInfo {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetClassNameW, WindowFromPoint,
+        };
+        let h = WindowFromPoint(POINT { x, y });
+        if h.0.is_null() {
+            return PointWindowInfo::default();
+        }
+        let root = GetAncestor(h, GA_ROOT);
+        let target = if root.0.is_null() { h } else { root };
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(target, &mut cls_buf);
+        let class_name = if cls_len > 0 {
+            String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+        } else {
+            String::new()
+        };
+        let process_name = query_hwnd_process_basename_win32(target);
+        PointWindowInfo {
+            class_name,
+            process_name,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        PointWindowInfo::default()
+    }
+}
+
+/// 纯本地 0-`SendMessage` 标题栏几何命中测试（耗时 `<5us`，100% 遵守 Rule-R1 零跨进程阻塞红线）。
+fn is_cursor_over_local_titlebar_win32(x: i32, y: i32) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::{POINT, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GWL_STYLE, GetAncestor, GetClassNameW, GetSystemMetrics, GetWindowLongW,
+            GetWindowRect, IsIconic, IsZoomed, SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYSIZEFRAME,
+            WS_CAPTION, WindowFromPoint,
+        };
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetDpiForWindow(hwnd: windows::Win32::Foundation::HWND) -> u32;
+            fn GetSystemMetricsForDpi(nindex: i32, dpi: u32) -> i32;
+        }
         let h = WindowFromPoint(POINT { x, y });
         if h.0.is_null() {
             return false;
         }
         let root = GetAncestor(h, GA_ROOT);
         let target = if root.0.is_null() { h } else { root };
-        let lp = LPARAM((((y as i16 as u16 as usize) << 16) | (x as i16 as u16 as usize)) as isize);
-        let mut res = 0usize;
-        let ok = SendMessageTimeoutW(
-            target,
-            WM_NCHITTEST,
-            WPARAM(0),
-            lp,
-            SMTO_ABORTIFHUNG,
-            15,
-            Some(&mut res),
-        );
-        ok.0 != 0 && (res as isize) == (HTCAPTION as isize)
+
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(target, &mut cls_buf);
+        if cls_len > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+            if is_tools3000_interactive_overlay_class(&cls) || is_system_shell_desktop_class(&cls) {
+                return false;
+            }
+        }
+
+        let style = GetWindowLongW(target, GWL_STYLE) as u32;
+        let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
+        let is_min = IsIconic(target).as_bool();
+        let is_max = IsZoomed(target).as_bool();
+        let mut rect = RECT::default();
+        if GetWindowRect(target, &mut rect).is_err() {
+            return false;
+        }
+
+        let dpi = GetDpiForWindow(target).max(96);
+        let caption_h = GetSystemMetricsForDpi(SM_CYCAPTION.0, dpi)
+            .max(GetSystemMetrics(SM_CYCAPTION))
+            .clamp(24, 68);
+        let frame_y = (GetSystemMetricsForDpi(SM_CYSIZEFRAME.0, dpi)
+            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER.0, dpi))
+        .clamp(4, 24);
+        let right_buttons_w = (144 * dpi as i32) / 96;
+
+        is_point_in_local_titlebar_band(
+            x,
+            y,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            has_caption,
+            is_min,
+            is_max,
+            caption_h,
+            frame_y,
+            right_buttons_w,
+        )
     }
     #[cfg(not(windows))]
     {

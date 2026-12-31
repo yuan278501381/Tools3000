@@ -793,6 +793,12 @@ impl P1RuntimeCoordinator {
         }
     }
 
+    pub(crate) fn sync_searchable_workspaces(&self, workspaces: Vec<t3k_search::SearchableWorkspaceEntry>) {
+        if let Some((m, _, _)) = self.search_module.read().ok().and_then(|g| g.clone()) {
+            m.set_searchable_workspaces(workspaces);
+        }
+    }
+
     pub(crate) fn audio_bridge(&self) -> &Arc<crate::audio_bridge::RecordingAudioBridge> {
         &self.audio_bridge
     }
@@ -1765,6 +1771,11 @@ impl P1RuntimeCoordinator {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
             let _ = self.hotkeys.set_remote_suspended(remote_client_fg);
+            crate::window_manager_ctrl::sync_window_manager_muted_flags(
+                self,
+                fs_suspended,
+                remote_client_fg,
+            );
             if !exe.is_empty() {
                 self.kbd_remapper.update_foreground_process(&exe);
                 self.mouse_remapper.update_foreground_process(&exe);

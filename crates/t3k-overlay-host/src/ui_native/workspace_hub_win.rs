@@ -225,11 +225,20 @@ impl WorkspaceHubNativeWindow {
         let maximized = state.maximized;
         let rebuild = newly_created || state.items_changed;
 
-        win.input.set_text_external(&state.filter_text);
+        let prev_state = win.state.take();
+        let mut merged_state = state;
+        if !rebuild
+            && merged_state.items.is_empty()
+            && let Some(old) = prev_state
+            && !old.items.is_empty()
+        {
+            merged_state.items = old.items;
+        }
+        win.input.set_text_external(&merged_state.filter_text);
         if rebuild {
             win.row_bitmaps.clear();
         }
-        win.state = Some(state);
+        win.state = Some(merged_state);
         let hwnd = win.hwnd;
 
         if reposition {

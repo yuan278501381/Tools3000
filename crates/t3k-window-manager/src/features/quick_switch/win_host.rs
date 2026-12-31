@@ -14,7 +14,8 @@ use super::{
 use crate::core::app_icon::compute_icon_target_px_for_dpi;
 use crate::core::config::WindowKitConfig;
 use crate::core::constants::{
-    FILE_QUICKSWITCH_BOUNDS_RESULT, HOST_MESSAGE_WINDOW_CLASS,
+    FILE_QUICKSWITCH_BOUNDS_RESULT, HOST_MESSAGE_WINDOW_CLASS, QS_MOD_ALT, QS_MOD_CTRL,
+    QS_MOD_SHIFT,
 };
 use crate::core::geometry::{
     clamp_finite_f32, clamp_i32_safe, RectI,
@@ -514,9 +515,9 @@ impl QuickSwitchManager {
         if !self.open {
             return QuickSwitchDelegatedAction::None;
         }
-        let alt = (mod_mask & 1) != 0;
-        let ctrl = (mod_mask & 2) != 0;
-        let shift = (mod_mask & 4) != 0;
+        let alt = (mod_mask & QS_MOD_ALT) != 0;
+        let ctrl = (mod_mask & QS_MOD_CTRL) != 0;
+        let shift = (mod_mask & QS_MOD_SHIFT) != 0;
 
         // 1. 编号 1-9 直达（主键盘 0x31..=0x39 与小键盘 0x61..=0x69；PendingReveal 期亦可零闪屏直达）
         let digit = if (0x31..=0x39).contains(&vk) {
@@ -616,7 +617,129 @@ impl QuickSwitchManager {
                 overlay_ui_host().focus_quick_switch_search(self.session_gen);
                 return QuickSwitchDelegatedAction::None;
             }
+            0x2E /* VK_DELETE */ if self.search_query.is_empty() => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.execute_row_action_on_index(
+                    self.selected_index,
+                    RowActionKind::Close,
+                    cfg,
+                    trace_id,
+                );
+                return QuickSwitchDelegatedAction::None;
+            }
+            0x73 /* VK_F4 */ => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.execute_row_action_on_index(
+                    self.selected_index,
+                    RowActionKind::Close,
+                    cfg,
+                    trace_id,
+                );
+                return QuickSwitchDelegatedAction::None;
+            }
+            0x74 /* VK_F5 */ => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.execute_row_action_on_index(
+                    self.selected_index,
+                    RowActionKind::Minimize,
+                    cfg,
+                    trace_id,
+                );
+                return QuickSwitchDelegatedAction::None;
+            }
+            0x75 /* VK_F6 */ => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.show_cmd_selected(SW_MAXIMIZE, cfg);
+                return QuickSwitchDelegatedAction::None;
+            }
+            0x76 /* VK_F7 */ => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.show_cmd_selected(SW_RESTORE, cfg);
+                return QuickSwitchDelegatedAction::None;
+            }
+            0x77 /* VK_F8 */ => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.execute_row_action_on_index(
+                    self.selected_index,
+                    RowActionKind::Kill,
+                    cfg,
+                    trace_id,
+                );
+                return QuickSwitchDelegatedAction::None;
+            }
+            0x78 /* VK_F9 */ => {
+                self.search_mode = true;
+                self.sync_hook_search_flags();
+                self.launch_new_instance_selected(trace_id);
+                return QuickSwitchDelegatedAction::None;
+            }
             _ => {}
+        }
+
+        // 2.5 零抢焦模式下的 Ctrl 组合窗口管理动作（Ctrl+P 置顶 / Ctrl+Z 下一分屏 / Ctrl+T 托盘 / Ctrl+W 关闭）
+        if ctrl && !alt {
+            match vk {
+                0x50 /* 'P' */ => {
+                    if let Some(entry) = self.filtered.get(self.selected_index)
+                        && !entry.is_tray_hidden
+                    {
+                        self.search_mode = true;
+                        self.sync_hook_search_flags();
+                        return QuickSwitchDelegatedAction::TogglePinWindow(
+                            entry.info.hwnd.0 as isize,
+                        );
+                    }
+                    return QuickSwitchDelegatedAction::None;
+                }
+                0x5A /* 'Z' */ => {
+                    if let Some(entry) = self.filtered.get(self.selected_index)
+                        && !entry.is_tray_hidden
+                    {
+                        self.search_mode = true;
+                        self.sync_hook_search_flags();
+                        return QuickSwitchDelegatedAction::MoveWindowToNextZone(
+                            entry.info.hwnd.0 as isize,
+                        );
+                    }
+                    return QuickSwitchDelegatedAction::None;
+                }
+                0x54 /* 'T' */ => {
+                    if let Some(entry) = self.filtered.get(self.selected_index).cloned() {
+                        self.search_mode = true;
+                        self.sync_hook_search_flags();
+                        if entry.is_tray_hidden {
+                            let raw = entry.info.hwnd.0 as isize;
+                            self.close_and_release(trace_id);
+                            return QuickSwitchDelegatedAction::RestoreTrayWindowAndClose(raw);
+                        }
+                        let hwnd_raw = entry.info.hwnd.0 as isize;
+                        self.all_entries
+                            .retain(|e| e.info.hwnd.0 as isize != hwnd_raw);
+                        self.apply_filter(cfg);
+                        self.push_to_slint(cfg, false, true);
+                        return QuickSwitchDelegatedAction::MinimizeWindowToTray(hwnd_raw);
+                    }
+                    return QuickSwitchDelegatedAction::None;
+                }
+                0x57 /* 'W' */ => {
+                    self.search_mode = true;
+                    self.sync_hook_search_flags();
+                    self.execute_row_action_on_index(
+                        self.selected_index,
+                        RowActionKind::Close,
+                        cfg,
+                        trace_id,
+                    );
+                    return QuickSwitchDelegatedAction::None;
+                }
+                _ => {}
+            }
         }
 
         // 3. 按住 Alt 或未聚焦搜索框时直接敲字母 A-Z：无缝进入锁定搜索态并写入首字母立即过滤！

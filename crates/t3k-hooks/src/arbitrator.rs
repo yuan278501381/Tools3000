@@ -647,6 +647,16 @@ impl InputArbitrator {
         coh.set_capture_active(capture_active);
     }
 
+    /// 通知 `SharedInputCoherence` 刚刚消费了一次 Alt 组合操作（如 Alt+Tab / Alt+拖拽 / Alt+滚轮），
+    /// 立即熔断双击 Alt 候选态，杜绝误触 Spotlight 等双击 Alt 热键（无阻塞 `try_lock`）。
+    pub fn notify_alt_combo_consumed(&self) {
+        if let Ok(guard) = self.coherence.try_lock()
+            && let Some(ref coh) = *guard
+        {
+            coh.notify_alt_combo_consumed();
+        }
+    }
+
     /// 注册/替换键盘固定优先级槽位（RCU 无锁发布）。
     pub fn set_keyboard_slot(
         &self,
