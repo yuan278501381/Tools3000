@@ -834,35 +834,22 @@ pub(crate) fn premul_channel_u8(c: u8, a: u8) -> u8 {
     ((t + (t >> 8)) >> 8) as u8
 }
 
-/// 高速批量直通 BGRA8 -> 预乘 BGRA8（零硬件除法、零边界检查，`a == 255` 直接 4B 拷贝，`a == 0` 直接清零）。
-///
-/// # Safety
-/// 调用方必须保证 `src` 至少可读 `pixel_count * 4` 字节且 `dst` 至少可写 `pixel_count * 4` 字节。
+/// 高速批量直通 BGRA8 -> 预乘 BGRA8（安全切片、零硬件除法、`a == 255` 原样拷贝、`a == 0` 归零）。
 #[inline(always)]
-unsafe fn premul_bgra_pixels_ptr(src: *const u8, dst: *mut u8, pixel_count: usize) {
-    let mut s = src as *const u32;
-    let mut d = dst as *mut u32;
-    let end = unsafe { s.add(pixel_count) };
-    while s < end {
-        let px = unsafe { s.read_unaligned() };
-        let a = px >> 24;
-        let out = if a == 255 {
-            px
+fn premul_bgra_pixels(src: &[u8], dst: &mut [u8]) {
+    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0.iter_mut()) {
+        let a = s[3];
+        if a == 255 {
+            *d = *s;
         } else if a == 0 {
-            0
+            *d = [0, 0, 0, 0];
         } else {
-            let tb = (px & 0xFF) * a + 128;
-            let tg = ((px >> 8) & 0xFF) * a + 128;
-            let tr = ((px >> 16) & 0xFF) * a + 128;
-            let pb = (tb + (tb >> 8)) >> 8;
-            let pg = (tg + (tg >> 8)) >> 8;
-            let pr = (tr + (tr >> 8)) >> 8;
-            pb | (pg << 8) | (pr << 16) | (a << 24)
-        };
-        unsafe { d.write_unaligned(out) };
-        unsafe {
-            s = s.add(1);
-            d = d.add(1);
+            *d = [
+                premul_channel_u8(s[0], a),
+                premul_channel_u8(s[1], a),
+                premul_channel_u8(s[2], a),
+                a,
+            ];
         }
     }
 }
@@ -906,33 +893,35 @@ fn present_bgra_layered_fast_inner(
                 } else {
                     0
                 };
+                let Some(dst_nn) = std::ptr::NonNull::new(bits.cast::<u8>()) else {
+                    return Err("layered_scratch_null_bits".to_string());
+                };
+                let dst_slice = std::slice::from_raw_parts_mut(dst_nn.as_ptr(), total_bytes);
                 if same_dim && src_bytes.len() >= min_src_bytes {
-                    let dst_ptr = bits as *mut u8;
                     if is_premul {
                         if src_stride == dst_row_bytes {
-                            std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), dst_ptr, total_bytes);
+                            dst_slice.copy_from_slice(&src_bytes[..total_bytes]);
                         } else {
                             for y in 0..dst_h {
-                                std::ptr::copy_nonoverlapping(
-                                    src_bytes.as_ptr().add(y * src_stride),
-                                    dst_ptr.add(y * dst_row_bytes),
-                                    dst_row_bytes,
-                                );
+                                let s0 = y * src_stride;
+                                let d0 = y * dst_row_bytes;
+                                dst_slice[d0..d0 + dst_row_bytes]
+                                    .copy_from_slice(&src_bytes[s0..s0 + dst_row_bytes]);
                             }
                         }
                     } else if src_stride == dst_row_bytes {
-                        premul_bgra_pixels_ptr(src_bytes.as_ptr(), dst_ptr, dst_w * dst_h);
+                        premul_bgra_pixels(&src_bytes[..total_bytes], dst_slice);
                     } else {
                         for y in 0..dst_h {
-                            premul_bgra_pixels_ptr(
-                                src_bytes.as_ptr().add(y * src_stride),
-                                dst_ptr.add(y * dst_row_bytes),
-                                dst_w,
+                            let s0 = y * src_stride;
+                            let d0 = y * dst_row_bytes;
+                            premul_bgra_pixels(
+                                &src_bytes[s0..s0 + dst_row_bytes],
+                                &mut dst_slice[d0..d0 + dst_row_bytes],
                             );
                         }
                     }
                 } else if src_bytes.len() >= min_src_bytes {
-                    let dst_slice = std::slice::from_raw_parts_mut(bits as *mut u8, total_bytes);
                     for y in 0..dst_h {
                         let sy = (y * sh) / dst_h;
                         let srow = &src_bytes[sy * src_stride..];
@@ -2119,9 +2108,7 @@ mod tests {
             100, 150, 200, 128, // intermediate alpha
         ];
         let mut dst = [0u8; 12];
-        unsafe {
-            premul_bgra_pixels_ptr(src.as_ptr(), dst.as_mut_ptr(), 3);
-        }
+        premul_bgra_pixels(&src, &mut dst);
         assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
         assert_eq!(&dst[4..8], &[100, 150, 200, 255]);
         assert_eq!(

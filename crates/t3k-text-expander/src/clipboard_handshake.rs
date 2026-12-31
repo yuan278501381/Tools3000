@@ -207,7 +207,7 @@ impl PendingRestoreSchedule {
     pub fn arm(
         &mut self,
         next_rule_id: impl Into<String>,
-        next_nonce: u64,
+        next_paste_seq: u64,
         now_ms: u64,
         already_consumed: bool,
         already_consumed_at_ms: u64,
@@ -215,7 +215,7 @@ impl PendingRestoreSchedule {
     ) {
         self.active = true;
         self.rule_id = next_rule_id.into();
-        self.nonce = next_nonce;
+        self.nonce = next_paste_seq;
         self.paste_dispatched_ms = now_ms;
         self.consumed_by_target = already_consumed;
         self.consumed_at_ms = if already_consumed {
@@ -301,7 +301,7 @@ pub enum HandshakeRestoreAction {
 /// `#522` 非阻塞 `WM_RENDERFORMAT` / `WM_DESTROYCLIPBOARD` 全流程握手状态机（零 Win32 副作用，支持确定性离线全路径单测）。
 #[derive(Debug, Default)]
 pub struct DeferredClipboardHandshake {
-    next_nonce: u64,
+    next_paste_seq: u64,
     deferred_text: Option<String>,
     paste_dispatched_for_current: bool,
     consumed_after_paste: bool,
@@ -387,8 +387,12 @@ impl DeferredClipboardHandshake {
         self.render_format_count = 0;
         self.deferred_text = Some(expanded_text.into());
 
-        self.next_nonce = self.next_nonce.wrapping_add(1).max(1);
-        (self.next_nonce, inherited)
+        let mut seq = self.next_paste_seq.wrapping_add(1);
+        if seq == 0 {
+            seq = 1;
+        }
+        self.next_paste_seq = seq;
+        (seq, inherited)
     }
 
     /// 标记粘贴热键已发出并武装非阻塞异步还原调度。

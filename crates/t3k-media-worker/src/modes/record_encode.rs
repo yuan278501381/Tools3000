@@ -451,16 +451,21 @@ impl FfmpegMuxEncoderBackend {
                 c_out.as_ptr(),
             )
         };
-        if alloc_res < 0 || fmt_ctx.is_null() {
+        let Some(mut fmt_nn) = std::ptr::NonNull::new(fmt_ctx.cast::<AvFormatContextPrefix>())
+        else {
+            return Err(format!("avformat_alloc_output_context2_failed:{alloc_res}"));
+        };
+        if alloc_res < 0 {
+            unsafe { api.avformat_free_context(fmt_nn.as_ptr().cast()) };
             return Err(format!("avformat_alloc_output_context2_failed:{alloc_res}"));
         }
 
         let oformat_flags = unsafe {
-            let fc = &*(fmt_ctx.cast::<AvFormatContextPrefix>());
-            if fc.oformat.is_null() {
-                0
+            let fc = fmt_nn.as_ref();
+            if let Some(ofmt) = std::ptr::NonNull::new(fc.oformat.cast_mut()) {
+                ofmt.as_ref().flags
             } else {
-                (*fc.oformat).flags
+                0
             }
         };
 
@@ -822,7 +827,7 @@ impl FfmpegMuxEncoderBackend {
         }
 
         if (oformat_flags & AVFMT_NOFILE) == 0 {
-            let pb_ptr = unsafe { &mut (*(fmt_ctx.cast::<AvFormatContextPrefix>())).pb };
+            let pb_ptr = unsafe { &mut fmt_nn.as_mut().pb };
             if unsafe { api.avio_open(pb_ptr, c_out.as_ptr(), AVIO_FLAG_WRITE) } < 0 {
                 return Err("avio_open_failed".to_string());
             }
@@ -844,13 +849,17 @@ impl FfmpegMuxEncoderBackend {
         }
         backend.header_written = true;
 
-        backend.video_frame = api.av_frame_alloc();
+        let raw_vframe = api.av_frame_alloc();
+        backend.video_frame = raw_vframe;
         backend.video_pkt = api.av_packet_alloc();
-        if backend.video_frame.is_null() || backend.video_pkt.is_null() {
+        let Some(mut vf_nn) = std::ptr::NonNull::new(raw_vframe.cast::<AvFramePrefix>()) else {
+            return Err("av_frame_or_packet_alloc_failed".to_string());
+        };
+        if backend.video_pkt.is_null() {
             return Err("av_frame_or_packet_alloc_failed".to_string());
         }
         unsafe {
-            let vf = &mut *(backend.video_frame.cast::<AvFramePrefix>());
+            let vf = vf_nn.as_mut();
             vf.format = pix_fmt as c_int;
             vf.width = params.width as c_int;
             vf.height = params.height as c_int;
@@ -858,7 +867,7 @@ impl FfmpegMuxEncoderBackend {
             vf.color_primaries = AV_COL_PRI_BT709;
             vf.color_trc = AV_COL_TRC_BT709;
             vf.color_range = AV_COL_RANGE_MPEG;
-            if api.av_frame_get_buffer(backend.video_frame, 0) < 0 {
+            if api.av_frame_get_buffer(vf_nn.as_ptr().cast(), 0) < 0 {
                 return Err("av_frame_get_buffer_video_failed".to_string());
             }
         }

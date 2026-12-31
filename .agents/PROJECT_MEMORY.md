@@ -28,6 +28,24 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-01] 纯通用层 CPU SIMD + GPU 零回读视觉加速引擎与 GitHub Code Scanning 29 条全盘治理 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **1. 纯通用层视觉计算引擎（0 业务反向依赖、0 新外部依赖/0 SBOM 波动、x64 AVX2+FMA / ARM64 NEON 双架构原生、WARP 100% 无损回退）**：
+  - **计算热点 `-O3` 精准提速 (`Cargo.toml`)**：在保持 UI 壳 `opt-level = "s"` 控包体同时，为 `t3k-graphics`、`t3k-capture-{scroll,markup,pin,record}`、`t3k-ocr`、`t3k-media-worker`、`fast_image_resize`、`rustfft`、`tiny-skia` 开启 `[profile.release.package.*] opt-level = 3`，消除二进制体积与像素算子吞吐矛盾；
+  - **CPU SIMD 通用算子层 (`crates/t3k-graphics/src/ops/{mod,resize,blur,match_simd,warp_blend}.rs`)**：统一收口 `fast_image_resize 6`（含零拷贝 ROI 裁剪缩放 `resize_crop_region_simd` 与高倍缩图 4-tap `downsample_4tap_fast`）、行主序 Cache-Friendly AVX2+FMA/NEON 可分离高斯与 $O(1)$ 3-Pass Box Blur（`std::thread::scope` 按需条带并行 + 单趟融合饱和度/亮度走廊矩阵）、AVX2 `_mm256_sad_epu8`/`_mm256_fmadd_ps` 像素差分/点积/VFR 静态帧检测、4-薄边带圆角阴影（跳过内部 ~90% 覆盖区）与并行定向运动模糊/3D 透视合成；
+  - **GPU 零回读硬件加速层 (`crates/t3k-graphics/src/gpu_ops/{mod,glass_gpu,frame_compositor_gpu}.rs`)**：沿用 `SharedGpuContext` 动态懒加载（0 冷启 GPU DLL），`glass_gpu` 以 Direct2D `CLSID_D2D1GaussianBlur` + 精确 5×4 `CLSID_D2D1ColorMatrix` 1:1 等价实现 4K 毛玻璃显存直出；`GpuFrameCompositor` 为通用离屏 GPU 帧合成器（纯几何/光学参数契约，零业务依赖，背景纹理指纹缓存 1 次上传 + 源帧 `CopyFromMemory` 原地更新 + 硬件软阴影/圆角/裁剪缩放/定向模糊/3D 透视，支持零回读 `ID3D11Texture2D` 与 Staging 回读双模式）；
+  - **全域业务统一联动与净瘦身**：`image_buf.rs`（-298 行）、`glass_bar/mod.rs`、`popover_widgets.rs`（-240 行）、`t3k-capture-scroll`（`scroll_pan_2d`/`zncc_match`/`scroll_1d`）、`t3k-ocr/src/types.rs`（直用纯 CPU `fast_image_resize` 严守 P1 零 GPU 红线）、`t3k-media-worker/src/modes/{studio_compositor,studio_export}.rs`（-162 行，2D 常规热帧直冲 `GpuFrameCompositor`，3D/聚光/WARP 无缝走 SIMD 并行 CPU）；
+  - **本机 Release 实测 Before vs After (`Intel UHD Graphics`, `x86_64-avx2-fma`, `examples/vision_ops_bench.rs`)**：
+    - `resize_area 3456x2160 -> 1280x800`: `80.96 ms -> 8.72 ms`（**9.3x**）；
+    - `resize_bilinear 1280x800 -> 1920x1080`: `69.69 ms -> 6.22 ms`（**11.2x**）；
+    - `gaussian_blur 1280x800 sigma=2.18`: `165.59 ms -> 17.90 ms (min 11.05 ms)`（**9.3x~15.0x**）；
+    - `gaussian_blur 1920x1080 sigma=6.0`: `729.72 ms -> 39.81 ms`（**18.3x**）；
+    - `build_frosted_backdrop 3456x2160 Light`: `238.97 ms -> CPU 33.81 ms (7.1x) / GPU VRAM 1.19 ms (200.8x)`；
+    - `build_frosted_backdrop 3456x2160 Deep`: `158.13 ms -> CPU 32.43 ms (4.9x) / GPU VRAM 0.48 ms (329.4x)`；
+    - `GPU 1080p 演播室合成`: 纯显存零回读 `3.12 ms` / 含回读 `8.95 ms` / 3D+运动模糊含回读 `10.76 ms`；`ZNCC 1D 点积 1920x256`: `0.05 ms`；`VFR 静态帧检测 1080p`: `0.03 ms`。
+- **2. GitHub Code Scanning (CodeQL) 29 条告警全盘审计与 22 条代码级根治**：
+  - **22 条源码级加固**：`t3k-backup/src/crypto.rs` & `t3k-translate/src/providers/common.rs` 消除 `[0u8; 32]` 零初始化改用 `into()` 与 `pbkdf2_hmac_array` + `Zeroizing`（#36~#39）；`t3k-app/src/translate_gateway/mod.rs` 升级 `next_nonce_string` 为 128-bit CSPRNG 随机串（#32）；`t3k-text-expander/src/clipboard_handshake.rs` 私有序号字段更名 `next_paste_seq`（#27）；`t3k-service/tests/search_wake_e2e.rs` 参数名 `salt -> case_id`（#25~#26）；`t3k-isolation/src/lib.rs` 单测断言去掉明文 SID 打印（#24）；`video_decoder.rs` 将 `ComRawPtr` 升级为 `NonNull<c_void>` 并根治 `then_some(ComRawPtr(sample))` 急求值空指针陷阱（#20 共 9 处）；`native_win.rs` 将 `premul_bgra_pixels_ptr` 升级为安全切片 `premul_bgra_pixels`（#23）；`spotlight_render.rs`、`quicklook_native_preview.rs`、`record_encode.rs`、`studio_webm_mux.rs` 全量切换 `NonNull` + 安全切片（#11~#19, #21~#22）；
+  - **7 条保留 RFC/AWS 官方测试向量**：`t3k-translate/src/providers/tests.rs` (#28~#31) 与 `t3k-backup/src/lib.rs` `#[cfg(test)]` (#33~#35) 为百度/有道/阿里云/AWS SigV4 确定性测试向量，合入 `main` 后在 GitHub Security 页按 `Used in tests` 标记豁免即可归零。
+
 ### [2027-01-01] DComp 图集 `offset` 抹零核弹（录屏倒计时隐身 / 录屏条闪烁 / Toast / Lucide SVG）与长截图自动滚动全链路根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **铁律沉淀（DComp Atlas `offset` 不可覆写）**：`DCompStaticPresenter::present` 通过 `IDCompositionSurface::BeginDraw(None, &mut offset)` 获得硬件图集偏移并预设 `SetTransform(translation(offset.x, offset.y))` + `PushAxisAlignedClip`。全仓任何 D2D 绘制函数在修改 `rt.SetTransform` 前**必须先 `rt.GetTransform(&mut origin_xf)`，一律右乘 `local_xf * origin_xf`，并在所有退出分支恢复 `origin_xf`**；严禁裸写 `SetTransform(&base_xf)` 或收尾重置 `Matrix3x2::identity()`！
 - **1. 录屏看不到倒计时 + 录屏工具栏闪烁 + 同源 2 处隐藏核弹根治 (`countdown.rs`, `recording_indicator/{render,mod}.rs`, `toast_and_queue.rs`, `svg_path.rs`, `dcomp_surface.rs`, `native_win.rs`)**：

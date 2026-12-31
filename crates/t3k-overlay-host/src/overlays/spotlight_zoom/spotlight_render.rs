@@ -371,39 +371,32 @@ fn acquire_virtual_cursor_sprite(hcursor: HCURSOR) -> Option<CachedVirtualCursor
         return None;
     };
     let _dib_guard = GdiObjGuard(HGDIOBJ(dib.0));
-    if dib_bits.is_null() {
-        return None;
-    }
+    let dib_ptr = std::ptr::NonNull::new(dib_bits.cast::<u8>())?;
 
     let prev = unsafe { SelectObject(mem_dc, HGDIOBJ(dib.0)) };
     let byte_count = (icon_w as usize) * (icon_h as usize) * 4;
     let mut on_black = vec![0u8; byte_count];
     let mut on_white = vec![0u8; byte_count];
 
-    unsafe {
-        std::ptr::write_bytes(dib_bits.cast::<u8>(), 0x00, byte_count);
-    }
+    // SAFETY: CreateDIBSection 成功返回与 (icon_w * icon_h * 4) 字节匹配的 DIB 内存，
+    // 在 _dib_guard 释放前始终有效且无其他可变别名。
+    let dib_slice = unsafe { std::slice::from_raw_parts_mut(dib_ptr.as_ptr(), byte_count) };
+    dib_slice.fill(0x00);
     let ok_black =
         unsafe { DrawIconEx(mem_dc, 0, 0, HICON(hcursor.0), icon_w, icon_h, 0, None, DI_NORMAL) }
             .is_ok();
     let _ = unsafe { GdiFlush() };
     if ok_black {
-        unsafe {
-            std::ptr::copy_nonoverlapping(dib_bits.cast::<u8>(), on_black.as_mut_ptr(), byte_count);
-        }
+        on_black.copy_from_slice(dib_slice);
     }
 
-    unsafe {
-        std::ptr::write_bytes(dib_bits.cast::<u8>(), 0xFF, byte_count);
-    }
+    dib_slice.fill(0xFF);
     let ok_white =
         unsafe { DrawIconEx(mem_dc, 0, 0, HICON(hcursor.0), icon_w, icon_h, 0, None, DI_NORMAL) }
             .is_ok();
     let _ = unsafe { GdiFlush() };
     if ok_white {
-        unsafe {
-            std::ptr::copy_nonoverlapping(dib_bits.cast::<u8>(), on_white.as_mut_ptr(), byte_count);
-        }
+        on_white.copy_from_slice(dib_slice);
     }
 
     if !prev.is_invalid() {

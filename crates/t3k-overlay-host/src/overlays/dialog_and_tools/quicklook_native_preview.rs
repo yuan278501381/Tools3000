@@ -617,20 +617,27 @@ impl VideoWorkerRuntime {
                 let mut has_video = false;
                 unsafe {
                     let p_vtbl = &*(*self.player).lp_vtbl;
-                    if (p_vtbl.get_media_item)(self.player, &mut item).is_ok() && !item.is_null() {
-                        let i_vtbl = &*(*item).lp_vtbl;
-                        let mut hv = BOOL(0);
-                        let mut sel = BOOL(0);
-                        if (i_vtbl.has_video)(item, &mut hv, &mut sel).is_ok() && hv.as_bool() {
-                            has_video = true;
+                    if (p_vtbl.get_media_item)(self.player, &mut item).is_ok()
+                        && let Some(item_nn) = std::ptr::NonNull::new(item)
+                    {
+                        let item_ptr = item_nn.as_ptr();
+                        if let Some(vtbl_nn) = std::ptr::NonNull::new((*item_ptr).lp_vtbl.cast_mut()) {
+                            let i_vtbl = vtbl_nn.as_ref();
+                            let mut hv = BOOL(0);
+                            let mut sel = BOOL(0);
+                            if (i_vtbl.has_video)(item_ptr, &mut hv, &mut sel).is_ok()
+                                && hv.as_bool()
+                            {
+                                has_video = true;
+                            }
+                            let mut dur_pv = RawPropVariant::default();
+                            if (i_vtbl.get_duration)(item_ptr, &GUID_NULL, &mut dur_pv).is_ok()
+                                && let Some(ms) = dur_pv.as_ms()
+                            {
+                                self.duration_ms = ms;
+                            }
+                            let _ = (i_vtbl.release)(item_ptr);
                         }
-                        let mut dur_pv = RawPropVariant::default();
-                        if (i_vtbl.get_duration)(item, &GUID_NULL, &mut dur_pv).is_ok()
-                            && let Some(ms) = dur_pv.as_ms()
-                        {
-                            self.duration_ms = ms;
-                        }
-                        let _ = (i_vtbl.release)(item);
                     }
                 }
                 if !has_video {

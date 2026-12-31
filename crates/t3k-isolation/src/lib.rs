@@ -123,7 +123,10 @@ mod tests {
     fn probes_real_windows_session_sid_and_os_version() {
         let id = probe_current_session_identity().expect("real Windows session probe should succeed");
         assert!(id.pid > 0);
-        assert!(is_valid_windows_sid(&id.user_sid), "SID={}", id.user_sid);
+        assert!(
+            is_valid_windows_sid(&id.user_sid),
+            "expected valid Windows user SID format"
+        );
 
         let os = HostOsSnapshot::probe_current();
         assert!(os.major >= 10, "major={}", os.major);
