@@ -697,6 +697,9 @@ impl StudioPreviewWindow {
             self.playhead_sec = next;
             self.sync_preview_media_at_playhead(force_seek);
             let _ = self.render_preview_window();
+        } else if self.preparing_session || self.is_coach_card_animating(now) {
+            // 双环旋转光学快门准备卡或 7 幕动态微缩教学卡处于活跃态时，60FPS 驱动顺滑动效
+            let _ = self.render_preview_window();
         } else if self.drag_state == DragState::None
             && let Some(upgrade_sec) = self
                 .prefetch_upgrade_tracker
@@ -1112,6 +1115,9 @@ impl StudioPreviewWindow {
                 };
 
                 let changed = next_hov != self.hovered_part || next_sec != self.hover_timeline_sec;
+                if next_hov != self.hovered_part {
+                    self.hover_changed_ms = now_ms();
+                }
                 self.hovered_part = next_hov;
                 self.hover_timeline_sec = next_sec;
                 return changed;
@@ -1625,7 +1631,12 @@ impl StudioPreviewWindow {
                 self.render_config.inset_border_color_hex = BORDER_COLORS[pos].to_string();
                 self.has_unsaved_edits = true;
             }
-            DrawerAction::BackdropCat(cat) => self.backdrop_category = cat,
+            DrawerAction::BackdropCat(cat) => {
+                self.backdrop_category = cat;
+                self.backdrop_page = 0;
+            }
+            DrawerAction::BackdropPagePrev => self.step_backdrop_page(-1),
+            DrawerAction::BackdropPageNext => self.step_backdrop_page(1),
             DrawerAction::SelectBackdropPreset(id) => {
                 let key = STUDIO_BACKDROP_PRESETS
                     .get(id)

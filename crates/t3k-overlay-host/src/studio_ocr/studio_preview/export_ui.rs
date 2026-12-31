@@ -26,9 +26,12 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
 use super::drawers::draw_text_field_box_with_sel;
+use super::luxury_primitives::{
+    draw_luxury_primary_button, draw_precision_chip, draw_top_specular_line,
+};
 use super::render::{
     StudioIcon, StudioUiPalette, draw_studio_icon, draw_studio_text, fill_pill, fill_stroke_pill,
-    rect_xywh,
+    pt, rect_xywh,
 };
 use super::timeline::{compute_cut_segments_from_clips, hit_rect};
 use super::{
@@ -336,11 +339,32 @@ pub(crate) fn draw_modals(
     let i18n = OverlayI18n::global();
 
     fill_pill(rt, brush, rect_xywh(0.0, 0.0, total_w, total_h), 0.0, pal.scrim);
-    fill_stroke_pill(rt, brush, lo.modal_rect, 14.0, pal.card_bg, pal.border, 1.2);
+    // 浮空双层柔和投影 + 精密微晶卡片壳 + 顶部镜面高光
+    let mr = lo.modal_rect;
+    let mw = mr.right - mr.left;
+    let mh = mr.bottom - mr.top;
+    fill_pill(
+        rt,
+        brush,
+        rect_xywh(mr.left - 4.0, mr.top + 10.0, mw + 8.0, mh + 6.0),
+        18.0,
+        windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            r: 0.01,
+            g: 0.02,
+            b: 0.05,
+            a: if pal.is_dark { 0.56 } else { 0.18 },
+        },
+    );
+    fill_stroke_pill(rt, brush, mr, 14.0, pal.card_bg, pal.border, 1.0);
+    draw_top_specular_line(rt, brush, mr, 14.0, if pal.is_dark { 0.14 } else { 0.72 });
 
-    let mx = lo.modal_rect.left;
-    let my = lo.modal_rect.top;
-    let mw = lo.modal_rect.right - lo.modal_rect.left;
+    let mx = mr.left;
+    let my = mr.top;
+    // 弹窗标题栏下方极细发丝分隔线
+    unsafe {
+        brush.SetColor(&pal.hairline);
+        rt.DrawLine(pt(mx + 18.0, my + 48.0), pt(mr.right - 18.0, my + 48.0), brush, 0.85, None);
+    }
 
     if snap.close_confirm_open {
         draw_studio_text(
@@ -642,32 +666,8 @@ pub(crate) fn draw_modals(
             }
             ModalAction::SelectFormat(fmt) => {
                 let sel = snap.export_opts.format == fmt;
-                let bg = if sel {
-                    pal.accent_soft
-                } else if is_hov {
-                    pal.hover_bg
-                } else {
-                    pal.control_bg
-                };
-                let bd = if sel { pal.accent } else { pal.border };
-                fill_stroke_pill(rt, brush, ctrl.rect, 6.0, bg, bd, if sel { 1.4 } else { 1.0 });
                 let lbl = format_label(fmt);
-                draw_studio_text(
-                    gfx,
-                    rt,
-                    &lbl,
-                    ctrl.rect,
-                    11.8,
-                    if sel {
-                        pal.accent_text
-                    } else {
-                        pal.text_primary
-                    },
-                    TextAlign::Center,
-                    TextParaAlign::Center,
-                    if sel { TextWeight::Bold } else { TextWeight::Medium },
-                    false,
-                );
+                draw_precision_chip(gfx, rt, brush, pal, ctrl.rect, &lbl, sel, is_hov, 11.8);
             }
             ModalAction::SelectResolution(res) => {
                 let sel = snap.export_opts.resolution == res;
@@ -821,27 +821,7 @@ fn draw_modal_chip(
     sel: bool,
     hov: bool,
 ) {
-    let bg = if sel {
-        pal.accent_soft
-    } else if hov {
-        pal.hover_bg
-    } else {
-        pal.control_bg
-    };
-    let bd = if sel { pal.accent } else { pal.border };
-    fill_stroke_pill(rt, brush, r, 6.0, bg, bd, if sel { 1.3 } else { 1.0 });
-    draw_studio_text(
-        gfx,
-        rt,
-        lbl,
-        r,
-        12.0,
-        if sel { pal.accent_text } else { pal.text_primary },
-        TextAlign::Center,
-        TextParaAlign::Center,
-        if sel { TextWeight::Bold } else { TextWeight::Medium },
-        false,
-    );
+    draw_precision_chip(gfx, rt, brush, pal, r, lbl, sel, hov, 11.8);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -856,34 +836,53 @@ fn draw_modal_btn(
     enabled: bool,
     hov: bool,
 ) {
+    if primary {
+        draw_luxury_primary_button(rt, brush, r, 8.0, hov, enabled, pal);
+        let fg = if !enabled {
+            pal.text_muted
+        } else {
+            pal.primary_btn_fg
+        };
+        draw_studio_text(
+            gfx,
+            rt,
+            lbl,
+            r,
+            12.4,
+            fg,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            TextWeight::Bold,
+            false,
+        );
+        return;
+    }
     let bg = if !enabled {
-        pal.track_bg
-    } else if primary {
-        if hov { pal.accent_hover } else { pal.accent }
+        pal.trough_bg
     } else if hov {
         pal.hover_bg
     } else {
-        pal.control_bg
+        pal.trough_bg
     };
-    let bd = if primary && enabled { pal.accent } else { pal.border };
-    fill_stroke_pill(rt, brush, r, 8.0, bg, bd, 1.0);
+    let bd = if hov && enabled { pal.border } else { pal.hairline };
+    fill_stroke_pill(rt, brush, r, 8.0, bg, bd, 0.9);
     let fg = if !enabled {
         pal.text_muted
-    } else if primary {
-        pal.on_accent
-    } else {
+    } else if hov {
         pal.text_primary
+    } else {
+        pal.text_secondary
     };
     draw_studio_text(
         gfx,
         rt,
         lbl,
         r,
-        12.5,
+        12.2,
         fg,
         TextAlign::Center,
         TextParaAlign::Center,
-        if primary { TextWeight::Bold } else { TextWeight::SemiBold },
+        TextWeight::SemiBold,
         false,
     );
 }
@@ -899,32 +898,34 @@ fn draw_checkbox_pill(
     checked: bool,
     hov: bool,
 ) {
-    fill_stroke_pill(
-        rt,
-        brush,
-        r,
-        6.0,
-        if hov { pal.hover_bg } else { pal.control_bg },
-        pal.border,
-        1.0,
-    );
-    let box_r = rect_xywh(r.left + 8.0, (r.top + r.bottom - 14.0) * 0.5, 14.0, 14.0);
+    if hov {
+        fill_pill(rt, brush, r, 6.5, pal.hover_bg);
+    }
+    let box_r = rect_xywh(r.left + 8.0, (r.top + r.bottom - 15.0) * 0.5, 15.0, 15.0);
     fill_stroke_pill(
         rt,
         brush,
         box_r,
         4.0,
-        if checked { pal.accent } else { pal.track_bg },
-        if checked { pal.accent } else { pal.border },
+        if checked { pal.primary_btn_bg } else { pal.trough_bg },
+        if checked { pal.primary_btn_bg } else { pal.border },
         1.0,
     );
+    if checked {
+        draw_studio_icon(gfx, rt, brush, StudioIcon::Check, box_r, 10.5, pal.primary_btn_fg);
+    }
     draw_studio_text(
         gfx,
         rt,
         lbl,
-        rect_xywh(r.left + 28.0, r.top, (r.right - r.left - 34.0).max(16.0), r.bottom - r.top),
+        rect_xywh(
+            r.left + 29.0,
+            r.top,
+            (r.right - r.left - 34.0).max(16.0),
+            r.bottom - r.top,
+        ),
         12.0,
-        pal.text_primary,
+        if hov || checked { pal.text_primary } else { pal.text_secondary },
         TextAlign::Leading,
         TextParaAlign::Center,
         TextWeight::Medium,

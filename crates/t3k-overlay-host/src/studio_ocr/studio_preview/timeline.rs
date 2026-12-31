@@ -4,18 +4,26 @@ use t3k_capture_record::{
     StudioAnnotationItem, StudioAnnotationKind, StudioCutSegment, StudioTimelineAnalyzer,
     StudioVideoClip, StudioZoomSegment, safe_clamp_f32, safe_clamp_f64,
 };
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, ID2D1Bitmap, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1Bitmap, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
 
+use super::luxury_primitives::{
+    draw_luxury_primary_button, draw_precision_segmented_trough, draw_precision_slider,
+    draw_vector_jump_start, draw_vector_loop, draw_vector_plus_minus, draw_vector_scissors,
+    draw_vector_trash, draw_vector_zoom_in_lens, fill_linear_vgrad_rounded, with_alpha,
+};
 use super::render::{
-    StudioIcon, StudioUiPalette, draw_studio_icon, draw_studio_text, fill_pill, fill_stroke_pill,
-    hex_from_argb, pt, rect_xywh,
+    StudioIcon, StudioUiPalette, color_from_hex, draw_studio_icon, draw_studio_text, fill_pill,
+    fill_stroke_pill, hex_from_argb, pt, rect_xywh,
+};
+use super::waveform_cinema::{
+    render_broadcast_vernier_time_ruler, render_cinema_filmstrip_and_mountain_waveform_clip,
+    render_playhead_diamond_pin,
 };
 use super::{HoverPart, StudioPreviewSnapshot, StudioPreviewWindow};
 
@@ -128,7 +136,7 @@ pub(crate) fn compute_timeline_layout(
     lo.zoom_slider_rect = rect_xywh(rx - zsl_w, cy + 4.0, zsl_w, 18.0);
     rx -= zsl_w + 4.0;
     lo.btn_zoom_out = rect_xywh(rx - 22.0, cy, 22.0, btn_h);
-    rx -= 25.0;
+    rx -= 29.0;
     lo.btn_zoom_fit = rect_xywh(rx - 36.0, cy, 36.0, btn_h);
 
     let tc_w = if compact { 108.0 } else { 130.0 };
@@ -872,57 +880,80 @@ pub(crate) fn draw_timeline(
     unsafe {
         brush.SetColor(&pal.hairline);
         rt.DrawLine(
-            pt(lo.panel_rect.left, lo.panel_rect.top),
-            pt(lo.panel_rect.right, lo.panel_rect.top),
+            pt(lo.panel_rect.left, lo.panel_rect.top + 0.5),
+            pt(lo.panel_rect.right, lo.panel_rect.top + 0.5),
             brush,
-            1.0,
+            0.9,
             None,
         );
     }
 
-    fill_pill(rt, brush, lo.toolbar_rect, 0.0, pal.card_bg);
+    // 顶部走带控制条（底色通透干净 + 极细分隔线，告别笨重方框堆砌）
+    fill_pill(rt, brush, lo.toolbar_rect, 0.0, pal.panel_bg);
+    unsafe {
+        brush.SetColor(&pal.hairline);
+        rt.DrawLine(
+            pt(lo.toolbar_rect.left, lo.toolbar_rect.bottom - 0.5),
+            pt(lo.toolbar_rect.right, lo.toolbar_rect.bottom - 0.5),
+            brush,
+            0.85,
+            None,
+        );
+    }
 
-    let draw_tool_btn = |r: D2D_RECT_F,
-    label: &str,
-                         icon: Option<StudioIcon>,
-                         active: bool,
-                         enabled: bool,
-                         part: HoverPart| {
+    // 居中扁平精致走带胶囊槽（包裹 跳回 / 步退 / 主播放 / 步进 / 倍速 / 循环）
+    let transport_capsule = D2D_RECT_F {
+        left: lo.btn_jump_start.left - 3.0,
+        top: lo.btn_jump_start.top - 2.0,
+        right: lo.btn_loop.right + 3.0,
+        bottom: lo.btn_jump_start.bottom + 2.0,
+    };
+    draw_precision_segmented_trough(rt, brush, pal, transport_capsule, 9.0);
+
+    // 极简 Ghost 工具按钮（无常态硬框，悬停/激活柔和浮现）
+    let draw_ghost_btn = |r: D2D_RECT_F,
+                          label: &str,
+                          icon: Option<StudioIcon>,
+                          active: bool,
+                          enabled: bool,
+                          part: HoverPart| {
         let is_hover = *hovered == part && enabled;
-        let bg = if active {
-            pal.accent_soft
+        if active {
+            fill_stroke_pill(
+                rt,
+                brush,
+                r,
+                6.5,
+                if pal.is_dark {
+                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.12 }
+                } else {
+                    D2D1_COLOR_F { r: 0.059, g: 0.090, b: 0.165, a: 0.10 }
+                },
+                pal.border,
+                0.85,
+            );
         } else if is_hover {
-            pal.hover_bg
-        } else {
-            pal.control_bg
-        };
-        let bd = if active { pal.accent } else { pal.border };
-        fill_stroke_pill(rt, brush, r, 6.0, bg, bd, 1.0);
+            fill_pill(rt, brush, r, 6.5, pal.hover_bg);
+        }
         let fg = if !enabled {
-            pal.text_muted
-        } else if active {
-            pal.accent_text
-        } else {
+            with_alpha(pal.text_muted, 0.45)
+        } else if active || is_hover {
             pal.text_primary
+        } else {
+            pal.text_secondary
         };
         if let Some(ic) = icon {
             if label.is_empty() {
                 draw_studio_icon(gfx, rt, brush, ic, r, 14.0, fg);
             } else {
-                let ir = rect_xywh(r.left + 4.0, r.top, 18.0, r.bottom - r.top);
+                let ir = rect_xywh(r.left + 4.0, r.top, 17.0, r.bottom - r.top);
                 draw_studio_icon(gfx, rt, brush, ic, ir, 13.0, fg);
-                let tr = rect_xywh(
-                    r.left + 20.0,
-                    r.top,
-                    (r.right - r.left - 22.0).max(8.0),
-                    r.bottom - r.top,
-                );
                 draw_studio_text(
                     gfx,
                     rt,
                     label,
-                    tr,
-                    12.0,
+                    rect_xywh(r.left + 20.0, r.top, (r.right - r.left - 22.0).max(8.0), r.bottom - r.top),
+                    11.8,
                     fg,
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -930,13 +961,13 @@ pub(crate) fn draw_timeline(
                     false,
                 );
             }
-        } else {
+        } else if !label.is_empty() {
             draw_studio_text(
                 gfx,
                 rt,
                 label,
                 r,
-                12.0,
+                11.8,
                 fg,
                 TextAlign::Center,
                 TextParaAlign::Center,
@@ -946,45 +977,104 @@ pub(crate) fn draw_timeline(
         }
     };
 
-    draw_tool_btn(
+    // 左侧剪辑与标注编辑簇（100% 矢量配图标，0 裸字符）
+    draw_ghost_btn(
         lo.btn_add_mark,
-        &i18n.tr("+标注", "+Mark"),
-        None,
-        false,
+        &i18n.tr("标注", "Mark"),
+        Some(StudioIcon::Annotations),
+        snap.active_drawer == super::drawers::DrawerTab::Annotations && !snap.drawer_collapsed,
         true,
         HoverPart::TimelineAddMark,
     );
-    draw_tool_btn(
-        lo.btn_add_zoom,
-        &i18n.tr("+运镜", "+Zoom"),
-        None,
-        false,
-        true,
-        HoverPart::TimelineAddZoom,
-    );
-    draw_tool_btn(
-        lo.btn_split,
-        &i18n.tr("拆分", "Split"),
-        Some(StudioIcon::Split),
-        false,
-        true,
-        HoverPart::TimelineSplit,
-    );
-    draw_tool_btn(
-        lo.btn_delete,
-        &i18n.tr("删除", "Del"),
-        None,
-        false,
-        selected_zoom_idx.is_some()
+    {
+        let hov = *hovered == HoverPart::TimelineAddZoom;
+        if hov {
+            fill_pill(rt, brush, lo.btn_add_zoom, 6.5, pal.hover_bg);
+        }
+        let fg = if hov { pal.text_primary } else { pal.text_secondary };
+        draw_vector_zoom_in_lens(
+            rt,
+            brush,
+            rect_xywh(lo.btn_add_zoom.left + 4.0, lo.btn_add_zoom.top, 16.0, lo.btn_add_zoom.bottom - lo.btn_add_zoom.top),
+            fg,
+        );
+        draw_studio_text(
+            gfx,
+            rt,
+            &i18n.tr("运镜", "Zoom"),
+            rect_xywh(lo.btn_add_zoom.left + 19.0, lo.btn_add_zoom.top, (lo.btn_add_zoom.right - lo.btn_add_zoom.left - 21.0).max(8.0), lo.btn_add_zoom.bottom - lo.btn_add_zoom.top),
+            11.8,
+            fg,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            TextWeight::SemiBold,
+            false,
+        );
+    }
+    {
+        let hov = *hovered == HoverPart::TimelineSplit;
+        if hov {
+            fill_pill(rt, brush, lo.btn_split, 6.5, pal.hover_bg);
+        }
+        let fg = if hov { pal.text_primary } else { pal.text_secondary };
+        draw_vector_scissors(
+            rt,
+            brush,
+            rect_xywh(lo.btn_split.left + 3.0, lo.btn_split.top, 16.0, lo.btn_split.bottom - lo.btn_split.top),
+            fg,
+        );
+        draw_studio_text(
+            gfx,
+            rt,
+            &i18n.tr("拆分", "Split"),
+            rect_xywh(lo.btn_split.left + 18.0, lo.btn_split.top, (lo.btn_split.right - lo.btn_split.left - 20.0).max(8.0), lo.btn_split.bottom - lo.btn_split.top),
+            11.8,
+            fg,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            TextWeight::SemiBold,
+            false,
+        );
+    }
+    {
+        let can_del = selected_zoom_idx.is_some()
             || selected_annot_idx.is_some()
-            || snap.video_clips.len() > 1,
-        HoverPart::TimelineDelete,
-    );
+            || snap.video_clips.len() > 1;
+        let hov = *hovered == HoverPart::TimelineDelete && can_del;
+        if hov {
+            fill_pill(rt, brush, lo.btn_delete, 6.5, pal.coral_soft);
+        }
+        let fg = if !can_del {
+            with_alpha(pal.text_muted, 0.42)
+        } else if hov {
+            pal.coral
+        } else {
+            pal.text_secondary
+        };
+        draw_vector_trash(
+            rt,
+            brush,
+            rect_xywh(lo.btn_delete.left + 3.0, lo.btn_delete.top, 15.0, lo.btn_delete.bottom - lo.btn_delete.top),
+            fg,
+        );
+        draw_studio_text(
+            gfx,
+            rt,
+            &i18n.tr("删", "Del"),
+            rect_xywh(lo.btn_delete.left + 17.0, lo.btn_delete.top, (lo.btn_delete.right - lo.btn_delete.left - 19.0).max(8.0), lo.btn_delete.bottom - lo.btn_delete.top),
+            11.8,
+            fg,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            TextWeight::SemiBold,
+            false,
+        );
+    }
     let clip_spd = selected_clip_idx
         .and_then(|i| snap.video_clips.get(i))
         .map(|c| c.speed)
         .unwrap_or(1.0);
-    draw_tool_btn(
+    draw_ghost_btn(
         lo.btn_clip_speed,
         &format!("{clip_spd:.2}x").replace(".00x", ".0x"),
         None,
@@ -992,23 +1082,32 @@ pub(crate) fn draw_timeline(
         true,
         HoverPart::TimelineClipSpeed,
     );
-    draw_tool_btn(lo.btn_undo, "", Some(StudioIcon::Undo), false, can_undo, HoverPart::TimelineUndo);
-    draw_tool_btn(lo.btn_redo, "", Some(StudioIcon::Redo), false, can_redo, HoverPart::TimelineRedo);
+    draw_ghost_btn(lo.btn_undo, "", Some(StudioIcon::Undo), false, can_undo, HoverPart::TimelineUndo);
+    draw_ghost_btn(lo.btn_redo, "", Some(StudioIcon::Redo), false, can_redo, HoverPart::TimelineRedo);
 
-    draw_tool_btn(lo.btn_jump_start, "|<", None, false, true, HoverPart::TimelineJumpStart);
-    draw_tool_btn(lo.btn_step_back, "", Some(StudioIcon::StepBack), false, true, HoverPart::TimelineStepBack);
-    fill_stroke_pill(
+    // 中央走带胶囊内：100% 矢量跳回 / 步退 / 高定墨曜钛白播放按钮 / 步进 / 倍速 / 矢量循环
+    {
+        let hov = *hovered == HoverPart::TimelineJumpStart;
+        if hov {
+            fill_pill(rt, brush, lo.btn_jump_start, 6.0, pal.hover_bg);
+        }
+        draw_vector_jump_start(
+            gfx,
+            rt,
+            brush,
+            lo.btn_jump_start,
+            if hov { pal.text_primary } else { pal.text_secondary },
+        );
+    }
+    draw_ghost_btn(lo.btn_step_back, "", Some(StudioIcon::StepBack), false, true, HoverPart::TimelineStepBack);
+    draw_luxury_primary_button(
         rt,
         brush,
         lo.btn_play_pause,
-        8.0,
-        if *hovered == HoverPart::TimelinePlayPause {
-            pal.accent_hover
-        } else {
-            pal.accent
-        },
-        pal.accent,
-        1.0,
+        7.5,
+        *hovered == HoverPart::TimelinePlayPause,
+        true,
+        pal,
     );
     draw_studio_icon(
         gfx,
@@ -1016,11 +1115,11 @@ pub(crate) fn draw_timeline(
         brush,
         if snap.playing { StudioIcon::Pause } else { StudioIcon::Play },
         lo.btn_play_pause,
-        14.0,
-        pal.on_accent,
+        13.5,
+        pal.primary_btn_fg,
     );
-    draw_tool_btn(lo.btn_step_fwd, "", Some(StudioIcon::StepFwd), false, true, HoverPart::TimelineStepFwd);
-    draw_tool_btn(
+    draw_ghost_btn(lo.btn_step_fwd, "", Some(StudioIcon::StepFwd), false, true, HoverPart::TimelineStepFwd);
+    draw_ghost_btn(
         lo.btn_speed,
         &format!("{:.2}x", snap.playback_speed).replace(".00x", ".0x"),
         None,
@@ -1028,27 +1127,67 @@ pub(crate) fn draw_timeline(
         true,
         HoverPart::TimelineSpeed,
     );
-    draw_tool_btn(lo.btn_loop, "LP", None, snap.loop_playback, true, HoverPart::TimelineLoop);
+    {
+        let hov = *hovered == HoverPart::TimelineLoop;
+        if snap.loop_playback {
+            fill_pill(
+                rt,
+                brush,
+                lo.btn_loop,
+                6.0,
+                with_alpha(pal.emerald, if pal.is_dark { 0.22 } else { 0.16 }),
+            );
+        } else if hov {
+            fill_pill(rt, brush, lo.btn_loop, 6.0, pal.hover_bg);
+        }
+        draw_vector_loop(
+            gfx,
+            rt,
+            brush,
+            lo.btn_loop,
+            if snap.loop_playback {
+                pal.emerald
+            } else if hov {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
+        );
+    }
 
-    let tc = format!(
-        "{} / {}",
-        format_timecode(snap.playhead_sec),
-        format_timecode(snap.duration_sec)
-    );
-    draw_studio_text(
-        gfx,
-        rt,
-        &tc,
-        lo.timecode_rect,
-        12.0,
-        pal.text_secondary,
-        TextAlign::Leading,
-        TextParaAlign::Center,
-        TextWeight::SemiBold,
-        true,
-    );
+    // 双色高对比精密时间码（主色当前时间 / 柔灰总时长）
+    if lo.timecode_rect.right - lo.timecode_rect.left >= 76.0 {
+        let cur_tc = format_timecode(snap.playhead_sec);
+        let tot_tc = format!(" / {}", format_timecode(snap.duration_sec));
+        let half_w = 56.0f32.min((lo.timecode_rect.right - lo.timecode_rect.left) * 0.50);
+        draw_studio_text(
+            gfx,
+            rt,
+            &cur_tc,
+            rect_xywh(lo.timecode_rect.left, lo.timecode_rect.top, half_w, lo.timecode_rect.bottom - lo.timecode_rect.top),
+            12.0,
+            pal.text_primary,
+            TextAlign::Trailing,
+            TextParaAlign::Center,
+            TextWeight::Bold,
+            true,
+        );
+        draw_studio_text(
+            gfx,
+            rt,
+            &tot_tc,
+            rect_xywh(lo.timecode_rect.left + half_w, lo.timecode_rect.top, (lo.timecode_rect.right - lo.timecode_rect.left - half_w).max(16.0), lo.timecode_rect.bottom - lo.timecode_rect.top),
+            11.8,
+            pal.text_muted,
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            TextWeight::Medium,
+            true,
+        );
+    }
 
-    draw_tool_btn(
+    // 右侧缩放区（适配 + 矢量减号 + 精密 4px 滑块 + 矢量加号）
+    draw_ghost_btn(
         lo.btn_zoom_fit,
         &i18n.tr("适配", "Fit"),
         None,
@@ -1056,9 +1195,47 @@ pub(crate) fn draw_timeline(
         true,
         HoverPart::TimelineZoomFit,
     );
-    draw_tool_btn(lo.btn_zoom_out, "-", None, false, snap.timeline_zoom > 1.05, HoverPart::TimelineZoomOut);
-    draw_tool_btn(lo.btn_zoom_in, "+", None, false, snap.timeline_zoom < 7.9, HoverPart::TimelineZoomIn);
-    draw_mini_slider(
+    {
+        let can_out = snap.timeline_zoom > 1.05;
+        let hov = *hovered == HoverPart::TimelineZoomOut && can_out;
+        if hov {
+            fill_pill(rt, brush, lo.btn_zoom_out, 6.0, pal.hover_bg);
+        }
+        draw_vector_plus_minus(
+            rt,
+            brush,
+            lo.btn_zoom_out,
+            false,
+            if !can_out {
+                with_alpha(pal.text_muted, 0.4)
+            } else if hov {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
+        );
+    }
+    {
+        let can_in = snap.timeline_zoom < 7.9;
+        let hov = *hovered == HoverPart::TimelineZoomIn && can_in;
+        if hov {
+            fill_pill(rt, brush, lo.btn_zoom_in, 6.0, pal.hover_bg);
+        }
+        draw_vector_plus_minus(
+            rt,
+            brush,
+            lo.btn_zoom_in,
+            true,
+            if !can_in {
+                with_alpha(pal.text_muted, 0.4)
+            } else if hov {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            },
+        );
+    }
+    draw_precision_slider(
         rt,
         brush,
         pal,
@@ -1067,7 +1244,8 @@ pub(crate) fn draw_timeline(
         *hovered == HoverPart::TimelineZoomSlider,
     );
 
-    draw_ruler(
+    // 瑞士腕表级三级精密游标卡尺（彻底修复最右端时间码裁切）
+    render_broadcast_vernier_time_ruler(
         gfx,
         rt,
         brush,
@@ -1082,16 +1260,16 @@ pub(crate) fn draw_timeline(
     draw_studio_text(
         gfx,
         rt,
-        &i18n.tr("画面 / 音频", "V1 / Audio"),
-        rect_xywh(x0 + 10.0, lo.track_v1_rect.top + 8.0, GUTTER_W - 14.0, 24.0),
-        12.0,
+        &i18n.tr("画面 / 声轨", "V1 / Audio"),
+        rect_xywh(x0 + 10.0, lo.track_v1_rect.top + 6.0, GUTTER_W - 14.0, 22.0),
+        11.8,
         pal.text_secondary,
         TextAlign::Leading,
         TextParaAlign::Center,
         TextWeight::SemiBold,
         false,
     );
-    draw_tool_btn(
+    draw_ghost_btn(
         lo.btn_av_mute,
         "",
         Some(if snap.preview_muted || !snap.has_audio {
@@ -1103,7 +1281,7 @@ pub(crate) fn draw_timeline(
         snap.has_audio,
         HoverPart::TimelineAvMute,
     );
-    draw_mini_slider(
+    draw_precision_slider(
         rt,
         brush,
         pal,
@@ -1117,8 +1295,8 @@ pub(crate) fn draw_timeline(
         rt,
         &i18n.tr("运镜镜头", "Camera"),
         rect_xywh(x0 + 10.0, lo.track_z1_rect.top, GUTTER_W - 14.0, 30.0),
-        12.0,
-        pal.text_secondary,
+        11.8,
+        pal.text_muted,
         TextAlign::Leading,
         TextParaAlign::Center,
         TextWeight::SemiBold,
@@ -1129,119 +1307,114 @@ pub(crate) fn draw_timeline(
         rt,
         &i18n.tr("标注轨", "Marks"),
         rect_xywh(x0 + 10.0, lo.track_a1_rect.top, GUTTER_W - 14.0, 28.0),
-        12.0,
-        pal.text_secondary,
+        11.8,
+        pal.text_muted,
         TextAlign::Leading,
         TextParaAlign::Center,
         TextWeight::SemiBold,
         false,
     );
 
-    fill_pill(rt, brush, lo.track_v1_rect, 8.0, pal.track_bg);
-    fill_pill(rt, brush, lo.track_z1_rect, 7.0, pal.track_bg);
-    fill_pill(rt, brush, lo.track_a1_rect, 7.0, pal.track_bg);
+    // 轨道凹槽底色 + 发丝描边
+    fill_stroke_pill(rt, brush, lo.track_v1_rect, 8.0, pal.track_bg, pal.hairline, 0.85);
+    fill_stroke_pill(rt, brush, lo.track_z1_rect, 7.0, pal.track_bg, pal.hairline, 0.8);
+    fill_stroke_pill(rt, brush, lo.track_a1_rect, 7.0, pal.track_bg, pal.hairline, 0.8);
 
+    // V1 + A1 双舱：45% 电影胶片画廊 + 55% 雕刻声学山峦波形 + 智能静音气口胶囊
+    let waveform_profile = StudioTimelineAnalyzer::analyze_waveform_profile(&snap.waveform_peaks);
     unsafe { rt.PushAxisAlignedClip(&lo.track_v1_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     for cr in &lo.clip_rects {
         let is_sel = selected_clip_idx == Some(cr.index);
-        let bd = if is_sel { pal.accent } else { pal.border };
-        fill_stroke_pill(rt, brush, cr.rect, 7.0, pal.card_bg, bd, if is_sel { 1.6 } else { 1.0 });
-
-        let strip_h = (cr.rect.bottom - cr.rect.top - 24.0).max(20.0);
-        let strip_r = rect_xywh(
-            cr.rect.left + 3.0,
-            cr.rect.top + 3.0,
-            (cr.rect.right - cr.rect.left - 6.0).max(4.0),
-            strip_h,
+        let is_hov = matches!(
+            *hovered,
+            HoverPart::TimelineClip(i)
+                | HoverPart::TimelineClipHandleL(i)
+                | HoverPart::TimelineClipHandleR(i)
+                if i == cr.index
         );
-        if !thumb_bitmaps.is_empty() {
-            let cell_w = 68.0f32;
-            let count = ((strip_r.right - strip_r.left) / cell_w).ceil().max(1.0) as usize;
-            unsafe { rt.PushAxisAlignedClip(&strip_r, D2D1_ANTIALIAS_MODE_ALIASED) };
-            for i in 0..count {
-                let cx = strip_r.left + (i as f32) * cell_w;
-                let dst = rect_xywh(cx, strip_r.top, cell_w - 1.5, strip_h);
-                let idx = (i * thumb_bitmaps.len()) / count.max(1);
-                let bmp = &thumb_bitmaps[idx.min(thumb_bitmaps.len() - 1)].1;
-                unsafe {
-                    rt.DrawBitmap(
-                        bmp,
-                        Some(&dst),
-                        0.94,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
-                }
-            }
-            unsafe { rt.PopAxisAlignedClip() };
-        } else {
-            fill_pill(rt, brush, strip_r, 5.0, pal.accent_soft);
-        }
-
-        if let Some(clip) = snap.video_clips.get(cr.index)
-            && (clip.speed - 1.0).abs() > 0.05
-            && cr.rect.right - cr.rect.left > 48.0
-        {
-            let tag_r = rect_xywh(cr.rect.left + 8.0, cr.rect.top + 6.0, 42.0, 18.0);
-            fill_pill(rt, brush, tag_r, 4.0, pal.badge_bg);
-            draw_studio_text(
-                gfx,
-                rt,
-                &format!("{:.2}x", clip.speed).replace(".00x", ".0x"),
-                tag_r,
-                11.8,
-                pal.text_primary,
-                TextAlign::Center,
-                TextParaAlign::Center,
-                TextWeight::Bold,
-                true,
-            );
-        }
-
-        fill_pill(rt, brush, rect_xywh(cr.left_handle.left + 2.0, cr.rect.top + 14.0, 3.0, 26.0), 1.5, pal.text_secondary);
-        fill_pill(rt, brush, rect_xywh(cr.right_handle.right - 5.0, cr.rect.top + 14.0, 3.0, 26.0), 1.5, pal.text_secondary);
-    }
-
-    let wave_top = lo.track_v1_rect.bottom - 22.0;
-    let wave_h = 18.0;
-    let peaks = &snap.waveform_peaks;
-    let lanes_w = (lo.track_v1_rect.right - lo.track_v1_rect.left).max(1.0);
-    let content_w = lanes_w * safe_clamp_f32(snap.timeline_zoom, 1.0, 8.0);
-    let bar_n = if peaks.is_empty() { 72 } else { peaks.len() };
-    let bar_step = (content_w / bar_n.max(1) as f32).max(2.5);
-    let bar_w = safe_clamp_f32(bar_step * 0.64, 1.6, 5.0);
-    let wave_color = if snap.preview_muted || !snap.has_audio {
-        pal.text_muted
-    } else {
-        pal.waveform_fill
-    };
-    unsafe { brush.SetColor(&wave_color) };
-    for i in 0..bar_n {
-        let amp = if peaks.is_empty() {
-            0.12
-        } else {
-            peaks[i] * snap.preview_volume.max(0.1)
-        };
-        let bx = lo.track_v1_rect.left + (i as f32) * bar_step - snap.timeline_scroll_px;
-        if bx + bar_w < lo.track_v1_rect.left || bx > lo.track_v1_rect.right {
-            continue;
-        }
-        let bh = (safe_clamp_f32(amp, 0.06, 1.0) * wave_h).max(2.0);
-        let br = rect_xywh(bx, wave_top + (wave_h - bh), bar_w, bh);
-        unsafe {
-            rt.FillRoundedRectangle(&rounded_rect(br, bar_w * 0.5), brush);
-        }
+        render_cinema_filmstrip_and_mountain_waveform_clip(
+            gfx,
+            rt,
+            brush,
+            pal,
+            snap,
+            cr,
+            snap.video_clips.get(cr.index),
+            thumb_bitmaps,
+            &waveform_profile,
+            lo.playhead_x,
+            is_sel,
+            is_hov,
+        );
     }
     unsafe { rt.PopAxisAlignedClip() };
 
+    // Z1 运镜轨：精致渐变压铸镜头胶囊（柔和冷青/柔靛，彻底取代荧光大蓝块）
     unsafe { rt.PushAxisAlignedClip(&lo.track_z1_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     for zr in &lo.zoom_rects {
         let is_sel = selected_zoom_idx == Some(zr.index);
-        let bg = if is_sel { pal.accent } else { pal.accent_soft };
-        let bd = if is_sel { pal.text_primary } else { pal.accent };
-        fill_stroke_pill(rt, brush, zr.rect, 6.0, bg, bd, if is_sel { 1.6 } else { 1.0 });
+        let is_hov = matches!(
+            *hovered,
+            HoverPart::TimelineZoomSeg(i)
+                | HoverPart::TimelineZoomHandleL(i)
+                | HoverPart::TimelineZoomHandleR(i)
+                if i == zr.index
+        );
+        let (top_c, bot_c) = if is_sel {
+            if pal.is_dark {
+                (
+                    D2D1_COLOR_F { r: 0.24, g: 0.34, b: 0.50, a: 0.96 },
+                    D2D1_COLOR_F { r: 0.16, g: 0.24, b: 0.38, a: 0.96 },
+                )
+            } else {
+                (
+                    D2D1_COLOR_F { r: 0.16, g: 0.23, b: 0.34, a: 0.94 },
+                    D2D1_COLOR_F { r: 0.10, g: 0.15, b: 0.24, a: 0.94 },
+                )
+            }
+        } else if pal.is_dark {
+            (
+                D2D1_COLOR_F { r: 0.18, g: 0.25, b: 0.38, a: if is_hov { 0.90 } else { 0.72 } },
+                D2D1_COLOR_F { r: 0.13, g: 0.18, b: 0.29, a: if is_hov { 0.90 } else { 0.72 } },
+            )
+        } else {
+            (
+                D2D1_COLOR_F { r: 0.85, g: 0.89, b: 0.95, a: 0.96 },
+                D2D1_COLOR_F { r: 0.78, g: 0.84, b: 0.92, a: 0.96 },
+            )
+        };
+        fill_linear_vgrad_rounded(rt, zr.rect, 6.0, top_c, bot_c);
+        let bd = if is_sel {
+            if pal.is_dark {
+                D2D1_COLOR_F { r: 0.86, g: 0.92, b: 1.0, a: 0.72 }
+            } else {
+                pal.primary_btn_bg
+            }
+        } else {
+            pal.border
+        };
+        unsafe {
+            brush.SetColor(&bd);
+            rt.DrawRoundedRectangle(&rounded_rect(zr.rect, 6.0), brush, if is_sel { 1.35 } else { 0.85 }, None);
+        }
+        // 左右微修剪柄
+        if zr.rect.right - zr.rect.left > 24.0 {
+            let hc = if is_sel || is_hov {
+                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.75 }
+            } else {
+                with_alpha(pal.text_secondary, 0.38)
+            };
+            let hy = zr.rect.top + 6.0;
+            let hh = (zr.rect.bottom - zr.rect.top - 12.0).max(6.0);
+            fill_pill(rt, brush, rect_xywh(zr.rect.left + 3.0, hy, 2.0, hh), 1.0, hc);
+            fill_pill(rt, brush, rect_xywh(zr.rect.right - 5.0, hy, 2.0, hh), 1.0, hc);
+        }
         if let Some(seg) = snap.timeline.zoom_segments.get(zr.index) {
-            let fg = if is_sel { pal.on_accent } else { pal.accent_text };
+            let fg = if is_sel || pal.is_dark {
+                D2D1_COLOR_F { r: 0.94, g: 0.97, b: 1.0, a: 0.96 }
+            } else {
+                pal.text_primary
+            };
             draw_studio_text(
                 gfx,
                 rt,
@@ -1251,24 +1424,55 @@ pub(crate) fn draw_timeline(
                 fg,
                 TextAlign::Center,
                 TextParaAlign::Center,
-                TextWeight::Bold,
+                TextWeight::SemiBold,
                 true,
             );
         }
     }
     unsafe { rt.PopAxisAlignedClip() };
 
+    // A1 标注轨：胶囊左侧点缀 3px 标注色标竖条，一眼识别颜色与类别
     unsafe { rt.PushAxisAlignedClip(&lo.track_a1_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     for ar in &lo.annot_rects {
         let is_sel = selected_annot_idx == Some(ar.index);
+        let item_col = snap
+            .timeline
+            .annotations
+            .get(ar.index)
+            .map(|it| color_from_hex(&it.color_hex, 0xFFEF4444))
+            .unwrap_or(pal.coral);
+        let bg = if is_sel {
+            if pal.is_dark {
+                D2D1_COLOR_F { r: 0.20, g: 0.24, b: 0.32, a: 0.96 }
+            } else {
+                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 }
+            }
+        } else if pal.is_dark {
+            D2D1_COLOR_F { r: 0.14, g: 0.17, b: 0.24, a: 0.88 }
+        } else {
+            D2D1_COLOR_F { r: 0.96, g: 0.97, b: 0.99, a: 0.96 }
+        };
         fill_stroke_pill(
             rt,
             brush,
             ar.rect,
-            5.0,
-            if is_sel { pal.accent_soft } else { pal.control_bg },
-            if is_sel { pal.accent } else { pal.border },
-            if is_sel { 1.5 } else { 1.0 },
+            5.5,
+            bg,
+            if is_sel { item_col } else { pal.hairline },
+            if is_sel { 1.35 } else { 0.85 },
+        );
+        // 左侧 3px 标注主题色条
+        fill_pill(
+            rt,
+            brush,
+            rect_xywh(
+                ar.rect.left + 3.0,
+                ar.rect.top + 3.5,
+                3.0,
+                (ar.rect.bottom - ar.rect.top - 7.0).max(6.0),
+            ),
+            1.5,
+            item_col,
         );
         if let Some(item) = snap.timeline.annotations.get(ar.index) {
             let label = annotation_capsule_label(item);
@@ -1277,9 +1481,9 @@ pub(crate) fn draw_timeline(
                 rt,
                 &label,
                 rect_xywh(
-                    ar.rect.left + 6.0,
+                    ar.rect.left + 10.0,
                     ar.rect.top,
-                    (ar.rect.right - ar.rect.left - 8.0).max(6.0),
+                    (ar.rect.right - ar.rect.left - 14.0).max(6.0),
                     ar.rect.bottom - ar.rect.top,
                 ),
                 11.8,
@@ -1293,13 +1497,15 @@ pub(crate) fn draw_timeline(
     }
     unsafe { rt.PopAxisAlignedClip() };
 
+    let lanes_w = (lo.track_v1_rect.right - lo.track_v1_rect.left).max(1.0);
+    let content_w = lanes_w * safe_clamp_f32(snap.timeline_zoom, 1.0, 8.0);
     if let Some(hs) = hover_sec {
         let hx = lo.lanes_rect.left
             + (safe_clamp_f64(hs / snap.duration_sec.max(0.2), 0.0, 1.0) as f32) * content_w
             - snap.timeline_scroll_px;
         if hx >= lo.lanes_rect.left && hx <= lo.lanes_rect.right {
             unsafe {
-                brush.SetColor(&pal.text_muted);
+                brush.SetColor(&with_alpha(pal.text_muted, 0.55));
                 rt.DrawLine(
                     pt(hx, lo.ruler_rect.top),
                     pt(hx, lo.track_a1_rect.bottom),
@@ -1332,109 +1538,8 @@ pub(crate) fn draw_timeline(
         }
     }
 
-    let px = lo.playhead_x;
-    if px >= lo.lanes_rect.left - 4.0 && px <= lo.lanes_rect.right + 4.0 {
-        unsafe {
-            brush.SetColor(&pal.coral);
-            rt.DrawLine(
-                pt(px, lo.ruler_rect.top + 4.0),
-                pt(px, lo.track_a1_rect.bottom + 2.0),
-                brush,
-                2.0,
-                None,
-            );
-            let cap = rect_xywh(px - 5.5, lo.ruler_rect.top + 1.0, 11.0, 11.0);
-            rt.FillRoundedRectangle(&rounded_rect(cap, 3.0), brush);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_ruler(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    brush: &ID2D1SolidColorBrush,
-    pal: &StudioUiPalette,
-    lo: &TimelineHitLayout,
-    duration_sec: f64,
-    zoom: f32,
-    scroll_px: f32,
-) {
-    let dur = duration_sec.max(0.2);
-    let lanes_w = (lo.ruler_rect.right - lo.ruler_rect.left).max(1.0);
-    let content_w = lanes_w * safe_clamp_f32(zoom, 1.0, 8.0);
-    let px_per_sec = content_w / dur as f32;
-    let step_sec = if px_per_sec >= 90.0 {
-        1.0
-    } else if px_per_sec >= 35.0 {
-        2.0
-    } else if px_per_sec >= 14.0 {
-        5.0
-    } else {
-        10.0
-    };
-
-    unsafe { rt.PushAxisAlignedClip(&lo.ruler_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-    let mut t = 0.0f64;
-    while t <= dur + 0.001 {
-        let x = lo.ruler_rect.left + (t as f32) * px_per_sec - scroll_px;
-        if x >= lo.ruler_rect.left - 24.0 && x <= lo.ruler_rect.right + 24.0 {
-            unsafe {
-                brush.SetColor(&pal.border);
-                rt.DrawLine(
-                    pt(x, lo.ruler_rect.bottom - 7.0),
-                    pt(x, lo.ruler_rect.bottom),
-                    brush,
-                    1.0,
-                    None,
-                );
-            }
-            let mins = (t as u64) / 60;
-            let secs = (t as u64) % 60;
-            draw_studio_text(
-                gfx,
-                rt,
-                &format!("{mins:02}:{secs:02}"),
-                rect_xywh(x + 3.0, lo.ruler_rect.top, 46.0, 16.0),
-                11.8,
-                pal.text_muted,
-                TextAlign::Leading,
-                TextParaAlign::Center,
-                TextWeight::Medium,
-                true,
-            );
-        }
-        t += step_sec;
-    }
-    unsafe { rt.PopAxisAlignedClip() };
-}
-
-pub(crate) fn draw_mini_slider(
-    rt: &ID2D1RenderTarget,
-    brush: &ID2D1SolidColorBrush,
-    pal: &StudioUiPalette,
-    r: D2D_RECT_F,
-    t01: f32,
-    hovered: bool,
-) {
-    let t = safe_clamp_f32(t01, 0.0, 1.0);
-    let cy = (r.top + r.bottom) * 0.5;
-    let w = (r.right - r.left).max(16.0);
-    let track = rect_xywh(r.left, cy - 2.0, w, 4.0);
-    fill_pill(rt, brush, track, 2.0, pal.border);
-    let fill_w = (w * t).max(3.0);
-    fill_pill(rt, brush, rect_xywh(r.left, cy - 2.0, fill_w, 4.0), 2.0, pal.accent);
-    let thumb_r = if hovered { 6.5 } else { 5.5 };
-    let tx = r.left + w * t;
-    fill_stroke_pill(
-        rt,
-        brush,
-        rect_xywh(tx - thumb_r, cy - thumb_r, thumb_r * 2.0, thumb_r * 2.0),
-        thumb_r,
-        pal.on_accent,
-        pal.accent,
-        1.5,
-    );
+    // 徕卡珊瑚绯红钻石冠五边形播放头
+    render_playhead_diamond_pin(gfx, rt, brush, pal, lo);
 }
 
 /// 将界面非破坏性 `video_clips` 同步转换为 `StudioTimelineAnalyzer` 消费的 `cut_segments`。

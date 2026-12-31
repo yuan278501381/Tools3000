@@ -46,9 +46,9 @@ const VT_I8: u16 = 20;
 
 /// 限制单次会话 PCM 缓冲峰值（约 64 MB，防超长录屏内存失控）。
 const MAX_PCM_F32_SAMPLES: usize = 16 * 1024 * 1024;
-/// 时间轴缩略图数量与波形柱数量。
-pub(crate) const FILMSTRIP_THUMB_COUNT: usize = 16;
-pub(crate) const WAVEFORM_BUCKET_COUNT: usize = 180;
+/// 时间轴胶片缩略图数量（24 帧高清画廊）与雕刻声学山峦波形桶数量（4096 精度）。
+pub(crate) const FILMSTRIP_THUMB_COUNT: usize = 24;
+pub(crate) const WAVEFORM_BUCKET_COUNT: usize = 4096;
 
 const MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING: GUID = GUID::from_values(
     0xfb394f3d,
@@ -980,6 +980,28 @@ pub(crate) fn extract_audio_pcm_and_peaks(
         }
 
         let mut samples_f32: Vec<f32> = Vec::with_capacity(65_536);
+        // 流式全长声学块 RMS 累加器：即使长视频 PCM 达到 64MB 播放缓冲上限，仍继续扫完音频包
+        // 生成全片 4096 桶真实物理 RMS 波形，绝不截断长视频后半段声学山峦。
+        let block_samples = (channels as usize).max(1) * 256;
+        let mut stream_block_rms: Vec<f32> = Vec::with_capacity(8192);
+        let mut acc_sq = 0.0f64;
+        let mut acc_cnt = 0usize;
+
+        let mut push_sample = |v: f32, pcm_out: &mut Vec<f32>, blocks_out: &mut Vec<f32>| {
+            let safe_v = if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+            if pcm_out.len() < MAX_PCM_F32_SAMPLES {
+                pcm_out.push(safe_v);
+            }
+            acc_sq += (safe_v as f64) * (safe_v as f64);
+            acc_cnt += 1;
+            if acc_cnt >= block_samples {
+                let rms = (acc_sq / (acc_cnt as f64)).sqrt() as f32;
+                blocks_out.push(rms.clamp(0.0, 1.0));
+                acc_sq = 0.0;
+                acc_cnt = 0;
+            }
+        };
+
         loop {
             if token.load(Ordering::Acquire) != generation {
                 return (None, Vec::new());
@@ -1004,34 +1026,34 @@ pub(crate) fn extract_audio_pcm_and_peaks(
             let bytes = std::slice::from_raw_parts(ptr, len);
             if is_float {
                 for ch in bytes.as_chunks::<4>().0 {
-                    if samples_f32.len() >= MAX_PCM_F32_SAMPLES {
-                        break;
-                    }
                     let v = f32::from_le_bytes(*ch);
-                    samples_f32.push(if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 });
+                    push_sample(v, &mut samples_f32, &mut stream_block_rms);
                 }
             } else {
                 for ch in bytes.as_chunks::<2>().0 {
-                    if samples_f32.len() >= MAX_PCM_F32_SAMPLES {
-                        break;
-                    }
                     let s = i16::from_le_bytes(*ch);
-                    samples_f32.push((s as f32) / 32768.0);
+                    push_sample((s as f32) / 32768.0, &mut samples_f32, &mut stream_block_rms);
                 }
             }
             buffer_unlock(&buf);
-            if samples_f32.len() >= MAX_PCM_F32_SAMPLES {
-                break;
-            }
+        }
+        if acc_cnt > 0 {
+            let rms = (acc_sq / (acc_cnt as f64)).sqrt() as f32;
+            stream_block_rms.push(rms.clamp(0.0, 1.0));
         }
 
-        if samples_f32.is_empty() {
+        if samples_f32.is_empty() && stream_block_rms.is_empty() {
             return (None, Vec::new());
         }
 
-        let peaks = compute_waveform_peaks(&samples_f32, WAVEFORM_BUCKET_COUNT);
+        // 若流式块足够密集，直接从流式全长能量块聚合为 4096 桶真实物理 RMS；否则直接按原始 PCM 分桶
+        let peaks = if stream_block_rms.len() >= 16 {
+            resample_energy_blocks_to_buckets(&stream_block_rms, WAVEFORM_BUCKET_COUNT)
+        } else {
+            compute_waveform_peaks(&samples_f32, WAVEFORM_BUCKET_COUNT)
+        };
         (
-            Some(PcmStreamBuffer {
+            (!samples_f32.is_empty()).then_some(PcmStreamBuffer {
                 sample_rate,
                 channels,
                 samples_f32,
@@ -1041,39 +1063,73 @@ pub(crate) fn extract_audio_pcm_and_peaks(
     }
 }
 
+/// 将全长流式块 RMS 重采样聚合至目标桶数（保留精确物理 RMS `[0.0, 1.0]`，绝不抬高静音底噪）。
+pub(crate) fn resample_energy_blocks_to_buckets(blocks: &[f32], bucket_count: usize) -> Vec<f32> {
+    if blocks.is_empty() || bucket_count == 0 {
+        return Vec::new();
+    }
+    let total = blocks.len();
+    let target = bucket_count.min(total.max(64));
+    let mut peaks = Vec::with_capacity(target);
+    for i in 0..target {
+        let start = (i * total) / target;
+        let end = (((i + 1) * total) / target).max(start + 1).min(total);
+        let mut peak = 0.0f32;
+        let mut sum_sq = 0.0f64;
+        let count = end - start;
+        for &b in &blocks[start..end] {
+            let v = if b.is_finite() { b.clamp(0.0, 1.0) } else { 0.0 };
+            if v > peak {
+                peak = v;
+            }
+            sum_sq += (v as f64) * (v as f64);
+        }
+        let rms = if count > 0 {
+            (sum_sq / (count as f64)).sqrt() as f32
+        } else {
+            0.0
+        };
+        // 混合 65% RMS + 35% 局部瞬态峰，既保人声主干丰满又留齿音/敲击尖峰细节
+        peaks.push(safe_clamp_f32(rms * 0.65 + peak * 0.35, 0.0, 1.0));
+    }
+    peaks
+}
+
+/// 基于原始 PCM 采样计算真实物理 RMS 波形桶（`[0.0, 1.0]`，保留真实静音区供雕刻波形自适应分析）。
 pub(crate) fn compute_waveform_peaks(samples_f32: &[f32], bucket_count: usize) -> Vec<f32> {
     if samples_f32.is_empty() || bucket_count == 0 {
         return Vec::new();
     }
     let total = samples_f32.len();
-    let step = (total / bucket_count).max(1);
-    let mut peaks = Vec::with_capacity(bucket_count);
-    let mut max_val = 0.001f32;
-    for i in 0..bucket_count {
-        let start = (i * total) / bucket_count;
-        let end = (((i + 1) * total) / bucket_count).max(start + 1).min(total);
-        let mut sum_sq = 0.0f32;
+    let target = bucket_count.min(total);
+    let step = (total / target).max(1);
+    let mut peaks = Vec::with_capacity(target);
+    for i in 0..target {
+        let start = (i * total) / target;
+        let end = (((i + 1) * total) / target).max(start + 1).min(total);
+        let mut sum_sq = 0.0f64;
+        let mut local_peak = 0.0f32;
         let mut count = 0usize;
         let stride = (step / 64).max(1);
         let mut idx = start;
         while idx < end {
             let v = samples_f32[idx];
-            sum_sq += v * v;
-            count += 1;
+            if v.is_finite() {
+                let a = v.abs().clamp(0.0, 1.0);
+                if a > local_peak {
+                    local_peak = a;
+                }
+                sum_sq += (a as f64) * (a as f64);
+                count += 1;
+            }
             idx += stride;
         }
         let rms = if count > 0 {
-            (sum_sq / count as f32).sqrt()
+            (sum_sq / (count as f64)).sqrt() as f32
         } else {
             0.0
         };
-        if rms > max_val {
-            max_val = rms;
-        }
-        peaks.push(rms);
-    }
-    for p in &mut peaks {
-        *p = safe_clamp_f32((*p / max_val).powf(0.72), 0.04, 1.0);
+        peaks.push(safe_clamp_f32(rms * 0.68 + local_peak * 0.32, 0.0, 1.0));
     }
     peaks
 }

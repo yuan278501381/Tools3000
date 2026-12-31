@@ -9,19 +9,31 @@ use t3k_capture_record::{
     resolve_studio_backdrop_preset, safe_clamp_f32,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_BORDER_MODE_SOFT, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
-    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, ID2D1Bitmap, ID2D1RenderTarget,
-    ID2D1SolidColorBrush,
+    CLSID_D2D13DPerspectiveTransform, D2D1_3DPERSPECTIVETRANSFORM_INTERPOLATION_MODE_LINEAR,
+    D2D1_3DPERSPECTIVETRANSFORM_PROP_BORDER_MODE, D2D1_3DPERSPECTIVETRANSFORM_PROP_DEPTH,
+    D2D1_3DPERSPECTIVETRANSFORM_PROP_INTERPOLATION_MODE,
+    D2D1_3DPERSPECTIVETRANSFORM_PROP_PERSPECTIVE_ORIGIN,
+    D2D1_3DPERSPECTIVETRANSFORM_PROP_ROTATION, D2D1_3DPERSPECTIVETRANSFORM_PROP_ROTATION_ORIGIN,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_PROPERTY_TYPE_ENUM,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR2, D2D1_PROPERTY_TYPE_VECTOR3, ID2D1Bitmap,
+    ID2D1DeviceContext, ID2D1Image, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
-use windows_numerics::Matrix3x2;
+use windows::core::Interface;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
 
 use super::drawers::rgb_f32_to_d2d;
+use super::luxury_primitives::{
+    draw_optical_shutter_spinner, fill_linear_vgrad_rounded, with_alpha,
+};
 use super::render::{
     StudioPreviewSnapshot, StudioUiPalette, color_from_hex, draw_studio_text, fill_pill,
     fill_stroke_pill, pt, rect_xywh, rgba_u32,
@@ -44,6 +56,30 @@ pub(crate) fn draw_stage(
     selected_annot_idx: Option<usize>,
 ) {
     fill_pill(rt, brush, stage_rect, 0.0, pal.stage_bg);
+    // 1:1 v1.7.25 舞台精密 24px 微点阵底纹 + 顶部 8px 内凹景深阴影
+    draw_stage_micro_dot_matrix(rt, brush, pal, stage_rect);
+    fill_linear_vgrad_rounded(
+        rt,
+        rect_xywh(
+            stage_rect.left,
+            stage_rect.top,
+            stage_rect.right - stage_rect.left,
+            8.0,
+        ),
+        0.0,
+        D2D1_COLOR_F {
+            r: 0.01,
+            g: 0.02,
+            b: 0.05,
+            a: if pal.is_dark { 0.34 } else { 0.075 },
+        },
+        D2D1_COLOR_F {
+            r: 0.01,
+            g: 0.02,
+            b: 0.05,
+            a: 0.0,
+        },
+    );
     if canvas_rect.right <= canvas_rect.left || canvas_rect.bottom <= canvas_rect.top {
         return;
     }
@@ -52,8 +88,62 @@ pub(crate) fn draw_stage(
     let cw = canvas_rect.right - canvas_rect.left;
     let ch = canvas_rect.bottom - canvas_rect.top;
 
-    fill_stroke_pill(rt, brush, canvas_rect, 10.0, pal.track_bg, pal.hairline, 1.0);
-    unsafe { rt.PushAxisAlignedClip(&canvas_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    // 作品画布双层接触微影，呈现浮空舞台层次感
+    let sh1 = rect_xywh(canvas_rect.left - 3.0, canvas_rect.top + 8.0, cw + 6.0, ch + 6.0);
+    let sh2 = rect_xywh(canvas_rect.left - 1.0, canvas_rect.top + 2.5, cw + 2.0, ch + 2.0);
+    fill_pill(
+        rt,
+        brush,
+        sh1,
+        14.0,
+        D2D1_COLOR_F {
+            r: 0.01,
+            g: 0.02,
+            b: 0.05,
+            a: if pal.is_dark { 0.42 } else { 0.14 },
+        },
+    );
+    fill_pill(
+        rt,
+        brush,
+        sh2,
+        11.0,
+        D2D1_COLOR_F {
+            r: 0.01,
+            g: 0.02,
+            b: 0.05,
+            a: if pal.is_dark { 0.28 } else { 0.09 },
+        },
+    );
+
+    fill_stroke_pill(rt, brush, canvas_rect, 10.0, pal.track_bg, pal.hairline, 0.9);
+    // 画布外轮廓圆角几何裁切，杜绝背景四直角溢出 10px 作品框
+    let pushed_canvas_layer = if let Ok(rr_c) = unsafe {
+        gfx.d2d_factory
+            .CreateRoundedRectangleGeometry(&rounded_rect(canvas_rect, 10.0))
+    } && let Ok(c_layer) = unsafe { rt.CreateLayer(None) }
+    {
+        let geom_iface: windows::Win32::Graphics::Direct2D::ID2D1Geometry = rr_c.into();
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: canvas_rect,
+            geometricMask: std::mem::ManuallyDrop::new(Some(geom_iface)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe { rt.PushLayer(&params, &c_layer) };
+        let mut p_drop = params;
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut p_drop.geometricMask);
+            std::mem::ManuallyDrop::drop(&mut p_drop.opacityBrush);
+        }
+        true
+    } else {
+        unsafe { rt.PushAxisAlignedClip(&canvas_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        false
+    };
 
     if !snap.raw_mode_preview {
         if let Some(bg_bmp) = custom_bg_bmp.or(preset_bg_bmp) {
@@ -75,22 +165,6 @@ pub(crate) fn draw_stage(
                 0.0,
                 rgb_f32_to_d2d(preset.mesh_spec.base_rgb, 1.0),
             );
-            for orb in &preset.mesh_spec.orbs {
-                if orb.weight <= 0.01 {
-                    continue;
-                }
-                let r_px = cw.max(ch) * orb.radius * 0.55;
-                let cx = canvas_rect.left + orb.nx * cw;
-                let cy = canvas_rect.top + orb.ny * ch;
-                let orb_rc = rect_xywh(cx - r_px, cy - r_px, r_px * 2.0, r_px * 2.0);
-                fill_pill(
-                    rt,
-                    brush,
-                    orb_rc,
-                    r_px,
-                    rgb_f32_to_d2d(orb.rgb, (orb.weight * 0.55).clamp(0.05, 0.72)),
-                );
-            }
         }
     }
 
@@ -102,24 +176,33 @@ pub(crate) fn draw_stage(
     };
 
     if !snap.raw_mode_preview && rc.shadow_intensity > 0.02 {
-        let s_alpha = safe_clamp_f32(rc.shadow_intensity * 0.42, 0.0, 0.5);
-        for layer in [14.0f32, 7.0] {
+        // 五层指数衰减柔和接触投影（远高于旧两层粗块，且在 WARP 环境下零损耗）
+        let base_a = safe_clamp_f32(rc.shadow_intensity * 0.44, 0.0, 0.56);
+        let sw_r = shell_rect.right - shell_rect.left;
+        let sh_r = shell_rect.bottom - shell_rect.top;
+        for (spread, y_off, weight) in [
+            (24.0f32, 16.0f32, 0.14f32),
+            (16.0, 11.0, 0.18),
+            (10.0, 6.5, 0.22),
+            (5.5, 3.2, 0.26),
+            (2.0, 1.2, 0.24),
+        ] {
             let sr = rect_xywh(
-                shell_rect.left - layer * 0.35,
-                shell_rect.top + layer * 0.55,
-                (shell_rect.right - shell_rect.left) + layer * 0.7,
-                (shell_rect.bottom - shell_rect.top) + layer * 0.7,
+                shell_rect.left - spread * 0.48,
+                shell_rect.top + y_off - spread * 0.16,
+                sw_r + spread * 0.96,
+                sh_r + spread * 0.72,
             );
             fill_pill(
                 rt,
                 brush,
                 sr,
-                corner_r + layer * 0.3,
+                corner_r + spread * 0.36,
                 D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: s_alpha * 0.5,
+                    r: 0.01,
+                    g: 0.02,
+                    b: 0.05,
+                    a: base_a * weight,
                 },
             );
         }
@@ -133,6 +216,34 @@ pub(crate) fn draw_stage(
     let sw = sw_u as f32;
     let sh = sh_u as f32;
     let cam = evaluate_stage_camera_crop(snap, cur_ms, selected_zoom_idx);
+
+    // 若处于 3D 运镜倾斜态且硬件 D2D DeviceContext 可用，则使用硬件 CLSID_D2D13DPerspectiveTransform 零拷贝实时透视合成
+    let drew_3d_frame = if !snap.raw_mode_preview
+        && (cam.tilt_yaw_deg.abs() > 0.2 || cam.tilt_pitch_deg.abs() > 0.2)
+        && t3k_graphics::gpu_ops::is_hardware_gpu_ops_allowed()
+        && let Some(bmp) = stage_bmp
+    {
+        let inset_bd = if rc.inset_border_width > 0.2 {
+            let mut bd_c = color_from_hex(&rc.inset_border_color_hex, 0x66FFFFFF);
+            if bd_c.a > 0.99 {
+                bd_c.a = 0.45;
+            }
+            Some((rc.inset_border_width, bd_c))
+        } else {
+            None
+        };
+        try_draw_stage_frame_3d_perspective(
+            gfx,
+            rt,
+            bmp,
+            shell_rect,
+            corner_r,
+            &cam,
+            inset_bd,
+        )
+    } else {
+        false
+    };
 
     // 真圆角几何掩膜裁切 (`ID2D1Layer` + `CreateRoundedRectangleGeometry`)，杜绝直角穿透
     let pushed_rounded_layer = if corner_r > 0.5 {
@@ -168,28 +279,30 @@ pub(crate) fn draw_stage(
         false
     };
 
-    if let Some(bmp) = stage_bmp {
-        let src_rect = if !snap.raw_mode_preview && cam.zoom > 1.01 {
-            Some(D2D_RECT_F {
-                left: cam.crop_x,
-                top: cam.crop_y,
-                right: cam.crop_x + cam.crop_w,
-                bottom: cam.crop_y + cam.crop_h,
-            })
+    if !drew_3d_frame {
+        if let Some(bmp) = stage_bmp {
+            let src_rect = if !snap.raw_mode_preview && cam.zoom > 1.01 {
+                Some(D2D_RECT_F {
+                    left: cam.crop_x,
+                    top: cam.crop_y,
+                    right: cam.crop_x + cam.crop_w,
+                    bottom: cam.crop_y + cam.crop_h,
+                })
+            } else {
+                None
+            };
+            unsafe {
+                rt.DrawBitmap(
+                    bmp,
+                    Some(&shell_rect),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    src_rect.as_ref().map(|r| r as *const D2D_RECT_F),
+                );
+            }
         } else {
-            None
-        };
-        unsafe {
-            rt.DrawBitmap(
-                bmp,
-                Some(&shell_rect),
-                1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                src_rect.as_ref().map(|r| r as *const D2D_RECT_F),
-            );
+            fill_pill(rt, brush, shell_rect, corner_r, pal.card_bg);
         }
-    } else {
-        fill_pill(rt, brush, shell_rect, corner_r, pal.card_bg);
     }
 
     let sh_w = shell_rect.right - shell_rect.left;
@@ -459,7 +572,7 @@ pub(crate) fn draw_stage(
         unsafe { rt.PopAxisAlignedClip() };
     }
 
-    if !snap.raw_mode_preview && rc.inset_border_width > 0.2 {
+    if !snap.raw_mode_preview && !drew_3d_frame && rc.inset_border_width > 0.2 {
         let mut bd_c = color_from_hex(&rc.inset_border_color_hex, 0x66FFFFFF);
         if bd_c.a > 0.99 {
             bd_c.a = 0.45;
@@ -475,7 +588,205 @@ pub(crate) fn draw_stage(
         }
     }
 
-    unsafe { rt.PopAxisAlignedClip() };
+    if pushed_canvas_layer {
+        unsafe { rt.PopLayer() };
+    } else {
+        unsafe { rt.PopAxisAlignedClip() };
+    }
+    // 最外层极细 CNC 发丝边界勾勒，使画布边缘在任意背景上都锋利利落
+    unsafe {
+        brush.SetColor(&D2D1_COLOR_F {
+            r: if pal.is_dark { 1.0 } else { 0.06 },
+            g: if pal.is_dark { 1.0 } else { 0.09 },
+            b: if pal.is_dark { 1.0 } else { 0.16 },
+            a: if pal.is_dark { 0.12 } else { 0.14 },
+        });
+        rt.DrawRoundedRectangle(&rounded_rect(canvas_rect, 10.0), brush, 0.9, None);
+    }
+}
+
+/// 舞台底槽 24px 精密微点阵（1:1 复刻 `v1.7.25` Apple Keynote / Figma 空间网格质感）。
+fn draw_stage_micro_dot_matrix(
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    pal: &StudioUiPalette,
+    stage_rect: D2D_RECT_F,
+) {
+    let step = 24.0f32;
+    let dot_col = if pal.is_dark {
+        D2D1_COLOR_F { r: 0.78, g: 0.85, b: 0.96, a: 0.085 }
+    } else {
+        D2D1_COLOR_F { r: 0.16, g: 0.24, b: 0.38, a: 0.115 }
+    };
+    unsafe {
+        rt.PushAxisAlignedClip(&stage_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        brush.SetColor(&dot_col);
+        let mut y = stage_rect.top + 14.0;
+        while y < stage_rect.bottom - 6.0 {
+            let mut x = stage_rect.left + 14.0;
+            while x < stage_rect.right - 6.0 {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(x, y),
+                        radiusX: 0.95,
+                        radiusY: 0.95,
+                    },
+                    brush,
+                );
+                x += step;
+            }
+            y += step;
+        }
+        rt.PopAxisAlignedClip();
+    }
+}
+
+/// 基于 Direct2D 硬件 `CLSID_D2D13DPerspectiveTransform` 零拷贝渲染 3D 运镜透视画面（含玻璃内描边同源 3D 透视 + 40px 防裁切安全边距）。
+fn try_draw_stage_frame_3d_perspective(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    bmp: &ID2D1Bitmap,
+    shell_rect: D2D_RECT_F,
+    corner_r: f32,
+    cam: &StageCameraView,
+    inset_border: Option<(f32, D2D1_COLOR_F)>,
+) -> bool {
+    let sw = (shell_rect.right - shell_rect.left).max(16.0);
+    let sh = (shell_rect.bottom - shell_rect.top).max(16.0);
+    let pad = 42.0f32;
+    let cw = sw + pad * 2.0;
+    let ch = sh + pad * 2.0;
+    unsafe {
+        let Ok(dc) = rt.cast::<ID2D1DeviceContext>() else {
+            return false;
+        };
+        let Ok(compat) = rt.CreateCompatibleRenderTarget(
+            Some(&D2D_SIZE_F { width: cw, height: ch }),
+            None,
+            None,
+            D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+        ) else {
+            return false;
+        };
+        compat.BeginDraw();
+        compat.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+        let local_rc = rect_xywh(pad, pad, sw, sh);
+        let pushed_rr = if corner_r > 0.5
+            && let Ok(rr_g) = gfx
+                .d2d_factory
+                .CreateRoundedRectangleGeometry(&rounded_rect(local_rc, corner_r))
+            && let Ok(ly) = compat.CreateLayer(None)
+        {
+            let geom_iface: windows::Win32::Graphics::Direct2D::ID2D1Geometry = rr_g.into();
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: local_rc,
+                geometricMask: std::mem::ManuallyDrop::new(Some(geom_iface)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            compat.PushLayer(&params, &ly);
+            let mut p_drop = params;
+            std::mem::ManuallyDrop::drop(&mut p_drop.geometricMask);
+            std::mem::ManuallyDrop::drop(&mut p_drop.opacityBrush);
+            true
+        } else {
+            false
+        };
+        let src_rect = if cam.zoom > 1.01 {
+            Some(D2D_RECT_F {
+                left: cam.crop_x,
+                top: cam.crop_y,
+                right: cam.crop_x + cam.crop_w,
+                bottom: cam.crop_y + cam.crop_h,
+            })
+        } else {
+            None
+        };
+        compat.DrawBitmap(
+            bmp,
+            Some(&local_rc),
+            1.0,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            src_rect.as_ref().map(|r| r as *const D2D_RECT_F),
+        );
+        if pushed_rr {
+            compat.PopLayer();
+        }
+        // 玻璃内描边同源绘制在 3D 离屏卡片上，随视频一起接受真透视倾斜，彻底消除错位分离
+        if let Some((bd_w, bd_c)) = inset_border
+            && let Ok(bd_br) = compat.CreateSolidColorBrush(&bd_c, None)
+        {
+            compat.DrawRoundedRectangle(&rounded_rect(local_rc, corner_r), &bd_br, bd_w, None);
+        }
+        if compat.EndDraw(None, None).is_err() {
+            return false;
+        }
+        let Ok(off_bmp) = compat.GetBitmap() else {
+            return false;
+        };
+        let Ok(fx) = dc.CreateEffect(&CLSID_D2D13DPerspectiveTransform) else {
+            return false;
+        };
+        let img: ID2D1Image = off_bmp.into();
+        fx.SetInput(0, Some(&img), true);
+
+        let rot: [f32; 3] = [cam.tilt_pitch_deg, cam.tilt_yaw_deg, 0.0];
+        let origin2: [f32; 2] = [cw * 0.5, ch * 0.5];
+        let origin3: [f32; 3] = [cw * 0.5, ch * 0.5, 0.0];
+        let depth: f32 = 1350.0;
+        let interp: u32 = D2D1_3DPERSPECTIVETRANSFORM_INTERPOLATION_MODE_LINEAR.0 as u32;
+        let bmode: u32 = D2D1_BORDER_MODE_SOFT.0 as u32;
+
+        let _ = fx.SetValue(
+            D2D1_3DPERSPECTIVETRANSFORM_PROP_ROTATION.0 as u32,
+            D2D1_PROPERTY_TYPE_VECTOR3,
+            std::slice::from_raw_parts(rot.as_ptr().cast::<u8>(), 12),
+        );
+        let _ = fx.SetValue(
+            D2D1_3DPERSPECTIVETRANSFORM_PROP_PERSPECTIVE_ORIGIN.0 as u32,
+            D2D1_PROPERTY_TYPE_VECTOR2,
+            std::slice::from_raw_parts(origin2.as_ptr().cast::<u8>(), 8),
+        );
+        let _ = fx.SetValue(
+            D2D1_3DPERSPECTIVETRANSFORM_PROP_ROTATION_ORIGIN.0 as u32,
+            D2D1_PROPERTY_TYPE_VECTOR3,
+            std::slice::from_raw_parts(origin3.as_ptr().cast::<u8>(), 12),
+        );
+        let _ = fx.SetValue(
+            D2D1_3DPERSPECTIVETRANSFORM_PROP_DEPTH.0 as u32,
+            D2D1_PROPERTY_TYPE_FLOAT,
+            &depth.to_ne_bytes(),
+        );
+        let _ = fx.SetValue(
+            D2D1_3DPERSPECTIVETRANSFORM_PROP_INTERPOLATION_MODE.0 as u32,
+            D2D1_PROPERTY_TYPE_ENUM,
+            &interp.to_ne_bytes(),
+        );
+        let _ = fx.SetValue(
+            D2D1_3DPERSPECTIVETRANSFORM_PROP_BORDER_MODE.0 as u32,
+            D2D1_PROPERTY_TYPE_ENUM,
+            &bmode.to_ne_bytes(),
+        );
+
+        let Ok(out_img) = fx.GetOutput() else {
+            return false;
+        };
+        let target_offset = Vector2 {
+            x: shell_rect.left - pad,
+            y: shell_rect.top - pad,
+        };
+        dc.DrawImage(
+            &out_img,
+            Some(&target_offset),
+            None,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+        );
+        true
+    }
 }
 
 pub(crate) fn draw_watermark_overlay(
@@ -590,43 +901,89 @@ pub(crate) fn draw_preparing_overlay(
     brush: &ID2D1SolidColorBrush,
     pal: &StudioUiPalette,
     stage_rect: D2D_RECT_F,
+    anim_sec: f32,
 ) {
     let i18n = OverlayI18n::global();
-    let card_w = 290.0f32.min(stage_rect.right - stage_rect.left - 32.0);
-    let card_h = 74.0;
+    let card_w = 324.0f32.min(stage_rect.right - stage_rect.left - 32.0);
+    let card_h = 128.0;
     let cx = stage_rect.left + (stage_rect.right - stage_rect.left - card_w) * 0.5;
     let cy = stage_rect.top + (stage_rect.bottom - stage_rect.top - card_h) * 0.5;
     let card = rect_xywh(cx, cy, card_w, card_h);
-    fill_stroke_pill(rt, brush, card, 12.0, pal.badge_bg, pal.border, 1.0);
+
+    // 浮空双层柔和阴影 + 微晶玻璃加载卡片
+    fill_pill(
+        rt,
+        brush,
+        rect_xywh(cx - 2.0, cy + 5.0, card_w + 4.0, card_h + 4.0),
+        15.0,
+        D2D1_COLOR_F {
+            r: 0.01,
+            g: 0.02,
+            b: 0.05,
+            a: if pal.is_dark { 0.48 } else { 0.16 },
+        },
+    );
+    fill_stroke_pill(rt, brush, card, 13.0, pal.badge_bg, pal.border, 1.0);
+
+    // 双环旋转光学快门弧线
+    let outer_c = if pal.is_dark {
+        D2D1_COLOR_F { r: 0.88, g: 0.92, b: 0.98, a: 0.94 }
+    } else {
+        pal.primary_btn_bg
+    };
+    let inner_c = pal.emerald;
+    draw_optical_shutter_spinner(
+        gfx,
+        rt,
+        brush,
+        cx + card_w * 0.5,
+        cy + 34.0,
+        15.0,
+        anim_sec * 3.1,
+        outer_c,
+        inner_c,
+    );
+
+    let stage_phase = ((anim_sec * 0.55) as usize) % 3;
+    let subtitle = match stage_phase {
+        0 => i18n.tr("正在索引关键帧与电影胶片画廊...", "Indexing keyframes & filmstrip..."),
+        1 => i18n.tr("正在提取 4096 精度声学山峦波形...", "Extracting 4096-bucket acoustic waveform..."),
+        _ => i18n.tr("正在同步硬件 GPU 舞台渲染管线...", "Synchronizing GPU stage pipeline..."),
+    };
     draw_studio_text(
         gfx,
         rt,
-        &i18n.tr(
-            "正在准备演播室预览工作区...",
-            "Preparing Studio Workspace...",
-        ),
-        rect_xywh(cx + 14.0, cy + 12.0, card_w - 28.0, 24.0),
-        13.0,
+        &i18n.tr("正在准备演播室工作区", "Preparing Studio Workspace"),
+        rect_xywh(cx + 16.0, cy + 58.0, card_w - 32.0, 22.0),
+        13.2,
         pal.text_primary,
         TextAlign::Center,
         TextParaAlign::Center,
-        TextWeight::SemiBold,
+        TextWeight::Bold,
         false,
     );
-    fill_pill(
+    draw_studio_text(
+        gfx,
         rt,
-        brush,
-        rect_xywh(cx + 28.0, cy + 48.0, card_w - 56.0, 4.0),
-        2.0,
-        pal.track_bg,
+        &subtitle,
+        rect_xywh(cx + 16.0, cy + 80.0, card_w - 32.0, 18.0),
+        11.8,
+        pal.text_secondary,
+        TextAlign::Center,
+        TextParaAlign::Center,
+        TextWeight::Medium,
+        false,
     );
-    fill_pill(
-        rt,
-        brush,
-        rect_xywh(cx + 28.0, cy + 48.0, (card_w - 56.0) * 0.52, 4.0),
-        2.0,
-        pal.accent,
-    );
+
+    // 4px 往返流光进度槽
+    let bar_x = cx + 28.0;
+    let bar_w = (card_w - 56.0).max(40.0);
+    let bar_y = cy + 108.0;
+    fill_pill(rt, brush, rect_xywh(bar_x, bar_y, bar_w, 4.0), 2.0, pal.trough_bg);
+    let seg_w = bar_w * 0.34;
+    let osc = 0.5 - 0.5 * (anim_sec * 2.4).cos();
+    let seg_x = bar_x + osc * (bar_w - seg_w);
+    fill_pill(rt, brush, rect_xywh(seg_x, bar_y, seg_w, 4.0), 2.0, with_alpha(outer_c, 0.85));
 }
 
 pub(crate) struct StageCameraView {
@@ -635,6 +992,8 @@ pub(crate) struct StageCameraView {
     pub(crate) crop_y: f32,
     pub(crate) crop_w: f32,
     pub(crate) crop_h: f32,
+    pub(crate) tilt_yaw_deg: f32,
+    pub(crate) tilt_pitch_deg: f32,
 }
 
 pub(crate) fn compute_stage_shell_rect(
@@ -704,6 +1063,8 @@ pub(crate) fn evaluate_stage_camera_crop_for(
             crop_y: 0.0,
             crop_w: sw,
             crop_h: sh,
+            tilt_yaw_deg: 0.0,
+            tilt_pitch_deg: 0.0,
         };
     }
 
@@ -755,12 +1116,21 @@ pub(crate) fn evaluate_stage_camera_crop_for(
         let cx = sw * 0.5 + (target_fx - sw * 0.5) * best_weight;
         let cy = sh * 0.5 + (target_fy - sh * 0.5) * best_weight;
         let cam = resolve_safe_studio_crop_rect(sw_u, sh_u, cx, cy, z);
+        let (yaw_deg, pitch_deg) = if rc.zoom_mode == StudioZoomMode::Motion3D && z > 1.04 {
+            let norm_dx = safe_clamp_f32((cx - sw * 0.5) / (sw * 0.45).max(1.0), -1.0, 1.0);
+            let norm_dy = safe_clamp_f32((cy - sh * 0.5) / (sh * 0.45).max(1.0), -1.0, 1.0);
+            (norm_dx * 6.5 * best_weight, -norm_dy * 4.5 * best_weight)
+        } else {
+            (0.0, 0.0)
+        };
         return StageCameraView {
             zoom: cam.zoom,
             crop_x: cam.crop_x,
             crop_y: cam.crop_y,
             crop_w: cam.crop_w,
             crop_h: cam.crop_h,
+            tilt_yaw_deg: yaw_deg,
+            tilt_pitch_deg: pitch_deg,
         };
     }
 
@@ -770,6 +1140,8 @@ pub(crate) fn evaluate_stage_camera_crop_for(
         crop_y: 0.0,
         crop_w: sw,
         crop_h: sh,
+        tilt_yaw_deg: 0.0,
+        tilt_pitch_deg: 0.0,
     }
 }
 

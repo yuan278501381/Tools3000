@@ -522,6 +522,28 @@ impl Default for StudioExportOptions {
     }
 }
 
+/// 雕刻声学山峦波形的自适应包络配置（1:1 承袭 `v1.7.25` 三类信号分布统计分析）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StudioWaveformEnvelopeConfig {
+    pub has_audio: bool,
+    pub noise_floor: f32,
+    pub active_pedestal: f32,
+    pub reference_peak: f32,
+    pub gamma: f32,
+}
+
+impl Default for StudioWaveformEnvelopeConfig {
+    fn default() -> Self {
+        Self {
+            has_audio: false,
+            noise_floor: 0.014,
+            active_pedestal: 0.014,
+            reference_peak: 0.65,
+            gamma: 0.92,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioTimelineData {
@@ -1392,6 +1414,112 @@ pub fn detect_voice_activity_windows_from_peaks(
     out
 }
 
+    /// 基于全片波形桶分布自动识别三类声学场景（风扇底噪 / 重度压限背景音乐 / 抑扬顿挫人声讲解），
+    /// 生成雕刻山峦波形包络参数（1:1 对齐 `v1.7.25` `StudioTimelineAnalyzer::AnalyzeWaveformProfile`）。
+    pub fn analyze_waveform_profile(peaks: &[f32]) -> StudioWaveformEnvelopeConfig {
+        let mut cfg = StudioWaveformEnvelopeConfig::default();
+        if peaks.is_empty() {
+            return cfg;
+        }
+        let mut active: Vec<f32> = Vec::with_capacity(peaks.len());
+        for &raw in peaks {
+            if raw.is_finite() {
+                let v = raw.clamp(0.0, 1.0);
+                if v >= 0.014 {
+                    active.push(v);
+                }
+            }
+        }
+        if active.is_empty() {
+            return cfg;
+        }
+        active.sort_by(|a, b| a.total_cmp(b));
+        let n = active.len();
+        let idx12 = (((n - 1) as f64) * 0.12).floor() as usize;
+        let idx98 = (((n - 1) as f64) * 0.98).floor() as usize;
+        let act_p12 = active[idx12.min(n - 1)];
+        let act_p98 = active[idx98.min(n - 1)];
+        if act_p98 < 0.014 {
+            return cfg;
+        }
+
+        cfg.has_audio = true;
+        // 情况 1：全程微弱恒定风扇/电流底噪（峰值低且动态极窄）
+        if act_p98 < 0.115 && (act_p98 - act_p12) < 0.022 {
+            cfg.noise_floor = act_p12 * 0.88;
+            cfg.active_pedestal = cfg.noise_floor;
+            cfg.reference_peak = (act_p98 * 5.0).max(0.38);
+            cfg.gamma = 1.15;
+            return cfg;
+        }
+        // 情况 2：重度压限背景音乐（高基底且峰值比紧凑）
+        if act_p12 > 0.13 && act_p12 / act_p98.max(0.05) > 0.40 {
+            cfg.noise_floor = 0.012;
+            cfg.active_pedestal = act_p12 * 0.80;
+            cfg.reference_peak = act_p98.max(cfg.active_pedestal + 0.10);
+            cfg.gamma = 1.35;
+            return cfg;
+        }
+        // 情况 3：抑扬顿挫人声讲解 / 常规混合音轨
+        cfg.noise_floor = safe_clamp_f32(act_p12 * 0.55, 0.008, (act_p98 * 0.24).max(0.008));
+        cfg.active_pedestal = cfg.noise_floor;
+        cfg.reference_peak = act_p98.max(cfg.noise_floor + 0.12);
+        cfg.gamma = 0.92;
+        cfg
+    }
+
+    /// 采样指定源时间区间 `[start_ms, end_ms]` 的雕刻波形单列 `(body_rms, peak_crest)`，范围 `[0.0, 1.0]`。
+    pub fn sample_sculpted_waveform_column(
+        peaks: &[f32],
+        total_duration_ms: i64,
+        start_ms: i64,
+        end_ms: i64,
+        profile: &StudioWaveformEnvelopeConfig,
+    ) -> (f32, f32) {
+        if !profile.has_audio || peaks.is_empty() || total_duration_ms <= 0 {
+            return (0.0, 0.0);
+        }
+        let n = peaks.len();
+        let dur_f = total_duration_ms as f64;
+        let s_ratio = safe_clamp_f64((start_ms as f64) / dur_f, 0.0, 1.0);
+        let e_ratio = safe_clamp_f64((end_ms.max(start_ms) as f64) / dur_f, s_ratio, 1.0);
+        let i0 = ((s_ratio * (n as f64)).floor() as usize).min(n - 1);
+        let end_idx = ((e_ratio * (n as f64)).floor() as usize).clamp(i0, n - 1);
+
+        let mut max_val = 0.0f32;
+        let mut sum_sq = 0.0f64;
+        let mut count = 0usize;
+        for &raw in &peaks[i0..=end_idx] {
+            let v = if raw.is_finite() { raw.clamp(0.0, 1.0) } else { 0.0 };
+            if v > max_val {
+                max_val = v;
+            }
+            sum_sq += (v as f64) * (v as f64);
+            count += 1;
+        }
+        if count == 0 || max_val <= profile.noise_floor + 0.004 {
+            return (0.0, 0.0);
+        }
+
+        let rms_val = (sum_sq / (count as f64)).sqrt() as f32;
+        let compressed_music = profile.active_pedestal > profile.noise_floor + 0.02;
+        let span = (profile.reference_peak - profile.active_pedestal).max(0.10);
+
+        let norm_body = safe_clamp_f32((rms_val - profile.active_pedestal) / span, 0.0, 1.0);
+        let mut body = norm_body.powf(profile.gamma.max(0.3));
+        if compressed_music {
+            body = safe_clamp_f32(0.10 + 0.90 * body, 0.09, 1.0);
+        }
+
+        let norm_peak = safe_clamp_f32((max_val - profile.active_pedestal) / span, 0.0, 1.0);
+        let mut cand_crest = norm_peak.powf((profile.gamma * 0.82).max(0.85));
+        if compressed_music {
+            cand_crest = safe_clamp_f32(0.16 + 0.84 * cand_crest, 0.14, 1.0);
+        }
+        let peak = cand_crest.min(body + 0.26).max(body).clamp(0.0, 1.0);
+        (body.clamp(0.0, 1.0), peak)
+    }
+
     /// 预计算整条时间轴在目标帧率下的平滑光标与弹簧摄像机轨迹（严格免疫 `#556` 极扁分辨率）。
     pub fn bake_evaluated_frames(
         timeline: &StudioTimelineData,
@@ -1836,5 +1964,53 @@ mod contract_tests {
         assert_eq!(windows.len(), 1);
         assert!(windows[0].0 >= 200 && windows[0].1 <= 850);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sculpted_waveform_profile_classifies_silence_fan_music_and_speech() {
+        // 1. 纯静音
+        let silent = vec![0.002f32; 512];
+        let p_silent = StudioTimelineAnalyzer::analyze_waveform_profile(&silent);
+        assert!(!p_silent.has_audio);
+        assert_eq!(
+            StudioTimelineAnalyzer::sample_sculpted_waveform_column(&silent, 10_000, 0, 1000, &p_silent),
+            (0.0, 0.0)
+        );
+
+        // 2. 恒定微弱风扇底噪
+        let fan: Vec<f32> = (0..512).map(|i| 0.055 + ((i % 5) as f32) * 0.001).collect();
+        let p_fan = StudioTimelineAnalyzer::analyze_waveform_profile(&fan);
+        assert!(p_fan.has_audio);
+        assert!((p_fan.gamma - 1.15).abs() < 1e-4);
+        let (fan_body, fan_peak) =
+            StudioTimelineAnalyzer::sample_sculpted_waveform_column(&fan, 10_000, 1000, 1200, &p_fan);
+        assert!(fan_body < 0.15 && fan_peak < 0.35, "fan noise must stay subdued, got ({fan_body}, {fan_peak})");
+
+        // 3. 重度压限背景音乐
+        let music: Vec<f32> = (0..512)
+            .map(|i| 0.42 + 0.35 * ((i as f32) * 0.3).sin().abs())
+            .collect();
+        let p_music = StudioTimelineAnalyzer::analyze_waveform_profile(&music);
+        assert!(p_music.has_audio);
+        assert!((p_music.gamma - 1.35).abs() < 1e-4);
+        assert!(p_music.active_pedestal > p_music.noise_floor + 0.02);
+
+        // 4. 抑扬顿挫人声讲解（含明显静音气口）
+        let mut speech = vec![0.003f32; 1024];
+        for (i, slot) in speech.iter_mut().enumerate().take(360).skip(120) {
+            let phase = (i as f32) * 0.17;
+            *slot = 0.08 + 0.58 * phase.sin().abs();
+        }
+        let p_speech = StudioTimelineAnalyzer::analyze_waveform_profile(&speech);
+        assert!(p_speech.has_audio);
+        assert!((p_speech.gamma - 0.92).abs() < 1e-4);
+        let (sil_b, sil_p) = StudioTimelineAnalyzer::sample_sculpted_waveform_column(
+            &speech, 10_000, 5000, 6000, &p_speech,
+        );
+        assert_eq!((sil_b, sil_p), (0.0, 0.0), "quiet gap in speech must return pure zero");
+        let (vox_b, vox_p) = StudioTimelineAnalyzer::sample_sculpted_waveform_column(
+            &speech, 10_000, 1500, 2500, &p_speech,
+        );
+        assert!(vox_b > 0.25 && vox_p >= vox_b && vox_p <= 1.0);
     }
 }

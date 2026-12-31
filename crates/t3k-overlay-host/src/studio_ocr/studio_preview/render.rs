@@ -34,10 +34,15 @@ use crate::render::d2d::{
 use crate::studio_ocr::glass_tooltip::{draw_glass_tooltip_bubble, measure_glass_tooltip};
 use crate::theme_sync::{MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, to_graphics_material};
 
+use std::collections::HashMap;
+
+use super::backdrop_thumbs::StudioBackdropGpuBank;
 use super::drawers::{
-    BackdropCategory, DrawerHitLayout, DrawerTab, compute_drawer_layout, draw_drawers,
+    BackdropCategory, DrawerHitLayout, DrawerTab, collect_backdrop_page_items,
+    compute_drawer_layout, draw_drawers,
 };
 use super::export_ui::{ModalHitLayout, compute_modal_layout, draw_modals};
+use super::luxury_primitives::{lerp_color, refined_accent};
 pub(crate) use super::stage_render::backdrop_preset_by_key;
 use super::stage_render::{draw_preparing_overlay, draw_stage};
 use super::timeline::{
@@ -45,6 +50,7 @@ use super::timeline::{
     format_timecode, hit_rect,
 };
 use super::video_decoder::build_synthetic_preview_frame;
+use super::waveform_cinema::render_luxury_coach_card_scene;
 use super::{HoverPart, InlineEditTarget, StudioPreviewWindow};
 
 pub(crate) const HEADER_HEIGHT_DIP: f32 = 44.0;
@@ -264,31 +270,36 @@ pub(crate) fn resolve_studio_ui_palette() -> StudioUiPalette {
         (true, _) => {
             let (win_bg, pnl_bg, crd_bg) = match snap.surface_material {
                 SurfaceMaterialKind::Mica | SurfaceMaterialKind::MicaAlt => {
-                    (0xFF11151E, 0xFF141720, 0xFF1C2230)
+                    (0xFF0E1118, 0xFF141720, 0xFF171B26)
                 }
-                SurfaceMaterialKind::Acrylic => (0xEB0E121A, 0xF0141720, 0xF51A202E),
-                _ => (0xFF0E121A, 0xFF141720, 0xFF19202D),
+                SurfaceMaterialKind::Acrylic => (0xEB0D1017, 0xF2141720, 0xF6171B26),
+                _ => (0xFF0E1118, 0xFF141720, 0xFF171B26),
             };
+            let soft_acc = lerp_color(
+                accent,
+                D2D1_COLOR_F { r: 0.48, g: 0.57, b: 0.72, a: 1.0 },
+                0.38,
+            );
             StudioUiPalette {
                 is_dark: true,
                 window_bg: rgba_u32(win_bg),
                 panel_bg: rgba_u32(pnl_bg),
                 card_bg: rgba_u32(crd_bg),
-                control_bg: rgba_u32(0xFF222A3A),
-                hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.07 },
-                trough_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.06 },
-                track_bg: rgba_u32(0xFF0B0E15),
-                stage_bg: rgba_u32(0xFF0B0D13),
-                badge_bg: rgba_u32(0xDE1B2230),
-                border: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.145 },
-                hairline: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.080 },
-                text_primary: rgba_u32(0xFFF1F4FA),
-                text_secondary: rgba_u32(0xFF96A4BA),
-                text_muted: rgba_u32(0xFF6A788F),
-                accent,
-                accent_hover,
-                accent_soft: D2D1_COLOR_F { r: accent.r, g: accent.g, b: accent.b, a: 0.24 },
-                accent_text: rgba_u32(0xFFE0F2FE),
+                control_bg: rgba_u32(0xFF212735),
+                hover_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.068 },
+                trough_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.052 },
+                track_bg: rgba_u32(0xFF0F131C),
+                stage_bg: rgba_u32(0xFF0D1017),
+                badge_bg: rgba_u32(0xE8161B26),
+                border: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.135 },
+                hairline: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.072 },
+                text_primary: rgba_u32(0xFFF2F5FA),
+                text_secondary: rgba_u32(0xFF9AA7BD),
+                text_muted: rgba_u32(0xFF6B7990),
+                accent: soft_acc,
+                accent_hover: lerp_color(soft_acc, rgba_u32(0xFFFFFFFF), 0.12),
+                accent_soft: D2D1_COLOR_F { r: soft_acc.r, g: soft_acc.g, b: soft_acc.b, a: 0.22 },
+                accent_text: rgba_u32(0xFFE8F1FC),
                 on_accent,
                 primary_btn_bg: rgba_u32(0xFFF1F4F9),
                 primary_btn_hover: rgba_u32(0xFFFFFFFF),
@@ -297,7 +308,7 @@ pub(crate) fn resolve_studio_ui_palette() -> StudioUiPalette {
                 coral: D2D1_COLOR_F { r: 0.902, g: 0.220, b: 0.314, a: 0.98 },
                 coral_soft: rgba_u32(0x36F43F5E),
                 ok: rgba_u32(0xFF34D399),
-                waveform_fill: D2D1_COLOR_F { r: accent.r, g: accent.g, b: accent.b, a: 0.86 },
+                waveform_fill: D2D1_COLOR_F { r: soft_acc.r, g: soft_acc.g, b: soft_acc.b, a: 0.84 },
                 scrim: rgba_u32(0x9A05070B),
                 close_hover_bg: rgba_u32(0xFFE11D48),
             }
@@ -334,38 +345,46 @@ pub(crate) fn resolve_studio_ui_palette() -> StudioUiPalette {
             scrim: rgba_u32(0x661C1917),
             close_hover_bg: rgba_u32(0xFFE11D48),
         },
-        (false, _) => StudioUiPalette {
-            is_dark: false,
-            window_bg: rgba_u32(0xFFF6F7F9),
-            panel_bg: rgba_u32(0xFFF6F7F9),
-            card_bg: rgba_u32(0xFFFFFFFF),
-            control_bg: rgba_u32(0xFFEEF1F5),
-            hover_bg: D2D1_COLOR_F { r: 0.059, g: 0.090, b: 0.165, a: 0.062 },
-            trough_bg: D2D1_COLOR_F { r: 0.059, g: 0.090, b: 0.165, a: 0.055 },
-            track_bg: rgba_u32(0xFFEBF0F5),
-            stage_bg: rgba_u32(0xFFE8ECF2),
-            badge_bg: rgba_u32(0xECFFFFFF),
-            border: D2D1_COLOR_F { r: 0.060, g: 0.090, b: 0.160, a: 0.145 },
-            hairline: D2D1_COLOR_F { r: 0.060, g: 0.090, b: 0.160, a: 0.085 },
-            text_primary: rgba_u32(0xFF111827),
-            text_secondary: rgba_u32(0xFF4F5D72),
-            text_muted: rgba_u32(0xFF7A8799),
-            accent,
-            accent_hover,
-            accent_soft: D2D1_COLOR_F { r: accent.r, g: accent.g, b: accent.b, a: 0.15 },
-            accent_text: rgba_u32(0xFF0F172A),
-            on_accent,
-            primary_btn_bg: rgba_u32(0xFF181C26),
-            primary_btn_hover: rgba_u32(0xFF252B39),
-            primary_btn_fg: rgba_u32(0xFFFFFFFF),
-            emerald: D2D1_COLOR_F { r: 0.063, g: 0.620, b: 0.412, a: 1.0 },
-            coral: D2D1_COLOR_F { r: 0.902, g: 0.220, b: 0.314, a: 0.98 },
-            coral_soft: rgba_u32(0x2CE11D48),
-            ok: rgba_u32(0xFF059669),
-            waveform_fill: accent,
-            scrim: rgba_u32(0x660F172A),
-            close_hover_bg: rgba_u32(0xFFE11D48),
-        },
+        (false, _) => {
+            let mut pal = StudioUiPalette {
+                is_dark: false,
+                window_bg: rgba_u32(0xFFF6F7F9),
+                panel_bg: rgba_u32(0xFFF3F5F8),
+                card_bg: rgba_u32(0xFFF9FAFB),
+                control_bg: rgba_u32(0xFFEEF1F5),
+                hover_bg: D2D1_COLOR_F { r: 0.059, g: 0.090, b: 0.165, a: 0.058 },
+                trough_bg: D2D1_COLOR_F { r: 0.059, g: 0.090, b: 0.165, a: 0.052 },
+                track_bg: rgba_u32(0xFFEBF0F5),
+                stage_bg: rgba_u32(0xFFE8ECF2),
+                badge_bg: rgba_u32(0xF4FFFFFF),
+                border: D2D1_COLOR_F { r: 0.060, g: 0.090, b: 0.160, a: 0.135 },
+                hairline: D2D1_COLOR_F { r: 0.060, g: 0.090, b: 0.160, a: 0.078 },
+                text_primary: rgba_u32(0xFF111827),
+                text_secondary: rgba_u32(0xFF4F5D72),
+                text_muted: rgba_u32(0xFF7A8799),
+                accent,
+                accent_hover,
+                accent_soft: D2D1_COLOR_F { r: accent.r, g: accent.g, b: accent.b, a: 0.14 },
+                accent_text: rgba_u32(0xFF0F172A),
+                on_accent,
+                primary_btn_bg: rgba_u32(0xFF181C26),
+                primary_btn_hover: rgba_u32(0xFF252B39),
+                primary_btn_fg: rgba_u32(0xFFFFFFFF),
+                emerald: D2D1_COLOR_F { r: 0.063, g: 0.620, b: 0.412, a: 1.0 },
+                coral: D2D1_COLOR_F { r: 0.902, g: 0.220, b: 0.314, a: 0.98 },
+                coral_soft: rgba_u32(0x2CE11D48),
+                ok: rgba_u32(0xFF059669),
+                waveform_fill: accent,
+                scrim: rgba_u32(0x660F172A),
+                close_hover_bg: rgba_u32(0xFFE11D48),
+            };
+            let ra = refined_accent(&pal);
+            pal.accent = ra;
+            pal.accent_hover = lerp_color(ra, rgba_u32(0xFF000000), 0.10);
+            pal.accent_soft = D2D1_COLOR_F { r: ra.r, g: ra.g, b: ra.b, a: 0.14 };
+            pal.waveform_fill = ra;
+            pal
+        }
     }
 }
 
@@ -403,6 +422,8 @@ pub struct StudioPreviewSnapshot {
     pub active_drawer: DrawerTab,
     pub drawer_collapsed: bool,
     pub backdrop_category: BackdropCategory,
+    pub backdrop_page: usize,
+    pub anim_time_sec: f32,
     pub raw_mode_preview: bool,
     pub keep_raw_on_close: bool,
     pub is_maximized: bool,
@@ -459,6 +480,8 @@ impl Default for StudioPreviewSnapshot {
             active_drawer: DrawerTab::Background,
             drawer_collapsed: false,
             backdrop_category: BackdropCategory::All,
+            backdrop_page: 0,
+            anim_time_sec: 0.0,
             raw_mode_preview: false,
             keep_raw_on_close: true,
             is_maximized: false,
@@ -483,14 +506,9 @@ impl Default for StudioPreviewSnapshot {
 }
 
 impl StudioPreviewSnapshot {
-    /// 生成丰富视觉元素的演播室默认快照（含 3 轨时间轴、山峦波形、运镜胶囊、标注与展开抽屉）。
+    /// 生成丰富视觉元素的演播室默认快照（含 3 轨时间轴、2048 桶抑扬顿挫人声山峦波形与清晰静音气口）。
     pub fn demo() -> Self {
-        let mut peaks = Vec::with_capacity(140);
-        for i in 0..140 {
-            let t = i as f32 * 0.22;
-            let env = (0.45 + 0.42 * t.sin().abs() + 0.22 * (t * 2.7).cos().abs()).min(1.0);
-            peaks.push(env);
-        }
+        let peaks = build_realistic_speech_demo_peaks(2048);
         let synth = build_synthetic_preview_frame(640, 360, 2.5);
         Self {
             raw_video_path: "Tools3000_Recording_Demo.mp4".to_string(),
@@ -809,6 +827,19 @@ pub fn render_studio_preview_snapshot_to_d2d(
         }
     }
 
+    let mut backdrop_bank = StudioBackdropGpuBank::default();
+    let (visible_thumbs, _, _) =
+        collect_backdrop_page_items(snapshot.backdrop_category, snapshot.backdrop_page);
+    backdrop_bank.ensure_thumbs_uploaded(rt, &visible_thumbs);
+    let stage_bg_bmp = backdrop_bank
+        .get_or_upload_stage_bg(
+            rt,
+            &snapshot.render_config.background_preset_key,
+            &snapshot.render_config.custom_background_path,
+            snapshot.render_config.background_blur,
+        )
+        .cloned();
+
     let mut prev_transform = Matrix3x2::identity();
     unsafe {
         rt.GetTransform(&mut prev_transform);
@@ -827,9 +858,10 @@ pub fn render_studio_preview_snapshot_to_d2d(
         &layout,
         stage_bmp.as_ref(),
         None,
-        None,
+        stage_bg_bmp.as_ref(),
         None,
         &thumb_bmps,
+        &backdrop_bank.thumb_bmps,
         &HoverPart::None,
         None,
         None,
@@ -840,6 +872,7 @@ pub fn render_studio_preview_snapshot_to_d2d(
         None,
         false,
         false,
+        None,
     );
 
     unsafe {
@@ -880,6 +913,8 @@ impl StudioPreviewWindow {
             active_drawer: self.active_drawer,
             drawer_collapsed: self.drawer_collapsed,
             backdrop_category: self.backdrop_category,
+            backdrop_page: self.backdrop_page,
+            anim_time_sec: ((super::input::now_ms() % 600_000) as f32) * 0.001,
             raw_mode_preview: self.raw_mode_preview,
             keep_raw_on_close: self.keep_raw_on_close,
             is_maximized: self.is_maximized,
@@ -924,6 +959,7 @@ pub(crate) fn render_studio_scene_to_d2d(
     preset_bg_bmp: Option<&ID2D1Bitmap>,
     watermark_bmp: Option<&ID2D1Bitmap>,
     thumb_bmps: &[(f64, ID2D1Bitmap)],
+    backdrop_thumbs: &HashMap<usize, ID2D1Bitmap>,
     hovered: &HoverPart,
     selected_clip_idx: Option<usize>,
     selected_zoom_idx: Option<usize>,
@@ -934,6 +970,7 @@ pub(crate) fn render_studio_scene_to_d2d(
     inline_sel: Option<(usize, usize)>,
     can_undo: bool,
     can_redo: bool,
+    coach_anim_sec: Option<f32>,
 ) {
     // 1. 整体窗体底色
     fill_pill(rt, brush, rect_xywh(0.0, 0.0, lo.total_w, lo.total_h), 0.0, pal.window_bg);
@@ -954,6 +991,7 @@ pub(crate) fn render_studio_scene_to_d2d(
         inline_target,
         inline_buf,
         inline_sel,
+        backdrop_thumbs,
     );
 
     // 4. 中央演播室舞台
@@ -991,9 +1029,9 @@ pub(crate) fn render_studio_scene_to_d2d(
         can_redo,
     );
 
-    // 6. 准备态轻遮罩
+    // 6. 准备态双环旋转光学快门卡片
     if snap.preparing_session {
-        draw_preparing_overlay(gfx, rt, brush, pal, lo.stage_rect);
+        draw_preparing_overlay(gfx, rt, brush, pal, lo.stage_rect, snap.anim_time_sec);
     }
 
     // 7. 模态弹窗
@@ -1012,10 +1050,53 @@ pub(crate) fn render_studio_scene_to_d2d(
         inline_sel,
     );
 
-    // 8. 顶栏与时间轴工具按钮悬停微晶玻璃 Tooltip + 快捷键键帽胶囊（DIP 逻辑坐标系，零遮挡防裁切）
+    // 8. 7 幕 60FPS 动态微缩教学引导卡（优先覆盖对应工具键）或常规微晶玻璃 Tooltip
     if !snap.export_modal_open && !snap.close_confirm_open && !snap.preparing_session {
-        draw_studio_hover_tooltip(gfx, rt, snap, lo, hovered);
+        let showed_coach = coach_anim_sec.is_some_and(|t| {
+            render_luxury_coach_card_scene(
+                gfx,
+                rt,
+                brush,
+                pal,
+                lo.total_w,
+                lo.total_h,
+                &lo.timeline,
+                hovered,
+                t,
+            )
+        });
+        if !showed_coach {
+            draw_studio_hover_tooltip(gfx, rt, snap, lo, hovered);
+        }
     }
+}
+
+/// 生成高度拟真的人声讲解声学包络（含清晰语段起伏与自然静音气口，供 demo/离线视觉回归使用）。
+pub(crate) fn build_realistic_speech_demo_peaks(buckets: usize) -> Vec<f32> {
+    let n = buckets.max(128);
+    let mut out = vec![0.004f32; n];
+    // 4 段真实语流 + 间歇静音气口
+    let phrases: [(f32, f32, f32); 4] = [
+        (0.03, 0.28, 0.78),
+        (0.36, 0.56, 0.88),
+        (0.68, 0.84, 0.72),
+        (0.87, 0.97, 0.65),
+    ];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let u = (idx as f32) / (n as f32);
+        for &(s, e, amp) in &phrases {
+            if u >= s && u <= e {
+                let local = (u - s) / (e - s).max(0.01);
+                let win = (local * std::f32::consts::PI).sin().powf(0.45);
+                let syll = 0.42
+                    + 0.36 * (u * 78.0).sin().abs()
+                    + 0.22 * (u * 186.0 + 0.9).cos().abs();
+                *slot = (0.04 + amp * win * syll).clamp(0.0, 0.96);
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn resolve_studio_hover_tooltip_target(
