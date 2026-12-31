@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::capture::inplace_translate_flow::OcrLineBox;
-use t3k_capture_markup::{MarkupDocument, hit_test_elements, paste_bgra_roi};
+use t3k_capture_markup::{
+    MarkupDocument, NumberBadgeShape, PointI, hit_test_elements, paste_bgra_roi,
+};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -1138,5 +1140,264 @@ fn all_7_color_swatches_and_custom_palette_have_high_contrast_selected_state_acr
             left_bar_diff >= 10,
             "[{theme_name}] 下拉/子菜单选中行左侧强调竖条必须清晰可见: left_bar_diff={left_bar_diff}"
         );
+    }
+}
+
+#[test]
+fn number_badge_d2d_and_rasterizer_render_inner_ring_gap_and_hide_label_cleanly() {
+    use t3k_capture_markup::{
+        MarkupColor, MarkupElement, MarkupRasterizer, MarkupTool, NumberBadgeShape, NumberFormat,
+        PointI, encode_image_png_default,
+    };
+    use t3k_graphics::{ImageBuf, PixelFormat};
+
+    let make_badge = |shape: NumberBadgeShape,
+                      fill: bool,
+                      hide_label: bool,
+                      color: MarkupColor,
+                      dpi: f32,
+                      val: i32| {
+        let mut el = MarkupElement::new(1, MarkupTool::Number);
+        el.start_pt = PointI::new(60, 60);
+        el.end_pt = el.start_pt;
+        el.dpi_scale = dpi;
+        el.number_size_scale = 1.0;
+        el.number_shape = shape;
+        el.number_format = NumberFormat::Arabic;
+        el.number_value = val;
+        el.fill = fill;
+        el.hide_number_label = hide_label;
+        el.color = color;
+        el
+    };
+
+    let render_both = |el: &MarkupElement, bg_r: u8, bg_g: u8, bg_b: u8| -> (Vec<u8>, Vec<u8>) {
+        let w = 120u32;
+        let h = 120u32;
+        let bg_col = rgba(
+            bg_r as f32 / 255.0,
+            bg_g as f32 / 255.0,
+            bg_b as f32 / 255.0,
+            1.0,
+        );
+        let d2d_bgra = render_d2d_to_bgra(w as i32, h as i32, |gfx, rt| {
+            unsafe { rt.Clear(Some(&bg_col)) };
+            draw_markup_elements_d2d(gfx, rt, (0.0, 0.0), std::slice::from_ref(el), None, None);
+        });
+
+        let base = ImageBuf::filled_bgra(w, h, PixelFormat::Bgra8Straight, [bg_b, bg_g, bg_r, 255])
+            .expect("base image");
+        let cpu_img = MarkupRasterizer::composite(&base, std::slice::from_ref(el))
+            .expect("cpu composite")
+            .convert_to(PixelFormat::Bgra8Straight);
+        let row_bytes = (w * 4) as usize;
+        let stride = cpu_img.stride();
+        let raw = cpu_img.as_bytes();
+        let mut cpu_tight = Vec::with_capacity((h as usize) * row_bytes);
+        for y in 0..h as usize {
+            cpu_tight.extend_from_slice(&raw[y * stride..y * stride + row_bytes]);
+        }
+        (d2d_bgra, cpu_tight)
+    };
+
+    let sample_luma = |buf: &[u8], x: u32, y: u32| -> f32 {
+        let o = ((y * 120 + x) * 4) as usize;
+        0.299 * buf[o + 2] as f32 + 0.587 * buf[o + 1] as f32 + 0.114 * buf[o] as f32
+    };
+    let sample_rgb = |buf: &[u8], x: u32, y: u32| -> (u8, u8, u8) {
+        let o = ((y * 120 + x) * 4) as usize;
+        (buf[o + 2], buf[o + 1], buf[o])
+    };
+
+    let classic_red = MarkupColor::rgba(239, 68, 68, 255);
+    let red_luma = 0.299 * 239.0 + 0.587 * 68.0 + 0.114 * 68.0; // ~119
+
+    // 1. 圆形 & 方形实心有序号（1.5x DPI, radius=22.5px, 内环位于 r≈21.0px）：
+    //    D2D 实时预览与 CPU 导出都必须清晰呈现高亮度白色内环间隙 + 柔和投影
+    for shape in [NumberBadgeShape::Circle, NumberBadgeShape::RoundedSquare] {
+        let el = make_badge(shape, true, false, classic_red, 1.5, 1);
+        let (d2d, cpu) = render_both(&el, 255, 255, 255);
+        for (backend, buf) in [("D2D", &d2d), ("CPU", &cpu)] {
+            // 沿正上方 y 从中心向边缘扫描，寻找内环峰值亮度（y in 38..42 对应 r in 18..22）
+            let ring_peak = (38..=42u32)
+                .map(|y| sample_luma(buf, 60, y))
+                .fold(0.0f32, f32::max);
+            assert!(
+                ring_peak > red_luma + 55.0,
+                "[{backend} {shape:?}] 实心有序号必须存在清晰亮白内环间隙: ring_peak={ring_peak:.1}, red_luma={red_luma:.1}"
+            );
+            // 验证底侧投影区（radius=22.5 + shadow_dy=3.75 => y≈84..85）必须比纯白底暗
+            let shadow_min = (84..=86u32)
+                .map(|y| sample_luma(buf, 62, y))
+                .fold(255.0f32, f32::min);
+            assert!(
+                shadow_min < 235.0,
+                "[{backend} {shape:?}] 实心有序号底部必须存在柔和投影: shadow_min={shadow_min:.1}"
+            );
+        }
+    }
+
+    // 2. 圆形 & 方形实心 + 隐藏序号 (`hide_number_label = true`)：
+    //    必须彻底关闭白色内环边框与柔和投影，还原纯净实心圆点/方点
+    for shape in [NumberBadgeShape::Circle, NumberBadgeShape::RoundedSquare] {
+        let el = make_badge(shape, true, true, classic_red, 1.5, 1);
+        let (d2d, cpu) = render_both(&el, 32, 36, 44);
+        for (backend, buf) in [("D2D", &d2d), ("CPU", &cpu)] {
+            // 内环区域 (r=18..21, 即 y=39..42) 必须是纯主色红，绝不允许出现白环发亮
+            for y in 40..=42u32 {
+                let (r, g, b) = sample_rgb(buf, 60, y);
+                assert!(
+                    r >= 220 && g <= 90 && b <= 90,
+                    "[{backend} {shape:?} hide_label=true] y={y} 严禁残留白色内环边框: rgb=({r},{g},{b})"
+                );
+            }
+            // 底侧原投影区 (y=85) 必须保持纯净底色，0 阴影残留
+            let (sr, sg, sb) = sample_rgb(buf, 62, 85);
+            assert!(
+                (sr as i32 - 32).abs() <= 2
+                    && (sg as i32 - 36).abs() <= 2
+                    && (sb as i32 - 44).abs() <= 2,
+                "[{backend} {shape:?} hide_label=true] 严禁残留投影: rgb=({sr},{sg},{sb})"
+            );
+        }
+    }
+
+    // 3. 空心圆形 & 方形 (`fill = false`)：中心 100% 透明中空（直透底图），外环清晰着主色
+    for shape in [NumberBadgeShape::Circle, NumberBadgeShape::RoundedSquare] {
+        let el = make_badge(shape, false, true, classic_red, 1.5, 1);
+        let (d2d, cpu) = render_both(&el, 24, 96, 168);
+        for (backend, buf) in [("D2D", &d2d), ("CPU", &cpu)] {
+            let (cr, cg, cb) = sample_rgb(buf, 60, 60);
+            assert!(
+                (cr as i32 - 24).abs() <= 2
+                    && (cg as i32 - 96).abs() <= 2
+                    && (cb as i32 - 168).abs() <= 2,
+                "[{backend} {shape:?} hollow] 中心必须 100% 透明中空直透底图: rgb=({cr},{cg},{cb})"
+            );
+        }
+    }
+
+    // 4. 高 DPI 2.0x 防双乘 DPI 回归：radius = 15 * 2.0 = 30px，距圆心 38px 处必须仍为底色（绝非 60px）
+    {
+        let el = make_badge(NumberBadgeShape::Circle, true, true, classic_red, 2.0, 1);
+        let (d2d, cpu) = render_both(&el, 20, 24, 30);
+        for (backend, buf) in [("D2D", &d2d), ("CPU", &cpu)] {
+            let (r_in, g_in, _) = sample_rgb(buf, 60, 35); // r=25 < 30 -> 红
+            let (r_out, g_out, b_out) = sample_rgb(buf, 60, 22); // r=38 > 30 -> 纯底色
+            assert!(
+                r_in > 200 && g_in < 100,
+                "[{backend} dpi=2.0] r=25 必须在徽章内: rgb=({r_in},{g_in},..)"
+            );
+            assert!(
+                (r_out as i32 - 20).abs() <= 2
+                    && (g_out as i32 - 24).abs() <= 2
+                    && (b_out as i32 - 30).abs() <= 2,
+                "[{backend} dpi=2.0] r=38 必须位于徽章外（严禁双乘 DPI 膨胀到 60px）: rgb=({r_out},{g_out},{b_out})"
+            );
+        }
+    }
+
+    // 5. 按需导出高清对照审图画廊（白底/深底 × D2D/CPU × 圆/方 × 有序号/隐藏序号/空心/亮黄/引出箭）
+    if let Ok(dump_path) = std::env::var("TOOLS3000_DUMP_NUMBER_BADGE_SHEET")
+        && !dump_path.trim().is_empty()
+    {
+        let sheet_w = 1040u32;
+        let sheet_h = 560u32;
+        let mut elems_light = Vec::new();
+        let mut elems_dark = Vec::new();
+        let yellow = MarkupColor::rgba(254, 240, 138, 255);
+        let blue = MarkupColor::rgba(59, 130, 246, 255);
+
+        let build_row = |y: i32, dpi: f32, out: &mut Vec<MarkupElement>| {
+            let cases: [(NumberBadgeShape, bool, bool, MarkupColor, i32, NumberFormat, bool); 8] = [
+                (NumberBadgeShape::Circle, true, false, classic_red, 1, NumberFormat::Arabic, false),
+                (NumberBadgeShape::RoundedSquare, true, false, classic_red, 2, NumberFormat::Arabic, false),
+                (NumberBadgeShape::Circle, true, true, classic_red, 3, NumberFormat::Arabic, false),
+                (NumberBadgeShape::RoundedSquare, true, true, classic_red, 4, NumberFormat::Arabic, false),
+                (NumberBadgeShape::Circle, false, false, blue, 5, NumberFormat::Arabic, false),
+                (NumberBadgeShape::RoundedSquare, false, false, blue, 6, NumberFormat::Arabic, false),
+                (NumberBadgeShape::Circle, true, false, yellow, 7, NumberFormat::UpperAlpha, false),
+                (NumberBadgeShape::RoundedSquare, true, false, classic_red, 12, NumberFormat::Chinese, true),
+            ];
+            for (idx, (shape, fill, hide, col, val, fmt, arrow)) in cases.into_iter().enumerate() {
+                let mut el = MarkupElement::new((idx + 1) as u64, MarkupTool::Number);
+                el.start_pt = PointI::new(72 + idx as i32 * 124, y);
+                el.end_pt = if arrow {
+                    PointI::new(el.start_pt.x + 48, el.start_pt.y + 34)
+                } else {
+                    el.start_pt
+                };
+                el.has_leader_arrow = arrow;
+                el.dpi_scale = dpi;
+                el.number_size_scale = 1.0;
+                el.number_shape = shape;
+                el.number_format = fmt;
+                el.number_value = val;
+                el.fill = fill;
+                el.hide_number_label = hide;
+                el.color = col;
+                out.push(el);
+            }
+        };
+        build_row(72, 1.5, &mut elems_light);
+        build_row(210, 1.5, &mut elems_dark);
+
+        let d2d_strip = render_d2d_to_bgra(sheet_w as i32, 280, |gfx, rt| {
+            unsafe {
+                rt.Clear(Some(&rgba(1.0, 1.0, 1.0, 1.0)));
+                if let Ok(br) = rt.CreateSolidColorBrush(&rgba(30.0 / 255.0, 34.0 / 255.0, 42.0 / 255.0, 1.0), None) {
+                    rt.FillRectangle(&rect_f(0.0, 140.0, sheet_w as f32, 280.0), &br);
+                }
+            }
+            draw_markup_elements_d2d(gfx, rt, (0.0, 0.0), &elems_light, None, None);
+            draw_markup_elements_d2d(gfx, rt, (0.0, 0.0), &elems_dark, None, None);
+        });
+
+        let mut cpu_base_vec = vec![0u8; (sheet_w * 280 * 4) as usize];
+        for y in 0..280u32 {
+            let (r, g, b) = if y < 140 { (255, 255, 255) } else { (30, 34, 42) };
+            let row = &mut cpu_base_vec[(y * sheet_w * 4) as usize..((y + 1) * sheet_w * 4) as usize];
+            for px in row.as_chunks_mut::<4>().0 {
+                px[0] = b;
+                px[1] = g;
+                px[2] = r;
+                px[3] = 255;
+            }
+        }
+        let cpu_base = ImageBuf::from_vec(
+            sheet_w,
+            280,
+            (sheet_w * 4) as usize,
+            PixelFormat::Bgra8Straight,
+            cpu_base_vec,
+        )
+        .expect("cpu base");
+        let mut all_cpu = elems_light;
+        all_cpu.extend(elems_dark);
+        let cpu_strip_img = MarkupRasterizer::composite(&cpu_base, &all_cpu)
+            .expect("cpu sheet composite")
+            .convert_to(PixelFormat::Bgra8Straight);
+        let strip_row_bytes = (sheet_w * 4) as usize;
+        let strip_stride = cpu_strip_img.stride();
+        let strip_raw = cpu_strip_img.as_bytes();
+        let mut cpu_strip = Vec::with_capacity(280 * strip_row_bytes);
+        for y in 0..280usize {
+            cpu_strip.extend_from_slice(&strip_raw[y * strip_stride..y * strip_stride + strip_row_bytes]);
+        }
+
+        let half_bytes = (sheet_w * 280 * 4) as usize;
+        let mut full_vec = vec![0u8; (sheet_w * sheet_h * 4) as usize];
+        full_vec[..half_bytes].copy_from_slice(&d2d_strip[..half_bytes]);
+        full_vec[half_bytes..].copy_from_slice(&cpu_strip[..half_bytes]);
+        let full = ImageBuf::from_vec(
+            sheet_w,
+            sheet_h,
+            (sheet_w * 4) as usize,
+            PixelFormat::Bgra8Straight,
+            full_vec,
+        )
+        .expect("full sheet");
+        let png = encode_image_png_default(&full).expect("encode comparison sheet png");
+        std::fs::write(&dump_path, png).expect("write comparison sheet png");
     }
 }

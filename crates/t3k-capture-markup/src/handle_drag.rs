@@ -702,13 +702,9 @@ pub fn apply_element_drag_handle_with_options(
             let vy = (orig_h.y - elem.start_pt.y) as f32;
             let orig_dist = vx.hypot(vy).max(1.0);
             let proj_delta = (dx as f32 * vx + dy as f32 * vy) / orig_dist;
-            let cur_scale = if out.number_size_scale > 0.0 {
-                out.number_size_scale
-            } else {
-                out.effective_number_scale()
-            };
+            let cur_scale = out.effective_number_size_scale();
             let eff_dpi = out.dpi_scale.clamp(1.0, 4.0);
-            let delta_scale = proj_delta / (16.0 * eff_dpi);
+            let delta_scale = proj_delta / (15.0 * eff_dpi);
             out.number_size_scale = (cur_scale + delta_scale).clamp(0.20, 3.00);
             return out;
         }
@@ -719,11 +715,7 @@ pub fn apply_element_drag_handle_with_options(
             SelectionHandle::Top => -dy,
             _ => 0,
         };
-        let cur_scale = if out.number_size_scale > 0.0 {
-            out.number_size_scale
-        } else {
-            out.effective_number_radius_px() as f32 / (16.0 * out.dpi_scale.clamp(1.0, 4.0))
-        };
+        let cur_scale = out.effective_number_size_scale();
         out.number_size_scale = (cur_scale + sign_delta as f32 / 24.0).clamp(0.20, 3.00);
         return out;
     }

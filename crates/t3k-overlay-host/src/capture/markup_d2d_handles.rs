@@ -652,8 +652,13 @@ pub fn draw_number_ghost_cursor_d2d(
     ghost.end_pt = ghost.start_pt;
     ghost.dpi_scale = dpi_scale.clamp(1.0, 4.0);
     let base_c = prefs.current_color;
-    // 半透明幽灵透明度（约 46%），确保落笔前清晰预览位置/字号/当前数字又不刺眼
-    ghost.color = MarkupColor::rgba(base_c.r, base_c.g, base_c.b, ((base_c.a as f32) * 0.46).round() as u8);
+    // 对齐 C++ `kNumberGhostCursorOpacity (0.72)`，清晰呈现落笔前内环/纯点/位置/数字
+    ghost.color = MarkupColor::rgba(
+        base_c.r,
+        base_c.g,
+        base_c.b,
+        ((base_c.a as f32) * t3k_capture_markup::NUMBER_GHOST_CURSOR_OPACITY).round() as u8,
+    );
     ghost.thickness = prefs.current_stroke_width.clamp(1, 32) as f32;
     ghost.fill = prefs.current_fill_mode;
     ghost.number_shape = prefs.current_number_shape;

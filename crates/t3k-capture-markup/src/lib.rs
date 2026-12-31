@@ -35,6 +35,8 @@ pub mod inpaint;
 #[cfg(feature = "windows-pal")]
 pub mod magnifier;
 #[cfg(feature = "windows-pal")]
+pub mod number_badge;
+#[cfg(feature = "windows-pal")]
 pub mod preferences;
 #[cfg(feature = "windows-pal")]
 pub mod preview_bridge;
@@ -138,6 +140,14 @@ pub use inpaint::{
 };
 #[cfg(feature = "windows-pal")]
 pub use magnifier::{render_magnifier_element, sample_and_upscale_lanczos4_replicate};
+#[cfg(feature = "windows-pal")]
+pub use number_badge::{
+    NUMBER_BADGE_BASE_RADIUS_PX, NUMBER_BADGE_MAX_SCALE, NUMBER_BADGE_MIN_SCALE,
+    NUMBER_BADGE_SIZE_PRESETS, NUMBER_GHOST_CURSOR_OPACITY, NumberBadgeRenderStyle,
+    NumberBadgeVisualSpec, compute_badge_color_luminance, resolve_number_badge_render_style,
+    resolve_number_badge_typography, resolve_number_badge_visual_spec,
+    resolve_number_hollow_stroke_width, resolve_number_size_scale, step_number_size_scale,
+};
 #[cfg(feature = "windows-pal")]
 pub use preferences::{MarkupPreferences, ToolFamilyProfile, ToolFillStyleProfile};
 #[cfg(feature = "windows-pal")]

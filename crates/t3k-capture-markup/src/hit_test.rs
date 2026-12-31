@@ -107,22 +107,10 @@ pub fn element_selection_box(elem: &MarkupElement) -> RectI {
     }
 }
 
-/// 计算序号徽章的半宽与半高 `(half_w, half_h)`（与 D2D 渲染 100% 共享 SSOT，D-15）。
+/// 计算序号徽章的半宽与半高 `(half_w, half_h)`（与 D2D 渲染和 CPU 导出 100% 共享 `number_badge` SSOT，杜绝双乘 DPI）。
 pub fn compute_number_badge_half_extents(elem: &MarkupElement) -> (f32, f32) {
-    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
-    let base_r = (15.0 * eff_dpi * elem.effective_number_scale()).max(2.0);
-    let label = if elem.hide_number_label {
-        String::new()
-    } else {
-        elem.number_format.format_value(elem.number_value)
-    };
-    let char_cnt = label.chars().count();
-    let half_w = if char_cnt <= 1 {
-        base_r
-    } else {
-        (base_r + (char_cnt as f32 - 1.0) * base_r * 0.42).min(base_r * 2.6)
-    };
-    (half_w, base_r)
+    let spec = crate::number_badge::resolve_number_badge_visual_spec(elem, None);
+    (spec.half_w, spec.half_h)
 }
 
 /// 计算序号徽章外环单缩放控制柄坐标（右上 45°，遇右上引出箭头自动镜像左上，绝不在圆心遮挡数字，D-15）。
@@ -1086,13 +1074,16 @@ pub fn hit_test_element_with_context(
             }
         }
         MarkupTool::Number => {
-            let r = elem.effective_number_radius_px() as f32 + tol;
+            let (hw, hh) = compute_number_badge_half_extents(elem);
+            let rx = hw + tol;
+            let ry = hh + tol;
             let c = (elem.start_pt.x as f32, elem.start_pt.y as f32);
-            let badge_hit = match elem.number_shape {
-                NumberBadgeShape::Circle => dist_sq(local_pt, c) <= r * r,
-                NumberBadgeShape::RoundedSquare => {
-                    (local_pt.0 - c.0).abs() <= r && (local_pt.1 - c.1).abs() <= r
-                }
+            let badge_hit = if elem.number_shape == NumberBadgeShape::Circle
+                && (hw - hh).abs() < 0.5
+            {
+                dist_sq(local_pt, c) <= ry * ry
+            } else {
+                (local_pt.0 - c.0).abs() <= rx && (local_pt.1 - c.1).abs() <= ry
             };
             let leader_hit = elem.has_leader_arrow
                 && elem.end_pt != elem.start_pt

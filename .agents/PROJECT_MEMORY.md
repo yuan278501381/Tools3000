@@ -28,6 +28,12 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2026-12-31] 截图标注序号徽章全链路 SSOT 统一、实心内环间隙还原与高 DPI 双乘缩放根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **实机根因**：`markup_d2d.rs::draw_number_badge_d2d`（负责截图实时画布、贴图二次标注与幽灵光标预览）遗漏了 C++ `9eec225` (`NumberBadgeMetrics.h` / `MarkupEngineEffects.cpp` / `CaptureRenderer.cpp`) 的实心徽章柔和投影 (`drawSolidShadow`) 与精致高对比内嵌间隙环 (`drawSolidInnerRing`)，仅绘制扁平实心纯色圆/方；同时顺藤摸瓜查出 4 处连带隐蔽缺陷：① `markup_d2d.rs` 与 `hit_test.rs` 在 `effective_number_scale()`（已含单次 `dpi_scale`）外再次乘以 `eff_dpi`，导致高 DPI 实时渲染与命中框膨胀 `dpi` 倍而 CPU 导出骤缩；② `handle_drag.rs` 首次拖拽序号缩放柄读取含 DPI 的 `effective_number_scale()` 导致高 DPI 瞬间跳大；③ `input_probe.rs` 将默认 `current_number_size_scale == 0.0` 强制 `clamp(0.20, 3.00)` 导致改色/切形/切换隐藏序号时将徽章压扁成 `0.20x` 小点；④ 滚轮缩放未从 `resolve_number_size_scale` 起步导致首次下滚直接跳 `0.2x`。
+- **领域根治 (`t3k-capture-markup/src/{number_badge,types,hit_test,handle_drag,rasterizer}.rs`, `t3k-overlay-host/src/capture/{markup_d2d_number,markup_d2d,markup_d2d_handles,markup_d2d_tests,live_window/{input_probe,input_handler}}.rs`)**：
+  - **纯领域 SSOT (`number_badge.rs`)**：1:1 移植 `resolve_number_badge_render_style(fill, hide_label)`、`resolve_number_size_scale`、`step_number_size_scale`（11 档预设）与 `resolve_number_badge_visual_spec`：实心 + 显示序号时统一绘制柔和投影 `(+1.5s, +2.5s, a=95)` + 主色填充 + 向内 `1.0s` 缩进的高对比间隙内环（圆形 `1.5s` / 圆角方形 `1.2s`，暗底白环 `a=220` / 亮底 `lum>0.72` 深靛环 `a=75`，全通道乘元素 `eff_alpha`）；开启隐藏序号 (`hide_number_label=true`) 时自动关闭投影与内环边框呈纯净色点/方点；空心模式保持 100% 透明中空且内缩半线宽描边；
+  - **独立渲染模块与架构瘦身 (`markup_d2d_number.rs`)**：拆分 D2D 序号渲染并经 DirectWrite 精确测量文本宽度与光学重心微调，保持 `markup_d2d.rs` 降至 `2170L <= 2200L` 门禁线；同步修复双乘 DPI、幽灵光标透明度 (`0.72`)、引出箭头统一真外缘起笔与上述 4 处交互缩放 Bug，并新增 D2D + CPU 双端像素级防回退回归单测。
+
 ### [2026-12-31] F3 剪贴板/历史贴图全领域根治与世界级微晶字签/色卡签渲染引擎 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **实机根因**：`pin_windows::create_pin_from_shm_or_clipboard` 在无显式载荷（全局 `F3` / 托盘贴图）时仅调用 `read_clipboard_dib_as_image_buf()` 读 `CF_DIB`，完全忽略系统剪贴板的纯文本、`PNG`/`image/png`、`CF_DIBV5`、`CF_HDROP` 多图/动图 GIF 及 `CaptureHistory` 历史回溯；且文本卡片旧实现误套用固定 460px 剪贴板预览壳、缺少 CSS/HEX 色值识别、缺少 DirectWrite 逐字符 `ocr_lines`、`Ctrl+C` 复制位图而非原文。
 - **领域根治 (`t3k-capture-pin/src/paste_policy.rs`, `t3k-overlay-host/src/capture/pin_windows/{paste_coordinator,mod,actions,edit_and_ocr}.rs`, `pin_window_native/chrome_and_bar.rs`, `t3k-app/src/{runtime_inbound/mod.rs,clipboard_ui_bridge/mod.rs}`)**:

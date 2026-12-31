@@ -1978,12 +1978,13 @@ pub fn handle_mouse_wheel_with_mods(
                     ov.document.set_next_number_for(fmt, next);
                     format!("{}: {}", i18n.tr("当前序号", "Step"), fmt.format_value(next))
                 } else {
-                    let s = ((ui_p.current_number_size_scale + step as f32 * 0.1) * 10.0)
-                        .round()
-                        / 10.0;
-                    let s = s.clamp(0.20, 3.00);
+                    let base = t3k_capture_markup::resolve_number_size_scale(
+                        ui_p.current_stroke_width as f32,
+                        ui_p.current_number_size_scale,
+                    );
+                    let s = t3k_capture_markup::step_number_size_scale(base, step);
                     apply_user_pref_edit(ov, true, |p| p.current_number_size_scale = s);
-                    format!("{}: {:.1}x", i18n.tr("序号比例", "Badge Scale"), s)
+                    format!("{}: {:.2}x", i18n.tr("序号比例", "Badge Scale"), s)
                 }
             }
             MarkupTool::Magnifier => {

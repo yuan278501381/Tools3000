@@ -503,7 +503,11 @@ fn write_prefs_into_element(
         }
         MarkupTool::Number => {
             elem.thickness = prefs.current_stroke_width.clamp(1, 32) as f32;
-            elem.number_size_scale = prefs.current_number_size_scale.clamp(0.20, 3.00);
+            elem.number_size_scale = if prefs.current_number_size_scale > 0.0 {
+                prefs.current_number_size_scale.clamp(0.20, 3.00)
+            } else {
+                0.0
+            };
             elem.number_shape = prefs.current_number_shape;
             elem.number_format = prefs.current_number_format;
             elem.hide_number_label = prefs.current_number_hide_label;
