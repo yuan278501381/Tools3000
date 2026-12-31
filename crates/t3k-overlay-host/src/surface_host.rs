@@ -197,8 +197,12 @@ fn sync_idle_watermark_guard_locked(st: &mut IdleWatermarkState) {
     }
 }
 
-/// 记录主线程或任意叠加层最近活跃时间戳至静默水位守卫。
+/// 记录主线程或任意叠加层最近活跃时间戳至静默水位守卫与闲置追踪器（SSOT，防双水印分裂导致 L1/L2 瞬时重复触发）。
 pub fn record_idle_watermark_activity(now_ms: u64) {
+    {
+        let g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+        g.last_activity_ms.store(now_ms, Ordering::Release);
+    }
     let mut st = idle_watermark_state()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -235,6 +239,7 @@ pub fn mark_window_visible(tag: &str, hwnd: HWND, width: i32, height: i32, radiu
         let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
         g.record_visible(tag, now_ms);
     }
+    record_idle_watermark_activity(now_ms);
     if !hwnd.is_invalid() && tag != "capture_overlay" {
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         if (ex_style & (WS_EX_LAYERED.0 | WS_EX_NOREDIRECTIONBITMAP.0)) == 0 {
@@ -409,6 +414,22 @@ mod tests {
         // 若仍有活跃贴图 (has_live_pins = true)，绝不退场归 0 MB
         assert!(!local.can_purge_idle(30_000, 25_000, true));
         assert!(local.can_purge_idle(30_000, 25_000, false));
+    }
+
+    #[test]
+    fn idle_watermark_activity_advances_tracker_deadline_to_prevent_rapid_l1_retrigger() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        {
+            let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+            g.active_tags.clear();
+            g.last_activity_ms.store(10_000, Ordering::Release);
+        }
+        assert!(should_purge_idle_and_exit(60_000, 45_000, false));
+        // 模拟短暂非显窗活动（如拖拽窗口或手势微动）重置 L1 标记时同步推进统一活跃时间戳
+        record_idle_watermark_activity(60_100);
+        assert!(!should_purge_idle_and_exit(60_300, 45_000, false));
+        assert!(!should_purge_idle_and_exit(105_099, 45_000, false));
+        assert!(should_purge_idle_and_exit(105_100, 45_000, false));
     }
 
     #[test]

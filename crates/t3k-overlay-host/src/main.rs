@@ -420,7 +420,13 @@ fn run_message_loop(
                 && should_purge_idle_and_exit(ts, idle_grace_ms, has_live_pins)
             {
                 if gesture_engine.is_keep_warm() || args.managed_wm_mode || wm_stay_resident {
-                    if gesture_engine.try_run_cold_trim_if_idle(on_window_hidden_l1_surface_trim) {
+                    if !t3k_graphics::SharedGpuContext::global().has_live_devices() {
+                        // L2 已将 GPU 设备彻底归零且此后仅发生无 GPU 开销的短暂事件：静默闭环，杜绝冗余 L1/L2 日志刷屏
+                        l1_surface_trimmed_for_idle = true;
+                        cold_trimmed_for_warm_idle = true;
+                    } else if gesture_engine
+                        .try_run_cold_trim_if_idle(on_window_hidden_l1_surface_trim)
+                    {
                         l1_surface_trimmed_for_idle = true;
                         t3k_info!(
                             "[INFO] P3 全部浮层关闭且空闲达 {}ms：已执行 L1 表面显存归零并保活核心 GPU 设备壳，下次 F1 截图/手势/窗口管理 0ms 瞬开（0% CPU 待机）",

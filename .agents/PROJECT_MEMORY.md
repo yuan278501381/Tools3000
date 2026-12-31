@@ -26,7 +26,20 @@
 
 ---
 
-## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
+## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
+
+### [2026-12-31] 窗口管理切窗/轻工具全链路根治、3 项跨模块联动补齐、Overlay 三线程 GPU 归零与安装包/内存双维度瘦身 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **1. Quick Switch 切窗体验全面对齐 `v1.7.25` 并升级 120Hz 物理阻尼微动效 (`t3k-window-manager/{constants,win_utils,quick_switch/win_host}.rs`, `t3k-overlay-host/{ui_native/quick_switch_{win,paint}.rs,window_manager/runtime*.rs}`, `t3k-app/window_manager_ctrl/{hook_state,hotkeys_and_hooks}.rs`)**：
+  - **4 处决定性退化根治**：① 修复 `quick_switch_win.rs` 在 `!rebuild && items.is_empty()` 增量步进时覆盖并清空左侧整列窗口的灾难（抽象纯合并器 `merge_quick_switch_state`）；② 收敛单一事实源 `QS_MOD_ALT(1) / QS_MOD_CTRL(2) / QS_MOD_SHIFT(4)` 消除 P1/P3 位反转导致按住 Alt 敲字母漏转发；③ 修复 `is_phys_alt_held()` 在 P3 无本地键盘钩子时恒返回 `false`，改为回退 `GetAsyncKeyState(VK_MENU|VK_LMENU|VK_RMENU)`；④ 恢复 `TIMER_SLINT_IDLE_PURGE`（25s 热窗复用，二次 `Alt+Tab` 零延迟复用同 HWND，25s 后归还显存）并新增 120Hz 指数阻尼胶囊滑移（`TIMER_QS_ANIM=102`, `tau=42ms`，静止停表 0% CPU）；
+  - **1:1 迁入 `v1.7.25` 物理修饰键护城河 (`hook_state.rs`)**：物理按键追踪、AltGr (`0x21D` 15ms 窗口)、60ms/250ms 黏滞自愈、原生 `TaskSwitcherWnd`/`ForegroundStaging` 互斥、日语 JIS `Alt+半角/全角` 避让、`Alt UP` 菜单防弹、乐观 `qs_open` 与全量零抢焦快捷键（`A-Z`/导航/`Delete`/`F4-F9`/`Ctrl+P/Z/T/W`）。
+- **2. 窗口轻工具（Alt+拖拽/缩放、双轨透明度滚轮、SnapZones 右键与滚轮切布局）灾难缺陷根治 (`t3k-hooks/{mouse_hook,keyboard_hook,arbitrator}.rs`, `t3k-app/window_manager_ctrl/{hook_state,hotkeys_and_hooks}.rs`)**：
+  - **核心暗坑**：`dedicated_low_level_mouse_proc` 误调 `GetMessageTime()` 导致独立钩子线程时间戳冻结，`Alt+拖拽` 节流器 `now - prev >= 16` 永远为 `false` 仅走 1 帧卡死；改为 `resolve_low_level_mouse_timestamp_ms(info.time, GetTickCount64() as u32)` 并升级 240Hz (`4ms`) 采样 + `u32` 回绕免疫 + 末帧 flush；同步修正键盘钩子 `GetKeyState -> GetAsyncKeyState + LLKHF_ALTDOWN` 与 `notify_alt_combo_consumed()` 熔断双击 Alt；
+  - **Rule-R1 零阻塞双轨透明度滚轮**：彻底剔除 `WH_MOUSE_LL` 内的 `SendMessageTimeoutW(WM_NCHITTEST)`，改用纯本地 `GetWindowRect + GetDpiForWindow + GetSystemMetricsForDpi` 标题栏带几何判定（`<5us`），同时守护 `#393` 贴图 `Alt+滚轮` 1% 精细缩放；实机 3456x2160 Per-Monitor V2 验真 `Alt+左键移动 (+240,+150)`、`Alt+右键缩放 (+180,+120)`、`Alt+滚轮 (100%->80%)` 与纯本地无修饰标题栏滚轮 `(80%->90%)` 0 像素误差全绿。
+- **3. 补齐对比 `v1.7.25` 缺失的 3 项跨模块联动 (`t3k-search`, `t3k-app`, `t3k-overlay-host`)**：
+  - 全局搜索离线目录接入 `SearchableWorkspaceEntry` + `ws://<workspaceId>` 一键拉起与 Frecency 记次；P3 `alwaysOnTopResult` 接入原生零 Emoji 轻提示（含 UAC 提权不足提醒）；100ms 心跳增量推送全屏/远控 `setMutedFlags` 至 P3（`AtomicU32` 去重，0 冗余 IPC）。
+- **4. Overlay 三线程 GPU 强引用归零 + 16 语种词典压缩内嵌 + 15.2 MB 磁盘冗余清理 (`surface_host.rs`, `main.rs`, `engine_dcomp.rs`, `ui_native/mod.rs`, `settings_model/{build.rs,src/lib.rs,src/changelog.rs}`, `installer.iss`, `deploy.ps1`, `release.yml`)**：
+  - **三线程 L2 同步归零**：修复 `Tools3000_Overlay.exe` 截屏后 `dcomp=12/1 d2d=14/1` 永久泄漏（232.8 MB Private）及双水印分裂导致瞬时连打 L1 缺陷；通过 `GestureRenderEngine::request_stage2_release_sync(150)` + `ui_native::purge_idle_windows_sync(150)` + 主线程清空 `DCOMP_WINDOWS`/`SharedGraphics`/`PinZoomStage`/`CaptureLiveWindow` 后调用 `SharedGpuContext::release_idle_devices_if_unused()`，实机日志实锤 `dcomp_rc=Some(0) d2d_rc=Some(0) d3d_ctx_rc=Some(0) d3d_dev_rc=Some(0) all_zero=true`、`gpu_devices_zeroed=true ws_trimmed=true`，L2 后 WS 降至 `14.6 MB`、Private 降约 `89 MB`；
+  - **压缩与去重瘦身**：`tools3000_settings_model` 编译期分块 raw DEFLATE 压缩 16 语种词典与更新日志（`OUT_DIR` `12.9 MB -> 3.66 MB`），运行期仅惰性解压当前语种至 `OnceLock`（其余 15 语种常驻 0 B RAM）；移除安装包冗余明文 `i18n\locales` (14.51 MB) 与 `resources\generated` (0.68 MB) 并在 `installer.iss [InstallDelete]` 升级清退；实测 `Tools3000_GpuiHost.exe` `59.27 MB -> 48.84 MB`（`-10.43 MB`）、`Setup.exe` `34.62 MB -> 32.49 MB`（较 `v1.7.25` 53.09 MB 降 **-38.8%**）、`Portable.zip` `48.84 MB -> 43.98 MB`（较 `v1.7.25` 75.44 MB 降 **-41.7%**）、安装目录磁盘净省 **25.62 MB**。
 
 ### [2026-12-28] 历史剪贴板 1:1 界面与全量功能重构、方案 A 同线程 OLE 拖拽、按键回显 1:1 还原及拟物鼠标与双开关 (`feat/rust-full-rewrite`)
 - **1. 历史剪贴板 1:1 对齐 `main` (`v1.7.25`) + 方案 A 同线程原生 COM OLE 拖放 (`t3k-clipboard`, `t3k-clipboard-ui-core`, `t3k-app/{clipboard_ui_bridge/,clipboard_win32.rs,pin_ledger_bridge.rs,runtime_wiring.rs}`, `t3k-overlay-host/overlays/clipboard_hover_preview.rs`, `gpui_host/views/clipboard/*`)**:
