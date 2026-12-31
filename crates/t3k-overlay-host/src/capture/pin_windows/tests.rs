@@ -319,6 +319,24 @@ fn create_pin_from_clipboard_color_and_text_preserves_drop_anchor_and_note_meta(
         let inst = reg.instances.get(&text_pin).expect("text pin exists");
         assert_eq!(inst.clipboard_item_id, 4202);
         assert_eq!(inst.content_hash, "sha256_text_4202");
+        assert!(inst.is_text_card);
+        assert_eq!(inst.pinned_source_text, "第一行剪贴板内容\n第二行待参考内容");
+        assert_eq!(inst.ocr_lines.len(), 2);
+        assert_eq!(inst.ocr_lines[0].text, "第一行剪贴板内容");
+        assert_eq!(inst.ocr_lines[1].text, "第二行待参考内容");
+        assert!(inst.content_fingerprint != 0);
+        assert!(inst.live_ocr_auto_triggered);
+    }
+
+    // 文本卡片不应进入原位改字，但允许切换划选原文模式
+    edit_and_ocr::start_pin_text_replace(text_pin);
+    edit_and_ocr::toggle_pin_ocr_mode(text_pin);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&text_pin).expect("text pin exists");
+        assert!(!inst.text_replace_mode);
+        assert!(inst.ocr_selection_mode);
+        assert!(!inst.ocr_loading);
     }
 }
 

@@ -1591,6 +1591,18 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
                 {
                     obj.insert("annotatorSettings".to_string(), an);
                 }
+                if matches!(name, "Pin Paste" | "Pin From Clipboard") {
+                    let pin_hk = coord
+                        .config_store()
+                        .get_value("/hotkeys/Pin Paste")
+                        .or_else(|| coord.config_store().get_value("/hotkeys/pinPaste"))
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "F3".to_string());
+                    let uses_shift = pin_hk
+                        .split('+')
+                        .any(|tok| tok.trim().eq_ignore_ascii_case("shift"));
+                    obj.insert("hotkeyUsesShift".to_string(), json!(uses_shift));
+                }
             }
             let _ = coord.registry().send_resident_envelope(
                 ResidentRole::OverlayHost,

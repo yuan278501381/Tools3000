@@ -28,6 +28,13 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2026-12-31] F3 剪贴板/历史贴图全领域根治与世界级微晶字签/色卡签渲染引擎 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **实机根因**：`pin_windows::create_pin_from_shm_or_clipboard` 在无显式载荷（全局 `F3` / 托盘贴图）时仅调用 `read_clipboard_dib_as_image_buf()` 读 `CF_DIB`，完全忽略系统剪贴板的纯文本、`PNG`/`image/png`、`CF_DIBV5`、`CF_HDROP` 多图/动图 GIF 及 `CaptureHistory` 历史回溯；且文本卡片旧实现误套用固定 460px 剪贴板预览壳、缺少 CSS/HEX 色值识别、缺少 DirectWrite 逐字符 `ocr_lines`、`Ctrl+C` 复制位图而非原文。
+- **领域根治 (`t3k-capture-pin/src/paste_policy.rs`, `t3k-overlay-host/src/capture/pin_windows/{paste_coordinator,mod,actions,edit_and_ocr}.rs`, `pin_window_native/chrome_and_bar.rs`, `t3k-app/src/{runtime_inbound/mod.rs,clipboard_ui_bridge/mod.rs}`)**:
+  - **纯策略 SSOT (`paste_policy.rs`)**：全语法 CSS/HEX 色值解析（`#RGB`/`#RRGGBB`/`#RRGGBBAA`/`rgb`/`rgba`/`hsl`/`hsla` 含 CSS4 空格+`/`）、微晶字签排版与密码/短码斜杠零等宽判定、多脚本识别、64-bit 内容指纹及 3000ms 连续 F3 历史回溯与桌面防套娃状态机；
+  - **锁内零解码多格式剪贴板探针 (`paste_coordinator.rs`)**：40 次短重试、`EnumClipboardFormats` 格式顺序仲裁（解决 Office/WPS/浏览器复制文字附带预览位图误判）、`PNG`/`image/png`/`CF_DIBV5`/`CF_DIB`/`CF_HDROP`（多图与 GIF）/`CF_UNICODETEXT`/`CF_TEXT` 锁外解码；
+  - **D2D + DirectWrite 高清微晶字签 & 色卡签**：自适应紧凑字签（2×3 浅灰微晶六点抓手 + 8px 同心抗融边轮廓 + 多脚本与斜杠零等宽 + `HitTestTextRange` 零 OCR 误差逐字符 `OcrLineBox`）与透明棋盘格专业色卡签；接入 `CaptureHistory::global()` 零解码连续回溯、64-bit 指纹防重展开聚焦、便签垂直堆叠、`Ctrl+C` 零损复制原文、免 OCR 与 `hotkeyUsesShift` 透传。
+
 ### [2026-12-31] 窗口管理切窗/轻工具全链路根治、3 项跨模块联动补齐、Overlay 三线程 GPU 归零与安装包/内存双维度瘦身 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **1. Quick Switch 切窗体验全面对齐 `v1.7.25` 并升级 120Hz 物理阻尼微动效 (`t3k-window-manager/{constants,win_utils,quick_switch/win_host}.rs`, `t3k-overlay-host/{ui_native/quick_switch_{win,paint}.rs,window_manager/runtime*.rs}`, `t3k-app/window_manager_ctrl/{hook_state,hotkeys_and_hooks}.rs`)**：
   - **4 处决定性退化根治**：① 修复 `quick_switch_win.rs` 在 `!rebuild && items.is_empty()` 增量步进时覆盖并清空左侧整列窗口的灾难（抽象纯合并器 `merge_quick_switch_state`）；② 收敛单一事实源 `QS_MOD_ALT(1) / QS_MOD_CTRL(2) / QS_MOD_SHIFT(4)` 消除 P1/P3 位反转导致按住 Alt 敲字母漏转发；③ 修复 `is_phys_alt_held()` 在 P3 无本地键盘钩子时恒返回 `false`，改为回退 `GetAsyncKeyState(VK_MENU|VK_LMENU|VK_RMENU)`；④ 恢复 `TIMER_SLINT_IDLE_PURGE`（25s 热窗复用，二次 `Alt+Tab` 零延迟复用同 HWND，25s 后归还显存）并新增 120Hz 指数阻尼胶囊滑移（`TIMER_QS_ANIM=102`, `tau=42ms`，静止停表 0% CPU）；

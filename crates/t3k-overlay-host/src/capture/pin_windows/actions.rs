@@ -1567,15 +1567,35 @@ pub fn copy_pin_image_to_clipboard(pin_id: u64) -> bool {
 }
 
 pub fn copy_pin_ocr_or_image(pin_id: u64) -> bool {
-    let sel_text = {
+    let (sel_text, source_text_fallback) = {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances
             .get(&pin_id)
-            .map(|inst| inst.ocr_selected_text.clone())
+            .map(|inst| {
+                let can_copy_source_text = inst.is_text_card
+                    && !inst.pinned_source_text.is_empty()
+                    && inst.markup_elements.is_empty()
+                    && !inst.translate_bar.showing_translation;
+                (
+                    inst.ocr_selected_text.clone(),
+                    if can_copy_source_text {
+                        inst.pinned_source_text.clone()
+                    } else {
+                        String::new()
+                    },
+                )
+            })
             .unwrap_or_default()
     };
     if !sel_text.is_empty() {
         write_unicode_text_to_clipboard(&sel_text)
+    } else if !source_text_fallback.is_empty() {
+        let ok = write_unicode_text_to_clipboard(&source_text_fallback);
+        if ok {
+            let msg = OverlayI18n::global().tr("已复制原文", "Copied original text");
+            show_pin_toast(&msg);
+        }
+        ok
     } else {
         copy_pin_image_to_clipboard(pin_id)
     }

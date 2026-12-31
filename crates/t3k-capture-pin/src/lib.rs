@@ -15,6 +15,7 @@ pub mod fold_saliency;
 pub mod gif_decoder;
 pub mod input_policy;
 pub mod manager;
+pub mod paste_policy;
 pub mod policy;
 
 pub use fold_saliency::{
@@ -40,6 +41,17 @@ pub use manager::{
     PinAlignKind, PinGridItemInput, PinGroupCustomMeta, PinGroupManager, PinLosslessImageSlot,
     PinManager, PinMemoryGovernor, PinRecycleBin, PinSessionDocument, PinSessionRecord,
     PinSessionStore, PinWindow, compute_adaptive_pin_grid_tile_layout, make_solid_pin_image,
+};
+pub use paste_policy::{
+    PIN_PASTE_DEFAULT_SESSION_TIMEOUT_MS, PIN_PASTE_MIN_SESSION_TIMEOUT_MS,
+    PIN_TEXT_CARD_MAX_DISPLAY_CHARS, PIN_TEXT_CARD_MAX_DISPLAY_LINES, ParsedPinColor,
+    PinPasteSessionState, PinPasteSlotMeta, PinPasteStepDecision, PinTextPrimaryScript,
+    SUPPORTED_PIN_DROP_IMAGE_EXTENSIONS, compute_pin_content_fingerprint,
+    compute_pin_image_fingerprint, compute_pin_text_fingerprint, detect_pin_text_primary_script,
+    is_arabic_char, is_cjk_ideograph_char, is_cyrillic_char, is_hangul_char,
+    is_high_legibility_mono_token, is_japanese_kana_char, is_supported_pin_drop_image_extension,
+    is_thai_char, normalize_pin_card_display_text, parse_pin_color_string, rgb_to_hsl_int,
+    should_use_monospace_for_pin_note, trim_clipboard_source_text,
 };
 pub use policy::{
     PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinBorderVisualFlags, PinCascadeTracker,

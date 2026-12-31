@@ -776,8 +776,16 @@ pub(crate) fn build_floating_bar_items(
             push_icon(
                 &mut raw_items,
                 FloatingBarCmd::Ocr,
-                VectorIconId::ActionExtractText,
-                i18n.tr("提取文字 (Ctrl+T)", "Extract Text (Ctrl+T)"),
+                if inst.is_text_card && !inst.pinned_source_text.is_empty() {
+                    VectorIconId::ToolText
+                } else {
+                    VectorIconId::ActionExtractText
+                },
+                if inst.is_text_card && !inst.pinned_source_text.is_empty() {
+                    i18n.tr("划选原文 (Ctrl+T)", "Select Text (Ctrl+T)")
+                } else {
+                    i18n.tr("提取文字 (Ctrl+T)", "Extract Text (Ctrl+T)")
+                },
                 inst.ocr_selection_mode,
                 false,
             );
@@ -789,20 +797,30 @@ pub(crate) fn build_floating_bar_items(
                 inst.translate_bar.visible,
                 false,
             );
-            push_icon(
-                &mut raw_items,
-                FloatingBarCmd::TextReplace,
-                VectorIconId::TextReplaceEdit,
-                i18n.tr("原位改字", "In-Place Text Edit"),
-                inst.text_replace_mode,
-                false,
-            );
+            if !inst.is_text_card {
+                push_icon(
+                    &mut raw_items,
+                    FloatingBarCmd::TextReplace,
+                    VectorIconId::TextReplaceEdit,
+                    i18n.tr("原位改字", "In-Place Text Edit"),
+                    inst.text_replace_mode,
+                    false,
+                );
+            }
             push_div(&mut raw_items);
             push_icon(
                 &mut raw_items,
                 FloatingBarCmd::Copy,
                 VectorIconId::ActionCopy,
-                i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)"),
+                if inst.is_text_card
+                    && !inst.pinned_source_text.is_empty()
+                    && inst.markup_elements.is_empty()
+                    && !inst.translate_bar.showing_translation
+                {
+                    i18n.tr("复制原文 (Ctrl+C)", "Copy Text (Ctrl+C)")
+                } else {
+                    i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)")
+                },
                 false,
                 false,
             );

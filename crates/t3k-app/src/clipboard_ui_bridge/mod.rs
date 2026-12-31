@@ -437,7 +437,8 @@ fn build_clipboard_settings_payload(coord: &P1RuntimeCoordinator) -> Value {
     let s = coord.clipboard_mgr().get_settings();
     let pin_hk = coord
         .config_store()
-        .get_value("/hotkeys/pinPaste")
+        .get_value("/hotkeys/Pin Paste")
+        .or_else(|| coord.config_store().get_value("/hotkeys/pinPaste"))
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "F3".to_string());
     json!({
