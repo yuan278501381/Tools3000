@@ -16,8 +16,8 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use t3k_logging::{t3k_info, t3k_warn};
@@ -34,6 +34,7 @@ use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR};
 use crate::constants::{
     ENCODER_BLOCK_TTL_SECONDS, ENCODER_CACHE_FILE_NAME, ENCODER_CACHE_SCHEMA_VERSION,
     HIGH_RES_HEVC_UPGRADE_AREA_PX, MF_D3D11_H264_ENCODER_ID, MF_D3D11_HEVC_ENCODER_ID,
+    REC_INIT_TIMEOUT_MS, TOTAL_HW_PROBE_BUDGET_MS,
 };
 use crate::mf_d3d11::probe_mf_d3d11_hardware_encoders;
 use crate::wasapi_capture::{AudioDeviceInfo, enumerate_audio_devices};
@@ -919,35 +920,226 @@ pub fn assemble_honest_encoder_capability_report(
     }
 }
 
-/// 执行实机诚实录屏编码器能力探测（动态加载 MF/DXGI，绝不静态预载，绝不伪报软编为硬编）。
-pub fn probe_recording_encoder_capabilities(
+/// 执行带严格超时预算的同步探测任务；超时立即返回 `timed_out = true`，防驱动挂起阻塞录屏。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimedBudgetOutcome<T> {
+    pub value: Option<T>,
+    pub timed_out: bool,
+    pub elapsed_ms: u64,
+}
+
+pub fn run_with_timeout_budget<T, F>(budget_ms: u64, task: F) -> TimedBudgetOutcome<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let started = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("t3k-rec-budget-probe".to_string())
+        .spawn(move || {
+            let res = task();
+            let _ = tx.send(res);
+        });
+    match rx.recv_timeout(Duration::from_millis(budget_ms.max(1))) {
+        Ok(val) => TimedBudgetOutcome {
+            value: Some(val),
+            timed_out: false,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        },
+        Err(_) => TimedBudgetOutcome {
+            value: None,
+            timed_out: true,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        },
+    }
+}
+
+/// 在 `REC_INIT_TIMEOUT_MS` (6000ms) 默认总超时预算内执行硬件初始化，超时或失败立即降级软编。
+pub fn resolve_encoder_init_with_default_timeout<T, F, S>(hw_init: F, sw_fallback: S) -> (T, bool)
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    S: FnOnce() -> T,
+{
+    resolve_encoder_init_with_timeout_budget(REC_INIT_TIMEOUT_MS as u64, hw_init, sw_fallback)
+}
+
+/// 在 `total_budget_ms`（生产默认 `REC_INIT_TIMEOUT_MS = 6000ms`）预算内执行硬件初始化；
+/// 若超时或失败则立即降级调用 `sw_fallback()`，返回 `(result, timed_out_or_failed)`。
+pub fn resolve_encoder_init_with_timeout_budget<T, F, S>(
+    total_budget_ms: u64,
+    hw_init: F,
+    sw_fallback: S,
+) -> (T, bool)
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    S: FnOnce() -> T,
+{
+    let outcome = run_with_timeout_budget(total_budget_ms, hw_init);
+    match outcome.value {
+        Some(Ok(v)) => (v, false),
+        Some(Err(err)) => {
+            t3k_warn!("硬编初始化失败，降级软编: {}", err);
+            (sw_fallback(), false)
+        }
+        None => {
+            t3k_warn!(
+                "硬编初始化超出总预算 {}ms（实耗 {}ms），熔断降级软编",
+                total_budget_ms,
+                outcome.elapsed_ms
+            );
+            (sw_fallback(), true)
+        }
+    }
+}
+
+/// 独立窗口录屏采集后端选择策略（SSOT）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowCaptureBackendKind {
+    WgcDirect3D11,
+    PrintWindow,
+    GdiRegionFallback,
+}
+
+/// 统一判定独立窗口录制的实际采集后端：
+/// - 窗口模式且目标 `HWND` 有效时，优先 `WgcDirect3D11`（Win10 1903+ 抗遮挡），其次 `PrintWindow`，最后回退区域 GDI；
+/// - 非窗口模式或 `HWND` 无效时直接走区域采集。
+pub const fn select_window_capture_backend(
+    window_capture_mode: bool,
+    has_valid_hwnd: bool,
+    wgc_supported: bool,
+    print_window_supported: bool,
+) -> WindowCaptureBackendKind {
+    if !window_capture_mode || !has_valid_hwnd {
+        return WindowCaptureBackendKind::GdiRegionFallback;
+    }
+    if wgc_supported {
+        WindowCaptureBackendKind::WgcDirect3D11
+    } else if print_window_supported {
+        WindowCaptureBackendKind::PrintWindow
+    } else {
+        WindowCaptureBackendKind::GdiRegionFallback
+    }
+}
+
+/// 过滤可独立录制的顶层窗口（排除瞬态覆盖层、录屏指示条、桌面壳及不可见/最小化/Cloaked 窗口）。
+pub fn is_capturable_window_filter_allowed(
+    class_name: &str,
+    title: &str,
+    is_visible: bool,
+    is_minimized: bool,
+    is_cloaked: bool,
+    width: i32,
+    height: i32,
+) -> bool {
+    if !is_visible || is_minimized || is_cloaked || width < 64 || height < 64 {
+        return false;
+    }
+    if title.trim().is_empty() || class_name.trim().is_empty() {
+        return false;
+    }
+    if matches!(
+        class_name,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "SecondaryTrayWnd"
+            | "Windows.UI.Core.CoreWindow"
+    ) {
+        return false;
+    }
+    if class_name.starts_with("Tools3000_")
+        && matches!(
+            class_name,
+            "Tools3000_CaptureOverlay"
+                | "Tools3000_RecordingIndicator"
+                | "Tools3000_RecordingIndicatorBorder"
+                | "Tools3000_RecordingCountdown"
+                | "Tools3000_ScrollCaptureOverlay"
+                | "Tools3000_ScrollCaptureControlBar"
+                | "Tools3000_ScrollCaptureDock"
+                | "Tools3000_GestureTrailOverlay"
+                | "Tools3000_GestureToastOverlay"
+                | "Tools3000_KeycastOverlay"
+                | "Tools3000_SpotlightOverlay"
+                | "Tools3000_ShortcutHintOverlay"
+                | "Tools3000_PinGroupBarOverlay"
+                | "Tools3000_DialogRibbonOverlay"
+                | "Tools3000_PasteQueueOverlay"
+                | "Tools3000_MessageWindow"
+                | "Tools3000_HiddenMessageWindow"
+                | "Tools3000_StudioPrepBackdrop"
+        )
+    {
+        return false;
+    }
+    true
+}
+
+/// 带 `budget_ms` 探测超时保护的录屏编码器能力探测（超时自动降级纯软编列表，绝不卡死）。
+pub fn probe_recording_encoder_capabilities_with_budget(
     cache: Option<&RecordEncoderProbeCache>,
+    budget_ms: u64,
 ) -> RecordingEncoderCapabilityReport {
     let gpu = detect_primary_gpu_identity();
-    let mf_probe = probe_mf_d3d11_hardware_encoders();
     let blocked = cache
         .map(|c| c.get_blocked_codecs(&gpu.env_key, current_unix_epoch_seconds()))
         .unwrap_or_default();
 
-    let mut mft_names = mf_probe.h264_mft_names.clone();
-    for name in &mf_probe.hevc_mft_names {
-        if !mft_names.contains(name) {
-            mft_names.push(name.clone());
+    let probe_outcome = run_with_timeout_budget(budget_ms, || {
+        let mf_probe = probe_mf_d3d11_hardware_encoders();
+        let ff_probe = crate::ffmpeg_ffi::probe_dynamic_ffmpeg_codecs();
+        (mf_probe, ff_probe)
+    });
+
+    if let Some((mf_probe, ff_probe)) = probe_outcome.value {
+        let mut mft_names = mf_probe.h264_mft_names.clone();
+        for name in &mf_probe.hevc_mft_names {
+            if !mft_names.contains(name) {
+                mft_names.push(name.clone());
+            }
         }
+        return assemble_honest_encoder_capability_report(
+            &gpu,
+            mf_probe.h264_hardware_mft_available,
+            mf_probe.hevc_hardware_mft_available,
+            mft_names,
+            &ff_probe.hardware_codecs,
+            &ff_probe.software_codecs,
+            blocked,
+            mf_probe.detail_error,
+            TargetArch::current(),
+        );
     }
 
-    let ff_probe = crate::ffmpeg_ffi::probe_dynamic_ffmpeg_codecs();
+    t3k_warn!(
+        "编码器能力探测超出 {}ms 预算，主动降级软编列表",
+        budget_ms
+    );
     assemble_honest_encoder_capability_report(
         &gpu,
-        mf_probe.h264_hardware_mft_available,
-        mf_probe.hevc_hardware_mft_available,
-        mft_names,
-        &ff_probe.hardware_codecs,
-        &ff_probe.software_codecs,
+        false,
+        false,
+        Vec::new(),
+        &[],
+        &[
+            "libx264".to_string(),
+            "libopenh264".to_string(),
+            "libvpx-vp9".to_string(),
+        ],
         blocked,
-        mf_probe.detail_error,
+        format!("probe_timeout_exceeded_{}ms", budget_ms),
         TargetArch::current(),
     )
+}
+
+/// 执行实机诚实录屏编码器能力探测（遵循 `TOTAL_HW_PROBE_BUDGET_MS = 4500ms` 预算，绝不伪报软编为硬编）。
+pub fn probe_recording_encoder_capabilities(
+    cache: Option<&RecordEncoderProbeCache>,
+) -> RecordingEncoderCapabilityReport {
+    probe_recording_encoder_capabilities_with_budget(cache, TOTAL_HW_PROBE_BUDGET_MS)
 }
 
 /// 构造 `recording.getCapabilities` 完整响应报告。
@@ -1055,5 +1247,77 @@ mod tests {
         assert_eq!(v["audioDevices"][0]["id"], "dev_1");
         assert_eq!(v["audioDevices"][0]["systemAudio"], true);
         assert_eq!(v["audioDevices"][0]["defaultDevice"], true);
+    }
+
+    #[test]
+    fn encoder_init_timeout_budget_triggers_soft_encoder_fallback() {
+        assert_eq!(TOTAL_HW_PROBE_BUDGET_MS, 4_500);
+        assert_eq!(REC_INIT_TIMEOUT_MS, 6_000);
+
+        let (chosen, timed_out) = resolve_encoder_init_with_timeout_budget(
+            40,
+            || {
+                std::thread::sleep(Duration::from_millis(180));
+                Ok::<_, String>("h264_nvenc".to_string())
+            },
+            || "libx264".to_string(),
+        );
+        assert!(timed_out, "hung hardware init must trigger timeout fallback");
+        assert_eq!(chosen, "libx264");
+
+        let (fast_chosen, fast_timed_out) = resolve_encoder_init_with_timeout_budget(
+            REC_INIT_TIMEOUT_MS as u64,
+            || Ok::<_, String>("h264_d3d11_mf".to_string()),
+            || "libx264".to_string(),
+        );
+        assert!(!fast_timed_out);
+        assert_eq!(fast_chosen, "h264_d3d11_mf");
+    }
+
+    #[test]
+    fn window_capture_filter_and_backend_selection_policy() {
+        assert_eq!(
+            select_window_capture_backend(true, true, true, true),
+            WindowCaptureBackendKind::WgcDirect3D11
+        );
+        assert_eq!(
+            select_window_capture_backend(true, true, false, true),
+            WindowCaptureBackendKind::PrintWindow
+        );
+        assert_eq!(
+            select_window_capture_backend(true, false, true, true),
+            WindowCaptureBackendKind::GdiRegionFallback
+        );
+        assert_eq!(
+            select_window_capture_backend(false, true, true, true),
+            WindowCaptureBackendKind::GdiRegionFallback
+        );
+        assert!(!is_capturable_window_filter_allowed(
+            "Tools3000_RecordingIndicator",
+            "Recording",
+            true,
+            false,
+            false,
+            400,
+            80
+        ));
+        assert!(is_capturable_window_filter_allowed(
+            "Notepad",
+            "notes.txt - Notepad",
+            true,
+            false,
+            false,
+            1024,
+            768
+        ));
+        assert!(!is_capturable_window_filter_allowed(
+            "Notepad",
+            "notes.txt - Notepad",
+            true,
+            true,
+            false,
+            1024,
+            768
+        ));
     }
 }

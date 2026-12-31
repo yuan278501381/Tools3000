@@ -6,9 +6,12 @@
 //! - 处理 `recording.keycastToggle`：同步 `KeycastStateMachine` 与 `AuxiliaryOverlayState::keycast_active`。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use t3k_capture_pin::PinSessionStore;
 use t3k_ipc::{HostEnvelope, OutboundPriority};
+use t3k_logging::{t3k_info, t3k_warn};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -54,6 +57,158 @@ pub fn sync_capture_modal_from_arbitrator(coord: &P1RuntimeCoordinator) -> Optio
             None
         }
     })
+}
+
+/// 查询 `/capture/restorePinsOnStartup`（严格默认 `true`，与 `schema.rs` 一致）。
+pub fn should_restore_pins_on_startup(coord: &P1RuntimeCoordinator) -> bool {
+    coord
+        .config_store()
+        .get_value("/capture/restorePinsOnStartup")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+type MonitorWorkAreaTuple = (i32, i32, i32, i32);
+type MonitorWorkAreaSet = (Vec<MonitorWorkAreaTuple>, MonitorWorkAreaTuple);
+
+/// 收集当前可用显示器工作区列表与主屏工作区（供 `PinSessionStore` 多屏安全钳位）。
+fn collect_monitor_work_areas_for_pin_restore() -> MonitorWorkAreaSet {
+    let mons = super::settings_compat_rpc::enumerate_system_monitors();
+    let mut areas = Vec::with_capacity(mons.len());
+    let mut primary = None;
+    for m in &mons {
+        if let Some(wa) = m.get("workArea") {
+            let x = wa.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let y = wa.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let w = wa.get("w").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let h = wa.get("h").and_then(Value::as_i64).unwrap_or(0) as i32;
+            if w > 0 && h > 0 {
+                let rect = (x, y, x + w, y + h);
+                if m.get("isPrimary").and_then(Value::as_bool) == Some(true) {
+                    primary = Some(rect);
+                }
+                areas.push(rect);
+            }
+        }
+    }
+    let fallback = primary
+        .or_else(|| areas.first().copied())
+        .unwrap_or((0, 0, 1920, 1040));
+    if areas.is_empty() {
+        areas.push(fallback);
+    }
+    (areas, fallback)
+}
+
+/// 退出前持久化贴图会话（受 `/capture/restorePinsOnStartup` 与启动恢复完成态守卫控制：
+/// 尚未完成启动恢复或被停机中止且本轮未产生贴图变更时，严禁以空账本覆写清空磁盘会话）。
+pub fn persist_pin_session_on_shutdown(coord: &P1RuntimeCoordinator) -> usize {
+    let restore_done = coord.pin_startup_restore_done().load(Ordering::Acquire);
+    let dirty = coord.ledger().has_pin_session_dirty();
+    let aborted = coord.ledger().is_pin_startup_restore_aborted();
+    if (!restore_done || aborted) && !dirty {
+        return 0;
+    }
+    if !should_restore_pins_on_startup(coord) {
+        if let Err(err) = coord.ledger().clear_persisted_pin_session() {
+            t3k_warn!("clear persisted pin session failed: {err}");
+        }
+        return 0;
+    }
+    match coord.ledger().persist_pin_session_to_disk(restore_done) {
+        Ok(cnt) => {
+            if cnt > 0 {
+                t3k_info!("persisted {cnt} pin(s) to PinSessionStore on shutdown");
+            }
+            cnt
+        }
+        Err(err) => {
+            t3k_warn!("persist PinSessionStore on shutdown failed: {err}");
+            0
+        }
+    }
+}
+
+/// 正常启动恢复闭环：若 `/capture/restorePinsOnStartup == true` 且存在磁盘会话，
+/// 在入口、读盘后与唤醒 P3 前连续校验 `!coord.is_shutting_down()`，
+/// 并在全部退出路径标记 `pin_startup_restore_done = true`。
+pub fn restore_pins_on_startup_if_enabled(
+    coord: &Arc<P1RuntimeCoordinator>,
+    now_ms: u64,
+) -> usize {
+    struct StartupRestoreDoneGuard<'a> {
+        coord: &'a P1RuntimeCoordinator,
+    }
+    impl Drop for StartupRestoreDoneGuard<'_> {
+        fn drop(&mut self) {
+            self.coord
+                .pin_startup_restore_done()
+                .store(true, Ordering::Release);
+        }
+    }
+    let _done_guard = StartupRestoreDoneGuard { coord };
+
+    if coord.is_shutting_down() {
+        coord.ledger().mark_pin_startup_restore_aborted(true);
+        return 0;
+    }
+    if !should_restore_pins_on_startup(coord) {
+        return 0;
+    }
+    let Some(session_dir) = coord.ledger().pin_session_dir() else {
+        return 0;
+    };
+    if !PinSessionStore::new(session_dir).has_persisted_session() {
+        return 0;
+    }
+    if coord.is_shutting_down() {
+        coord.ledger().mark_pin_startup_restore_aborted(true);
+        return 0;
+    }
+
+    let (work_areas, primary_work) = collect_monitor_work_areas_for_pin_restore();
+    let restored = match coord
+        .ledger()
+        .restore_pin_session_from_disk(&work_areas, primary_work, now_ms)
+    {
+        Ok(cnt) => cnt,
+        Err(err) => {
+            t3k_warn!("restore_pin_session_from_disk failed: {err}");
+            return 0;
+        }
+    };
+    if restored == 0 {
+        return 0;
+    }
+
+    if coord.is_shutting_down() {
+        coord.ledger().mark_pin_startup_restore_aborted(true);
+        return 0;
+    }
+
+    if let Err(err) = coord.registry().ensure_resident(
+        ResidentRole::OverlayHost,
+        Some(Arc::clone(coord.bridge())),
+        None,
+        true,
+        now_ms,
+    ) {
+        t3k_warn!("wake OverlayHost for startup pin restore failed: {err}");
+        return restored;
+    }
+
+    if coord.is_shutting_down() {
+        return restored;
+    }
+
+    let restore_env = coord.ledger().build_restore_ledger_envelope();
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &restore_env,
+        OutboundPriority::ControlHigh,
+    );
+    t3k_info!("restored {restored} desktop pin(s) on startup via PinSessionStore");
+    restored
 }
 
 /// 若信封属于 `pin.updateMetadata` 或 `recording.keycastToggle`，处理并返回 `true`。
@@ -590,6 +745,175 @@ mod tests {
                 .expect("Screenshot present")
                 .registered
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_restore_honors_restore_pins_on_startup_config_and_persists_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("t3k_pin_startup_restore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kPinRestoreA_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let mut cfg = HostBootConfig::for_probe(ns.clone(), dir.clone());
+        cfg.probe_mode = false;
+        let root = HostCompositionRoot::bootstrap(cfg).expect("bootstrap");
+        let coord = root.coordinator();
+
+        assert!(should_restore_pins_on_startup(&coord));
+
+        coord.handle_resident_inbound(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "pin",
+                "upsertBgraFrame",
+                json!({
+                    "pinId": 77,
+                    "rect": { "x": 160, "y": 180, "width": 4, "height": 2 },
+                    "width": 4,
+                    "height": 2,
+                    "stride": 16,
+                    // 32 字节 (4x2x4 BGRA): 43 个 Base64 字符 + 1 个 '='
+                    "bgraBase64": "AQIDBAUGBwgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "noteText": "keep-across-restart",
+                    "groupId": "2",
+                    "collapsed": true
+                }),
+            ),
+        );
+        assert_eq!(persist_pin_session_on_shutdown(&coord), 1);
+        assert!(dir.join("pin_session").join("session.json").is_file());
+
+        // 模拟重新启动：先测试 /capture/restorePinsOnStartup = false 严禁恢复
+        let mut ns_off = ns.clone();
+        ns_off.prefix = format!("T3kPinRestoreB_{}", std::process::id());
+        let mut cfg2 = HostBootConfig::for_probe(ns_off, dir.clone());
+        cfg2.probe_mode = false;
+        let root_off = HostCompositionRoot::bootstrap(cfg2).expect("bootstrap off");
+        let coord_off = root_off.coordinator();
+        coord_off
+            .config_store()
+            .set_value("/capture/restorePinsOnStartup", json!(false))
+            .unwrap();
+        assert!(!should_restore_pins_on_startup(&coord_off));
+        assert_eq!(restore_pins_on_startup_if_enabled(&coord_off, 5000), 0);
+        assert!(coord_off.ledger().snapshot().pins.is_empty());
+
+        // 再测试 /capture/restorePinsOnStartup = true 时从 PinSessionStore 恢复至新账本并分配 BGRA SHM
+        let mut ns_on = ns;
+        ns_on.prefix = format!("T3kPinRestoreC_{}", std::process::id());
+        let mut cfg3 = HostBootConfig::for_probe(ns_on, dir.clone());
+        cfg3.probe_mode = false;
+        let root_on = HostCompositionRoot::bootstrap(cfg3).expect("bootstrap on");
+        let coord_on = root_on.coordinator();
+        coord_on
+            .config_store()
+            .set_value("/capture/restorePinsOnStartup", json!(true))
+            .unwrap();
+        let restored = coord_on
+            .ledger()
+            .restore_pin_session_from_disk(&[(0, 0, 1920, 1040)], (0, 0, 1920, 1040), 6000)
+            .unwrap();
+        assert_eq!(restored, 1);
+        let snap = coord_on.ledger().snapshot();
+        assert_eq!(snap.pins.len(), 1);
+        assert_eq!(snap.pins[0].pin_id, 77);
+        assert_eq!(snap.pins[0].note_text, "keep-across-restart");
+        assert_eq!(snap.pins[0].group_id, "2");
+        assert!(snap.pins[0].collapsed);
+        assert!(coord_on.ledger().is_pin_shm_alive(77));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_restart_and_shutdown_guard_never_wipes_session_or_spawns_overlay_host() {
+        let dir = std::env::temp_dir().join(format!("t3k_pin_race_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kPinRaceSeed_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let mut cfg_seed = HostBootConfig::for_probe(ns.clone(), dir.clone());
+        cfg_seed.probe_mode = false;
+        let root_seed = HostCompositionRoot::bootstrap(cfg_seed).expect("bootstrap seed");
+        let coord_seed = root_seed.coordinator();
+        coord_seed.handle_resident_inbound(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "pin",
+                "upsertBgraFrame",
+                json!({
+                    "pinId": 88,
+                    "rect": { "x": 100, "y": 120, "width": 4, "height": 2 },
+                    "width": 4,
+                    "height": 2,
+                    "stride": 16,
+                    "bgraBase64": "AQIDBAUGBwgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "noteText": "must-survive-fast-restart"
+                }),
+            ),
+        );
+        assert_eq!(persist_pin_session_on_shutdown(&coord_seed), 1);
+        drop(coord_seed);
+        drop(root_seed);
+
+        let session_json_path = dir.join("pin_session").join("session.json");
+        let media_png_path = dir.join("pin_session").join("pin_88_v1.png");
+        assert!(session_json_path.is_file());
+        assert!(media_png_path.is_file());
+        let saved_json_before = std::fs::read_to_string(&session_json_path).unwrap();
+
+        // 场景 A：启动恢复尚未完成（pin_startup_restore_done == false 且 pin_session_dirty == false）即调用退出持久化
+        let mut ns_fast = ns.clone();
+        ns_fast.prefix = format!("T3kPinRaceFast_{}", std::process::id());
+        let mut cfg_fast = HostBootConfig::for_probe(ns_fast, dir.clone());
+        cfg_fast.probe_mode = false;
+        let root_fast = HostCompositionRoot::bootstrap(cfg_fast).expect("bootstrap fast");
+        let coord_fast = root_fast.coordinator();
+        assert!(!coord_fast.pin_startup_restore_done().load(Ordering::Acquire));
+        assert!(!coord_fast.ledger().has_pin_session_dirty());
+        assert_eq!(persist_pin_session_on_shutdown(&coord_fast), 0);
+        assert_eq!(
+            coord_fast.ledger().persist_pin_session_to_disk(false).unwrap(),
+            0
+        );
+        assert_eq!(
+            std::fs::read_to_string(&session_json_path).unwrap(),
+            saved_json_before
+        );
+        assert!(media_png_path.is_file());
+        drop(coord_fast);
+        drop(root_fast);
+
+        // 场景 B：停机标志已置位时进入 restore_pins_on_startup_if_enabled，绝不唤醒 OverlayHost 且不清空磁盘会话
+        let mut ns_shut = ns;
+        ns_shut.prefix = format!("T3kPinRaceShut_{}", std::process::id());
+        let mut cfg_shut = HostBootConfig::for_probe(ns_shut, dir.clone());
+        cfg_shut.probe_mode = false;
+        let root_shut = HostCompositionRoot::bootstrap(cfg_shut).expect("bootstrap shut");
+        let coord_shut = root_shut.coordinator();
+        coord_shut.shutdown_and_flush(false);
+        assert!(coord_shut.is_shutting_down());
+        assert_eq!(restore_pins_on_startup_if_enabled(&coord_shut, 7000), 0);
+        assert!(coord_shut.pin_startup_restore_done().load(Ordering::Acquire));
+        assert!(
+            coord_shut
+                .registry()
+                .resident_pid(ResidentRole::OverlayHost)
+                .is_none(),
+            "shutting down host must never spawn OverlayHost"
+        );
+        assert_eq!(persist_pin_session_on_shutdown(&coord_shut), 0);
+        assert_eq!(
+            std::fs::read_to_string(&session_json_path).unwrap(),
+            saved_json_before
+        );
+        assert!(media_png_path.is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

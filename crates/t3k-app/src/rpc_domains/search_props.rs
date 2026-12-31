@@ -1,10 +1,10 @@
 //! 搜索属性提取器 5 大分桶 + LRU 缓存 (`search_props.rs`)。
 //!
-//! 1:1 对齐 `main:src/search/SearchPropertyExtractor.cpp`：
+//! 1:1 对齐 `main:src/search/SearchPropertyExtractor.cpp` 并严格执行 P1 进程零 Shell/CLR 污染隔离：
 //! 1. 基础文件元数据分桶（`extension`/`size`/`type`/`mtime`/`ctime`/`atime`/`attributes`）；
-//! 2. 图像分桶（高速原生头解析 PNG/JPEG/GIF/BMP/WebP + 按需动态 WIC 回退：`dimensions`/`width`/`height`/`aspectRatio`/`bitDepth`）；
+//! 2. 图像分桶（纯 Rust 原生头解析 PNG/JPEG/GIF/BMP/WebP/ICO：`dimensions`/`width`/`height`/`aspectRatio`/`bitDepth`）；
 //! 3. PE 版本信息分桶（按需动态 `version.dll`：`fileVersion`/`productVersion`/`productName`/`company`/`fileDescription`/`copyright`）；
-//! 4. Windows Shell `IPropertyStore` 分桶（按需动态 `shell32.dll` + `propsys.dll`：音视频/EXIF/Office 与全部 `System.*` 属性）；
+//! 4. Windows Shell `IPropertyStore` 分桶：统一下沉委托给 P4 短命隔离进程 `Tools3000_Worker.exe --worker=rich-preview` (`action=shell_props`)，P1 主进程严禁调用 `SHGetPropertyStoreFromParsingName`；
 //! 5. 哈希分桶（`crc32` / `md5` / `sha256`，上限 256MB 防大文件阻塞）；
 //! 6. `(path_lower, file_size, mtime_ms)` 512 项 LRU 缓存。
 
@@ -13,10 +13,12 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
 use t3k_system::safe_path::{SafeProbeOptions, probe_path_safe};
+
+use crate::managed_registry::{ManagedChildRegistry, WorkerMode};
 
 const PROP_LRU_CAPACITY: usize = 512;
 const MAX_HASH_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -574,218 +576,38 @@ fn extract_pe_version_properties(
 ) {
 }
 
-/// 按需动态调用 Windows Shell `IPropertyStore` + `propsys.dll` 提取音视频/EXIF/Office/`System.*` 属性（0 静态重型依赖）。
-#[cfg(windows)]
-fn extract_shell_property_store(
-    path: &Path,
-    requested: &[String],
-    out: &mut HashMap<String, ExtractedPropValue>,
-) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::{S_FALSE, S_OK};
-    use windows::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize,
+/// Windows Shell `IPropertyStore` 属性提取已统一下沉至 P4 `Tools3000_Worker.exe` (`RichPreviewAction::ShellProps`)，
+/// P1 主进程内严禁调用 `SHGetPropertyStoreFromParsingName` 或加载 `propsys.dll` / 第三方 Shell 扩展。
+fn parse_worker_shell_props_response(
+    worker_resp: &Value,
+    target_paths: &[String],
+) -> HashMap<String, HashMap<String, ExtractedPropValue>> {
+    let mut parsed = HashMap::new();
+    let Some(shell_props) = worker_resp.get("shellProps").and_then(Value::as_object) else {
+        return parsed;
     };
-    use windows::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-    };
-    use windows::core::{GUID, PCSTR, PCWSTR};
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct PropertyKeyRaw {
-        fmtid: GUID,
-        pid: u32,
-    }
-
-    #[repr(C)]
-    struct PropVariantRaw {
-        vt: u16,
-        res1: u16,
-        res2: u16,
-        res3: u16,
-        data: [u64; 2],
-    }
-
-    #[repr(C)]
-    struct IPropertyStoreVtbl {
-        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
-        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-        release: unsafe extern "system" fn(*mut c_void) -> u32,
-        get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32,
-        get_at: unsafe extern "system" fn(*mut c_void, u32, *mut PropertyKeyRaw) -> i32,
-        get_value: unsafe extern "system" fn(*mut c_void, *const PropertyKeyRaw, *mut PropVariantRaw) -> i32,
-    }
-
-    #[repr(C)]
-    struct IPropertyStoreRaw {
-        vtbl: *const IPropertyStoreVtbl,
-    }
-
-    type ShGetPropStoreFn = unsafe extern "system" fn(
-        *const u16,
-        *mut c_void,
-        u32,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> i32;
-    type PsGetKeyFromNameFn = unsafe extern "system" fn(*const u16, *mut PropertyKeyRaw) -> i32;
-    type PsFormatForDisplayAllocFn = unsafe extern "system" fn(
-        *const PropertyKeyRaw,
-        *const PropVariantRaw,
-        u32,
-        *mut *mut u16,
-    ) -> i32;
-    type PropVariantClearFn = unsafe extern "system" fn(*mut PropVariantRaw) -> i32;
-
-    struct PropSysApi {
-        sh_get_store: ShGetPropStoreFn,
-        ps_get_key: PsGetKeyFromNameFn,
-        ps_format: PsFormatForDisplayAllocFn,
-        pv_clear: PropVariantClearFn,
-    }
-    unsafe impl Send for PropSysApi {}
-    unsafe impl Sync for PropSysApi {}
-
-    static API: OnceLock<Option<PropSysApi>> = OnceLock::new();
-    let Some(api) = API
-        .get_or_init(|| unsafe {
-            let load = |name: &str| {
-                let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-                LoadLibraryExW(PCWSTR(w.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()
-            };
-            let h_shell = load("shell32.dll")?;
-            let h_prop = load("propsys.dll")?;
-            let h_ole = load("ole32.dll")?;
-            let sh = GetProcAddress(h_shell, PCSTR(c"SHGetPropertyStoreFromParsingName".as_ptr().cast()))?;
-            let gk = GetProcAddress(h_prop, PCSTR(c"PSGetPropertyKeyFromName".as_ptr().cast()))?;
-            let fmt = GetProcAddress(h_prop, PCSTR(c"PSFormatForDisplayAlloc".as_ptr().cast()))?;
-            let clr = GetProcAddress(h_ole, PCSTR(c"PropVariantClear".as_ptr().cast()))?;
-            Some(PropSysApi {
-                sh_get_store: std::mem::transmute_copy(&sh),
-                ps_get_key: std::mem::transmute_copy(&gk),
-                ps_format: std::mem::transmute_copy(&fmt),
-                pv_clear: std::mem::transmute_copy(&clr),
-            })
-        })
-        .as_ref()
-    else {
-        return;
-    };
-
-    // IID_IPropertyStore = {886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}
-    const IID_IPROPERTYSTORE: GUID = GUID::from_u128(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
-    const GPS_BESTEFFORT: u32 = 0x40;
-    const GPS_FASTPROPERTIESONLY: u32 = 0x08;
-
-    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-    let need_uninit = com_hr == S_OK || com_hr == S_FALSE;
-
-    let wide_path: Vec<u16> = OsStr::new(path)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut store_raw: *mut c_void = std::ptr::null_mut();
-    let hr = unsafe {
-        (api.sh_get_store)(
-            wide_path.as_ptr(),
-            std::ptr::null_mut(),
-            GPS_BESTEFFORT | GPS_FASTPROPERTIESONLY,
-            &IID_IPROPERTYSTORE,
-            &mut store_raw,
-        )
-    };
-    if hr < 0 || store_raw.is_null() {
-        if need_uninit {
-            unsafe {
-                CoUninitialize();
-            }
-        }
-        return;
-    }
-
-    let store = store_raw as *mut IPropertyStoreRaw;
-    let query_prop_display = |canonical: &str| -> Option<String> {
-        let cname_w: Vec<u16> = canonical.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut pk = PropertyKeyRaw::default();
-        if unsafe { (api.ps_get_key)(cname_w.as_ptr(), &mut pk) } < 0 {
-            return None;
-        }
-        let mut pv = PropVariantRaw {
-            vt: 0,
-            res1: 0,
-            res2: 0,
-            res3: 0,
-            data: [0; 2],
+    for path_key in target_paths {
+        let Some(props_obj) = shell_props.get(path_key).and_then(Value::as_object) else {
+            continue;
         };
-        let get_hr = unsafe { ((*(*store).vtbl).get_value)(store_raw, &pk, &mut pv) };
-        if get_hr < 0 || pv.vt == 0 {
-            unsafe {
-                let _ = (api.pv_clear)(&mut pv);
-            }
-            return None;
-        }
-        let mut out_w: *mut u16 = std::ptr::null_mut();
-        let fmt_hr = unsafe { (api.ps_format)(&pk, &pv, 0, &mut out_w) };
-        unsafe {
-            let _ = (api.pv_clear)(&mut pv);
-        }
-        if fmt_hr < 0 || out_w.is_null() {
-            return None;
-        }
-        let mut len = 0usize;
-        unsafe {
-            while len < 4096 && *out_w.add(len) != 0 {
-                len += 1;
+        let mut entry = HashMap::new();
+        for (prop_name, cell_val) in props_obj {
+            if let Some(disp) = cell_val.get("d").and_then(Value::as_str) {
+                let num = cell_val.get("n").and_then(Value::as_f64);
+                entry.insert(
+                    prop_name.clone(),
+                    ExtractedPropValue {
+                        display: disp.to_string(),
+                        numeric: num,
+                    },
+                );
             }
         }
-        let s = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(out_w, len)) }
-            .trim()
-            .to_string();
-        unsafe {
-            CoTaskMemFree(Some(out_w.cast()));
-        }
-        if s.is_empty() { None } else { Some(s) }
-    };
-
-    for p in requested {
-        if out.contains_key(p) {
-            continue;
-        }
-        if p == "videoDimensions" {
-            if let (Some(w), Some(h)) = (
-                query_prop_display("System.Video.FrameWidth"),
-                query_prop_display("System.Video.FrameHeight"),
-            ) {
-                out.insert(p.clone(), ExtractedPropValue::text(format!("{w} x {h}")));
-            }
-            continue;
-        }
-        let canonical = builtin_propstore_canonical_name(p).unwrap_or(p.as_str());
-        if !canonical.starts_with("System.") {
-            continue;
-        }
-        if let Some(disp) = query_prop_display(canonical) {
-            out.insert(p.clone(), ExtractedPropValue::text(disp));
+        if !entry.is_empty() {
+            parsed.insert(path_key.clone(), entry);
         }
     }
-
-    unsafe {
-        let _ = ((*(*store).vtbl).release)(store_raw);
-        if need_uninit {
-            CoUninitialize();
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn extract_shell_property_store(
-    _path: &Path,
-    _requested: &[String],
-    _out: &mut HashMap<String, ExtractedPropValue>,
-) {
+    parsed
 }
 
 /// 纯 Rust RFC 1321 MD5 摘要计算（零 FFI，跨 x64/ARM64 一致）。
@@ -976,153 +798,234 @@ fn extract_hash_properties(
     }
 }
 
-/// 批量提取单个搜索结果项的全部请求属性（带安全路径探针防云盘阻塞与 512 项 LRU 缓存）。
+/// 批量提取单个搜索结果项的属性（仅 P1 安全本地分桶，绝不直接调用 `IPropertyStore`）。
+#[allow(dead_code)]
 pub(crate) fn extract_item_properties(item: &Value, requested_props: &[String]) -> Map<String, Value> {
-    let mut prop_map = Map::new();
-    let Some(path_str) = item.get("path").and_then(Value::as_str) else {
-        return prop_map;
-    };
-    let path = Path::new(path_str);
-    let probe = probe_path_safe(path, &SafeProbeOptions::default());
-    let meta = if probe.is_ok() {
-        std::fs::metadata(path).ok()
-    } else {
-        None
-    };
-    let is_dir = meta
-        .as_ref()
-        .map(|m| m.is_dir())
-        .unwrap_or_else(|| {
-            item.get("isDirectory")
-                .and_then(Value::as_bool)
-                .unwrap_or(probe.is_directory)
-        });
-    let size_bytes = meta
-        .as_ref()
-        .map(|m| m.len())
-        .unwrap_or_else(|| {
-            item.get("size")
-                .and_then(Value::as_u64)
-                .unwrap_or(probe.file_size)
-        });
-    let ext_upper = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_uppercase();
-    let ext_lower = ext_upper.to_ascii_lowercase();
-    let mtime_ms = meta
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let ctime_ms = meta
-        .as_ref()
-        .and_then(|m| m.created().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let atime_ms = meta
-        .as_ref()
-        .and_then(|m| m.accessed().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    let batch = extract_items_properties_batch(None, None, std::slice::from_ref(item), requested_props);
+    item.get("path")
+        .and_then(Value::as_str)
+        .and_then(|p| batch.get(p))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
 
-    let cache_key = CacheKey {
-        path_lower: path_str.replace('/', "\\").to_ascii_lowercase(),
-        file_size: size_bytes,
-        mtime_ms,
-    };
-
-    let mut missing: Vec<String> = Vec::new();
-    let mut resolved: HashMap<String, ExtractedPropValue> = HashMap::new();
-
-    // 1. 先处理基础分桶 + 查 LRU 缓存
-    {
-        let mut cache = PropertyLruCache::global()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        for pid in requested_props {
-            let basic = match pid.as_str() {
-                "System.FileExtension" | "extension" => {
-                    Some(ExtractedPropValue::text(ext_upper.clone()))
-                }
-                "System.Size" | "size" => {
-                    Some(ExtractedPropValue::with_num(size_bytes.to_string(), size_bytes as f64))
-                }
-                "System.ItemTypeText" | "type" => Some(ExtractedPropValue::text(if is_dir {
-                    "Folder"
-                } else if ext_upper.is_empty() {
-                    "File"
-                } else {
-                    ext_upper.as_str()
-                })),
-                "System.DateModified" | "mtime" | "modified" => {
-                    Some(ExtractedPropValue::with_num(mtime_ms.to_string(), mtime_ms as f64))
-                }
-                "System.DateCreated" | "ctime" | "created" => {
-                    Some(ExtractedPropValue::with_num(ctime_ms.to_string(), ctime_ms as f64))
-                }
-                "System.DateAccessed" | "atime" => {
-                    Some(ExtractedPropValue::with_num(atime_ms.to_string(), atime_ms as f64))
-                }
-                _ => None,
-            };
-            if let Some(val) = basic {
-                resolved.insert(pid.clone(), val);
-            } else if let Some(hit) = cache.get(&cache_key, pid) {
-                resolved.insert(pid.clone(), hit);
-            } else {
-                missing.push(pid.clone());
-            }
-        }
+/// 批量提取一组搜索结果项的全部请求属性：
+/// - 基础/图像头/PE 版本/哈希在 P1 极速提取并走 512 项 LRU 缓存；
+/// - 涉及 `IPropertyStore` (`System.*`/音视频/EXIF/Office) 的未命中项统一下沉一次派发给 P4 `Tools3000_Worker.exe` (`RichPreviewAction::ShellProps`)，
+///   彻底避免 P1 主进程加载第三方 Shell 属性扩展与 `.NET CLR`。
+pub(crate) fn extract_items_properties_batch(
+    reg: Option<&Arc<ManagedChildRegistry>>,
+    data_dir: Option<&Path>,
+    items: &[Value],
+    requested_props: &[String],
+) -> Map<String, Value> {
+    struct PreparedItem {
+        path_str: String,
+        cache_key: CacheKey,
+        missing: Vec<String>,
+        resolved: HashMap<String, ExtractedPropValue>,
+        freshly: HashMap<String, ExtractedPropValue>,
+        need_propstore: bool,
+        can_cache: bool,
     }
 
-    // 2. 对未命中缓存的高级属性按 4 分桶提取并回写 LRU
-    if !missing.is_empty() && !is_dir && probe.is_ok() {
-        let mut freshly: HashMap<String, ExtractedPropValue> = HashMap::new();
-        if missing.iter().any(|p| is_image_prop(p)) {
-            extract_image_properties(path, &ext_lower, &missing, &mut freshly);
-        }
-        if missing.iter().any(|p| is_version_prop(p)) {
-            extract_pe_version_properties(path, &ext_lower, &missing, &mut freshly);
-        }
-        if missing.iter().any(|p| is_hash_prop(p)) {
-            extract_hash_properties(path, size_bytes, &missing, &mut freshly);
-        }
-        let still_missing: Vec<String> = missing
-            .iter()
-            .filter(|p| !freshly.contains_key(*p) && is_propstore_prop(p))
-            .cloned()
-            .collect();
-        if !still_missing.is_empty() {
-            extract_shell_property_store(path, &still_missing, &mut freshly);
-        }
-        // 为仍无值的键写入空占位避免下次重复读盘
-        for m in &missing {
-            freshly
-                .entry(m.clone())
-                .or_insert_with(|| ExtractedPropValue::text(""));
-        }
+    let mut prepared: Vec<PreparedItem> = Vec::with_capacity(items.len().min(64));
+    let mut propstore_paths: Vec<String> = Vec::new();
+    let mut propstore_keys: Vec<String> = Vec::new();
+
+    for item in items.iter().take(64) {
+        let Some(path_str) = item.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let path = Path::new(path_str);
+        let probe = probe_path_safe(path, &SafeProbeOptions::default());
+        let meta = if probe.is_ok() {
+            std::fs::metadata(path).ok()
+        } else {
+            None
+        };
+        let is_dir = meta
+            .as_ref()
+            .map(|m| m.is_dir())
+            .unwrap_or_else(|| {
+                item.get("isDirectory")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(probe.is_directory)
+            });
+        let size_bytes = meta
+            .as_ref()
+            .map(|m| m.len())
+            .unwrap_or_else(|| {
+                item.get("size")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(probe.file_size)
+            });
+        let ext_upper = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let ext_lower = ext_upper.to_ascii_lowercase();
+        let mtime_ms = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let ctime_ms = meta
+            .as_ref()
+            .and_then(|m| m.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let atime_ms = meta
+            .as_ref()
+            .and_then(|m| m.accessed().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let cache_key = CacheKey {
+            path_lower: path_str.replace('/', "\\").to_ascii_lowercase(),
+            file_size: size_bytes,
+            mtime_ms,
+        };
+
+        let mut missing: Vec<String> = Vec::new();
+        let mut resolved: HashMap<String, ExtractedPropValue> = HashMap::new();
+
         {
             let mut cache = PropertyLruCache::global()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            cache.insert_batch(cache_key, freshly.clone());
+            for pid in requested_props {
+                let basic = match pid.as_str() {
+                    "System.FileExtension" | "extension" => {
+                        Some(ExtractedPropValue::text(ext_upper.clone()))
+                    }
+                    "System.Size" | "size" => {
+                        Some(ExtractedPropValue::with_num(size_bytes.to_string(), size_bytes as f64))
+                    }
+                    "System.ItemTypeText" | "type" => Some(ExtractedPropValue::text(if is_dir {
+                        "Folder"
+                    } else if ext_upper.is_empty() {
+                        "File"
+                    } else {
+                        ext_upper.as_str()
+                    })),
+                    "System.DateModified" | "mtime" | "modified" => {
+                        Some(ExtractedPropValue::with_num(mtime_ms.to_string(), mtime_ms as f64))
+                    }
+                    "System.DateCreated" | "ctime" | "created" => {
+                        Some(ExtractedPropValue::with_num(ctime_ms.to_string(), ctime_ms as f64))
+                    }
+                    "System.DateAccessed" | "atime" => {
+                        Some(ExtractedPropValue::with_num(atime_ms.to_string(), atime_ms as f64))
+                    }
+                    _ => None,
+                };
+                if let Some(val) = basic {
+                    resolved.insert(pid.clone(), val);
+                } else if let Some(hit) = cache.get(&cache_key, pid) {
+                    resolved.insert(pid.clone(), hit);
+                } else {
+                    missing.push(pid.clone());
+                }
+            }
         }
-        resolved.extend(freshly);
+
+        let mut freshly: HashMap<String, ExtractedPropValue> = HashMap::new();
+        let mut need_propstore = false;
+        let can_cache = !missing.is_empty() && !is_dir && probe.is_ok();
+        if can_cache {
+            if missing.iter().any(|p| is_image_prop(p)) {
+                extract_image_properties(path, &ext_lower, &missing, &mut freshly);
+            }
+            if missing.iter().any(|p| is_version_prop(p)) {
+                extract_pe_version_properties(path, &ext_lower, &missing, &mut freshly);
+            }
+            if missing.iter().any(|p| is_hash_prop(p)) {
+                extract_hash_properties(path, size_bytes, &missing, &mut freshly);
+            }
+            for p in &missing {
+                if !freshly.contains_key(p) && is_propstore_prop(p) {
+                    need_propstore = true;
+                    if !propstore_keys.contains(p) {
+                        propstore_keys.push(p.clone());
+                    }
+                }
+            }
+            if need_propstore {
+                propstore_paths.push(path_str.to_string());
+            }
+        }
+
+        prepared.push(PreparedItem {
+            path_str: path_str.to_string(),
+            cache_key,
+            missing,
+            resolved,
+            freshly,
+            need_propstore,
+            can_cache,
+        });
     }
 
-    for pid in requested_props {
-        let cell = resolved
-            .get(pid)
-            .map(ExtractedPropValue::to_json)
-            .unwrap_or_else(|| json!({ "d": "" }));
-        prop_map.insert(pid.clone(), cell);
+    // 统一将全部缺失的 IPropertyStore 查询一次下沉至 P4 Tools3000_Worker.exe 隔离执行
+    let mut worker_props: HashMap<String, HashMap<String, ExtractedPropValue>> = HashMap::new();
+    if !propstore_paths.is_empty()
+        && !propstore_keys.is_empty()
+        && let (Some(reg_ref), Some(dir_ref)) = (reg, data_dir)
+    {
+        let worker_res = super::dispatch_p4_worker_job(
+            reg_ref,
+            dir_ref,
+            WorkerMode::RichPreview,
+            json!({
+                "action": "shell_props",
+                "paths": propstore_paths,
+                "requestedProps": propstore_keys,
+            }),
+        );
+        worker_props = parse_worker_shell_props_response(&worker_res, &propstore_paths);
     }
-    prop_map
+
+    let mut out_values = Map::new();
+    for mut item in prepared {
+        if item.can_cache {
+            if item.need_propstore
+                && let Some(ext_props) = worker_props.remove(&item.path_str)
+            {
+                item.freshly.extend(ext_props);
+            }
+            // 为仍无值的键写入空占位避免下次重复读盘或重复拉起 Worker
+            for m in &item.missing {
+                item.freshly
+                    .entry(m.clone())
+                    .or_insert_with(|| ExtractedPropValue::text(""));
+            }
+            {
+                let mut cache = PropertyLruCache::global()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                cache.insert_batch(item.cache_key, item.freshly.clone());
+            }
+            item.resolved.extend(item.freshly);
+        }
+
+        let mut prop_map = Map::new();
+        for pid in requested_props {
+            let cell = item
+                .resolved
+                .get(pid)
+                .map(ExtractedPropValue::to_json)
+                .unwrap_or_else(|| json!({ "d": "" }));
+            prop_map.insert(pid.clone(), cell);
+        }
+        out_values.insert(item.path_str, Value::Object(prop_map));
+    }
+    out_values
 }
 
 #[cfg(test)]
@@ -1172,5 +1075,40 @@ mod tests {
         assert_eq!(res["sha256"]["d"].as_str().unwrap().len(), 64);
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn search_props_never_calls_inproc_shgetpropertystore_and_parses_worker_payload() {
+        // 防回退守卫：剥离注释与单测段后，P1 主进程 search_props.rs 严禁出现 SHGetPropertyStoreFromParsingName 或 propsys.dll
+        let src = include_str!("search_props.rs");
+        let prod_src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let code_lines: String = prod_src
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code_lines.contains("SHGetPropertyStoreFromParsingName"),
+            "P1 main process must never invoke SHGetPropertyStoreFromParsingName directly"
+        );
+        assert!(
+            !code_lines.contains("propsys.dll"),
+            "P1 main process must never load propsys.dll directly"
+        );
+
+        let paths = vec![r"C:\demo\movie.mp4".to_string()];
+        let worker_json = json!({
+            "success": true,
+            "shellProps": {
+                r"C:\demo\movie.mp4": {
+                    "duration": { "d": "00:01:30" },
+                    "System.Video.FrameRate": { "d": "60.00 fps" }
+                }
+            }
+        });
+        let parsed = parse_worker_shell_props_response(&worker_json, &paths);
+        let item_props = parsed.get(r"C:\demo\movie.mp4").unwrap();
+        assert_eq!(item_props["duration"].display, "00:01:30");
+        assert_eq!(item_props["System.Video.FrameRate"].display, "60.00 fps");
     }
 }

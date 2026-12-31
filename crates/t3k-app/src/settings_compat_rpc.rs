@@ -1548,15 +1548,27 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     })?;
 
     // ── 9. remote.{getSettings,updateSettings,getState} ──────────────────────
-    register_domain_get_update(root, "remote.getSettings", "remote.updateSettings", "/remote_boost")?;
+    let coord_rmg = root.coordinator();
+    root.register_host_fn("remote.getSettings", move |_req| {
+        Ok(crate::runtime_inbound::input_bridges::build_remote_settings_json(&coord_rmg))
+    })?;
 
+    let coord_rmu = root.coordinator();
+    let sync_rmu = root.domain_sync();
+    let comp_rmu = root.compliance();
+    root.register_host_fn("remote.updateSettings", move |req| {
+        crate::runtime_inbound::input_bridges::update_remote_settings_from_rpc(
+            &coord_rmu,
+            &sync_rmu,
+            &comp_rmu,
+            &req.payload,
+        )
+    })?;
+
+    let coord_rms = root.coordinator();
     let caps = root.capabilities();
     root.register_host_fn("remote.getState", move |_req| {
-        let snap = caps.snapshot();
-        Ok(json!({
-            "isRemoteSession": snap.is_remote_session,
-            "renderTier": snap.render_tier.as_str(),
-        }))
+        Ok(crate::runtime_inbound::input_bridges::build_remote_state_json(&coord_rms, &caps))
     })?;
 
     // ── 10. search.{getDrives,getExternalCliInfo} ────────────────────────────

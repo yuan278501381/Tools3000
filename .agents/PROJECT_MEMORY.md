@@ -28,6 +28,16 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2026-12-31] 全量 158 项历史回归盘点、分模块实测与 39 项纯 Rust 回退缺陷闭环修复 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **全量盘点与对照基线**：以 `main` 正式版 `v1.7.25`（`9eec2256`）为正确行为基线，分 10 片全量遍历会话 `bf7932ce-c08e-4c7b-b31d-8ea02bcd098d` 完整逐字稿（149,586 行）、工程活记忆与归档记忆，去重定稿 `HIST-001`..`HIST-158` 共 158 项规范条目并按 `B1..B9` 9 大功能域零抽样逐项实测（初查：`113` 已对齐、`38` 部分回退、`1` 仍存在、`0` 彻底丢失、`6` 受限未实测）。
+- **39 项回退缺陷全量根治与防回退加固（`101 M + 5 ??`，净增 `+85` 条单测至 `2,440 passed`）**：
+  - **主进程纯净与资源卫生 (`HIST-155`, `HIST-006`, `HIST-011`)**：`search_shell.rs` 强制 `SHGFI_USEFILEATTRIBUTES`、`search_props.rs` 下沉 `SHGetPropertyStoreFromParsingName` 至 P4 `Tools3000_Worker.exe` `RichPreview`，扩展 `check-resource-hygiene.mjs` 覆盖 `crates/` 与 `File(Open|Save)Dialog`；实机冒烟 `LiveTree` 清零主进程 `clr.dll`/`YunShellExtV164.dll`（`forbiddenDlls=0`）；
+  - **OCR Worker 表格崩溃归零与深度模型按需链路 (`HIST-099`, `HIST-096`, `preprocess.rs`)**：根治 `layout_xycut.rs`/`table.rs` 窄块/重叠切片越界 Panic（`Tools3000_Worker.exe --worker=ocr` 实测 `sap_form_table.jpg` 退出码 `101 -> 0`，输出 33 行），补齐图像预处理与 `onnxruntime.dll` 官方按需拉取/发现链；
+  - **DComp 并发竞态与退出孤儿进程根治 (`HIST-028`, `HIST-084`)**：`dcomp_surface.rs`/`surface_host.rs`/`dcomp_compositor.rs` 引入 `DcompSurfaceDrawGuard` 串行防重入与三线程协同失效清理；`managed_registry.rs` 增设 `shutting_down` 四重拦截 + `WaitForSingleObject(1500)` 与 `PinSessionStore` 启停竞态保护，冒烟 `PostExitOrphanCheck procs=0`；
+  - **底层钩子与远控恢复 (`HIST-033/037/047/048`)**：接入 22 远控进程/11 类名 `RemoteMasterEngine`、切窗 `0409` IME、右 Ctrl 急救、100ms 增量同步 `setMutedFlags`、`hotkey.setPaused` 引用计数、`PrintScreen`/`Win+V` 原生捕获与 5s 冷却无损钩子健康重装；
+  - **录屏/演播室/截屏/贴图/搜索/翻译/更新/备份全模块对齐**：`window_capturer.rs` `RoInitGuard` 与严格窗口模式首帧防透穿、`GetGUIThreadInfo` `focus_events`、移除 `[Voice #N]` 占位字幕、VFR 去重与 `.srt`、`inline_edit.rs`、`spill_store.rs`（`>32MB` 滚动溢写）、`clipboard_pack.rs`（`CF_HDROP`）、保存左右键分化、色板 `Ctrl+滚轮` HSV 亮度、贴图重启会话恢复与 `--pin-image`、USN V3/机械盘串行/跨斜杠拼音/`both` 25% 名额、QuickLook `>256KB`+GBK、`bypassCache` 与 600ms UIA 划词、双源更新加速与 Beta 回退元信息透传、`Google\DriveFS` 定向探测。
+- **双门禁终验结论**：16/16 静态门禁全绿、`cargo clippy --workspace --all-targets -- -D warnings` 0 警告、CAT-TIA 全量无缓存 67/67（`2,440 passed / 0 failed`）、7 大 Release PE 校验与无缓存打包冒烟 `SMOKE_EXIT=0` 全部通过。
+
 ### [2026-12-31] 截图标注序号徽章全链路 SSOT 统一、实心内环间隙还原与高 DPI 双乘缩放根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **实机根因**：`markup_d2d.rs::draw_number_badge_d2d`（负责截图实时画布、贴图二次标注与幽灵光标预览）遗漏了 C++ `9eec225` (`NumberBadgeMetrics.h` / `MarkupEngineEffects.cpp` / `CaptureRenderer.cpp`) 的实心徽章柔和投影 (`drawSolidShadow`) 与精致高对比内嵌间隙环 (`drawSolidInnerRing`)，仅绘制扁平实心纯色圆/方；同时顺藤摸瓜查出 4 处连带隐蔽缺陷：① `markup_d2d.rs` 与 `hit_test.rs` 在 `effective_number_scale()`（已含单次 `dpi_scale`）外再次乘以 `eff_dpi`，导致高 DPI 实时渲染与命中框膨胀 `dpi` 倍而 CPU 导出骤缩；② `handle_drag.rs` 首次拖拽序号缩放柄读取含 DPI 的 `effective_number_scale()` 导致高 DPI 瞬间跳大；③ `input_probe.rs` 将默认 `current_number_size_scale == 0.0` 强制 `clamp(0.20, 3.00)` 导致改色/切形/切换隐藏序号时将徽章压扁成 `0.20x` 小点；④ 滚轮缩放未从 `resolve_number_size_scale` 起步导致首次下滚直接跳 `0.2x`。
 - **领域根治 (`t3k-capture-markup/src/{number_badge,types,hit_test,handle_drag,rasterizer}.rs`, `t3k-overlay-host/src/capture/{markup_d2d_number,markup_d2d,markup_d2d_handles,markup_d2d_tests,live_window/{input_probe,input_handler}}.rs`)**：

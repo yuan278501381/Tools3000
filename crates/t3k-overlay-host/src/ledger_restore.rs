@@ -257,6 +257,30 @@ pub fn restore_ledger_batch(ledger: &RestoreLedgerPayload) -> LedgerRestoreRepor
     report
 }
 
+/// 正常启动兜底恢复接口：若开启 `/capture/restorePinsOnStartup`，直接消费 `PinSessionStore` 目录重建全部贴图。
+#[allow(dead_code)]
+pub fn restore_pins_from_session_store_dir(
+    session_dir: &std::path::Path,
+    monitor_work_areas: &[RectI],
+    primary_work_area: RectI,
+) -> Result<LedgerRestoreReport, String> {
+    let started = Instant::now();
+    let restored_pins = crate::capture::pin_windows::restore_pins_from_session_store(
+        session_dir,
+        monitor_work_areas,
+        primary_work_area,
+    )?;
+    let elapsed_us = started.elapsed().as_micros() as u64;
+    Ok(LedgerRestoreReport {
+        restored_pins,
+        failed_pins: 0,
+        always_on_top_restored: 0,
+        auxiliary: AuxiliaryOverlayLedgerState::default(),
+        elapsed_us,
+        zero_disk_decode: false,
+    })
+}
+
 #[allow(dead_code)]
 pub fn last_restore_report() -> Option<LedgerRestoreReport> {
     ledger_registry()

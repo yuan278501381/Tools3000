@@ -488,6 +488,24 @@ unsafe extern "system" {
     fn GetKeyState(n_virt_key: i32) -> i16;
 }
 
+const STATS_HISTORY_MIN_DAYS: usize = 1;
+const STATS_HISTORY_MAX_DAYS: usize = 3660;
+const STATS_HISTORY_DEFAULT_DAYS: usize = 366;
+
+pub(crate) fn clamp_stats_history_days(payload: &Value) -> usize {
+    match payload.get("days") {
+        Some(v) if v.is_i64() => {
+            let raw = v.as_i64().unwrap_or(STATS_HISTORY_DEFAULT_DAYS as i64);
+            raw.clamp(STATS_HISTORY_MIN_DAYS as i64, STATS_HISTORY_MAX_DAYS as i64) as usize
+        }
+        Some(v) if v.is_u64() => {
+            let raw = v.as_u64().unwrap_or(STATS_HISTORY_DEFAULT_DAYS as u64);
+            raw.clamp(STATS_HISTORY_MIN_DAYS as u64, STATS_HISTORY_MAX_DAYS as u64) as usize
+        }
+        _ => STATS_HISTORY_DEFAULT_DAYS,
+    }
+}
+
 pub(crate) fn register_stats_read_routes(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg = root.config();
     root.register_host_fn("stats.getSettings", move |_req| {
@@ -516,11 +534,7 @@ pub(crate) fn register_stats_read_routes(root: &HostCompositionRoot) -> Result<(
     let stats_hist = root.stats();
     let dir_hist = root.supervisor().data_dir().to_path_buf();
     root.register_host_fn("stats.getHistory", move |req| {
-        let max_days = req
-            .payload
-            .get("days")
-            .and_then(Value::as_u64)
-            .unwrap_or(366) as usize;
+        let max_days = clamp_stats_history_days(&req.payload);
         let lock = STATS_LEDGER_LOCK.get_or_init(|| Mutex::new(StatsLedger::default()));
         let mut ledger = lock.lock().unwrap_or_else(|p| p.into_inner());
         ensure_stats_ledger_synced(&mut ledger, &dir_hist, &stats_hist);
@@ -1200,5 +1214,33 @@ mod tests {
         });
         assert_eq!(clr_win_s.data.unwrap()["success"], json!(true));
         assert_eq!(root.config().get_value("/search/takeoverWinS"), Some(json!(false)));
+    }
+
+    #[test]
+    fn stats_get_history_clamps_days_within_1_to_3660_bounds() {
+        assert_eq!(super::clamp_stats_history_days(&json!({})), 366);
+        assert_eq!(super::clamp_stats_history_days(&json!({ "days": 0 })), 1);
+        assert_eq!(super::clamp_stats_history_days(&json!({ "days": -42 })), 1);
+        assert_eq!(super::clamp_stats_history_days(&json!({ "days": 1 })), 1);
+        assert_eq!(super::clamp_stats_history_days(&json!({ "days": 30 })), 30);
+        assert_eq!(super::clamp_stats_history_days(&json!({ "days": 999_999 })), 3660);
+        assert_eq!(super::clamp_stats_history_days(&json!({ "days": u64::MAX })), 3660);
+
+        let root = make_test_root("StatsHistoryBounds");
+        let r0 = root.dispatch_rpc(RpcRequest {
+            method: "stats.getHistory".to_string(),
+            trace_id: "sh-0".to_string(),
+            payload: json!({ "days": 0 }),
+        });
+        assert!(r0.ok);
+        assert!(r0.data.unwrap().is_object());
+
+        let r_max = root.dispatch_rpc(RpcRequest {
+            method: "stats.getHistory".to_string(),
+            trace_id: "sh-max".to_string(),
+            payload: json!({ "days": 999_999 }),
+        });
+        assert!(r_max.ok);
+        assert!(r_max.data.unwrap().is_object());
     }
 }

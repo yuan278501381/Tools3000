@@ -20,6 +20,10 @@ use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use crate::distance_transform::compute_seam_feather_weights;
 use crate::fft_phase::{PhaseCorrelateOptions, phase_correlate_images};
 use crate::scroll_1d::{compute_absdiff_stats, compute_frame_texture_std};
+use crate::spill_store::{
+    ScrollDiskSpillStore, ScrollSpillChunkHandle, decode_pan_snapshot_blob,
+    encode_pan_snapshot_blob,
+};
 use crate::zncc_match::{find_primary_and_secondary_peaks, zncc_match_gray_u8};
 
 pub const PAN_SEAM_FEATHER_PX: f32 = 5.0;
@@ -40,10 +44,18 @@ pub enum PanAddResult {
 }
 
 #[derive(Debug, Clone)]
+enum PanUndoPayload {
+    Resident {
+        previous: ImageBuf,
+        canvas: ImageBuf,
+        valid_mask: Vec<u8>,
+    },
+    Spilled(ScrollSpillChunkHandle),
+}
+
+#[derive(Debug, Clone)]
 struct PanUndoSnapshot {
-    previous: ImageBuf,
-    canvas: ImageBuf,
-    valid_mask: Vec<u8>,
+    payload: PanUndoPayload,
     position: (i32, i32),
     last_view_rect: RectI,
     approx_bytes: usize,
@@ -60,6 +72,7 @@ pub struct ScrollPanCanvas {
     last_add_new_pixels: usize,
     undo_stack: VecDeque<PanUndoSnapshot>,
     undo_bytes: usize,
+    spill_store: ScrollDiskSpillStore,
 }
 
 impl Default for ScrollPanCanvas {
@@ -80,7 +93,23 @@ impl ScrollPanCanvas {
             last_add_new_pixels: 0,
             undo_stack: VecDeque::new(),
             undo_bytes: 0,
+            spill_store: ScrollDiskSpillStore::new(),
         }
+    }
+
+    pub fn with_spill_base_dir(base_dir: &std::path::Path, threshold_bytes: usize) -> Self {
+        Self {
+            spill_store: ScrollDiskSpillStore::with_base_dir(base_dir, threshold_bytes),
+            ..Self::new()
+        }
+    }
+
+    pub fn spill_store(&self) -> &ScrollDiskSpillStore {
+        &self.spill_store
+    }
+
+    pub const fn resident_undo_bytes(&self) -> usize {
+        self.undo_bytes
     }
 
     pub fn image(&self) -> Option<&ImageBuf> {
@@ -116,10 +145,31 @@ impl ScrollPanCanvas {
         let Some(snap) = self.undo_stack.pop_back() else {
             return false;
         };
-        self.undo_bytes = self.undo_bytes.saturating_sub(snap.approx_bytes);
-        self.previous = Some(snap.previous);
-        self.canvas = Some(snap.canvas);
-        self.valid_mask = snap.valid_mask;
+        let (previous, canvas, valid_mask) = match snap.payload {
+            PanUndoPayload::Resident {
+                previous,
+                canvas,
+                valid_mask,
+            } => {
+                self.undo_bytes = self.undo_bytes.saturating_sub(snap.approx_bytes);
+                (previous, canvas, valid_mask)
+            }
+            PanUndoPayload::Spilled(handle) => {
+                let restored = self
+                    .spill_store
+                    .restore_bytes(&handle)
+                    .ok()
+                    .and_then(|blob| decode_pan_snapshot_blob(&blob));
+                self.spill_store.remove_chunk(&handle);
+                let Some(decoded) = restored else {
+                    return false;
+                };
+                decoded
+            }
+        };
+        self.previous = Some(previous);
+        self.canvas = Some(canvas);
+        self.valid_mask = valid_mask;
         self.position = snap.position;
         self.last_view_rect = snap.last_view_rect;
         self.last_add_new_pixels = 0;
@@ -284,9 +334,11 @@ impl ScrollPanCanvas {
         let approx_bytes = prev.as_bytes().len() + canvas.as_bytes().len() + self.valid_mask.len();
         self.undo_bytes += approx_bytes;
         self.undo_stack.push_back(PanUndoSnapshot {
-            previous: prev.clone(),
-            canvas: canvas.clone(),
-            valid_mask: self.valid_mask.clone(),
+            payload: PanUndoPayload::Resident {
+                previous: prev.clone(),
+                canvas: canvas.clone(),
+                valid_mask: self.valid_mask.clone(),
+            },
             position: self.position,
             last_view_rect: self.last_view_rect,
             approx_bytes,
@@ -295,7 +347,34 @@ impl ScrollPanCanvas {
             || (self.undo_bytes > PAN_MAX_UNDO_BYTES && self.undo_stack.len() > 1)
         {
             if let Some(evicted) = self.undo_stack.pop_front() {
-                self.undo_bytes = self.undo_bytes.saturating_sub(evicted.approx_bytes);
+                match evicted.payload {
+                    PanUndoPayload::Resident { .. } => {
+                        self.undo_bytes = self.undo_bytes.saturating_sub(evicted.approx_bytes);
+                    }
+                    PanUndoPayload::Spilled(handle) => {
+                        self.spill_store.remove_chunk(&handle);
+                    }
+                }
+            }
+        }
+        // 当常驻撤销栈超过 32MB 阈值时，将最旧常驻快照溢写到磁盘临时目录
+        if self.undo_bytes > self.spill_store.threshold_bytes() {
+            for snap in &mut self.undo_stack {
+                if self.undo_bytes <= self.spill_store.threshold_bytes() {
+                    break;
+                }
+                if let PanUndoPayload::Resident {
+                    previous,
+                    canvas,
+                    valid_mask,
+                } = &snap.payload
+                {
+                    let blob = encode_pan_snapshot_blob(previous, canvas, valid_mask);
+                    if let Ok(handle) = self.spill_store.spill_bytes(&blob) {
+                        self.undo_bytes = self.undo_bytes.saturating_sub(snap.approx_bytes);
+                        snap.payload = PanUndoPayload::Spilled(handle);
+                    }
+                }
             }
         }
     }

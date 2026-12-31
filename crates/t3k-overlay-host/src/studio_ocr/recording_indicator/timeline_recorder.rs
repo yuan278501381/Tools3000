@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use t3k_capture_record::{
-    StudioClickEvent, StudioCursorKind, StudioCursorSample, StudioTimelineData,
+    StudioClickEvent, StudioCursorKind, StudioCursorSample, StudioFocusEvent, StudioTimelineData,
 };
 use t3k_graphics::RectI;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetCursorPos, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+    CURSOR_SHOWING, CURSORINFO, GUITHREADINFO, GetCursorInfo, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IDC_CROSS, IDC_HAND, IDC_IBEAM,
     LoadCursorW,
 };
 
@@ -61,6 +63,131 @@ fn query_current_cursor_kind() -> StudioCursorKind {
     StudioCursorKind::Arrow
 }
 
+#[derive(Default)]
+struct TypingFocusTracker {
+    last_focus_ms: i64,
+    last_x: f32,
+    last_y: f32,
+    last_hwnd: usize,
+    prev_key_down: bool,
+}
+
+#[cfg(windows)]
+fn is_any_typing_key_down() -> bool {
+    // 轻量检测常用文本输入键（退格/制表/回车/空格/数字/字母/OEM 标点），零低级键盘钩子
+    const RANGES: [(i32, i32); 5] = [
+        (0x08, 0x09), // VK_BACK, VK_TAB
+        (0x0D, 0x0D), // VK_RETURN
+        (0x20, 0x20), // VK_SPACE
+        (0x30, 0x5A), // 0-9, A-Z
+        (0xBA, 0xE2), // OEM 符号键
+    ];
+    for (lo, hi) in RANGES {
+        for vk in lo..=hi {
+            if unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 } {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn query_gui_focus_screen_point() -> Option<(POINT, usize)> {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return None;
+    }
+    let tid = unsafe { GetWindowThreadProcessId(fg, None) };
+    if tid == 0 {
+        return None;
+    }
+    let mut gti = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(tid, &mut gti) }.is_err() {
+        return None;
+    }
+    if !gti.hwndCaret.0.is_null()
+        && (gti.rcCaret.right > gti.rcCaret.left || gti.rcCaret.bottom > gti.rcCaret.top)
+    {
+        let mut pt = POINT {
+            x: gti.rcCaret.left,
+            y: gti.rcCaret.top.saturating_add((gti.rcCaret.bottom - gti.rcCaret.top) / 2),
+        };
+        if unsafe { ClientToScreen(gti.hwndCaret, &mut pt) }.as_bool() {
+            return Some((pt, gti.hwndCaret.0 as usize));
+        }
+    }
+    let focus_hwnd: HWND = if !gti.hwndFocus.0.is_null() {
+        gti.hwndFocus
+    } else {
+        fg
+    };
+    let mut wr = RECT::default();
+    if unsafe { GetWindowRect(focus_hwnd, &mut wr) }.is_ok()
+        && wr.right > wr.left
+        && wr.bottom > wr.top
+    {
+        let pt = POINT {
+            x: wr.left + (wr.right - wr.left) / 2,
+            y: wr.top + (wr.bottom - wr.top) / 2,
+        };
+        return Some((pt, focus_hwnd.0 as usize));
+    }
+    None
+}
+
+fn record_typing_focus_event(
+    tl: &mut StudioTimelineData,
+    region: RectI,
+    pts_ms: i64,
+    screen_pt: POINT,
+    typing_edge_or_active: bool,
+    focus_hwnd_raw: usize,
+    tracker: &mut TypingFocusTracker,
+) -> bool {
+    if screen_pt.x < region.left
+        || screen_pt.x > region.right
+        || screen_pt.y < region.top
+        || screen_pt.y > region.bottom
+    {
+        return false;
+    }
+    let rx = ((screen_pt.x - region.left) as f32).clamp(0.0, region.width().max(1) as f32);
+    let ry = ((screen_pt.y - region.top) as f32).clamp(0.0, region.height().max(1) as f32);
+    let hwnd_changed = focus_hwnd_raw != 0 && focus_hwnd_raw != tracker.last_hwnd;
+    let moved_far = tracker.last_focus_ms <= 0
+        || (rx - tracker.last_x).abs() >= 12.0
+        || (ry - tracker.last_y).abs() >= 12.0;
+
+    if !typing_edge_or_active && !hwnd_changed {
+        return false;
+    }
+    // 节流：同一打字焦点每 280ms 最多记录一次；焦点切换或大幅位移允许在 140ms 后快速响应
+    let min_interval_ms = if hwnd_changed || moved_far { 140 } else { 280 };
+    if tracker.last_focus_ms > 0 && pts_ms - tracker.last_focus_ms < min_interval_ms {
+        return false;
+    }
+    if tl.focus_events.len() >= 8_192 {
+        return false;
+    }
+    tl.focus_events.push(StudioFocusEvent {
+        pts_ms,
+        x: rx,
+        y: ry,
+    });
+    tl.duration_ms = tl.duration_ms.max(pts_ms);
+    tracker.last_focus_ms = pts_ms;
+    tracker.last_x = rx;
+    tracker.last_y = ry;
+    if focus_hwnd_raw != 0 {
+        tracker.last_hwnd = focus_hwnd_raw;
+    }
+    true
+}
+
 /// 启动录屏期高频鼠标/点击事件录制线程（零低级钩子，相对录制零点精准扣暂停时长）。
 pub fn start_timeline_recorder(region: RectI, fps: u32) {
     stop_and_discard_timeline_recorder();
@@ -98,6 +225,7 @@ pub fn start_timeline_recorder(region: RectI, fps: u32) {
             let mut last_x = f32::NAN;
             let mut last_y = f32::NAN;
             let mut last_sample_ms: i64 = -100;
+            let mut focus_tracker = TypingFocusTracker::default();
             let step = Duration::from_millis(16); // ~62Hz
             let mut next_deadline = Instant::now();
 
@@ -166,6 +294,24 @@ pub fn start_timeline_recorder(region: RectI, fps: u32) {
                         last_x = rx;
                         last_y = ry;
                         last_sample_ms = pts_ms;
+                    }
+
+                    // 轻量打字焦点采样：捕获 GetGUIThreadInfo 插入符 / 焦点控件坐标并写入 focus_events
+                    let any_key_down = is_any_typing_key_down();
+                    let key_edge = any_key_down && !focus_tracker.prev_key_down;
+                    focus_tracker.prev_key_down = any_key_down;
+                    if let Some((focus_pt, focus_hwnd_raw)) = query_gui_focus_screen_point()
+                        && let Ok(mut tl) = data_t.lock()
+                    {
+                        let _ = record_typing_focus_event(
+                            &mut tl,
+                            region,
+                            pts_ms,
+                            focus_pt,
+                            any_key_down || key_edge,
+                            focus_hwnd_raw,
+                            &mut focus_tracker,
+                        );
                     }
                 }
 
@@ -236,4 +382,95 @@ pub fn stop_and_take_recorded_timeline(fallback_elapsed_ms: u64) -> StudioTimeli
         tl.duration_ms = fallback_elapsed_ms as i64;
     }
     tl
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_capture_record::{
+        AntiTopCropTier, StudioTimelineAnalyzer, resolve_safe_studio_crop_rect,
+    };
+
+    #[test]
+    fn typing_focus_recorder_populates_focus_events_for_auto_zoom_and_anti_top_crop() {
+        let region = RectI {
+            left: 100,
+            top: 50,
+            right: 2020,
+            bottom: 1130,
+        };
+        let mut tl = StudioTimelineData {
+            source_width: 1920,
+            source_height: 1080,
+            fps: 60,
+            duration_ms: 0,
+            ..Default::default()
+        };
+        let mut tracker = TypingFocusTracker::default();
+
+        // 1. 区域外焦点不写入
+        assert!(!record_typing_focus_event(
+            &mut tl,
+            region,
+            200,
+            POINT { x: 20, y: 20 },
+            true,
+            0x1001,
+            &mut tracker,
+        ));
+        assert!(tl.focus_events.is_empty());
+
+        // 2. 顶部栏区域打字输入 -> 写入区域相对坐标 (300, 70)
+        assert!(record_typing_focus_event(
+            &mut tl,
+            region,
+            500,
+            POINT { x: 400, y: 120 },
+            true,
+            0x1001,
+            &mut tracker,
+        ));
+        // 节流窗口内不重复高频写入
+        assert!(!record_typing_focus_event(
+            &mut tl,
+            region,
+            550,
+            POINT { x: 402, y: 121 },
+            true,
+            0x1001,
+            &mut tracker,
+        ));
+        // 焦点控件切换且间隔 >=140ms -> 写入中上部输入框 (800, 200)
+        assert!(record_typing_focus_event(
+            &mut tl,
+            region,
+            4_500,
+            POINT { x: 900, y: 250 },
+            true,
+            0x2002,
+            &mut tracker,
+        ));
+        tl.duration_ms = 6_000;
+
+        assert_eq!(tl.focus_events.len(), 2);
+        assert!((tl.focus_events[0].x - 300.0).abs() < 1e-3);
+        assert!((tl.focus_events[0].y - 70.0).abs() < 1e-3);
+        assert!((tl.focus_events[1].x - 800.0).abs() < 1e-3);
+        assert!((tl.focus_events[1].y - 200.0).abs() < 1e-3);
+
+        // 3. 验证直连 StudioTimelineAnalyzer 打字聚焦自动运镜 + 4 档防顶部裁切全链路
+        let segs =
+            StudioTimelineAnalyzer::build_auto_zoom_segments_with_options(&tl, 2.0, true, 0.6);
+        assert_eq!(segs.len(), 2);
+        let (t1, cy1) = StudioTimelineAnalyzer::resolve_anti_top_crop_center_y(
+            tl.focus_events[0].y,
+            1080.0,
+            segs[0].target_zoom,
+        );
+        assert_eq!(t1, AntiTopCropTier::TopBarLock);
+        assert!((segs[0].focus_y - cy1).abs() < 1e-3);
+        let crop1 =
+            resolve_safe_studio_crop_rect(1920, 1080, segs[0].focus_x, segs[0].focus_y, segs[0].target_zoom);
+        assert!((crop1.crop_y - 0.0).abs() < 1e-3);
+    }
 }

@@ -75,7 +75,7 @@ use crate::render::d2d::SharedGraphics;
 use crate::visual_snapshot::render_d2d_offscreen_premul;
 
 use super::actions::show_pin_toast;
-use super::{create_pin_internal, pin_registry, query_work_area_for_rect};
+use super::{create_pin_internal_with_origin, pin_registry, query_work_area_for_rect};
 
 const CF_TEXT_FMT: u32 = 1;
 const CF_BITMAP_FMT: u32 = 2;
@@ -1727,7 +1727,7 @@ pub(crate) fn paste_next_history_or_clipboard_live(
         }
     }
 
-    let Some((chosen, preferred_region, _origin)) = materialized else {
+    let Some((chosen, preferred_region, spawn_origin_kind)) = materialized else {
         let msg = OverlayI18n::global().tr(
             "剪贴板与历史记录中暂无可贴内容",
             "Nothing available in clipboard or capture history to pin",
@@ -1792,7 +1792,7 @@ pub(crate) fn paste_next_history_or_clipboard_live(
     });
     let spawn_rect = RectI::from_xywh(spawn_origin.x, spawn_origin.y, img_w, img_h);
 
-    let created_id = create_pin_internal(
+    let created_id = create_pin_internal_with_origin(
         None,
         chosen.image,
         chosen.decoded_gif,
@@ -1801,6 +1801,7 @@ pub(crate) fn paste_next_history_or_clipboard_live(
         String::new(),
         0,
         String::new(),
+        Some(spawn_origin_kind),
         true,
     )?;
 

@@ -75,6 +75,8 @@ pub(crate) struct CoordinatorAuxRuntime {
     pub(crate) spotlight_wake_inflight: AtomicBool,
     pub(crate) mouse_shake_detector: Mutex<t3k_hooks::MouseShakeDetector>,
     pub(crate) spotlight_shake_cfg: Mutex<t3k_hooks::MouseShakeConfig>,
+    pub(crate) remote_runtimes: Mutex<HashMap<usize, Arc<Mutex<RemoteMasterRuntimeState>>>>,
+    pub(crate) hotkey_pauses: Mutex<HashMap<usize, Arc<t3k_hooks::HotkeyPauseAggregator>>>,
 }
 
 impl CoordinatorAuxRuntime {
@@ -92,6 +94,8 @@ impl CoordinatorAuxRuntime {
             spotlight_wake_inflight: AtomicBool::new(false),
             mouse_shake_detector: Mutex::new(t3k_hooks::MouseShakeDetector::new()),
             spotlight_shake_cfg: Mutex::new(t3k_hooks::MouseShakeConfig::default()),
+            remote_runtimes: Mutex::new(HashMap::new()),
+            hotkey_pauses: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1871,4 +1875,476 @@ pub(crate) fn handle_mouse_remap_event(
     let consume = dec.consume_event;
     input_exec::execute_mouse_remap_decision(dec, bus_ms, br_ms);
     consume
+}
+
+// ── 7. RemoteMasterEngine 运行时接线、0409 输入法切换、nativeCapture 与钩子健康检测 ──
+
+pub(crate) struct RemoteMasterRuntimeState {
+    pub(crate) engine: t3k_hooks::RemoteMasterEngine,
+    pub(crate) window_kit: t3k_ipc::WindowKitController,
+    pub(crate) last_pushed_muted_flags: u32,
+}
+
+impl Default for RemoteMasterRuntimeState {
+    fn default() -> Self {
+        Self {
+            engine: t3k_hooks::RemoteMasterEngine::default(),
+            window_kit: t3k_ipc::WindowKitController::new(),
+            last_pushed_muted_flags: u32::MAX,
+        }
+    }
+}
+
+#[inline]
+fn coord_aux_key(coord: &P1RuntimeCoordinator) -> usize {
+    coord as *const P1RuntimeCoordinator as usize
+}
+
+fn load_remote_settings_from_store(cfg: &t3k_config::ConfigStore) -> t3k_hooks::RemoteMasterSettings {
+    let rb = cfg.get_value("/remote_boost");
+    let legacy_cls = cfg.get_value("/remote/targetClasses");
+    let plugin_en = cfg
+        .get_value("/plugins/remote_boost/enabled")
+        .or_else(|| cfg.get_value("/plugins/remote/enabled"))
+        .and_then(|v| v.as_bool());
+    t3k_hooks::RemoteMasterSettings::from_config_values(rb.as_ref(), legacy_cls.as_ref(), plugin_en)
+}
+
+pub(crate) fn remote_runtime_for(coord: &P1RuntimeCoordinator) -> Arc<Mutex<RemoteMasterRuntimeState>> {
+    let key = coord_aux_key(coord);
+    let mut map = aux_runtime().remote_runtimes.lock().unwrap_or_else(|p| p.into_inner());
+    Arc::clone(map.entry(key).or_insert_with(|| {
+        let mut st = RemoteMasterRuntimeState::default();
+        st.engine.update_settings(load_remote_settings_from_store(coord.config_store()));
+        Arc::new(Mutex::new(st))
+    }))
+}
+
+fn hotkey_pause_for(coord: &P1RuntimeCoordinator) -> Arc<t3k_hooks::HotkeyPauseAggregator> {
+    let key = coord_aux_key(coord);
+    let mut map = aux_runtime().hotkey_pauses.lock().unwrap_or_else(|p| p.into_inner());
+    Arc::clone(map.entry(key).or_insert_with(|| Arc::new(t3k_hooks::HotkeyPauseAggregator::new())))
+}
+
+fn push_muted_flags_if_changed(
+    coord: &P1RuntimeCoordinator,
+    st: &mut RemoteMasterRuntimeState,
+    fullscreen: bool,
+    remote: bool,
+) {
+    let bits = st.window_kit.sync_muted_flags(fullscreen, remote);
+    if st.last_pushed_muted_flags == bits {
+        return;
+    }
+    st.last_pushed_muted_flags = bits;
+    if coord.registry().resident_pid(ResidentRole::OverlayHost).is_none() {
+        return;
+    }
+    let recording = (bits & t3k_ipc::constants::WINDOW_KIT_MUTED_BIT_RECORDING) != 0;
+    let payload = json!({
+        "flags": bits, "fullscreen": fullscreen, "remote": remote, "recording": recording
+    });
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd("windowManager", "setMutedFlags", payload),
+        OutboundPriority::ControlHigh,
+    );
+}
+
+/// 接线 `KeyboardHookEngine` 原生录键 (`hotkey:nativeKeyCaptured`)、`RemoteMasterEngine` 与 `WM_HOTKEY` 健康探针。
+pub(crate) fn wire_native_capture_and_remote_hooks(coord: &Arc<P1RuntimeCoordinator>) {
+    let rt = remote_runtime_for(coord);
+    let reg_cap = Arc::clone(coord.registry());
+    coord.keyboard_hook().set_native_capture_callback(Some(Arc::new(move |combo| {
+        if combo != "Win" && t3k_hooks::HotkeyDef::from_str_def(&combo).is_none() {
+            t3k_warn!("KeyboardHook 原生录键丢弃非法热键: raw={combo}");
+            return;
+        }
+        let reg_bg = Arc::clone(&reg_cap);
+        let _ = thread::Builder::new().name("t3k-native-key-cap".into()).spawn(move || {
+            let _ = reg_bg.send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &HostEnvelope::event("settings", "hotkey:nativeKeyCaptured", json!({ "hotkey": combo })),
+                OutboundPriority::ControlHigh,
+            );
+        });
+    })));
+
+    let rt_hook = Arc::clone(&rt);
+    coord.keyboard_hook().set_remote_master_interceptor(Some(Arc::new(move |ev| {
+        let Ok(mut st) = rt_hook.try_lock() else { return false };
+        if !st.engine.settings().enabled || !st.engine.is_remote_foreground() {
+            return false;
+        }
+        let act_hwnd = st.engine.active_hwnd();
+        let fg_now = unsafe { GetForegroundWindow().0 as usize };
+        if act_hwnd != 0 && fg_now != 0 && fg_now != act_hwnd {
+            st.engine.reset_transient_key_state();
+            return false;
+        }
+        let ctx = t3k_hooks::RemoteKeyEvalContext {
+            vk_code: ev.vk_code, scan_code: ev.scan_code, is_key_up: ev.is_key_up,
+            is_injected: ev.is_injected, ll_flags: ev.ll_flags,
+            live_logical_mod_mask: ev.live_logical_mod_mask,
+            now_tick_ms: ev.now_tick_ms, bypass_injected_for_test: false,
+        };
+        match st.engine.evaluate_low_level_key(&ctx) {
+            t3k_hooks::RemoteTunnelKeyAction::PassThrough => false,
+            t3k_hooks::RemoteTunnelKeyAction::ConsumeAndEmergencyFlush => {
+                drop(st);
+                let _ = thread::Builder::new().name("t3k-remote-flush".into()).spawn(|| {
+                    let _ = input_exec::execute_emergency_modifier_flush();
+                });
+                true
+            }
+            t3k_hooks::RemoteTunnelKeyAction::TunnelPostToForeground {
+                msg, vk, scan_code, is_extended, is_key_up, is_alt_down,
+            } => {
+                let target = if act_hwnd != 0 { act_hwnd } else { fg_now };
+                drop(st);
+                t3k_hooks::post_key_to_remote_target(target, msg, vk, scan_code, is_extended, is_key_up, is_alt_down);
+                true
+            }
+            t3k_hooks::RemoteTunnelKeyAction::PassThroughAndReleaseRemoteWin => {
+                let target = if act_hwnd != 0 { act_hwnd } else { fg_now };
+                drop(st);
+                t3k_hooks::post_key_to_remote_target(target, 0x0101, t3k_hooks::constants::VK_LWIN, 0x5B, true, true, false);
+                false
+            }
+        }
+    })));
+
+    let weak_c = Arc::downgrade(coord);
+    crate::message_loop::register_wm_hotkey_health_probe(
+        coord.hotkeys(),
+        Arc::new(move || {
+            if let Some(c) = weak_c.upgrade() {
+                let _ = ensure_input_hooks_healthy_on_external_trigger(&c);
+            }
+        }),
+    );
+}
+
+/// 从 `ConfigStore` 热同步 `RemoteMasterEngine` 配置（并在关闭时立刻恢复输入法与热键挂起态）。
+pub(crate) fn sync_remote_master_from_config(coord: &P1RuntimeCoordinator) {
+    let settings = load_remote_settings_from_store(coord.config_store());
+    let rt = remote_runtime_for(coord);
+    let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
+    let was_remote = st.engine.is_remote_foreground();
+    let prev_hwnd = st.engine.active_hwnd();
+    st.engine.update_settings(settings.clone());
+    if !settings.enabled && (was_remote || st.engine.is_ime_sanitized()) {
+        let tr = t3k_hooks::RemoteForegroundTransition {
+            is_remote: false, prev_is_remote: was_remote,
+            gained_or_switched_hwnd: None, lost_prev_hwnd: Some(prev_hwnd),
+            was_raw_input: false, classification: t3k_hooks::RemoteClientClassification::NotRemote,
+            active_process: String::new(),
+        };
+        st.engine.apply_transition_ime(&tr, &t3k_hooks::Win32ImeLayoutBackend);
+        let _ = coord.hotkeys().set_remote_suspended(false);
+        let fs = (coord.arbitrator().context_bits() & t3k_hooks::input_context_bits::FULLSCREEN) != 0;
+        push_muted_flags_if_changed(coord, &mut st, fs, false);
+    }
+}
+
+/// 驱动 `RemoteMasterEngine`（22 进程 / 11 类名 / WSLg & DWM Cloaked / `0409` 切窗还原）并增量推送 `setMutedFlags`。
+pub(crate) fn poll_remote_master_and_sync_muted(
+    coord: &P1RuntimeCoordinator,
+    hwnd: usize,
+    exe: &str,
+    cls: &str,
+    fs_suspended: bool,
+) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible};
+
+    let (visible, iconic, cloaked, width_px, height_px, title) = if hwnd != 0 {
+        let h = HWND(hwnd as *mut c_void);
+        let vis = unsafe { IsWindowVisible(h).as_bool() };
+        let ico = unsafe { IsIconic(h).as_bool() };
+        let clk = u32::from(vis && !ico && t3k_hooks::is_hwnd_cloaked(h));
+        let mut rc = RECT::default();
+        let (w, ht) = if unsafe { GetWindowRect(h, &mut rc).is_ok() } {
+            (rc.right - rc.left, rc.bottom - rc.top)
+        } else {
+            (0, 0)
+        };
+        let mut tbuf = [0u16; 128];
+        let tlen = unsafe { GetWindowTextW(h, &mut tbuf) };
+        let title_str = if tlen > 0 { String::from_utf16_lossy(&tbuf[..tlen as usize]) } else { String::new() };
+        (vis, ico, clk, w, ht, title_str)
+    } else {
+        (false, false, 0, 0, 0, String::new())
+    };
+
+    let tr = {
+        let rt = remote_runtime_for(coord);
+        let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
+        let probe = t3k_hooks::RemoteWindowProbe {
+            process_image_path: exe, class_name: cls, window_title: &title,
+            visible, iconic, dwm_cloaked: cloaked, on_current_virtual_desktop: cloaked == 0,
+            width_px, height_px,
+        };
+        let tr = st.engine.on_foreground_changed_with_hwnd(hwnd, &probe);
+        st.engine.apply_transition_ime(&tr, &t3k_hooks::Win32ImeLayoutBackend);
+        push_muted_flags_if_changed(coord, &mut st, fs_suspended, tr.is_remote);
+        tr
+    };
+
+    let _ = coord.hotkeys().set_remote_suspended(tr.is_remote);
+    if tr.lost_prev_hwnd.is_some() && tr.prev_is_remote {
+        let _ = ensure_input_hooks_healthy_on_focus_restore(coord);
+    }
+}
+
+pub(crate) fn build_remote_settings_json(coord: &P1RuntimeCoordinator) -> Value {
+    let rt = remote_runtime_for(coord);
+    let st = rt.lock().unwrap_or_else(|p| p.into_inner());
+    serde_json::to_value(st.engine.settings()).unwrap_or_else(|_| json!({}))
+}
+
+pub(crate) fn update_remote_settings_from_rpc(
+    coord: &P1RuntimeCoordinator,
+    sync: &t3k_config::ConfigDomainSyncBridge,
+    comp: &crate::compliance_guard::ComplianceGuard,
+    payload: &Value,
+) -> Result<Value, t3k_extension_sdk::RpcError> {
+    use t3k_extension_sdk::RpcError;
+    if !payload.is_object() {
+        return Err(RpcError::new("INVALID_PARAMS", "invalid remote settings payload"));
+    }
+    if let Err(err) = comp.check_write_pointer("/remote_boost") {
+        comp.record_audit("remote.updateSettings", "/remote_boost", err.error_code(), "L2");
+        return Err(RpcError::new(err.error_code(), err.to_string()));
+    }
+    if let Some(raw_em) = payload.get("emergencyShortcut") {
+        let Some(em_str) = raw_em.as_str() else {
+            return Err(RpcError::new("INVALID_EMERGENCY_SHORTCUT", "emergencyShortcut must be string"));
+        };
+        if !em_str.trim().is_empty() && !t3k_hooks::parse_emergency_shortcut(em_str).valid {
+            return Err(RpcError::new("INVALID_EMERGENCY_SHORTCUT", format!("unsafe or invalid emergencyShortcut: {em_str}")));
+        }
+    }
+
+    let mut cur = serde_json::to_value(load_remote_settings_from_store(coord.config_store())).unwrap_or_else(|_| json!({}));
+    crate::settings_compat_rpc::deep_merge_json(&mut cur, payload);
+    let next_settings: t3k_hooks::RemoteMasterSettings = serde_json::from_value(cur.clone()).unwrap_or_default();
+
+    coord.config_store().set_value("/remote_boost", cur.clone()).map_err(|e| RpcError::new("CONFIG_SET_FAILED", e))?;
+    let _ = coord.config_store().set_value("/plugins/remote_boost/enabled", json!(next_settings.enabled));
+    let _ = coord.config_store().set_value("/plugins/remote/enabled", json!(next_settings.enabled));
+    sync.on_config_key_changed("/remote_boost");
+    comp.record_audit("remote.updateSettings", "/remote_boost", "ok", "L2");
+    sync_remote_master_from_config(coord);
+
+    if coord.registry().resident_pid(ResidentRole::GpuiHost).is_some() {
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &HostEnvelope::event("remote", "remote:stateChanged", json!({ "enabled": next_settings.enabled })),
+            OutboundPriority::Normal,
+        );
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &HostEnvelope::event("plugins", "plugins:changed", json!({ "id": "remote_boost", "enabled": next_settings.enabled })),
+            OutboundPriority::Normal,
+        );
+    }
+    let mut resp = cur;
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+        obj.insert("success".into(), json!(true));
+    }
+    Ok(resp)
+}
+
+pub(crate) fn build_remote_state_json(coord: &P1RuntimeCoordinator, caps: &t3k_system::RuntimeCapabilitiesHub) -> Value {
+    let snap = caps.snapshot();
+    let rt = remote_runtime_for(coord);
+    let st = rt.lock().unwrap_or_else(|p| p.into_inner());
+    let settings = st.engine.settings();
+    let is_fg = st.engine.is_remote_foreground();
+    let active_proc = st.engine.active_process().to_string();
+    let ime_sanitized = st.engine.is_ime_sanitized();
+    let active_preset = match st.engine.active_classification() {
+        t3k_hooks::RemoteClientClassification::StandardRemote => "standard",
+        t3k_hooks::RemoteClientClassification::RawInputRemote => "raw_input",
+        t3k_hooks::RemoteClientClassification::NotRemote => "",
+    };
+    json!({
+        "enabled": settings.enabled, "isRemoteForeground": is_fg, "remoteActive": is_fg,
+        "activeProcess": active_proc, "detectedApp": active_proc, "activePreset": active_preset,
+        "rescueCombo": settings.emergency_shortcut, "imeSanitized": ime_sanitized, "imeEnforced": ime_sanitized,
+        "hotkeyTunnelEnabled": settings.hotkey_tunnel_enabled, "emergencyFlushEnabled": settings.emergency_flush_enabled,
+        "doubleRightCtrlTrigger": settings.double_right_ctrl_trigger, "imeSanitizerEnabled": settings.ime_sanitizer_enabled,
+        "isRemoteSession": snap.is_remote_session, "renderTier": snap.render_tier.as_str(),
+    })
+}
+
+/// 处理 `hotkey.setPaused` RPC：多调用方引用计数归并 + 原生录键通道 + 鼠标钩子与 WindowKit 录制静音联动。
+pub(crate) fn handle_hotkey_set_paused_rpc(coord: &P1RuntimeCoordinator, payload: &Value) -> Value {
+    let paused = payload.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    let native_capture = paused && payload.get("nativeCapture").and_then(Value::as_bool).unwrap_or(false);
+    let allow_system_combos = native_capture && payload.get("allowSystemCombos").and_then(Value::as_bool).unwrap_or(false);
+    let pause_mouse_hooks = payload.get("pauseMouseHooks").and_then(Value::as_bool).unwrap_or(paused);
+    let source_id = payload
+        .get("source").or_else(|| payload.get("caller")).or_else(|| payload.get("origin"))
+        .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if payload.get("nativeCapture").is_some() || payload.get("allowSystemCombos").is_some() || payload.get("pauseMouseHooks").is_some() {
+                "settings"
+            } else {
+                "capture_binding_popup"
+            }
+        });
+
+    let (eff, active_sources) = hotkey_pause_for(coord).update_source(
+        source_id,
+        t3k_hooks::HotkeyPauseState { paused, native_capture, allow_system_combos, pause_mouse_hooks },
+    );
+
+    coord.arbitrator().set_context_bit(t3k_hooks::input_context_bits::UI_RECORDING_HOTKEY, eff.paused);
+    let summary = coord.hotkeys().set_paused(eff.paused);
+    coord.keyboard_hook().set_native_capture_active(eff.native_capture, eff.allow_system_combos, monotonic_ms());
+    coord.mouse_hook().set_paused(eff.pause_mouse_hooks);
+
+    {
+        let rt = remote_runtime_for(coord);
+        let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
+        let bits = st.window_kit.set_recording_muted(eff.pause_mouse_hooks);
+        if st.last_pushed_muted_flags != bits {
+            st.last_pushed_muted_flags = bits;
+            if coord.registry().resident_pid(ResidentRole::OverlayHost).is_some() {
+                let fs = (bits & t3k_ipc::constants::WINDOW_KIT_MUTED_BIT_FULLSCREEN) != 0;
+                let rem = (bits & t3k_ipc::constants::WINDOW_KIT_MUTED_BIT_REMOTE) != 0;
+                let _ = coord.registry().send_resident_envelope(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope::cmd("windowManager", "setMutedFlags", json!({
+                        "flags": bits, "fullscreen": fs, "remote": rem, "recording": eff.pause_mouse_hooks,
+                    })),
+                    OutboundPriority::ControlHigh,
+                );
+            }
+        }
+    }
+
+    json!({
+        "success": true, "paused": coord.hotkeys().is_paused(),
+        "nativeCapture": eff.native_capture, "allowSystemCombos": eff.allow_system_combos,
+        "pauseMouseHooks": eff.pause_mouse_hooks, "activeSources": active_sources,
+        "attempted": summary.attempted, "recovered": summary.recovered,
+    })
+}
+
+pub(crate) fn ensure_input_hooks_healthy_on_external_trigger(coord: &P1RuntimeCoordinator) -> bool {
+    let Ok(mut slot) = coord.input_hook_thread_mutex().try_lock() else { return true };
+    let Some(ref mut thread_handle) = *slot else { return false };
+    thread_handle.ensure_healthy_on_external_trigger(t3k_hooks::constants::DEFAULT_EXTERNAL_STALE_THRESHOLD_MS)
+}
+
+pub(crate) fn ensure_input_hooks_healthy_on_focus_restore(coord: &P1RuntimeCoordinator) -> bool {
+    let Ok(mut slot) = coord.input_hook_thread_mutex().try_lock() else { return true };
+    let Some(ref mut thread_handle) = *slot else { return false };
+    thread_handle.ensure_healthy_on_focus_restore()
+}
+
+pub(crate) fn cleanup_coordinator_aux_state(coord: &P1RuntimeCoordinator) {
+    let key = coord_aux_key(coord);
+    if let Ok(mut map) = aux_runtime().remote_runtimes.lock() { map.remove(&key); }
+    if let Ok(mut map) = aux_runtime().hotkey_pauses.lock() { map.remove(&key); }
+    crate::message_loop::unregister_wm_hotkey_health_probe(coord.hotkeys());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings_compat_rpc::tests::make_test_root;
+
+    #[test]
+    fn remote_get_state_and_update_settings_reflect_real_22_process_engine() {
+        let root = make_test_root("RemoteBoostE2E");
+        let coord = root.coordinator();
+
+        let init_state = root.dispatch_rpc(RpcRequest {
+            method: "remote.getState".into(), trace_id: "rb-1".into(), payload: json!({}),
+        }).data.unwrap();
+        assert_eq!(init_state["enabled"], json!(false));
+        assert_eq!(init_state["isRemoteForeground"], json!(false));
+        assert_eq!(init_state["remoteActive"], json!(false));
+        assert_eq!(init_state["rescueCombo"], json!("Ctrl+Alt+Backspace"));
+
+        let init_cfg = root.dispatch_rpc(RpcRequest {
+            method: "remote.getSettings".into(), trace_id: "rb-2".into(), payload: json!({}),
+        }).data.unwrap();
+        assert_eq!(init_cfg["enabled"], json!(false));
+        assert_eq!(init_cfg["targetProcesses"].as_array().unwrap().len(), 22);
+        assert_eq!(init_cfg["targetClasses"].as_array().unwrap().len(), 11);
+
+        let upd = root.dispatch_rpc(RpcRequest {
+            method: "remote.updateSettings".into(), trace_id: "rb-3".into(),
+            payload: json!({ "enabled": true, "doubleRightCtrlTrigger": true }),
+        });
+        assert!(upd.ok);
+
+        {
+            let rt = remote_runtime_for(&coord);
+            let mut st = rt.lock().unwrap();
+            let probe = t3k_hooks::RemoteWindowProbe {
+                process_image_path: r"C:\Program Files\RustDesk\RustDesk.exe",
+                class_name: "RustDesk", window_title: "RustDesk",
+                visible: true, iconic: false, dwm_cloaked: 0, on_current_virtual_desktop: true,
+                width_px: 1920, height_px: 1080,
+            };
+            let tr = st.engine.on_foreground_changed_with_hwnd(0x4242, &probe);
+            assert!(tr.is_remote);
+            push_muted_flags_if_changed(&coord, &mut st, false, tr.is_remote);
+            assert_eq!(st.window_kit.muted_flags() & t3k_ipc::constants::WINDOW_KIT_MUTED_BIT_REMOTE, t3k_ipc::constants::WINDOW_KIT_MUTED_BIT_REMOTE);
+        }
+        let _ = coord.hotkeys().set_remote_suspended(true);
+        assert!(coord.hotkeys().is_remote_suspended());
+
+        let live_state = root.dispatch_rpc(RpcRequest {
+            method: "remote.getState".into(), trace_id: "rb-4".into(), payload: json!({}),
+        }).data.unwrap();
+        assert_eq!(live_state["enabled"], json!(true));
+        assert_eq!(live_state["isRemoteForeground"], json!(true));
+        assert_eq!(live_state["remoteActive"], json!(true));
+        assert_eq!(live_state["activeProcess"], json!("RustDesk.exe"));
+        assert_eq!(live_state["detectedApp"], json!("RustDesk.exe"));
+        assert_eq!(live_state["activePreset"], json!("standard"));
+        assert_eq!(live_state["doubleRightCtrlTrigger"], json!(true));
+    }
+
+    #[test]
+    fn hotkey_set_paused_rpc_refcounts_sources_and_drives_native_capture() {
+        let root = make_test_root("SetPausedRefCount");
+        let coord = root.coordinator();
+        coord.keyboard_hook().set_native_capture_allow_external_fg_for_test(true);
+
+        let r1 = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.setPaused".into(), trace_id: "sp-1".into(),
+            payload: json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": false, "pauseMouseHooks": true }),
+        }).data.unwrap();
+        assert_eq!((&r1["paused"], &r1["nativeCapture"], &r1["pauseMouseHooks"], &r1["activeSources"]), (&json!(true), &json!(true), &json!(true), &json!(1)));
+        assert!(coord.keyboard_hook().is_native_capture_active());
+        assert!(coord.mouse_hook().is_paused());
+
+        let r2 = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.setPaused".into(), trace_id: "sp-2".into(), payload: json!({ "paused": true }),
+        }).data.unwrap();
+        assert_eq!(r2["activeSources"], json!(2));
+
+        let r3 = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.setPaused".into(), trace_id: "sp-3".into(), payload: json!({ "paused": false }),
+        }).data.unwrap();
+        assert_eq!((&r3["paused"], &r3["nativeCapture"], &r3["activeSources"]), (&json!(true), &json!(true), &json!(1)));
+        assert!(coord.hotkeys().is_paused());
+
+        let r4 = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.setPaused".into(), trace_id: "sp-4".into(),
+            payload: json!({ "paused": false, "nativeCapture": false, "allowSystemCombos": false, "pauseMouseHooks": false }),
+        }).data.unwrap();
+        assert_eq!((&r4["paused"], &r4["nativeCapture"], &r4["activeSources"]), (&json!(false), &json!(false), &json!(0)));
+        assert!(!coord.hotkeys().is_paused());
+        assert!(!coord.mouse_hook().is_paused());
+    }
 }

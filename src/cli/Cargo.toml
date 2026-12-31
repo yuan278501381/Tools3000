@@ -12,5 +12,5 @@ path = "src/main.rs"
 
 [dependencies]
 # 仅引入层 2 纯 std 零 crates.io 依赖控制契约 (0 第三方依赖)，
-# 保持编译 < 1.5s、单文件约 250KB、冷启动 < 3ms、供应链审计 100% 透明。
+# 保持编译 < 2s、零第三方依赖极致紧凑体积（含 15 工具控制契约约 ~1.09 MB）、冷启动 < 3ms、供应链审计 100% 透明。
 t3k-protocol = { path = "../../crates/t3k-protocol", default-features = false }

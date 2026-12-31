@@ -204,8 +204,12 @@ pub(crate) fn build_root_rows_with_meta(inst: &PinHostInstance, meta: &MenuPoolM
     let i18n = OverlayI18n::global();
     let mut rows = Vec::with_capacity(20);
 
-    // 1. 局部 OCR 选字动态置顶
-    if !inst.ocr_selected_text.is_empty() {
+    // 1. 局部 OCR 选字动态置顶（批注预览态或存在矢量批注时按 Ctrl+C 复制带标注图，不置顶纯文字复制）
+    if !inst.ocr_selected_text.is_empty()
+        && inst.markup_elements.is_empty()
+        && !inst.text_replace_mode
+        && !inst.crop_mode
+    {
         rows.push(MenuRow {
             action: MenuActionKind::CopySelectedText,
             icon: Some(VectorIconId::ActionCopy),

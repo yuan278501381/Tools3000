@@ -2,8 +2,8 @@
 //!
 //! 1:1 对齐 `main:src/capture/PinWindow.cpp:2240-2335` 与 `MarkupSidecarStore` 契约：
 //! - 统一读取 `/capture/filenameTemplate`、`/capture/format`、`/capture/quality`、`/capture/watermarkEnabled`、
-//!   `/capture/keepEditableLayers`、`/capture/reannotateClipboardPolicy`、`/capture/pinLiveTextEnabled`、
-//!   `/capture/pinInteractionMode`、`/hotkeys/Pin Hide All`；
+//!   `/capture/keepEditableLayers`、`/capture/reannotateClipboardPolicy`、`/ocr/liveTextOnPin`、
+//!   `/capture/pinAutoFitOversized`、`/capture/pinInteractionMode`、`/hotkeys/Pin Hide All`；
 //! - 另存为严格委托 P4 `"shell-dialog"` `"saveFile"`（支持 PNG / JPG / WebP / BMP 四格式），绝不在 P3 进程内直调 `comdlg32`；
 //! - 贴图复制与保存出口统一触发 `MarkupSidecarStore::save_sidecar`（受 `keepEditableLayers` 开关守卫）
 //!   并在 `replace_base` 策略下执行 `prune_other_sidecars_for_base_hash`。
@@ -43,6 +43,7 @@ pub struct PinRuntimePreferences {
     pub keep_editable_layers: bool,
     pub reannotate_policy: ReannotateClipboardPolicy,
     pub live_text_enabled: bool,
+    pub auto_fit_oversized: bool,
     pub drag_first_mode: bool,
     pub hide_all_shortcut_text: String,
 }
@@ -58,6 +59,7 @@ impl Default for PinRuntimePreferences {
             keep_editable_layers: true,
             reannotate_policy: ReannotateClipboardPolicy::Append,
             live_text_enabled: true,
+            auto_fit_oversized: true,
             drag_first_mode: false,
             hide_all_shortcut_text: "Ctrl+Alt+Shift+H".to_string(),
         }
@@ -136,11 +138,23 @@ impl PinRuntimePreferences {
             out.reannotate_policy = ReannotateClipboardPolicy::parse(pol);
         }
 
-        if let Some(live) = cap
-            .and_then(|c| c.get("pinLiveTextEnabled"))
+        if let Some(live) = cfg
+            .get("ocr")
+            .and_then(|o| o.get("liveTextOnPin"))
             .and_then(Value::as_bool)
+            .or_else(|| {
+                cap.and_then(|c| c.get("pinLiveTextEnabled"))
+                    .and_then(Value::as_bool)
+            })
         {
             out.live_text_enabled = live;
+        }
+
+        if let Some(auto_fit) = cap
+            .and_then(|c| c.get("pinAutoFitOversized"))
+            .and_then(Value::as_bool)
+        {
+            out.auto_fit_oversized = auto_fit;
         }
 
         if let Some(mode) = cap
@@ -529,4 +543,31 @@ pub fn save_pin_image_with_dialog(pin_id: u64) {
             }
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_runtime_preferences_reads_ocr_live_text_on_pin_and_auto_fit_oversized() {
+        let def = PinRuntimePreferences::from_config_value(&json!({}));
+        assert!(def.live_text_enabled);
+        assert!(def.auto_fit_oversized);
+
+        let cfg_off = PinRuntimePreferences::from_config_value(&json!({
+            "ocr": { "liveTextOnPin": false },
+            "capture": { "pinAutoFitOversized": false }
+        }));
+        assert!(!cfg_off.live_text_enabled);
+        assert!(!cfg_off.auto_fit_oversized);
+
+        // /ocr/liveTextOnPin 优先于旧版遗留字段
+        let cfg_priority = PinRuntimePreferences::from_config_value(&json!({
+            "ocr": { "liveTextOnPin": false },
+            "capture": { "pinLiveTextEnabled": true, "pinAutoFitOversized": true }
+        }));
+        assert!(!cfg_priority.live_text_enabled);
+        assert!(cfg_priority.auto_fit_oversized);
+    }
 }

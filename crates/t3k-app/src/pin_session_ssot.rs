@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use t3k_capture_pin::{
+    PinRectI, PinSessionRawEntry, PinSessionRecord as DiskPinSessionRecord, PinSessionStore,
+};
 use t3k_ipc::{FrameShmHeader, HostEnvelope, SharedMemoryMapping, pin_shm_name};
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_system::fs_atomic::atomic_write_str;
@@ -23,6 +26,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SW_RESTORE, ShowWindow};
 
 const SSOT_MIRROR_FILENAME: &str = "overlay_session_ssot.json";
+const PIN_SESSION_SUBDIR_NAME: &str = "pin_session";
 const DEFAULT_MIRROR_THROTTLE_MS: u64 = 500;
 /// P3 崩溃 50ms 原地重建账本下发指令方法名（与 `t3k-overlay-host::ipc_client` 1:1 对齐）。
 pub const RESTORE_LEDGER_METHOD: &str = "overlay.restoreLedger";
@@ -179,6 +183,8 @@ struct LedgerInner {
     mirror_throttle_ms: u64,
     last_mirror_ms: u64,
     dirty: bool,
+    pin_session_dirty: bool,
+    startup_restore_aborted: bool,
     pins: BTreeMap<u64, PinSessionRecord>,
     pin_shm_handles: HashMap<u64, SharedMemoryMapping>,
     always_on_top: BTreeMap<usize, AlwaysOnTopRecord>,
@@ -231,6 +237,8 @@ impl OverlaySessionLedger {
                 mirror_throttle_ms: DEFAULT_MIRROR_THROTTLE_MS,
                 last_mirror_ms: 0,
                 dirty: false,
+                pin_session_dirty: false,
+                startup_restore_aborted: false,
                 pins: BTreeMap::new(),
                 pin_shm_handles: HashMap::new(),
                 always_on_top: BTreeMap::new(),
@@ -295,6 +303,7 @@ impl OverlaySessionLedger {
         g.pin_shm_handles.insert(record.pin_id, mapping);
         g.pins.insert(record.pin_id, record);
         g.dirty = true;
+        g.pin_session_dirty = true;
         Self::maybe_flush_mirror_locked(&mut g, now_ms, false);
         Ok(mapping_name)
     }
@@ -311,6 +320,7 @@ impl OverlaySessionLedger {
         }
         g.pins.insert(merged.pin_id, merged);
         g.dirty = true;
+        g.pin_session_dirty = true;
         Self::maybe_flush_mirror_locked(&mut g, now_ms, false);
         existed
     }
@@ -322,6 +332,7 @@ impl OverlaySessionLedger {
         g.pin_shm_handles.remove(&pin_id);
         if removed {
             g.dirty = true;
+            g.pin_session_dirty = true;
             Self::maybe_flush_mirror_locked(&mut g, now_ms, false);
         }
         removed
@@ -447,10 +458,252 @@ impl OverlaySessionLedger {
         HostEnvelope::cmd("overlay", RESTORE_LEDGER_METHOD, self.build_restore_ledger_payload())
     }
 
-    /// 强制刷盘 `data_dir/overlay_session_ssot.json`。
+    /// 强制刷盘 `data_dir/overlay_session_ssot.json` 并按需原子持久化 `PinSessionStore`。
     pub fn force_flush_mirror(&self, now_ms: u64) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         Self::maybe_flush_mirror_locked(&mut g, now_ms, true);
+        if g.pin_session_dirty
+            && let Err(err) = Self::persist_pin_session_store_locked(&mut g)
+        {
+            t3k_warn!("持久化 PinSessionStore 失败: {err}");
+        }
+    }
+
+    /// 返回当前非探针模式下 `PinSessionStore` 持久化目录 (`<data_dir>/pin_session`)。
+    pub fn pin_session_dir(&self) -> Option<PathBuf> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .mirror_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|d| d.join(PIN_SESSION_SUBDIR_NAME))
+    }
+
+    /// 返回本轮会话期间贴图账本是否发生过新增/更新/删除变更。
+    pub fn has_pin_session_dirty(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pin_session_dirty
+    }
+
+    /// 标记启动恢复是否因停机信号提前中止（中止时即便外层标志置位也不得用空账本覆盖磁盘会话）。
+    pub fn mark_pin_startup_restore_aborted(&self, aborted: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .startup_restore_aborted = aborted;
+    }
+
+    /// 查询启动恢复是否曾因停机信号提前中止。
+    pub fn is_pin_startup_restore_aborted(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .startup_restore_aborted
+    }
+
+    /// 显式将当前账本内所有活跃贴图及其未压缩 BGRA SHM 帧原子持久化到 `PinSessionStore`。
+    /// 若尚未完成启动恢复（或恢复被停机中止）且本轮未产生贴图变更 (`!pin_session_dirty`)，严禁以空账本覆写清空磁盘会话。
+    pub fn persist_pin_session_to_disk(&self, startup_restore_done: bool) -> Result<usize, String> {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if (!startup_restore_done || g.startup_restore_aborted) && !g.pin_session_dirty {
+            return Ok(0);
+        }
+        Self::persist_pin_session_store_locked(&mut g)
+    }
+
+    /// 清空磁盘持久化的 `PinSessionStore`（用于关闭 `restorePinsOnStartup` 时防陈旧贴图残留）。
+    pub fn clear_persisted_pin_session(&self) -> Result<(), String> {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        g.pin_session_dirty = false;
+        let Some(dir) = g
+            .mirror_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|d| d.join(PIN_SESSION_SUBDIR_NAME))
+        else {
+            return Ok(());
+        };
+        if dir.join("session.json").is_file() {
+            PinSessionStore::new(dir).clear_session()?;
+        }
+        Ok(())
+    }
+
+    /// 从磁盘 `PinSessionStore` 加载会话并执行多屏安全钳位后写入 P1 `OverlaySessionLedger`（分配 BGRA SHM）。
+    pub fn restore_pin_session_from_disk(
+        &self,
+        monitor_work_areas: &[(i32, i32, i32, i32)],
+        primary_work_area: (i32, i32, i32, i32),
+        now_ms: u64,
+    ) -> Result<usize, String> {
+        let Some(session_dir) = self.pin_session_dir() else {
+            return Ok(0);
+        };
+        let store = PinSessionStore::new(session_dir);
+        if !store.has_persisted_session() {
+            return Ok(0);
+        }
+        let monitors: Vec<PinRectI> = monitor_work_areas
+            .iter()
+            .map(|&(l, t, r, b)| PinRectI::new(l, t, r, b))
+            .collect();
+        let primary = PinRectI::new(
+            primary_work_area.0,
+            primary_work_area.1,
+            primary_work_area.2,
+            primary_work_area.3,
+        );
+        let Some((_doc, raw_items)) = store.load_raw_bgra_session(&monitors, primary)? else {
+            return Ok(0);
+        };
+        if raw_items.is_empty() {
+            return Ok(0);
+        }
+
+        let mut next_fallback_id = 100u64;
+        let mut restored = 0usize;
+        for entry in raw_items {
+            let parsed_id = entry
+                .record
+                .id
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|&v| v != 0)
+                .unwrap_or_else(|| {
+                    let id = next_fallback_id;
+                    next_fallback_id = next_fallback_id.saturating_add(1);
+                    id
+                });
+            next_fallback_id = next_fallback_id.max(parsed_id.saturating_add(1));
+
+            let group_id = if entry.record.group_id > 0 {
+                entry.record.group_id.to_string()
+            } else {
+                String::new()
+            };
+            let rec = PinSessionRecord {
+                pin_id: parsed_id,
+                rect: LedgerRect {
+                    x: entry.record.rect.left,
+                    y: entry.record.rect.top,
+                    width: entry.record.rect.width().max(1),
+                    height: entry.record.rect.height().max(1),
+                },
+                dpi: entry.record.dpi.max(96),
+                opacity: entry.record.opacity.clamp(0.1, 1.0),
+                zoom_scale: entry.record.scale.clamp(0.05, 16.0),
+                collapsed: entry.record.collapsed,
+                locked: entry.record.locked,
+                click_through: entry.record.click_through,
+                group_id,
+                note_text: entry.record.note,
+                shm_mapping_name: String::new(),
+                sidecar_key: entry.record.sidecar_key,
+                width: entry.width,
+                height: entry.height,
+                stride: entry.stride,
+                color_profile_crc: 0,
+                rotation_deg: entry.record.rotation_deg,
+                flip_h: entry.record.flip_h,
+                flip_v: entry.record.flip_v,
+                grayscale: entry.record.grayscale,
+                inverted: entry.record.inverted,
+                translate_mode: entry.record.translate_mode,
+                translate_target_lang: entry.record.translate_target_lang,
+                clipboard_item_id: entry.record.clipboard_item_id,
+                content_hash: entry.record.content_hash,
+            };
+            if self
+                .upsert_pin_with_bgra(rec, &entry.bgra_pixels, now_ms)
+                .is_ok()
+            {
+                restored += 1;
+            }
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.pin_session_dirty = false;
+            g.startup_restore_aborted = false;
+        }
+        Ok(restored)
+    }
+
+    fn persist_pin_session_store_locked(g: &mut LedgerInner) -> Result<usize, String> {
+        let Some(session_dir) = g
+            .mirror_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|d| d.join(PIN_SESSION_SUBDIR_NAME))
+        else {
+            g.pin_session_dirty = false;
+            return Ok(0);
+        };
+
+        let mut entries = Vec::with_capacity(g.pins.len());
+        for (&pin_id, rec) in &g.pins {
+            let Some(mapping) = g.pin_shm_handles.get(&pin_id) else {
+                continue;
+            };
+            let min_stride = rec.width.saturating_mul(4);
+            let stride = rec.stride.max(min_stride);
+            let expected = (stride as usize).saturating_mul(rec.height as usize);
+            let total = size_of::<FrameShmHeader>().saturating_add(expected);
+            if rec.width == 0 || rec.height == 0 || mapping.len() < total {
+                continue;
+            }
+            let bgra_pixels = unsafe {
+                let ptr = mapping.as_ptr().add(size_of::<FrameShmHeader>());
+                std::slice::from_raw_parts(ptr, expected).to_vec()
+            };
+            let disk_rec = DiskPinSessionRecord {
+                id: pin_id.to_string(),
+                media_file: String::new(),
+                rect: PinRectI::from_xywh(
+                    rec.rect.x,
+                    rec.rect.y,
+                    rec.rect.width.max(1),
+                    rec.rect.height.max(1),
+                ),
+                orig_width: rec.width,
+                orig_height: rec.height,
+                scale: rec.zoom_scale,
+                opacity: rec.opacity,
+                group_id: rec.group_id.trim().parse::<i32>().unwrap_or(0),
+                collapsed: rec.collapsed,
+                always_on_top: true,
+                click_through: rec.click_through,
+                show_shadow: true,
+                show_border: true,
+                inverted: rec.inverted,
+                grayscale: rec.grayscale,
+                note: rec.note_text.clone(),
+                source_text: String::new(),
+                dpi: rec.dpi.max(96),
+                locked: rec.locked,
+                sidecar_key: rec.sidecar_key.clone(),
+                clipboard_item_id: rec.clipboard_item_id,
+                content_hash: rec.content_hash.clone(),
+                rotation_deg: rec.rotation_deg,
+                flip_h: rec.flip_h,
+                flip_v: rec.flip_v,
+                translate_mode: rec.translate_mode.clone(),
+                translate_target_lang: rec.translate_target_lang.clone(),
+            };
+            entries.push(PinSessionRawEntry {
+                record: disk_rec,
+                width: rec.width,
+                height: rec.height,
+                stride,
+                bgra_pixels,
+            });
+        }
+
+        let count = PinSessionStore::new(session_dir).save_raw_bgra_entries(&entries, -1, false)?;
+        g.pin_session_dirty = false;
+        Ok(count)
     }
 
     fn maybe_flush_mirror_locked(g: &mut LedgerInner, now_ms: u64, force: bool) {
@@ -610,6 +863,26 @@ mod tests {
         assert!(ledger.restore_tray_minimized_hwnd(0x1001, 1200));
         drop(ledger);
         assert_eq!(*restorer.restored.lock().unwrap(), vec![0x1001, 0x2002]);
+
+        // 模拟程序重启：从磁盘 PinSessionStore 恢复贴图至新账本并分配全新 BGRA SHM
+        let ledger2 = OverlaySessionLedger::with_restorer(
+            &ns,
+            std::process::id(),
+            Some(&dir),
+            false,
+            Arc::new(MockRestorer::new()),
+        );
+        let restored_cnt = ledger2
+            .restore_pin_session_from_disk(&[(0, 0, 1920, 1040)], (0, 0, 1920, 1040), 2000)
+            .unwrap();
+        assert_eq!(restored_cnt, 1);
+        let snap2 = ledger2.snapshot();
+        assert_eq!(snap2.pins.len(), 1);
+        assert_eq!(snap2.pins[0].pin_id, 42);
+        assert_eq!(snap2.pins[0].note_text, "hello");
+        assert_eq!(snap2.pins[0].sidecar_key, "sc_42");
+        assert!(ledger2.is_pin_shm_alive(42));
+        drop(ledger2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

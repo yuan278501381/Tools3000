@@ -111,10 +111,24 @@ fn detect_vertical_ui_dividers(
 
     let mut occupied = vec![false; w];
     for b in blocks {
-        let x0 = (b.box_rect.x + 2).clamp(0, (w - 1) as i32) as usize;
-        let x1 = (b.box_rect.right() - 2).clamp(0, (w - 1) as i32) as usize;
-        for slot in &mut occupied[x0..=x1] {
-            *slot = true;
+        if b.box_rect.width <= 0 || b.box_rect.height <= 0 {
+            continue;
+        }
+        // 窄块（宽 <= 4）严禁向内各缩 2px，否则 x0 > x1 触发切片越界 panic
+        let (raw_x0, raw_x1) = if b.box_rect.width > 4 {
+            (b.box_rect.x + 2, b.box_rect.right() - 2)
+        } else {
+            (b.box_rect.x, b.box_rect.right() - 1)
+        };
+        if raw_x1 < 0 || raw_x0 >= w as i32 {
+            continue;
+        }
+        let x0 = raw_x0.clamp(0, (w - 1) as i32) as usize;
+        let x1 = raw_x1.clamp(0, (w - 1) as i32) as usize;
+        if x0 <= x1 {
+            for slot in &mut occupied[x0..=x1] {
+                *slot = true;
+            }
         }
     }
 
@@ -169,6 +183,95 @@ fn detect_vertical_ui_dividers(
     dividers
 }
 
+/// 检测代码编辑器左侧连续递增行号槽（如 `1, 2, 3, ...`）与右侧代码体之间的分割 X 坐标。
+fn detect_code_line_number_gutter_divider(
+    blocks: &[AtomicLayoutBlock],
+    med_h: f32,
+) -> Option<f32> {
+    if blocks.len() < 6 {
+        return None;
+    }
+    let row_tol = 4.0f32.max(med_h * 0.34);
+    let mut sorted: Vec<&AtomicLayoutBlock> = blocks.iter().collect();
+    sorted.sort_by(|a, b| a.cy().total_cmp(&b.cy()).then_with(|| a.left().total_cmp(&b.left())));
+
+    let mut rows: Vec<Vec<&AtomicLayoutBlock>> = Vec::new();
+    for blk in sorted {
+        if let Some(last) = rows.last_mut()
+            && (blk.cy() - last[0].cy()).abs() <= row_tol
+        {
+            last.push(blk);
+        } else {
+            rows.push(vec![blk]);
+        }
+    }
+    if rows.len() < 3 {
+        return None;
+    }
+
+    let mut gutter_nums: Vec<u32> = Vec::new();
+    let mut gutter_rights: Vec<f32> = Vec::new();
+    let mut code_lefts: Vec<f32> = Vec::new();
+    let mut min_gutter_left = f32::MAX;
+
+    for r in &mut rows {
+        r.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        if r.len() < 2 {
+            continue;
+        }
+        let first = r[0];
+        let txt = first.text.trim();
+        if txt.is_empty()
+            || txt.len() > 4
+            || (txt.len() > 1 && txt.starts_with('0'))
+            || !txt.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let Ok(num) = txt.parse::<u32>() else {
+            continue;
+        };
+        if num == 0 || num > 9999 {
+            continue;
+        }
+        let second = r[1];
+        let gap = second.left() - first.right();
+        if gap < 4.0 {
+            continue;
+        }
+        min_gutter_left = min_gutter_left.min(first.left());
+        gutter_nums.push(num);
+        gutter_rights.push(first.right());
+        code_lefts.push(second.left());
+    }
+
+    if gutter_nums.len() < 3 {
+        return None;
+    }
+    let mut step_one_hits = 0usize;
+    for w in gutter_nums.windows(2) {
+        if w[1] == w[0] + 1 {
+            step_one_hits += 1;
+        } else if w[1] <= w[0] {
+            return None;
+        }
+    }
+    let transitions = gutter_nums.len() - 1;
+    if step_one_hits * 4 < transitions * 3 {
+        return None;
+    }
+
+    let max_gutter_right = gutter_rights.iter().copied().fold(f32::MIN, f32::max);
+    let min_code_left = code_lefts.iter().copied().fold(f32::MAX, f32::min);
+    if min_code_left <= max_gutter_right + 3.0 {
+        return None;
+    }
+    if (max_gutter_right - min_gutter_left) > med_h * 4.2 {
+        return None;
+    }
+    Some((max_gutter_right + min_code_left) * 0.5)
+}
+
 fn find_best_horizontal_split(blocks: &[AtomicLayoutBlock], med_h: f32) -> Option<f32> {
     if blocks.len() < 2 {
         return None;
@@ -204,6 +307,7 @@ fn find_best_vertical_split(
     blocks: &[AtomicLayoutBlock],
     med_h: f32,
     dividers: &[f32],
+    code_gutter_x: Option<f32>,
     merge_word_tokens: bool,
 ) -> Option<f32> {
     if blocks.len() < 2 {
@@ -237,7 +341,11 @@ fn find_best_vertical_split(
         return None;
     }
 
-    let min_cand_gap = 10.0f32.max(med_h * 0.70);
+    let min_cand_gap = if code_gutter_x.is_some() {
+        (med_h * 0.70).clamp(4.0, 10.0)
+    } else {
+        10.0f32.max(med_h * 0.70)
+    };
     let classic_corridor = 14.0f32.max(med_h * 1.55);
     let sync_tol = 3.6f32.max(med_h * 0.24);
     let mut best: Option<(f32, f32)> = None;
@@ -246,7 +354,9 @@ fn find_best_vertical_split(
         let gap_l = w[0].1;
         let gap_r = w[1].0;
         let gap_w = gap_r - gap_l;
-        if gap_w < min_cand_gap {
+        let is_code_gutter_split =
+            code_gutter_x.is_some_and(|gx| gx >= gap_l - 3.0 && gx <= gap_r + 3.0);
+        if gap_w < min_cand_gap || (!is_code_gutter_split && gap_w < 10.0f32.max(med_h * 0.70)) {
             continue;
         }
         let mid_x = (gap_l + gap_r) * 0.5;
@@ -325,7 +435,8 @@ fn find_best_vertical_split(
             && global_sync >= 0.65
             && min_sync >= 0.85;
 
-        let should_split = if gap_w >= 440.0f32.max(med_h * 24.0)
+        let should_split = if is_code_gutter_split
+            || gap_w >= 440.0f32.max(med_h * 24.0)
             || (has_ui_divider && global_sync < 0.68 && max_rows >= 2)
         {
             true
@@ -560,57 +671,56 @@ fn cluster_aligned_rows_in_region(
     }
 }
 
+struct XyCutConfig<'a> {
+    dividers: &'a [f32],
+    code_gutter_x: Option<f32>,
+    merge_word_tokens: bool,
+}
+
+struct XyCutAccumulator<'a> {
+    next_region_id: &'a mut i32,
+    next_aligned_row_id: &'a mut i32,
+    out_results: &'a mut Vec<OcrResult>,
+}
+
 fn recursive_xy_cut(
     blocks: Vec<AtomicLayoutBlock>,
-    dividers: &[f32],
-    merge_word_tokens: bool,
+    cfg: &XyCutConfig<'_>,
     depth: u32,
-    next_region_id: &mut i32,
-    next_aligned_row_id: &mut i32,
-    out_results: &mut Vec<OcrResult>,
+    acc: &mut XyCutAccumulator<'_>,
 ) {
     if blocks.is_empty() {
         return;
     }
     if blocks.len() == 1 || depth >= 10 {
-        let rid = *next_region_id;
-        *next_region_id += 1;
+        let rid = *acc.next_region_id;
+        *acc.next_region_id += 1;
         cluster_aligned_rows_in_region(
             blocks,
             rid,
-            next_aligned_row_id,
-            merge_word_tokens,
-            out_results,
+            acc.next_aligned_row_id,
+            cfg.merge_word_tokens,
+            acc.out_results,
         );
         return;
     }
 
     let med_h = compute_median_block_height(&blocks);
 
-    // 1. 优先检查垂直分栏走廊（多栏正文/双面板），再检查水平跨栏大间距（页眉/正栏/页脚）
-    if let Some(split_x) = find_best_vertical_split(&blocks, med_h, dividers, merge_word_tokens) {
+    // 1. 优先检查垂直分栏走廊（多栏正文/双面板/代码行号槽），再检查水平跨栏大间距（页眉/正栏/页脚）
+    if let Some(split_x) = find_best_vertical_split(
+        &blocks,
+        med_h,
+        cfg.dividers,
+        cfg.code_gutter_x,
+        cfg.merge_word_tokens,
+    ) {
         let has_both = blocks.iter().any(|b| b.cx() < split_x)
             && blocks.iter().any(|b| b.cx() >= split_x);
         if has_both {
             let (left, right): (Vec<_>, Vec<_>) = blocks.into_iter().partition(|b| b.cx() < split_x);
-            recursive_xy_cut(
-                left,
-                dividers,
-                merge_word_tokens,
-                depth + 1,
-                next_region_id,
-                next_aligned_row_id,
-                out_results,
-            );
-            recursive_xy_cut(
-                right,
-                dividers,
-                merge_word_tokens,
-                depth + 1,
-                next_region_id,
-                next_aligned_row_id,
-                out_results,
-            );
+            recursive_xy_cut(left, cfg, depth + 1, acc);
+            recursive_xy_cut(right, cfg, depth + 1, acc);
             return;
         }
     }
@@ -620,36 +730,20 @@ fn recursive_xy_cut(
             && blocks.iter().any(|b| b.cy() >= split_y);
         if has_both {
             let (top, bot): (Vec<_>, Vec<_>) = blocks.into_iter().partition(|b| b.cy() < split_y);
-            recursive_xy_cut(
-                top,
-                dividers,
-                merge_word_tokens,
-                depth + 1,
-                next_region_id,
-                next_aligned_row_id,
-                out_results,
-            );
-            recursive_xy_cut(
-                bot,
-                dividers,
-                merge_word_tokens,
-                depth + 1,
-                next_region_id,
-                next_aligned_row_id,
-                out_results,
-            );
+            recursive_xy_cut(top, cfg, depth + 1, acc);
+            recursive_xy_cut(bot, cfg, depth + 1, acc);
             return;
         }
     }
 
-    let rid = *next_region_id;
-    *next_region_id += 1;
+    let rid = *acc.next_region_id;
+    *acc.next_region_id += 1;
     cluster_aligned_rows_in_region(
         blocks,
         rid,
-        next_aligned_row_id,
-        merge_word_tokens,
-        out_results,
+        acc.next_aligned_row_id,
+        cfg.merge_word_tokens,
+        acc.out_results,
     );
 }
 
@@ -696,18 +790,22 @@ pub fn assemble_lines_with_xycut(
     }
 
     let dividers = detect_vertical_ui_dividers(source_image, &blocks);
+    let med_h = compute_median_block_height(&blocks);
+    let code_gutter_x = detect_code_line_number_gutter_divider(&blocks, med_h);
     let mut out = Vec::new();
     let mut next_region = 0;
     let mut next_row = 0;
-    recursive_xy_cut(
-        blocks,
-        &dividers,
-        true,
-        0,
-        &mut next_region,
-        &mut next_row,
-        &mut out,
-    );
+    let cfg = XyCutConfig {
+        dividers: &dividers,
+        code_gutter_x,
+        merge_word_tokens: true,
+    };
+    let mut acc = XyCutAccumulator {
+        next_region_id: &mut next_region,
+        next_aligned_row_id: &mut next_row,
+        out_results: &mut out,
+    };
+    recursive_xy_cut(blocks, &cfg, 0, &mut acc);
     out
 }
 
@@ -737,18 +835,22 @@ pub fn assemble_recognized_blocks_with_layout(
         });
     }
     let dividers = detect_vertical_ui_dividers(source_image, &blocks);
+    let med_h = compute_median_block_height(&blocks);
+    let code_gutter_x = detect_code_line_number_gutter_divider(&blocks, med_h);
     let mut out = Vec::new();
     let mut next_region = 0;
     let mut next_row = 0;
-    recursive_xy_cut(
-        blocks,
-        &dividers,
-        false,
-        0,
-        &mut next_region,
-        &mut next_row,
-        &mut out,
-    );
+    let cfg = XyCutConfig {
+        dividers: &dividers,
+        code_gutter_x,
+        merge_word_tokens: false,
+    };
+    let mut acc = XyCutAccumulator {
+        next_region_id: &mut next_region,
+        next_aligned_row_id: &mut next_row,
+        out_results: &mut out,
+    };
+    recursive_xy_cut(blocks, &cfg, 0, &mut acc);
     out
 }
 
@@ -1051,5 +1153,81 @@ mod tests {
             None,
             None
         ));
+    }
+
+    #[test]
+    fn narrow_blocks_width_1_2_3_and_oob_never_panic_during_divider_detection() {
+        use crate::types::{OcrImage, OcrPixelFormat};
+
+        // 构造 >= 64x64 含竖向分割线的源图，强制触发 detect_vertical_ui_dividers
+        let mut img = OcrImage::filled(480, 120, OcrPixelFormat::Gray8, [250, 0, 0, 0]).unwrap();
+        for y in 0..120 {
+            img.set_pixel(240, y, &[160]);
+        }
+
+        // 混合宽为 1, 2, 3, 4 的窄词块（如单字符 I/1/竖线伪框），以及右边缘和越界块
+        let raw_blocks = vec![
+            OcrResult::new("I", 0.95, PixelRect::new(351, 20, 1, 18)),
+            OcrResult::new("1", 0.95, PixelRect::new(100, 20, 2, 18)),
+            OcrResult::new("|", 0.95, PixelRect::new(180, 20, 3, 18)),
+            OcrResult::new("!", 0.95, PixelRect::new(200, 20, 4, 18)),
+            OcrResult::new("X", 0.95, PixelRect::new(478, 20, 2, 18)),
+            OcrResult::new("CellA", 0.95, PixelRect::new(20, 60, 80, 20)),
+            OcrResult::new("CellB", 0.95, PixelRect::new(280, 60, 90, 20)),
+        ];
+        let ordered = assemble_recognized_blocks_with_layout(raw_blocks, Some(&img));
+        assert_eq!(ordered.len(), 4);
+
+        // 同时验证 WinRT token 路径 assemble_lines_with_xycut 遇到 width=1,2,3 窄块不崩溃
+        let tokens = vec![
+            OcrWordToken {
+                text: "1".into(),
+                x: 351.0,
+                y: 20.0,
+                w: 1.0,
+                h: 18.0,
+                native_line_id: 0,
+                native_line_top: 20.0,
+                native_line_bottom: 38.0,
+            },
+            OcrWordToken {
+                text: "I".into(),
+                x: 120.0,
+                y: 20.0,
+                w: 2.0,
+                h: 18.0,
+                native_line_id: 0,
+                native_line_top: 20.0,
+                native_line_bottom: 38.0,
+            },
+            OcrWordToken {
+                text: ":".into(),
+                x: 160.0,
+                y: 20.0,
+                w: 3.0,
+                h: 18.0,
+                native_line_id: 0,
+                native_line_top: 20.0,
+                native_line_bottom: 38.0,
+            },
+        ];
+        let winrt_lines = assemble_lines_with_xycut(tokens, 1.0, 0, 480, 120, Some(&img));
+        assert!(!winrt_lines.is_empty());
+    }
+
+    #[test]
+    fn code_line_number_gutter_is_isolated_into_separate_layout_region() {
+        let blocks = vec![
+            OcrResult::new("10", 0.96, PixelRect::new(12, 20, 18, 18)),
+            OcrResult::new("fn main() {", 0.96, PixelRect::new(46, 20, 120, 18)),
+            OcrResult::new("11", 0.96, PixelRect::new(12, 46, 18, 18)),
+            OcrResult::new("    let x = 42;", 0.96, PixelRect::new(46, 46, 140, 18)),
+            OcrResult::new("12", 0.96, PixelRect::new(12, 72, 18, 18)),
+            OcrResult::new("}", 0.96, PixelRect::new(46, 72, 14, 18)),
+        ];
+        let ordered = assemble_recognized_blocks_with_layout(blocks, None);
+        let texts: Vec<&str> = ordered.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec!["10", "11", "12", "fn main() {", "    let x = 42;", "}"]);
+        assert_ne!(ordered[0].layout_region_id, ordered[3].layout_region_id);
     }
 }

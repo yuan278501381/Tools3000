@@ -1053,10 +1053,39 @@ pub(crate) fn accept_duplex_named_pipe(h: windows::Win32::Foundation::HANDLE) ->
     Ok(unsafe { std::fs::File::from_raw_handle(h.0) })
 }
 
+pub(crate) const SELECTION_COPY_POLL_STEP_MS: u64 = 15;
+pub(crate) const SELECTION_COPY_MAX_WAIT_MS: u64 = 600;
+#[cfg(test)]
+pub(crate) const SELECTION_COPY_MAX_POLL_ITERS: usize =
+    (SELECTION_COPY_MAX_WAIT_MS / SELECTION_COPY_POLL_STEP_MS) as usize;
+
+/// 按固定步进与最大时间预算轮询剪贴板序列号变化（支持早到早退与无选区零泄漏）。
+pub(crate) fn poll_selection_clipboard_with_budget<FCheck, FRead>(
+    seq_before: u32,
+    poll_step: std::time::Duration,
+    max_wait: std::time::Duration,
+    mut current_seq: FCheck,
+    mut read_text: FRead,
+) -> (bool, String, usize)
+where
+    FCheck: FnMut() -> u32,
+    FRead: FnMut() -> Option<String>,
+{
+    let step_ms = poll_step.as_millis().max(1);
+    let max_iters = max_wait.as_millis().div_ceil(step_ms).max(1) as usize;
+    for iter in 1..=max_iters {
+        thread::sleep(poll_step);
+        if current_seq() != seq_before {
+            return (true, read_text().unwrap_or_default(), iter);
+        }
+    }
+    (false, String::new(), max_iters)
+}
+
 /// 无损抓取当前选区文本：
 /// 1. 优先通过 Win32 原生编辑控件 (`EM_GETSEL` + `WM_GETTEXT`) 直接零污染读取；
 /// 2. 回退 `Ctrl+C` 抓取前先完整备份剪贴板（文本 / PNG 图片 / `CF_HDROP` 文件 / 空剪贴板），
-///    抓取结束后原样无损恢复（原剪贴板为空则清空），彻底杜绝破坏用户剪贴板图片或文件！
+///    在 `600ms` 慢拷贝自适应窗口内以 `15ms` 步进早到早退读取，抓取结束后原样无损恢复！
 pub(crate) fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String {
     if let Some(direct) = selection_translate::try_read_native_edit_selection_direct()
         && !direct.trim().is_empty()
@@ -1144,17 +1173,21 @@ pub(crate) fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator
         );
     }
 
-    let mut captured = String::new();
-    for _ in 0..14 {
-        thread::sleep(std::time::Duration::from_millis(15));
-        if unsafe { GetClipboardSequenceNumber() } != seq_before {
+    let bound_hwnd = coord.bound_hwnd_raw() as usize;
+    let (_seq_changed, captured, _polls) = poll_selection_clipboard_with_budget(
+        seq_before,
+        std::time::Duration::from_millis(SELECTION_COPY_POLL_STEP_MS),
+        std::time::Duration::from_millis(SELECTION_COPY_MAX_WAIT_MS),
+        || unsafe { GetClipboardSequenceNumber() },
+        || {
             let mut s = ScopedClipboardSession::new_win32();
-            if s.open(coord.bound_hwnd_raw() as usize, 3, 10, None) {
-                captured = read_clipboard_unicode_text_locked().unwrap_or_default();
+            if s.open(bound_hwnd, 3, 10, None) {
+                read_clipboard_unicode_text_locked()
+            } else {
+                None
             }
-            break;
-        }
-    }
+        },
+    );
 
     if unsafe { GetClipboardSequenceNumber() } != seq_before {
         match backup {

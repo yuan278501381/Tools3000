@@ -704,7 +704,7 @@ pub fn command_for_tool_id(id: &str, prefs: &MarkupPreferences) -> Option<Toolba
         "watermark" => ToolbarCommand::ToggleCaptureWatermark,
         "aspect_ratio" => ToolbarCommand::ToggleAspectRatioPopup,
         "copy" => ToolbarCommand::Copy,
-        "save" => ToolbarCommand::QuickSave,
+        "save" => ToolbarCommand::SaveAs,
         _ => return None,
     })
 }

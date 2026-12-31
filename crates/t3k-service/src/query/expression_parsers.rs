@@ -1677,3 +1677,172 @@ fn match_syllable_prefix_dp(tokens: &[PinyinToken], pat: &[u8]) -> bool {
         false
     }
 }
+
+/// 单路径段/文件名通配符 + 拼音混合匹配（支持 `*gzml*`、`gzml*`、`g*z` 与全拼/多音字）。
+pub(crate) fn match_segment_with_pinyin(
+    seg_raw: &str,
+    seg_lower: &str,
+    pat_seg_lower: &str,
+) -> bool {
+    if pat_seg_lower.is_empty() {
+        return true;
+    }
+    let has_wc = pat_seg_lower.contains('*') || pat_seg_lower.contains('?');
+    if has_wc {
+        if wildcard_match_lower(seg_lower, pat_seg_lower) {
+            return true;
+        }
+    } else if seg_lower.contains(pat_seg_lower) {
+        return true;
+    }
+
+    if !pat_seg_lower.is_ascii() || seg_raw.is_empty() {
+        return false;
+    }
+    if !has_wc {
+        return matches_pinyin_query(seg_raw, pat_seg_lower);
+    }
+
+    let core = pat_seg_lower.trim_matches('*');
+    if core.is_empty() {
+        return true;
+    }
+    if !core.contains('*') && !core.contains('?') {
+        let leading_star = pat_seg_lower.starts_with('*');
+        let trailing_star = pat_seg_lower.ends_with('*');
+        if leading_star && trailing_star {
+            return matches_pinyin_query(seg_raw, core);
+        }
+        if !leading_star && trailing_star {
+            let initials = compute_pinyin_initials_ascii(seg_raw);
+            if initials.starts_with(core) {
+                return true;
+            }
+            // 支持全拼前缀（如 gongzuo* 匹配 工作目录）
+            if matches_pinyin_query(seg_raw, core) {
+                let first_b = core.as_bytes()[0];
+                if let Some(first_ch) = seg_raw.chars().find(|c| c.is_ascii_alphanumeric() || !c.is_ascii()) {
+                    let ok_head = if first_ch.is_ascii_alphanumeric() {
+                        (first_ch as u8).to_ascii_lowercase() == first_b
+                    } else {
+                        t3k_search::lookup_hanzi_primary_pinyin(first_ch)
+                            .and_then(|s| s.as_bytes().first().copied())
+                            == Some(first_b)
+                            || t3k_search::lookup_hanzi_alt_pinyin(first_ch)
+                                .and_then(|s| s.as_bytes().first().copied())
+                                == Some(first_b)
+                    };
+                    if ok_head {
+                        return true;
+                    }
+                }
+            }
+        } else if leading_star && !trailing_star {
+            let initials = compute_pinyin_initials_ascii(seg_raw);
+            if initials.ends_with(core) {
+                return true;
+            }
+        }
+    }
+
+    let initials = compute_pinyin_initials_ascii(seg_raw);
+    wildcard_match_lower(&initials, pat_seg_lower)
+}
+
+/// 跨斜杠路径段通配符 + 拼音匹配（如 `*gzml*\*user*` 匹配 `C:\Work\工作目录\Demo\user_guide.txt`）。
+pub(crate) fn matches_cross_slash_pinyin_path(
+    full_path_raw: &str,
+    lower_path: &str,
+    pat_lower: &str,
+) -> bool {
+    if pat_lower.is_empty() || !pat_lower.is_ascii() {
+        return false;
+    }
+    let norm_raw = if full_path_raw.contains('/') {
+        std::borrow::Cow::Owned(full_path_raw.replace('/', "\\"))
+    } else {
+        std::borrow::Cow::Borrowed(full_path_raw)
+    };
+    let raw_segs: Vec<&str> = norm_raw.split('\\').filter(|s| !s.is_empty()).collect();
+    let low_segs: Vec<&str> = lower_path.split('\\').filter(|s| !s.is_empty()).collect();
+    if raw_segs.is_empty() || raw_segs.len() != low_segs.len() {
+        return false;
+    }
+
+    if !pat_lower.contains('\\') {
+        return raw_segs
+            .iter()
+            .zip(low_segs.iter())
+            .any(|(r, l)| match_segment_with_pinyin(r, l, pat_lower));
+    }
+
+    let is_abs_anchored = is_drive_path_prefix(pat_lower) || pat_lower.starts_with(r"\\");
+    let mut steps: Vec<(&str, bool)> = Vec::new();
+    let mut pending_skip = false;
+    let mut prev_ended_with_star = false;
+
+    for raw_part in pat_lower.split('\\') {
+        if raw_part.is_empty() || raw_part.bytes().all(|b| b == b'*') {
+            pending_skip = true;
+            continue;
+        }
+        let allow_skip = if steps.is_empty() {
+            !is_abs_anchored || pending_skip || raw_part.starts_with('*')
+        } else {
+            pending_skip || prev_ended_with_star || raw_part.starts_with('*')
+        };
+        steps.push((raw_part, allow_skip));
+        pending_skip = false;
+        prev_ended_with_star = raw_part.ends_with('*');
+    }
+
+    if steps.is_empty() {
+        return true;
+    }
+    if steps.len() > raw_segs.len() {
+        return false;
+    }
+
+    let n_paths = raw_segs.len();
+    let n_steps = steps.len();
+    let mut dead = vec![false; (n_paths + 1) * (n_steps + 1)];
+
+    fn dfs(
+        p_idx: usize,
+        s_idx: usize,
+        raw_segs: &[&str],
+        low_segs: &[&str],
+        steps: &[(&str, bool)],
+        dead: &mut [bool],
+    ) -> bool {
+        let n_paths = raw_segs.len();
+        let n_steps = steps.len();
+        if s_idx == n_steps {
+            return true;
+        }
+        if p_idx >= n_paths {
+            return false;
+        }
+        let key = p_idx * (n_steps + 1) + s_idx;
+        if dead[key] {
+            return false;
+        }
+        let (pat_seg, allow_skip) = steps[s_idx];
+        let max_start = if allow_skip {
+            n_paths.saturating_sub(n_steps - s_idx)
+        } else {
+            p_idx
+        };
+        for i in p_idx..=max_start {
+            if match_segment_with_pinyin(raw_segs[i], low_segs[i], pat_seg)
+                && dfs(i + 1, s_idx + 1, raw_segs, low_segs, steps, dead)
+            {
+                return true;
+            }
+        }
+        dead[key] = true;
+        false
+    }
+
+    dfs(0, 0, &raw_segs, &low_segs, &steps, &mut dead)
+}

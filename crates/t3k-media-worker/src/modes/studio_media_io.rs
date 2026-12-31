@@ -1456,6 +1456,11 @@ pub(crate) enum StudioVideoEncoder {
 }
 
 impl StudioVideoEncoder {
+    /// 判断当前封装编码器是否原生支持 VFR 静态帧跳帧（仅 FFmpeg `libvpx-vp9` 支持；硬件 MFT 必须保持 CFR）。
+    pub(crate) const fn supports_vfr(&self) -> bool {
+        matches!(self, Self::FfmpegWebm(_))
+    }
+
     pub(crate) fn create(
         width: u32,
         height: u32,

@@ -4,7 +4,6 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
@@ -23,11 +22,202 @@ use super::{
     open_folder_or_select_with_config, open_whitelisted_url, probe_local_path_nonblocking,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchLaunchRoute {
+    /// 目标要求提权（`runas`）：保持高权限提权执行。
+    ElevatedRunAs,
+    /// 当前宿主提权运行且非提权启动目标：优先走 Medium-IL 降权启动（`IShellDispatch2` / Explorer Token）。
+    DemotedMediumIl,
+    /// 当前宿主非提权运行：直接常规启动。
+    DirectOpen,
+}
+
+#[inline]
+fn resolve_search_launch_route(verb: Option<&str>, current_elevated: bool) -> SearchLaunchRoute {
+    let is_runas = verb
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("runas"));
+    if is_runas {
+        SearchLaunchRoute::ElevatedRunAs
+    } else if current_elevated {
+        SearchLaunchRoute::DemotedMediumIl
+    } else {
+        SearchLaunchRoute::DirectOpen
+    }
+}
+
+#[cfg(windows)]
+fn try_shell_dispatch_medium_il(file: &str, params: Option<&str>) -> bool {
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoUninitialize, IServiceProvider,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+        SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{BSTR, Interface};
+
+    struct ScopedSta(bool);
+    impl Drop for ScopedSta {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let _sta = ScopedSta(hr.is_ok());
+
+    let Ok(shell_windows) =
+        (unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) })
+    else {
+        return false;
+    };
+    let mut hwnd_desk = 0i32;
+    let empty = VARIANT::default();
+    let Ok(disp) = (unsafe {
+        shell_windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_desk, SWFO_NEEDDISPATCH)
+    }) else {
+        return false;
+    };
+    let Ok(sp) = disp.cast::<IServiceProvider>() else {
+        return false;
+    };
+    let Ok(browser) = (unsafe { sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) }) else {
+        return false;
+    };
+    let Ok(view) = (unsafe { browser.QueryActiveShellView() }) else {
+        return false;
+    };
+    let Ok(folder_view_dual) =
+        (unsafe { view.GetItemObject::<IShellFolderViewDual>(SVGIO_BACKGROUND) })
+    else {
+        return false;
+    };
+    let Ok(app_disp) = (unsafe { folder_view_dual.Application() }) else {
+        return false;
+    };
+    let Ok(shell_dispatch) = app_disp.cast::<IShellDispatch2>() else {
+        return false;
+    };
+
+    let file_bstr = BSTR::from(file);
+    let v_args = VARIANT::from(BSTR::from(params.unwrap_or("")));
+    let v_dir = VARIANT::from(BSTR::from(""));
+    let v_op = VARIANT::from(BSTR::from("open"));
+    let v_show = VARIANT::from(SW_SHOWNORMAL.0);
+
+    unsafe {
+        shell_dispatch
+            .ShellExecute(&file_bstr, &v_args, &v_dir, &v_op, &v_show)
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+fn is_direct_executable_target(file: &str) -> bool {
+    let low = file.trim().trim_matches('"').to_ascii_lowercase();
+    if low.starts_with("shell:") || low.starts_with("ms-settings:") || low.contains("://") {
+        return false;
+    }
+    low.ends_with(".exe") || (!low.contains('\\') && !low.contains('/') && !low.contains('.'))
+}
+
+#[cfg(windows)]
+fn try_demoted_token_create_process(file: &str, params: Option<&str>) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{
+        CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn CreateProcessAsUserW(
+            hToken: HANDLE,
+            lpApplicationName: *const u16,
+            lpCommandLine: *mut u16,
+            lpProcessAttributes: *const c_void,
+            lpThreadAttributes: *const c_void,
+            bInheritHandles: i32,
+            dwCreationFlags: u32,
+            lpEnvironment: *const c_void,
+            lpCurrentDirectory: *const u16,
+            lpStartupInfo: *const STARTUPINFOW,
+            lpProcessInformation: *mut PROCESS_INFORMATION,
+        ) -> i32;
+    }
+
+    if !is_direct_executable_target(file) {
+        return false;
+    }
+    let Ok(token) = t3k_isolation::build_medium_il_demoted_token() else {
+        return false;
+    };
+
+    let clean_file = file.trim().trim_matches('"');
+    let cmd_line = match params.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => format!("\"{clean_file}\" {p}"),
+        None => format!("\"{clean_file}\""),
+    };
+    let mut cmd_w: Vec<u16> = OsStr::new(&cmd_line)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESHOWWINDOW,
+        wShowWindow: SW_SHOWNORMAL.0 as u16,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    let ok = unsafe {
+        CreateProcessAsUserW(
+            token.raw_handle(),
+            std::ptr::null(),
+            cmd_w.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_UNICODE_ENVIRONMENT.0,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok != 0 {
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(windows)]
 fn shell_execute_verb(verb: Option<&str>, file: &str, params: Option<&str>) -> Result<(), String> {
-    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
+
+    if resolve_search_launch_route(verb, crate::elevation::is_current_process_elevated())
+        == SearchLaunchRoute::DemotedMediumIl
+    {
+        if try_shell_dispatch_medium_il(file, params) {
+            return Ok(());
+        }
+        if try_demoted_token_create_process(file, params) {
+            return Ok(());
+        }
+    }
 
     let to_wide = |s: &str| -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -38,7 +228,7 @@ fn shell_execute_verb(verb: Option<&str>, file: &str, params: Option<&str>) -> R
 
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: verb_w
             .as_ref()
             .map(|v| PCWSTR(v.as_ptr()))
@@ -334,14 +524,24 @@ fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String 
         let co_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         let _com_guard = ScopedComInit(co_hr == S_OK || co_hr == S_FALSE);
 
+        // P1 主进程内严禁对真实文件路径无 SHGFI_USEFILEATTRIBUTES 调用 SHGetFileInfoW：
+        // 统一提取扩展名合成占位符 + 强制传递 SHGFI_USEFILEATTRIBUTES，
+        // 彻底避免加载百度网盘 YunShellExtV164.dll、.NET CLR (clr.dll/mscoree.dll) 等第三方 Shell 扩展。
         let target = if is_dir {
             "folder".to_string()
-        } else if path_or_ext.trim().is_empty() {
-            "file.bin".to_string()
-        } else if path_or_ext.starts_with('.') {
-            format!("dummy{path_or_ext}")
         } else {
-            path_or_ext.to_string()
+            let trimmed = path_or_ext.trim();
+            if trimmed.is_empty() {
+                "file.bin".to_string()
+            } else if trimmed.starts_with('.') {
+                format!("dummy{trimmed}")
+            } else if let Some(ext) = Path::new(trimmed).extension().and_then(|s| s.to_str())
+                && !ext.is_empty()
+            {
+                format!("dummy.{ext}")
+            } else {
+                "file.bin".to_string()
+            }
         };
         let wide: Vec<u16> = OsStr::new(&target).encode_wide().chain(std::iter::once(0)).collect();
         let attrs = if is_dir {
@@ -349,8 +549,6 @@ fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String 
         } else {
             FILE_ATTRIBUTE_NORMAL
         };
-        let use_attrs = is_dir || path_or_ext.starts_with('.') || !Path::new(&target).exists();
-        let flags = SHGFI_ICON | SHGFI_SMALLICON | if use_attrs { SHGFI_USEFILEATTRIBUTES } else { 0 };
         let mut sfi = ShFileInfoW::default();
         let ok = unsafe {
             SHGetFileInfoW(
@@ -358,7 +556,7 @@ fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String 
                 attrs,
                 &mut sfi,
                 std::mem::size_of::<ShFileInfoW>() as u32,
-                flags,
+                SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
             )
         };
         if ok == 0 || sfi.h_icon.is_null() {
@@ -540,7 +738,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "icons": items }))
     })?;
 
-    // 2. search.batchGetProperties (支持 GPUI `items`+`properties` 5 大分桶 + LRU 缓存，与兼容 `paths`)
+    // 2. search.batchGetProperties (支持 GPUI `items`+`properties` 5 大分桶 + P4 ShellProp 隔离 + LRU 缓存，与兼容 `paths`)
+    let reg_props = root.registry();
+    let dir_props = data_dir.clone();
     root.register_host_fn("search.batchGetProperties", move |req| {
         if let Some(items) = req.payload.get("items").and_then(Value::as_array) {
             let props: Vec<String> = req
@@ -554,14 +754,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let mut values = Map::new();
-            for item in items.iter().take(64) {
-                let Some(path_str) = item.get("path").and_then(Value::as_str) else {
-                    continue;
-                };
-                let prop_map = super::search_props::extract_item_properties(item, &props);
-                values.insert(path_str.to_string(), Value::Object(prop_map));
-            }
+            let values = super::search_props::extract_items_properties_batch(
+                Some(&reg_props),
+                Some(&dir_props),
+                items,
+                &props,
+            );
             return Ok(json!({ "values": Value::Object(values) }));
         }
 
@@ -1059,10 +1257,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
-        Command::new("notepad.exe")
-            .arg(&p)
-            .spawn()
-            .map_err(|e| RpcError::new("NOTEPAD_LAUNCH_FAILED", e.to_string()))?;
+        let quoted_arg = format!("\"{}\"", p.display());
+        shell_execute_verb(Some("open"), "notepad.exe", Some(&quoted_arg))
+            .map_err(|e| RpcError::new("NOTEPAD_LAUNCH_FAILED", e))?;
         Ok(json!({ "success": true, "path": p.display().to_string() }))
     })?;
 
@@ -1608,5 +1805,43 @@ mod tests {
         assert_eq!(lru.get("k0").as_deref(), Some("v0"));
         assert!(lru.get("k1").is_none());
         assert_eq!(lru.get("k16").as_deref(), Some("v16"));
+    }
+
+    #[test]
+    fn icon_extraction_always_uses_file_attributes_and_launch_route_demotes_when_elevated() {
+        // 1. 防回退守卫：P1 主进程内 SHGetFileInfoW 必须始终传递 SHGFI_USEFILEATTRIBUTES
+        let src = include_str!("search_shell.rs");
+        let code_only = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            code_only.contains("SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES"),
+            "P1 main process must always pass SHGFI_USEFILEATTRIBUTES to SHGetFileInfoW"
+        );
+        assert!(
+            !code_only.contains("if use_attrs { SHGFI_USEFILEATTRIBUTES } else { 0 }"),
+            "conditional omission of SHGFI_USEFILEATTRIBUTES is strictly forbidden in P1"
+        );
+
+        // 2. 对真实存在文件提取小图标必须返回有效 PNG data URL（由扩展名快速提取，不加载外部 Shell 扩展）
+        let sys_exe = r"C:\Windows\System32\notepad.exe";
+        let url = super::extract_shell_small_icon_data_url(sys_exe, false);
+        assert!(url.starts_with("data:image/png;base64,"));
+
+        // 3. 提权模式下普通目标与 UWP 必须路由至 Medium-IL 降权通道；runas 保持提权；非提权直开
+        assert_eq!(
+            super::resolve_search_launch_route(Some("open"), true),
+            super::SearchLaunchRoute::DemotedMediumIl
+        );
+        assert_eq!(
+            super::resolve_search_launch_route(None, true),
+            super::SearchLaunchRoute::DemotedMediumIl
+        );
+        assert_eq!(
+            super::resolve_search_launch_route(Some("runas"), true),
+            super::SearchLaunchRoute::ElevatedRunAs
+        );
+        assert_eq!(
+            super::resolve_search_launch_route(Some("open"), false),
+            super::SearchLaunchRoute::DirectOpen
+        );
     }
 }

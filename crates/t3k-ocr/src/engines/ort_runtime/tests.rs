@@ -608,3 +608,52 @@
         drop(env);
         assert_eq!(LIVE_ENVS.load(Ordering::SeqCst), 0);
     }
+
+    #[test]
+    fn resolve_dll_path_prioritizes_app_dir_then_models_runtime_dir_and_validates_pe() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("t3k_ort_resolve_{nanos}"));
+        let app_dir = base.join("app");
+        let model_dir = base.join("models_ocr");
+        let runtime_dir = model_dir.join("runtime");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::create_dir_all(&runtime_dir).unwrap();
+
+        let mut valid_pe = vec![0u8; 128];
+        valid_pe[0..2].copy_from_slice(b"MZ");
+        valid_pe[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        valid_pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        #[cfg(target_arch = "x86_64")]
+        let arch: u16 = 0x8664;
+        #[cfg(target_arch = "aarch64")]
+        let arch: u16 = 0xAA64;
+        valid_pe[0x44..0x46].copy_from_slice(&arch.to_le_bytes());
+
+        // 1. 无效 PE/空文本绝不被接受
+        let runtime_dll = runtime_dir.join(ORT_DEFAULT_DLL_NAME);
+        std::fs::write(&runtime_dll, b"not_a_pe_file").unwrap();
+        assert!(
+            DynamicOrtRuntime::resolve_dll_path_with_dirs(Some(&app_dir), Some(&model_dir))
+                .is_none()
+        );
+
+        // 2. runtime/onnxruntime.dll 为有效 PE 时命中回退路径
+        std::fs::write(&runtime_dll, &valid_pe).unwrap();
+        assert_eq!(
+            DynamicOrtRuntime::resolve_dll_path_with_dirs(Some(&app_dir), Some(&model_dir)),
+            Some(runtime_dll)
+        );
+
+        // 3. app_dir/onnxruntime.dll 存在且有效时优先返回 app_dir
+        let app_dll = app_dir.join(ORT_DEFAULT_DLL_NAME);
+        std::fs::write(&app_dll, &valid_pe).unwrap();
+        assert_eq!(
+            DynamicOrtRuntime::resolve_dll_path_with_dirs(Some(&app_dir), Some(&model_dir)),
+            Some(app_dll)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }

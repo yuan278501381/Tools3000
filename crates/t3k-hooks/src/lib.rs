@@ -46,9 +46,10 @@ pub use hotkey_manager::{
     resolve_r31_feature_switches_from_config,
 };
 pub use keyboard_hook::{
-    DoubleTapModifier, HookHealthStatus, HookHotkeyCallback, HookLatencySeverity,
-    KeyboardDispatchOutcome, KeyboardHookEngine, KeyboardHookEvent, KeyboardSyntheticClass,
-    ModifierDoubleTapDetector, RemapperInterceptor, classify_hook_latency,
+    DoubleTapModifier, HookHealthStatus, HookHealthTracker, HookHotkeyCallback,
+    HookLatencySeverity, HotkeyPauseAggregator, HotkeyPauseState, KeyboardDispatchOutcome,
+    KeyboardHookEngine, KeyboardHookEvent, KeyboardSyntheticClass, ModifierDoubleTapDetector,
+    NativeCaptureCallback, RemapperInterceptor, RemoteMasterInterceptor, classify_hook_latency,
     classify_keyboard_extra_info, collapse_physical_mod_bits,
     compute_stale_physical_mod_bits_to_heal, evaluate_external_trigger_health,
     evaluate_external_trigger_health_default, evaluate_focus_restore_health,
@@ -86,11 +87,13 @@ pub use policy::{
 };
 pub use remote_master::{
     DEFAULT_REMOTE_TARGET_CLASSES, DEFAULT_REMOTE_TARGET_PROCESSES, EMERGENCY_FLUSH_MODIFIERS,
-    EmergencyFlushItem, EmergencyMouseButton, ParsedEmergencyShortcut, RemoteClientClassification,
-    RemoteMasterEngine, RemoteMasterSettings, RemoteWindowProbe, build_emergency_flush_inputs,
-    build_emergency_flush_plan, is_hwnd_cloaked, is_raw_input_remote_client,
-    is_remote_process_or_class, is_window_cloaked_or_off_current_desktop,
-    is_wslg_proxy_process_or_window, make_key_lparam, parse_emergency_shortcut,
+    EmergencyFlushItem, EmergencyMouseButton, ImeLayoutBackend, ParsedEmergencyShortcut,
+    RemoteClientClassification, RemoteForegroundTransition, RemoteKeyEvalContext,
+    RemoteMasterEngine, RemoteMasterSettings, RemoteTunnelKeyAction, RemoteWindowProbe,
+    Win32ImeLayoutBackend, build_emergency_flush_inputs, build_emergency_flush_plan,
+    is_hwnd_cloaked, is_raw_input_remote_client, is_remote_process_or_class,
+    is_window_cloaked_or_off_current_desktop, is_wslg_proxy_process_or_window, make_key_lparam,
+    parse_emergency_shortcut, post_key_to_remote_target,
 };
 pub use scope_arbiter::{ShortcutScope, ShortcutScopeArbiter};
 pub use shake_detector::{MouseShakeConfig, MouseShakeDetector};

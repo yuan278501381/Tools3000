@@ -40,7 +40,13 @@ pub struct UpdateStateSnapshot {
     pub ready_to_install: bool,
     pub is_portable: bool,
     pub current_version: String,
+    #[serde(default)]
+    pub current_is_pre_release: bool,
     pub latest_version: String,
+    #[serde(default)]
+    pub stable_latest_version: String,
+    #[serde(default)]
+    pub stable_release_url: String,
     pub release_url: String,
     pub release_notes: String,
     pub asset_name: String,
@@ -57,6 +63,7 @@ impl UpdateStateSnapshot {
     /// 归一化更新完成状态：统一映射旧 `"downloaded"` 到 `"readyToInstall"` 并同步 `ready_to_install` 布尔标志，
     /// 1:1 满足 GPUI `about.rs` / `tray_view.rs` 安装就绪契约。
     pub fn normalize_status(&mut self) {
+        self.current_is_pre_release = is_strict_prerelease_semver(&self.current_version);
         if self.status.eq_ignore_ascii_case("downloaded")
             || self.status.eq_ignore_ascii_case("readyToInstall")
             || self.ready_to_install
@@ -80,7 +87,10 @@ impl Default for UpdateStateSnapshot {
             ready_to_install: false,
             is_portable: false,
             current_version: CURRENT_APP_VERSION.to_string(),
+            current_is_pre_release: is_strict_prerelease_semver(CURRENT_APP_VERSION),
             latest_version: String::new(),
+            stable_latest_version: String::new(),
+            stable_release_url: String::new(),
             release_url: String::new(),
             release_notes: String::new(),
             asset_name: String::new(),
@@ -690,5 +700,39 @@ impl FeatureModule for UpdateFeatureModule {
     fn on_activate(&self) -> Result<(), String> {
         t3k_info!("[INFO] t3k-update 模块已按需惰性激活");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_state_snapshot_serializes_beta_downgrade_fields_and_syncs_prerelease() {
+        let mut snap = UpdateStateSnapshot {
+            current_version: "1.8.0-beta.2".to_string(),
+            stable_latest_version: "v1.7.26".to_string(),
+            stable_release_url:
+                "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26".to_string(),
+            status: "upToDate".to_string(),
+            ..Default::default()
+        };
+        snap.normalize_status();
+        assert!(snap.current_is_pre_release);
+
+        let json_val = serde_json::to_value(&snap).expect("serialize UpdateStateSnapshot");
+        assert_eq!(json_val["currentIsPreRelease"], json!(true));
+        assert_eq!(json_val["stableLatestVersion"], json!("v1.7.26"));
+        assert_eq!(
+            json_val["stableReleaseUrl"],
+            json!("https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26")
+        );
+
+        let mut stable_snap = UpdateStateSnapshot {
+            current_version: "1.7.26".to_string(),
+            ..Default::default()
+        };
+        stable_snap.normalize_status();
+        assert!(!stable_snap.current_is_pre_release);
     }
 }

@@ -86,9 +86,23 @@ impl UnifiedSurfacePresenter {
             transparent_per_pixel,
             virtual_bounds,
         );
-        SharedGpuContext::global().invalidate_device();
         *self = Self::Layered(LayeredPresenter::new(hwnd));
+        invalidate_shared_gpu_device_coordinated();
     }
+}
+
+/// 真设备失效/重置路径协同清退：先协同释放 WM / `ui_native` / 手势后台渲染线程及主线程残留 DComp/D2D 引用，
+/// 再销毁 `SharedGpuContext` 全局设备，防止后台线程持有旧代 COM 引用导致跨代泄漏与 Stage 2 归零卡死。
+pub fn invalidate_shared_gpu_device_coordinated() {
+    crate::window_manager::runtime::purge_idle_window_manager_surfaces_for_l2();
+    let _ = crate::ui_native::purge_idle_windows_sync(150);
+    let gesture_engine = crate::overlays::gesture_hotzone::GestureRenderEngine::global();
+    if !gesture_engine.request_stage2_release_sync(150) {
+        gesture_engine.request_stage2_release();
+    }
+    crate::dcomp_surface::release_all_dcomp_presenters_cold_path();
+    crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
+    SharedGpuContext::global().invalidate_device();
 }
 
 /// 根据 `ActivePopupOverlayState` 与当前屏幕视口集合计算 `EndDraw()` 前后并集脏矩形计划 (SSOT)。
@@ -446,5 +460,20 @@ mod tests {
             let probe = SharedGpuContext::global().last_release_probe();
             assert!(probe.all_zero_released);
         }
+    }
+
+    #[test]
+    fn coordinated_gpu_invalidation_clears_shared_devices_without_leaking_generation() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let bundle = SharedGpuContext::global()
+            .acquire_d2d_device()
+            .expect("acquire SharedGpuContext");
+        assert!(SharedGpuContext::global().has_live_devices());
+        drop(bundle);
+
+        invalidate_shared_gpu_device_coordinated();
+        assert!(!SharedGpuContext::global().has_live_devices());
+        let probe = SharedGpuContext::global().last_release_probe();
+        assert!(probe.all_zero_released);
     }
 }

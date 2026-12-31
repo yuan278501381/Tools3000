@@ -15,6 +15,7 @@ pub mod metrics;
 pub mod render;
 pub mod stop_flow;
 pub mod timeline_recorder;
+pub mod window_capturer;
 
 pub use self::capture_pump::{attach_record_encode_shm, stop_video_frame_producer};
 pub use self::stop_flow::{
@@ -168,6 +169,7 @@ pub struct RecordingIndicator {
     pub session_fps: u32,
     pub session_bitrate_mbps: u32,
     pub session_include_keycast: bool,
+    pub session_target_window_hwnd: usize,
     /// 单一事实源活跃录制累计毫秒（严格扣除暂停时长）。
     pub active_elapsed_accum_ms: u64,
     pub active_segment_start_ms: u64,
@@ -235,6 +237,7 @@ impl Default for RecordingIndicator {
             session_fps: 30,
             session_bitrate_mbps: 8,
             session_include_keycast: true,
+            session_target_window_hwnd: 0,
             active_elapsed_accum_ms: 0,
             active_segment_start_ms: 0,
         }

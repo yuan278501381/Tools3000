@@ -284,6 +284,7 @@ pub struct PinHostInstance {
     pub clean_base_image: Option<ImageBuf>,
     pub image_slot: Option<PinLosslessImageSlot>,
     pub transformed_cache: Option<ImageBuf>,
+    pub lod_cache: Option<(u32, u32, ImageBuf)>,
     pub rotation_deg: i32,
     pub flip_h: bool,
     pub flip_v: bool,
@@ -458,11 +459,63 @@ impl PinHostInstance {
         }
     }
 
-    /// 递增贴图显示图像代际号，并失效快路径预乘源图缓存与硬件缩放舞台 GPU 纹理缓存。
+    /// 递增贴图显示图像代际号，并失效快路径预乘源图缓存、LOD 缓存与硬件缩放舞台 GPU 纹理缓存。
     pub fn bump_image_generation(&mut self) {
         self.display_image_generation = self.display_image_generation.wrapping_add(1).max(1);
+        self.lod_cache = None;
         invalidate_pin_fast_zoom_source(self.pin_id);
         invalidate_pin_zoom_stage_texture(self.pin_id);
+    }
+
+    /// 接入 `PinMemoryGovernor::should_downscale_to_lod`：针对 `>= 16MP` 且 `zoom_scale <= 0.45` 的超大巨图，
+    /// 生成并复用与当前窗口尺寸匹配的轻量预乘 LOD 纹理，避免反复向 D2D 上传巨幅位图。
+    pub(crate) fn ensure_lod_image_if_needed(&mut self) {
+        if self.is_animated_gif() || self.collapsed {
+            return;
+        }
+        let bw = self.base_width.max(1) as u32;
+        let bh = self.base_height.max(1) as u32;
+        if !PinMemoryGovernor::should_downscale_to_lod(bw, bh, self.zoom_scale) {
+            self.lod_cache = None;
+            return;
+        }
+        let target_w = self.rect.width().max(1) as u32;
+        let target_h = self.rect.height().max(1) as u32;
+        if let Some((cw, ch, _)) = self.lod_cache
+            && cw == target_w
+            && ch == target_h
+        {
+            return;
+        }
+        let resampled = self.with_active_render_image(|src| {
+            crate::capture::pin_window_native::wheel_zoom_fast::resample_premul_high_quality(
+                src, target_w, target_h,
+            )
+        });
+        if let Some(lod_img) = resampled {
+            self.lod_cache = Some((target_w, target_h, lod_img));
+        }
+    }
+
+    /// 带 LOD 命中的零克隆绘制访问（仅在 `should_downscale_to_lod` 激活且缓存尺寸一致时返回轻量 LOD 纹理）。
+    pub(crate) fn with_active_render_image_lod<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&ImageBuf) -> R,
+    {
+        if !self.is_animated_gif()
+            && !self.collapsed
+            && PinMemoryGovernor::should_downscale_to_lod(
+                self.base_width.max(1) as u32,
+                self.base_height.max(1) as u32,
+                self.zoom_scale,
+            )
+            && let Some((cw, ch, ref lod_img)) = self.lod_cache
+            && cw == self.rect.width().max(1) as u32
+            && ch == self.rect.height().max(1) as u32
+        {
+            return f(lod_img);
+        }
+        self.with_active_render_image(f)
     }
 
     /// 重新计算经过旋转/翻转/灰度/反色后的有效底图并更新 `base_width` / `base_height`。
@@ -914,6 +967,7 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         clean_base_image: None,
         image_slot: None,
         transformed_cache: None,
+        lod_cache: None,
         rotation_deg: 0,
         flip_h: false,
         flip_v: false,
@@ -1085,6 +1139,32 @@ pub fn create_pin_from_image(
     )
 }
 
+/// 从内存图像创建真实 `Tools3000_PinWindow` 并显式指定生成来源（例如 F1 原位区域截图 `RegionCaptureInPlace`）。
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn create_pin_from_image_with_origin(
+    requested_pin_id: Option<u64>,
+    image: ImageBuf,
+    rect: RectI,
+    note_text: String,
+    sidecar_key: String,
+    origin: PinSpawnOrigin,
+    notify_p1: bool,
+) -> Result<u64, String> {
+    create_pin_internal_with_origin(
+        requested_pin_id,
+        image,
+        None,
+        rect,
+        note_text,
+        sidecar_key,
+        0,
+        String::new(),
+        Some(origin),
+        notify_p1,
+    )
+}
+
 /// 从内存图像创建真实 `Tools3000_PinWindow` 并绑定剪贴板来源元数据（支撑剪贴板 <-> 贴图双向备注同步）。
 #[allow(clippy::too_many_arguments)]
 pub fn create_pin_from_image_with_clipboard_meta(
@@ -1097,7 +1177,7 @@ pub fn create_pin_from_image_with_clipboard_meta(
     content_hash: String,
     notify_p1: bool,
 ) -> Result<u64, String> {
-    create_pin_internal(
+    create_pin_internal_with_origin(
         requested_pin_id,
         image,
         None,
@@ -1106,6 +1186,7 @@ pub fn create_pin_from_image_with_clipboard_meta(
         sidecar_key,
         clipboard_item_id,
         content_hash,
+        None,
         notify_p1,
     )
 }
@@ -1133,7 +1214,7 @@ pub fn create_pin_from_gif_bytes(
             None,
         )
     });
-    let created_id = create_pin_internal(
+    let created_id = create_pin_internal_with_origin(
         None,
         first,
         Some(anim),
@@ -1142,6 +1223,7 @@ pub fn create_pin_from_gif_bytes(
         String::new(),
         0,
         String::new(),
+        Some(PinSpawnOrigin::GifAnimation),
         notify_p1,
     )?;
     if let Ok(mut reg) = pin_registry().lock()
@@ -1153,7 +1235,7 @@ pub fn create_pin_from_gif_bytes(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_pin_internal(
+pub(crate) fn create_pin_internal(
     requested_pin_id: Option<u64>,
     image: ImageBuf,
     gif_animation: Option<DecodedGifAnimation>,
@@ -1164,6 +1246,33 @@ fn create_pin_internal(
     content_hash: String,
     notify_p1: bool,
 ) -> Result<u64, String> {
+    create_pin_internal_with_origin(
+        requested_pin_id,
+        image,
+        gif_animation,
+        rect,
+        note_text,
+        sidecar_key,
+        clipboard_item_id,
+        content_hash,
+        None,
+        notify_p1,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_pin_internal_with_origin(
+    requested_pin_id: Option<u64>,
+    image: ImageBuf,
+    gif_animation: Option<DecodedGifAnimation>,
+    rect: RectI,
+    note_text: String,
+    sidecar_key: String,
+    clipboard_item_id: u64,
+    content_hash: String,
+    origin_override: Option<PinSpawnOrigin>,
+    notify_p1: bool,
+) -> Result<u64, String> {
     let pin_id = requested_pin_id
         .filter(|&id| id != 0)
         .unwrap_or_else(|| NEXT_PIN_ID.fetch_add(1, Ordering::AcqRel));
@@ -1172,47 +1281,60 @@ fn create_pin_internal(
     let work = query_work_area_for_rect(rect);
     let img_w = image.width().max(1) as i32;
     let img_h = image.height().max(1) as i32;
-    let origin_kind = if gif_animation.is_some() {
-        PinSpawnOrigin::GifAnimation
-    } else if rect.width() == img_w
-        && rect.height() == img_h
-        && (img_w > work.width() || img_h > work.height())
-    {
-        PinSpawnOrigin::ClipboardImage
-    } else {
-        PinSpawnOrigin::ImageFile
-    };
+    let origin_kind = origin_override.unwrap_or_else(|| {
+        if gif_animation.is_some() {
+            PinSpawnOrigin::GifAnimation
+        } else if sidecar_key.starts_with("sc_") {
+            // F1 原地截图贴图链与独立原位编辑贴图严格保持 1:1 像素对齐
+            PinSpawnOrigin::RegionCaptureInPlace
+        } else if sidecar_key.starts_with("scroll_") {
+            PinSpawnOrigin::LongCapture
+        } else if sidecar_key.starts_with("collage_") {
+            PinSpawnOrigin::Collage
+        } else if rect.width() == img_w
+            && rect.height() == img_h
+            && (img_w > work.width() || img_h > work.height())
+        {
+            PinSpawnOrigin::ClipboardImage
+        } else {
+            PinSpawnOrigin::ImageFile
+        }
+    });
+    let auto_fit_enabled = PinRuntimePreferences::load().auto_fit_oversized;
+    let dpi_scale = compute_effective_ui_scale_for_point((
+        rect.left + rect.width() / 2,
+        rect.top + rect.height() / 2,
+    ))
+    .clamp(1.0, 3.5);
     let auto_fit = PinAutoFitPolicy::compute_initial_scale(
         img_w,
         img_h,
         work.width(),
         work.height(),
-        1.0,
+        dpi_scale,
         origin_kind,
-        true,
+        auto_fit_enabled,
     );
-    let fit_scale = if auto_fit.fitted {
-        auto_fit.scale
+    let fit_scale = auto_fit.scale;
+    let fitted_rect = if origin_kind == PinSpawnOrigin::RegionCaptureInPlace && !auto_fit.fitted {
+        rect
     } else {
-        let max_w = ((work.width() as f32) * 0.85).max(160.0);
-        let max_h = ((work.height() as f32) * 0.85).max(120.0);
-        (max_w / img_w as f32).min(max_h / img_h as f32).min(1.0)
+        let target_w = ((rect.width().max(1) as f32) * fit_scale).round().max(48.0) as i32;
+        let target_h = ((rect.height().max(1) as f32) * fit_scale).round().max(48.0) as i32;
+        let cx = rect.left + (rect.width() - target_w) / 2;
+        let cy = rect.top + (rect.height() - target_h) / 2;
+        let clamped_x = if work.width() >= target_w {
+            cx.clamp(work.left, work.right - target_w)
+        } else {
+            work.left
+        };
+        let clamped_y = if work.height() >= target_h {
+            cy.clamp(work.top, work.bottom - target_h)
+        } else {
+            work.top
+        };
+        RectI::from_xywh(clamped_x, clamped_y, target_w, target_h)
     };
-    let target_w = ((rect.width().max(1) as f32) * fit_scale).round().max(48.0) as i32;
-    let target_h = ((rect.height().max(1) as f32) * fit_scale).round().max(48.0) as i32;
-    let cx = rect.left + (rect.width() - target_w) / 2;
-    let cy = rect.top + (rect.height() - target_h) / 2;
-    let clamped_x = if work.width() >= target_w {
-        cx.clamp(work.left, work.right - target_w)
-    } else {
-        work.left
-    };
-    let clamped_y = if work.height() >= target_h {
-        cy.clamp(work.top, work.bottom - target_h)
-    } else {
-        work.top
-    };
-    let fitted_rect = RectI::from_xywh(clamped_x, clamped_y, target_w, target_h);
 
     // 新建贴图严格默认未分组 (`""`)，不自动强行塞进任何分组
     let mut inst = build_pin_host_instance(
@@ -1339,6 +1461,7 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
     let image_path = payload
         .get("imagePath")
         .or_else(|| payload.get("path"))
+        .or_else(|| payload.get("filePath"))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .unwrap_or("");
@@ -1491,7 +1614,16 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         &pinned_source_text,
         gif_source_path.as_deref().and_then(|p| p.to_str()),
     );
-    let created_id = create_pin_internal(
+    let spawn_origin = if decoded_gif.is_some() {
+        Some(PinSpawnOrigin::GifAnimation)
+    } else if is_text_card {
+        Some(PinSpawnOrigin::TextCard)
+    } else if !image_path.is_empty() {
+        Some(PinSpawnOrigin::ImageFile)
+    } else {
+        None
+    };
+    let created_id = create_pin_internal_with_origin(
         pin_id,
         img,
         decoded_gif,
@@ -1500,6 +1632,7 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         sidecar_key,
         clipboard_item_id,
         content_hash,
+        spawn_origin,
         !already_in_shm,
     )?;
 

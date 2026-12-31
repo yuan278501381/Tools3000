@@ -38,10 +38,10 @@ pub fn is_caseless_pattern(pat: &str) -> bool {
 }
 use crate::query::expression_parsers::{
     RawToken, eval_numeric_comparison, expand_angle_groups, is_directory_empty_on_disk,
-    match_category_macro_with_suffix, match_ends_with, match_text_pattern, match_whole_word,
-    matches_pinyin_query, normalize_path_slashes_lower, normalize_query_text, parse_single_token,
-    split_content_terms, strip_duplicate_directive, tokenize_raw_query,
-    wildcard_match_case_sensitive,
+    match_category_macro_with_suffix, match_ends_with, match_segment_with_pinyin,
+    match_text_pattern, match_whole_word, matches_cross_slash_pinyin_path, matches_pinyin_query,
+    normalize_path_slashes_lower, normalize_query_text, parse_single_token, split_content_terms,
+    strip_duplicate_directive, tokenize_raw_query, wildcard_match_case_sensitive,
 };
 
 /// 重复文件模式（`dupe:` / `sizedupe:`）。
@@ -310,6 +310,13 @@ pub struct SearchOrGroup {
     pub clauses: Vec<SearchClause>,
 }
 
+/// 多词排序预编译词项（零堆分配热比较）。
+#[derive(Debug, Clone, Default)]
+struct RankTerm {
+    ascii_lower: Option<Vec<u8>>,
+    utf16_lower: Vec<u16>,
+}
+
 /// 编译后的搜索表达式 AST。
 #[derive(Debug, Clone, Default)]
 pub struct SearchExpression {
@@ -318,6 +325,7 @@ pub struct SearchExpression {
     normalized_query_ascii: Option<Vec<u8>>,
     normalized_query_utf16: Vec<u16>,
     normalized_query_caseless: bool,
+    rank_terms: Vec<RankTerm>,
     or_groups: Vec<SearchOrGroup>,
     requires_full_path: bool,
     needs_metadata: bool,
@@ -738,6 +746,39 @@ impl SearchExpression {
         self.negated_separable_mask = neg_sep_mask;
         self.fully_separable_path =
             self.requires_full_path && next_bit > 0 && all_path_clauses_separable;
+
+        // 预提取多词相关度评分词项（用于 "chrome exe" 精准识别 chrome.exe 等多词文件名命中）
+        self.rank_terms.clear();
+        if let Some(first_group) = self.or_groups.first() {
+            for clause in &first_group.clauses {
+                if clause.is_negated || clause.has_wildcard || clause.pattern.is_empty() {
+                    continue;
+                }
+                if matches!(
+                    clause.filter_type,
+                    SearchFilterType::None
+                        | SearchFilterType::FileOnly
+                        | SearchFilterType::Exact
+                        | SearchFilterType::WholeWord
+                        | SearchFilterType::StartsWith
+                        | SearchFilterType::EndsWith
+                        | SearchFilterType::NoPinyin
+                        | SearchFilterType::CaseSensitive
+                        | SearchFilterType::PinyinOnly
+                ) {
+                    let ascii_lower = if clause.pattern.is_ascii() {
+                        Some(clause.pattern.as_bytes().to_vec())
+                    } else {
+                        None
+                    };
+                    let utf16_lower = clause.pattern.encode_utf16().collect();
+                    self.rank_terms.push(RankTerm {
+                        ascii_lower,
+                        utf16_lower,
+                    });
+                }
+            }
+        }
     }
 
     /// 构造全文内容搜索计划（分离文件名/扩展名/路径/大小过滤与正文检索词）。
@@ -1292,16 +1333,28 @@ impl SearchExpression {
                 }
                 if self.pinyin_enabled
                     && clause.case_override != Some(true)
-                    && !clause.has_wildcard
                     && !clause.has_non_ascii
                 {
-                    if let Some(py) = cached_pinyin_ascii
-                        && py.contains(&clause.pattern)
-                    {
-                        return Some(true);
-                    }
-                    if match_pinyin_raw(raw_name, &clause.pattern, scratch) {
-                        return Some(true);
+                    if !clause.has_wildcard {
+                        if let Some(py) = cached_pinyin_ascii
+                            && py.contains(&clause.pattern)
+                        {
+                            return Some(true);
+                        }
+                        if match_pinyin_raw(raw_name, &clause.pattern, scratch) {
+                            return Some(true);
+                        }
+                    } else if matches!(raw_name, RawNameRef::Wide(_)) {
+                        let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+                        scratch.lower_utf8_buf.clear();
+                        for ch in s.chars() {
+                            for lc in ch.to_lowercase() {
+                                scratch.lower_utf8_buf.push(lc);
+                            }
+                        }
+                        if match_segment_with_pinyin(s, &scratch.lower_utf8_buf, &clause.pattern) {
+                            return Some(true);
+                        }
                     }
                 }
                 Some(false)
@@ -1309,7 +1362,103 @@ impl SearchExpression {
         }
     }
 
-    /// 零堆分配计算名称匹配相关度等级（越小越靠前，0 = 精确文件名，1 = 精确主名，2 = 前缀，3 = 包含，4 = 其他）。
+    #[inline]
+    fn calculate_multi_term_rank_ascii(&self, bytes: &[u8]) -> i32 {
+        if self.rank_terms.len() < 2 {
+            return 4;
+        }
+        // 检查所有词项均在文件名内命中
+        for term in &self.rank_terms {
+            let Some(ref t_ascii) = term.ascii_lower else {
+                return 4;
+            };
+            if !ascii_contains_ignore_case(bytes, t_ascii) {
+                return 4;
+            }
+        }
+        // 检查按常见分隔符（./_/-/空格）拆段后，多词是否依次精确匹配段边界（如 "chrome exe" -> "chrome.exe"）
+        let mut seg_matches = true;
+        let mut seg_iter = bytes
+            .split(|&b| matches!(b, b'.' | b'_' | b'-' | b' '))
+            .filter(|s| !s.is_empty());
+        for term in &self.rank_terms {
+            let t_bytes = term.ascii_lower.as_deref().unwrap_or(&[]);
+            let Some(seg) = seg_iter.next() else {
+                seg_matches = false;
+                break;
+            };
+            if seg.len() != t_bytes.len()
+                || !seg
+                    .iter()
+                    .zip(t_bytes.iter())
+                    .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+            {
+                seg_matches = false;
+                break;
+            }
+        }
+        if seg_matches && seg_iter.next().is_none() {
+            return 1;
+        }
+        // 检查首词是否命中文件名起始前缀
+        if let Some(ref first_ascii) = self.rank_terms[0].ascii_lower
+            && bytes.len() >= first_ascii.len()
+            && bytes[..first_ascii.len()]
+                .iter()
+                .zip(first_ascii.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return 2;
+        }
+        3
+    }
+
+    #[inline]
+    fn calculate_multi_term_rank_wide(&self, units: &[u16]) -> i32 {
+        if self.rank_terms.len() < 2 {
+            return 4;
+        }
+        for term in &self.rank_terms {
+            if !wide_contains_ignore_case(units, &term.utf16_lower) {
+                return 4;
+            }
+        }
+        let mut seg_matches = true;
+        let mut seg_iter = units
+            .split(|&u| u == b'.' as u16 || u == b'_' as u16 || u == b'-' as u16 || u == b' ' as u16)
+            .filter(|s| !s.is_empty());
+        for term in &self.rank_terms {
+            let t_u16 = &term.utf16_lower;
+            let Some(seg) = seg_iter.next() else {
+                seg_matches = false;
+                break;
+            };
+            if seg.len() != t_u16.len()
+                || !seg
+                    .iter()
+                    .zip(t_u16.iter())
+                    .all(|(&a, &b)| a == b || fast_lower_u16(a) == b)
+            {
+                seg_matches = false;
+                break;
+            }
+        }
+        if seg_matches && seg_iter.next().is_none() {
+            return 1;
+        }
+        let first_u16 = &self.rank_terms[0].utf16_lower;
+        if units.len() >= first_u16.len()
+            && units[..first_u16.len()]
+                .iter()
+                .zip(first_u16.iter())
+                .all(|(&a, &b)| a == b || fast_lower_u16(a) == b)
+        {
+            return 2;
+        }
+        3
+    }
+
+    /// 零堆分配计算名称匹配相关度等级（越小越靠前，0 = 精确文件名，1 = 精确主名/多词分段对齐，2 = 前缀，3 = 包含，4 = 其他）。
     #[inline]
     pub fn calculate_rank_raw(&self, raw_name: RawNameRef<'_>) -> i32 {
         if self.normalized_query_utf16.is_empty() {
@@ -1349,7 +1498,7 @@ impl SearchExpression {
                 if ascii_contains_ignore_case(bytes, q_ascii) {
                     return 3;
                 }
-                4
+                self.calculate_multi_term_rank_ascii(bytes)
             }
             RawNameRef::Wide(units) => {
                 let q_u16 = &self.normalized_query_utf16;
@@ -1380,7 +1529,11 @@ impl SearchExpression {
                 } else {
                     wide_contains_ignore_case(units, q_u16)
                 };
-                if contains { 3 } else { 4 }
+                if contains {
+                    3
+                } else {
+                    self.calculate_multi_term_rank_wide(units)
+                }
             }
         }
     }
@@ -1740,9 +1893,28 @@ impl SearchExpression {
                         norm_path_case.contains(&clause.raw_pattern)
                     }
                 } else if clause.has_wildcard {
-                    wildcard_match_lower(lower_path, &clause.pattern)
+                    if wildcard_match_lower(lower_path, &clause.pattern) {
+                        return true;
+                    }
+                    self.pinyin_enabled
+                        && clause.case_override != Some(true)
+                        && clause.pattern.is_ascii()
+                        && matches_cross_slash_pinyin_path(
+                            &item.full_path,
+                            lower_path,
+                            &clause.pattern,
+                        )
+                } else if lower_path.contains(&clause.pattern) {
+                    true
                 } else {
-                    lower_path.contains(&clause.pattern)
+                    self.pinyin_enabled
+                        && clause.case_override != Some(true)
+                        && clause.pattern.is_ascii()
+                        && matches_cross_slash_pinyin_path(
+                            &item.full_path,
+                            lower_path,
+                            &clause.pattern,
+                        )
                 }
             }
             SearchFilterType::Parent => {
@@ -1872,12 +2044,28 @@ impl SearchExpression {
                 }
                 if self.pinyin_enabled
                     && clause.case_override != Some(true)
-                    && !clause.match_full_path
-                    && !clause.has_wildcard
+                    && !eff_case
                     && clause.pattern.is_ascii()
-                    && matches_pinyin_query(&item.file_name, &clause.pattern)
                 {
-                    return true;
+                    if clause.match_full_path {
+                        if matches_cross_slash_pinyin_path(
+                            &item.full_path,
+                            lower_path,
+                            &clause.pattern,
+                        ) {
+                            return true;
+                        }
+                    } else if !clause.has_wildcard {
+                        if matches_pinyin_query(&item.file_name, &clause.pattern) {
+                            return true;
+                        }
+                    } else if match_segment_with_pinyin(
+                        &item.file_name,
+                        lower_name,
+                        &clause.pattern,
+                    ) {
+                        return true;
+                    }
                 }
                 false
             }
@@ -1906,6 +2094,13 @@ impl SearchExpression {
         }
         if lower.contains(q) {
             return 3;
+        }
+        if self.rank_terms.len() >= 2 {
+            if file_name.is_ascii() {
+                return self.calculate_multi_term_rank_ascii(file_name.as_bytes());
+            }
+            let units: Vec<u16> = file_name.encode_utf16().collect();
+            return self.calculate_multi_term_rank_wide(&units);
         }
         4
     }
@@ -2100,5 +2295,45 @@ mod tests {
             Some('C'),
             None,
         ));
+    }
+
+    #[test]
+    fn cross_slash_pinyin_wildcard_and_multi_term_chrome_exe_ranking() {
+        let opts = SearchParseOptions::default();
+
+        // 1. 跨斜杠目录拼音 + 通配符：*gzml*\*user* 必须命中多级子目录与直接父子路径
+        let nested = test_item(r"C:\Work\工作目录\Demo\user_guide.txt");
+        let direct = test_item(r"D:\工作目录\user.md");
+        let wrong_order = test_item(r"C:\user\工作目录\readme.txt");
+
+        let e_cross = SearchExpression::parse(r"*gzml*\*user*", opts);
+        assert!(e_cross.matches_item(&nested, Some('C')));
+        assert!(e_cross.matches_item(&direct, Some('D')));
+        assert!(!e_cross.matches_item(&wrong_order, Some('C')));
+
+        let e_path_cross = SearchExpression::parse(r"path:*gzml*\*user*", opts);
+        assert!(e_path_cross.matches_item(&nested, Some('C')));
+        assert!(!e_path_cross.matches_item(&wrong_order, Some('C')));
+
+        // 禁用拼音时不走跨斜杠拼音回退
+        let no_py = SearchParseOptions {
+            pinyin_enabled: false,
+            ..opts
+        };
+        assert!(!SearchExpression::parse(r"*gzml*\*user*", no_py).matches_item(&nested, Some('C')));
+
+        // 2. 多词 "chrome exe" 排序对齐 v1.7.25：chrome.exe > chrome_setup.exe > my_chrome.exe > helper.exe
+        let e_multi = SearchExpression::parse("chrome exe", opts);
+        let r_exact = e_multi.calculate_rank_raw(RawNameRef::Ascii(b"chrome.exe"));
+        let r_prefix = e_multi.calculate_rank_raw(RawNameRef::Ascii(b"chrome_setup.exe"));
+        let r_contains = e_multi.calculate_rank_raw(RawNameRef::Ascii(b"my_chrome_tool.exe"));
+        let r_other = e_multi.calculate_rank_raw(RawNameRef::Ascii(b"helper.exe"));
+
+        assert_eq!(r_exact, 1);
+        assert_eq!(r_prefix, 2);
+        assert_eq!(r_contains, 3);
+        assert_eq!(r_other, 4);
+        assert!(r_exact < r_prefix && r_prefix < r_contains && r_contains < r_other);
+        assert_eq!(e_multi.calculate_rank("chrome.exe"), 1);
     }
 }

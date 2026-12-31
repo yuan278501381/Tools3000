@@ -9,7 +9,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -681,7 +681,9 @@ unsafe extern "system" fn dedicated_low_level_keyboard_proc(
             let outcome = target.keyboard.dispatch_event(ev);
             if matches!(
                 outcome,
-                KeyboardDispatchOutcome::ConsumedByRemapper
+                KeyboardDispatchOutcome::ConsumedByNativeCapture
+                    | KeyboardDispatchOutcome::ConsumedByRemoteMaster
+                    | KeyboardDispatchOutcome::ConsumedByRemapper
                     | KeyboardDispatchOutcome::ConsumedByArbitrator(_)
                     | KeyboardDispatchOutcome::ConsumedByHotkey(_)
             ) {
@@ -737,22 +739,36 @@ unsafe extern "system" fn dedicated_low_level_mouse_proc(
 
 /// 独立高优先级低级键鼠钩子输入线程 (`THREAD_PRIORITY_TIME_CRITICAL`)。
 pub struct DedicatedInputHookThread {
+    keyboard: Arc<crate::keyboard_hook::KeyboardHookEngine>,
+    mouse: Arc<MouseHookEngine>,
     thread_id: Arc<std::sync::atomic::AtomicU32>,
     join_handle: Option<std::thread::JoinHandle<()>>,
     retired_target: *mut LockFreeHookTarget,
+    probe_event_raw: isize,
+    probe_seq: AtomicU64,
+    probe_ack_seq: Arc<AtomicU64>,
 }
 
 // SAFETY: `retired_target` 仅在输入线程彻底停止退出且 `DEDICATED_HOOK_ACTIVE_CALLS == 0` 后回收。
 unsafe impl Send for DedicatedInputHookThread {}
 
 impl DedicatedInputHookThread {
-    /// 启动独立 `THREAD_PRIORITY_TIME_CRITICAL` 线程安装 `WH_KEYBOARD_LL` 与 `WH_MOUSE_LL`。
-    pub fn start(
+    fn spawn_hook_thread(
         keyboard: Arc<crate::keyboard_hook::KeyboardHookEngine>,
         mouse: Arc<MouseHookEngine>,
-    ) -> Result<Self, String> {
+        probe_event_raw: isize,
+        probe_ack_seq: Arc<AtomicU64>,
+    ) -> Result<
+        (
+            Arc<std::sync::atomic::AtomicU32>,
+            std::thread::JoinHandle<()>,
+            *mut LockFreeHookTarget,
+        ),
+        String,
+    > {
         use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE};
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::System::SystemInformation::GetTickCount64;
         use windows::Win32::System::Threading::{
             CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority,
             THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
@@ -762,7 +778,10 @@ impl DedicatedInputHookThread {
             UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
         };
 
-        let target_box = Box::new(LockFreeHookTarget { keyboard, mouse });
+        let target_box = Box::new(LockFreeHookTarget {
+            keyboard: Arc::clone(&keyboard),
+            mouse,
+        });
         let target_ptr = Box::into_raw(target_box);
         let prev = DEDICATED_HOOK_TARGET_PTR.swap(target_ptr, Ordering::SeqCst);
         if !prev.is_null() && DEDICATED_HOOK_ACTIVE_CALLS.load(Ordering::SeqCst) == 0 {
@@ -777,6 +796,7 @@ impl DedicatedInputHookThread {
         let ready_raw = ready_ev.0 as usize;
         let thread_id = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let tid_bg = Arc::clone(&thread_id);
+        let ack_bg = Arc::clone(&probe_ack_seq);
 
         let handle = std::thread::Builder::new()
             .name("t3k-ll-input-hook".to_string())
@@ -814,6 +834,15 @@ impl DedicatedInputHookThread {
 
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.hwnd.0.is_null()
+                        && msg.message == crate::constants::WM_KEYBOARD_HOOK_HEALTH_PROBE
+                    {
+                        ack_bg.store(msg.wParam.0 as u64, Ordering::Release);
+                        if probe_event_raw != 0 {
+                            let _ = SetEvent(HANDLE(probe_event_raw as *mut std::ffi::c_void));
+                        }
+                        continue;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -835,6 +864,31 @@ impl DedicatedInputHookThread {
             let _ = CloseHandle(ready_ev);
         }
 
+        keyboard
+            .health_tracker()
+            .record_install(unsafe { GetTickCount64() });
+
+        Ok((thread_id, handle, target_ptr))
+    }
+
+    /// 启动独立 `THREAD_PRIORITY_TIME_CRITICAL` 线程安装 `WH_KEYBOARD_LL` 与 `WH_MOUSE_LL`。
+    pub fn start(
+        keyboard: Arc<crate::keyboard_hook::KeyboardHookEngine>,
+        mouse: Arc<MouseHookEngine>,
+    ) -> Result<Self, String> {
+        use windows::Win32::System::Threading::CreateEventW;
+
+        let probe_ev = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+            .map(|h| h.0 as isize)
+            .unwrap_or(0);
+        let probe_ack_seq = Arc::new(AtomicU64::new(0));
+        let (thread_id, handle, target_ptr) = Self::spawn_hook_thread(
+            Arc::clone(&keyboard),
+            Arc::clone(&mouse),
+            probe_ev,
+            Arc::clone(&probe_ack_seq),
+        )?;
+
         let kb_ok = DEDICATED_KB_HHOOK_RAW.load(Ordering::Acquire) != 0;
         let ms_ok = DEDICATED_MOUSE_HHOOK_RAW.load(Ordering::Acquire) != 0;
         t3k_logging::t3k_info!(
@@ -845,10 +899,196 @@ impl DedicatedInputHookThread {
         );
 
         Ok(Self {
+            keyboard,
+            mouse,
             thread_id,
             join_handle: Some(handle),
             retired_target: target_ptr,
+            probe_event_raw: probe_ev,
+            probe_seq: AtomicU64::new(0),
+            probe_ack_seq,
         })
+    }
+
+    #[inline]
+    pub fn is_keyboard_hook_installed(&self) -> bool {
+        DEDICATED_KB_HHOOK_RAW.load(Ordering::Acquire) != 0
+    }
+
+    #[inline]
+    pub fn thread_id(&self) -> u32 {
+        self.thread_id.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn reinstall_count(&self) -> u64 {
+        self.keyboard.health_tracker().reinstall_count()
+    }
+
+    /// 无损重装独立低级键鼠钩子线程，完整保留 `KeyboardHookEngine` 全部热键表与回调。
+    pub fn reinstall(&mut self) -> bool {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let hook_tid = self.thread_id.load(Ordering::Acquire);
+        if cur_tid != 0 && cur_tid == hook_tid {
+            t3k_logging::t3k_warn!("KeyboardHook: 拒绝在独立输入线程内部自重装");
+            return false;
+        }
+        let tracker = Arc::clone(self.keyboard.health_tracker());
+        if tracker
+            .reinstalling
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return self.is_keyboard_hook_installed();
+        }
+
+        self.stop_inner();
+        let res = Self::spawn_hook_thread(
+            Arc::clone(&self.keyboard),
+            Arc::clone(&self.mouse),
+            self.probe_event_raw,
+            Arc::clone(&self.probe_ack_seq),
+        );
+        tracker.reinstalling.store(false, Ordering::Release);
+
+        match res {
+            Ok((tid, jh, ptr)) => {
+                self.thread_id = tid;
+                self.join_handle = Some(jh);
+                self.retired_target = ptr;
+                let ok = self.is_keyboard_hook_installed();
+                if ok {
+                    tracker.reinstall_count.fetch_add(1, Ordering::AcqRel);
+                    t3k_logging::t3k_info!(
+                        "KeyboardHook: WH_KEYBOARD_LL/WH_MOUSE_LL 已无损重装（保留全部回调与热键表）"
+                    );
+                }
+                ok
+            }
+            Err(err) => {
+                t3k_logging::t3k_error!("KeyboardHook: 无损重装失败: {err}");
+                false
+            }
+        }
+    }
+
+    /// `WM_HOTKEY` 外部触发健康检查：若距离上次钩子事件/安装超过阈值且通过 5s 冷却，执行无损重装。
+    pub fn ensure_healthy_on_external_trigger(&mut self, stale_threshold_ms: u64) -> bool {
+        use windows::Win32::System::SystemInformation::GetTickCount64;
+
+        let now_ms = unsafe { GetTickCount64() };
+        let installed = self.is_keyboard_hook_installed();
+        let tracker = Arc::clone(self.keyboard.health_tracker());
+        let last_ev = tracker.last_event_tick_ms.load(Ordering::Acquire);
+        let last_inst = tracker.last_install_tick_ms.load(Ordering::Acquire);
+        let status = crate::keyboard_hook::evaluate_external_trigger_health(
+            installed,
+            now_ms,
+            last_ev,
+            last_inst,
+            stale_threshold_ms,
+        );
+        if status == crate::keyboard_hook::HookHealthStatus::NotInstalled {
+            return false;
+        }
+        if status == crate::keyboard_hook::HookHealthStatus::Healthy {
+            return true;
+        }
+        if !tracker.try_acquire_auto_reinstall_cooldown(now_ms) {
+            return false;
+        }
+        t3k_logging::t3k_warn!(
+            "KeyboardHook: WM_HOTKEY 检测到钩子疑似静默失活 (status={status:?}), 执行 5s 冷却无损重装"
+        );
+        self.reinstall()
+    }
+
+    /// 焦点恢复 / 离场健康探针 (`WM_APP+0x37`)：验证钩子句柄、线程存活与消息泵应答。
+    pub fn ensure_healthy_on_focus_restore(&mut self) -> bool {
+        use windows::Win32::Foundation::{HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM};
+        use windows::Win32::System::SystemInformation::GetTickCount64;
+        use windows::Win32::System::Threading::{
+            GetCurrentThreadId, ResetEvent, WaitForSingleObject,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+
+        let tracker = Arc::clone(self.keyboard.health_tracker());
+        let desired = tracker.desired_installed.load(Ordering::Acquire);
+        let has_hook_handle = self.is_keyboard_hook_installed();
+        if !desired && !has_hook_handle {
+            return false;
+        }
+        if tracker.reinstalling.load(Ordering::Acquire) {
+            return has_hook_handle;
+        }
+        let tid = self.thread_id.load(Ordering::Acquire);
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if cur_tid != 0 && cur_tid == tid {
+            return true;
+        }
+        let thread_alive = tid != 0 && self.join_handle.as_ref().is_some_and(|j| !j.is_finished());
+
+        let mut probe_responded = false;
+        let mut callback_or_recent = DEDICATED_HOOK_ACTIVE_CALLS.load(Ordering::Acquire) > 0;
+        let probe_start_ms = unsafe { GetTickCount64() };
+        if has_hook_handle && tid != 0 && thread_alive && !callback_or_recent {
+            if self.probe_event_raw != 0 {
+                let seq = self.probe_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                let ev_handle = HANDLE(self.probe_event_raw as *mut std::ffi::c_void);
+                unsafe {
+                    let _ = ResetEvent(ev_handle);
+                    if PostThreadMessageW(
+                        tid,
+                        crate::constants::WM_KEYBOARD_HOOK_HEALTH_PROBE,
+                        WPARAM(seq as usize),
+                        LPARAM(0),
+                    )
+                    .is_ok()
+                    {
+                        if WaitForSingleObject(
+                            ev_handle,
+                            crate::constants::FOCUS_RESTORE_HEALTH_PROBE_TIMEOUT_MS,
+                        ) == WAIT_OBJECT_0
+                        {
+                            probe_responded = self.probe_ack_seq.load(Ordering::Acquire) >= seq;
+                        } else {
+                            callback_or_recent =
+                                DEDICATED_HOOK_ACTIVE_CALLS.load(Ordering::Acquire) > 0
+                                    || tracker.last_event_tick_ms.load(Ordering::Acquire)
+                                        >= probe_start_ms
+                                    || self.probe_ack_seq.load(Ordering::Acquire) >= seq;
+                        }
+                    }
+                }
+            } else {
+                probe_responded = true;
+            }
+        }
+
+        let status = crate::keyboard_hook::evaluate_focus_restore_health(
+            desired,
+            has_hook_handle,
+            tid != 0,
+            thread_alive,
+            probe_responded,
+            callback_or_recent,
+        );
+        if status == crate::keyboard_hook::HookHealthStatus::Healthy {
+            return true;
+        }
+        if status == crate::keyboard_hook::HookHealthStatus::NotInstalled {
+            return false;
+        }
+        let now_ms = unsafe { GetTickCount64() };
+        if !tracker.try_acquire_auto_reinstall_cooldown(now_ms) {
+            return false;
+        }
+        t3k_logging::t3k_warn!(
+            "KeyboardHook: 焦点恢复健康探针异常 (status={status:?}), 执行无损重装"
+        );
+        self.reinstall()
     }
 
     /// OS 关机快车道：零锁、零 join 阻塞，瞬间原子停发、脱钩并投递 `WM_QUIT`。
@@ -938,6 +1178,16 @@ impl DedicatedInputHookThread {
 impl Drop for DedicatedInputHookThread {
     fn drop(&mut self) {
         self.stop_inner();
+        if self.probe_event_raw != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(
+                        self.probe_event_raw as *mut std::ffi::c_void,
+                    ),
+                );
+            }
+            self.probe_event_raw = 0;
+        }
     }
 }
 

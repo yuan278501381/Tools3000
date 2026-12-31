@@ -10,8 +10,13 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use t3k_logging::t3k_info;
+use t3k_logging::{t3k_info, t3k_warn};
 use t3k_system::atomic_write_str;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+};
 
 use crate::cli::WorkerMode;
 use crate::handler::{WorkerContext, WorkerError, WorkerHandler};
@@ -97,6 +102,32 @@ pub struct ShellDialogResult {
     pub error: Option<String>,
 }
 
+/// 校验 `owner_hwnd` 是否属于当前 Worker 进程的有效窗口；
+/// 任何跨进程句柄（如 P3 `CAPTURE_HWND`）或失效句柄一律降级为 `0`，杜绝跨进程 Win32 模态队列耦合或报错。
+pub fn sanitize_owner_hwnd(raw: Option<u64>) -> u64 {
+    let Some(hwnd_val) = raw.filter(|&v| v != 0) else {
+        return 0;
+    };
+    let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return 0;
+    }
+    let mut owner_pid = 0u32;
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_pid)) };
+    let self_pid = unsafe { GetCurrentProcessId() };
+    if owner_pid != 0 && owner_pid == self_pid {
+        hwnd_val
+    } else {
+        t3k_warn!(
+            "[WARN] ShellDialog sanitized cross-process ownerHwnd={} (owner_pid={}, worker_pid={}) -> 0",
+            hwnd_val,
+            owner_pid,
+            self_pid
+        );
+        0
+    }
+}
+
 /// `--worker=shell-dialog` 模式处理器。
 #[derive(Debug, Default)]
 pub struct ShellDialogHandler;
@@ -138,13 +169,18 @@ impl ShellDialogHandler {
             });
         }
 
+        let safe_owner_hwnd = sanitize_owner_hwnd(req.owner_hwnd);
+        if safe_owner_hwnd == 0 {
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        }
+
         let params = Win32FileDialogParams {
             is_save: req.mode == ShellDialogMode::SaveFile,
             pick_folder: req.mode == ShellDialogMode::PickFolder,
             allow_multi_select: effective_multi,
             dereference_links: req.dereference_links,
             dont_add_to_recent: req.dont_add_to_recent,
-            owner_hwnd: req.owner_hwnd.unwrap_or(0),
+            owner_hwnd: safe_owner_hwnd,
             title: req.title.clone(),
             initial_directory: req.initial_directory.clone(),
             default_file_name: req.default_file_name.clone(),
@@ -211,5 +247,27 @@ impl WorkerHandler for ShellDialogHandler {
             req.trace_id
         );
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    #[test]
+    fn hist_072_sanitize_owner_hwnd_rejects_null_invalid_and_cross_process_windows() {
+        assert_eq!(sanitize_owner_hwnd(None), 0);
+        assert_eq!(sanitize_owner_hwnd(Some(0)), 0);
+        assert_eq!(sanitize_owner_hwnd(Some(0xDEAD_BEEF)), 0);
+
+        let desktop = unsafe { GetDesktopWindow() };
+        if !desktop.0.is_null() {
+            assert_eq!(
+                sanitize_owner_hwnd(Some(desktop.0 as usize as u64)),
+                0,
+                "跨进程窗口句柄绝不可透传给 Worker IFileSaveDialog::Show"
+            );
+        }
     }
 }

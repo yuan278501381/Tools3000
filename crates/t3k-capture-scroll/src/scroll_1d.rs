@@ -19,6 +19,7 @@ use crate::sidebar::{
     STATIC_LEFT_MIN_COLS, STATIC_RIGHT_MIN_COLS, SidebarSuppressionConfig,
     detect_static_horizontal_margins, sample_dominant_region_color, suppress_sidebars_in_patch,
 };
+use crate::spill_store::{ScrollDiskSpillStore, ScrollSpillImageHandle};
 pub use crate::stitch_guards::{
     StickyBottomVerifyResult, is_duplicate_segment_in_tail, is_short_duplicate_segment_in_tail,
     verify_and_clamp_sticky_bottom_trim,
@@ -844,12 +845,32 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
     tr
 }
 
-/// 1D 垂直长截图增量拼接器（加固 2 双帧底栏实证锁 + 加固 3 尾部防重 + 固定侧边栏抑制 +
-/// 双向世界坐标上滚越顶 `prepend_frame` + 接缝平滑羽化 + 精准撤回）。
 #[derive(Debug, Clone)]
+enum StitchSegment {
+    Resident(ImageBuf),
+    Spilled {
+        height: u32,
+        handle: ScrollSpillImageHandle,
+    },
+}
+
+impl StitchSegment {
+    fn height(&self) -> u32 {
+        match self {
+            Self::Resident(img) => img.height(),
+            Self::Spilled { height, .. } => *height,
+        }
+    }
+}
+
+/// 1D 垂直长截图增量拼接器（加固 2 双帧底栏实证锁 + 加固 3 尾部防重 + 固定侧边栏抑制 +
+/// 双向世界坐标上滚越顶 `prepend_frame` + 接缝平滑羽化 + 精准撤回 + 超 32MB 磁盘溢写）。
+#[derive(Debug)]
 pub struct VerticalScrollStitcher {
     width: u32,
-    segments: VecDeque<ImageBuf>,
+    segments: VecDeque<StitchSegment>,
+    resident_segment_bytes: usize,
+    spill_store: ScrollDiskSpillStore,
     undo_is_prepend: Vec<bool>,
     last_frame: Option<ImageBuf>,
     known_sticky_top: usize,
@@ -886,6 +907,8 @@ impl VerticalScrollStitcher {
         Self {
             width: 0,
             segments: VecDeque::new(),
+            resident_segment_bytes: 0,
+            spill_store: ScrollDiskSpillStore::new(),
             undo_is_prepend: Vec::new(),
             last_frame: None,
             known_sticky_top: 0,
@@ -909,6 +932,99 @@ impl VerticalScrollStitcher {
             current_view_top_y: 0,
             total_rows: 0,
             trim_history: Vec::new(),
+        }
+    }
+
+    pub fn with_spill_base_dir(base_dir: &std::path::Path, threshold_bytes: usize) -> Self {
+        Self {
+            spill_store: ScrollDiskSpillStore::with_base_dir(base_dir, threshold_bytes),
+            ..Self::new()
+        }
+    }
+
+    pub fn spill_store(&self) -> &ScrollDiskSpillStore {
+        &self.spill_store
+    }
+
+    pub const fn resident_segment_bytes(&self) -> usize {
+        self.resident_segment_bytes
+    }
+
+    fn materialize_segment(&self, seg: &StitchSegment) -> Option<ImageBuf> {
+        match seg {
+            StitchSegment::Resident(img) => Some(img.clone()),
+            StitchSegment::Spilled { handle, .. } => self.spill_store.restore_image(handle).ok(),
+        }
+    }
+
+    fn ensure_back_resident(&mut self) -> Option<&mut ImageBuf> {
+        if let Some(StitchSegment::Spilled { handle, .. }) = self.segments.back() {
+            let h = *handle;
+            let img = self.spill_store.restore_image(&h).ok()?;
+            self.spill_store.remove_chunk(&h.chunk);
+            self.resident_segment_bytes += img.as_bytes().len();
+            if let Some(back) = self.segments.back_mut() {
+                *back = StitchSegment::Resident(img);
+            }
+        }
+        match self.segments.back_mut() {
+            Some(StitchSegment::Resident(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    fn ensure_front_resident(&mut self) -> Option<&mut ImageBuf> {
+        if let Some(StitchSegment::Spilled { handle, .. }) = self.segments.front() {
+            let h = *handle;
+            let img = self.spill_store.restore_image(&h).ok()?;
+            self.spill_store.remove_chunk(&h.chunk);
+            self.resident_segment_bytes += img.as_bytes().len();
+            if let Some(front) = self.segments.front_mut() {
+                *front = StitchSegment::Resident(img);
+            }
+        }
+        match self.segments.front_mut() {
+            Some(StitchSegment::Resident(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    /// 当常驻分段超过 `32MB` 阈值时，将中间历史分段（保留首尾各 1 段以支撑快速边界裁剪与羽化）溢写至磁盘。
+    fn maybe_spill_segments(&mut self) {
+        let threshold = self.spill_store.threshold_bytes();
+        if self.resident_segment_bytes <= threshold || self.segments.len() <= 2 {
+            return;
+        }
+        let last_idx = self.segments.len().saturating_sub(1);
+        for idx in 1..last_idx {
+            if self.resident_segment_bytes <= threshold {
+                break;
+            }
+            if let Some(StitchSegment::Resident(img)) = self.segments.get(idx) {
+                let bytes = img.as_bytes().len();
+                let h_px = img.height();
+                if let Ok(handle) = self.spill_store.spill_image(img) {
+                    self.resident_segment_bytes = self.resident_segment_bytes.saturating_sub(bytes);
+                    self.segments[idx] = StitchSegment::Spilled {
+                        height: h_px,
+                        handle,
+                    };
+                }
+            }
+        }
+        // 若单首/尾段仍超限且非唯二段，允许继续溢写 idx == 0
+        if self.resident_segment_bytes > threshold
+            && let Some(StitchSegment::Resident(img)) = self.segments.front()
+        {
+            let bytes = img.as_bytes().len();
+            let h_px = img.height();
+            if let Ok(handle) = self.spill_store.spill_image(img) {
+                self.resident_segment_bytes = self.resident_segment_bytes.saturating_sub(bytes);
+                self.segments[0] = StitchSegment::Spilled {
+                    height: h_px,
+                    handle,
+                };
+            }
         }
     }
 
@@ -1054,6 +1170,9 @@ impl VerticalScrollStitcher {
                 skip_from_end -= sh;
                 continue;
             }
+            let Some(img) = self.materialize_segment(seg) else {
+                break;
+            };
             let usable_end = sh - skip_from_end;
             skip_from_end = 0;
             let take = usable_end.min(remaining_to_fill);
@@ -1061,7 +1180,7 @@ impl VerticalScrollStitcher {
             let dst_start = remaining_to_fill - take;
             for r in 0..take {
                 out.row_mut((dst_start + r) as u32)
-                    .copy_from_slice(seg.row((src_start + r) as u32));
+                    .copy_from_slice(img.row((src_start + r) as u32));
             }
             remaining_to_fill -= take;
         }
@@ -1077,10 +1196,12 @@ impl VerticalScrollStitcher {
             self.world_min_y = 0;
             self.world_max_y = bgr.height() as i32;
             self.current_view_top_y = 0;
-            self.segments.push_back(bgr.clone());
+            self.resident_segment_bytes += bgr.as_bytes().len();
+            self.segments.push_back(StitchSegment::Resident(bgr.clone()));
             self.undo_is_prepend.push(false);
             self.trim_history.push(0);
             self.last_frame = Some(bgr);
+            self.maybe_spill_segments();
             return ScrollFrameTransition {
                 matched: true,
                 scroll_delta: 0,
@@ -1219,12 +1340,18 @@ impl VerticalScrollStitcher {
 
         let mut trimmed_prev = 0usize;
         if max_safe_trim > 0
-            && let Some(last_seg) = self.segments.back_mut()
+            && let Some(last_seg) = self.ensure_back_resident()
             && (last_seg.height() as usize) > max_safe_trim
         {
+            let old_bytes = last_seg.as_bytes().len();
             let keep_h = (last_seg.height() as usize) - max_safe_trim;
             if let Some(cropped) = crop_rows(last_seg, 0, keep_h) {
+                let new_bytes = cropped.as_bytes().len();
                 *last_seg = cropped;
+                self.resident_segment_bytes = self
+                    .resident_segment_bytes
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes);
                 self.total_rows -= max_safe_trim;
                 trimmed_prev = max_safe_trim;
             }
@@ -1232,16 +1359,18 @@ impl VerticalScrollStitcher {
 
         if let Some(mut new_seg) = crop_rows(&bgr, offset, remaining) {
             self.apply_sidebar_suppression(&mut new_seg, false);
-            if let Some(prev_seg) = self.segments.back() {
+            if let Some(prev_seg) = self.ensure_back_resident() {
                 feather_vertical_seam(prev_seg, &mut new_seg);
             }
             self.total_rows += new_seg.height() as usize;
             self.world_max_y += effective_delta;
             self.current_view_top_y = new_view_top;
-            self.segments.push_back(new_seg);
+            self.resident_segment_bytes += new_seg.as_bytes().len();
+            self.segments.push_back(StitchSegment::Resident(new_seg));
             self.undo_is_prepend.push(false);
             self.trim_history.push(trimmed_prev);
             self.last_frame = Some(bgr);
+            self.maybe_spill_segments();
         }
         tr
     }
@@ -1287,28 +1416,36 @@ impl VerticalScrollStitcher {
         }
 
         if trim_top_rows > 0
-            && let Some(front_seg) = self.segments.front_mut()
+            && let Some(front_seg) = self.ensure_front_resident()
             && (front_seg.height() as usize) > trim_top_rows
         {
+            let old_bytes = front_seg.as_bytes().len();
             let keep_h = (front_seg.height() as usize) - trim_top_rows;
             if let Some(cropped) = crop_rows(front_seg, trim_top_rows, keep_h) {
+                let new_bytes = cropped.as_bytes().len();
                 *front_seg = cropped;
+                self.resident_segment_bytes = self
+                    .resident_segment_bytes
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes);
                 self.total_rows -= trim_top_rows;
             }
         }
 
         if let Some(mut head_seg) = crop_rows(&bgr, 0, head_seg_rows) {
             self.apply_sidebar_suppression(&mut head_seg, true);
-            if let Some(existing_top) = self.segments.front_mut() {
+            if let Some(existing_top) = self.ensure_front_resident() {
                 feather_prepend_seam(existing_top, &bgr, head_seg_rows);
             }
             self.total_rows += head_seg.height() as usize;
             self.world_min_y -= safe_prepend as i32;
             self.current_view_top_y = self.world_min_y;
-            self.segments.push_front(head_seg);
+            self.resident_segment_bytes += head_seg.as_bytes().len();
+            self.segments.push_front(StitchSegment::Resident(head_seg));
             self.undo_is_prepend.push(true);
             self.trim_history.push(trim_top_rows);
             self.last_frame = Some(bgr);
+            self.maybe_spill_segments();
         }
     }
 
@@ -1325,6 +1462,16 @@ impl VerticalScrollStitcher {
         };
         if let Some(seg) = removed {
             self.total_rows = self.total_rows.saturating_sub(seg.height() as usize);
+            match seg {
+                StitchSegment::Resident(img) => {
+                    self.resident_segment_bytes = self
+                        .resident_segment_bytes
+                        .saturating_sub(img.as_bytes().len());
+                }
+                StitchSegment::Spilled { handle, .. } => {
+                    self.spill_store.remove_chunk(&handle.chunk);
+                }
+            }
             let _ = self.trim_history.pop();
             return true;
         }
@@ -1339,8 +1486,9 @@ impl VerticalScrollStitcher {
         let mut out = ImageBuf::new_zeroed(self.width, self.total_rows as u32, PixelFormat::Bgr8)?;
         let mut dst_y = 0u32;
         for seg in &self.segments {
-            for sy in 0..seg.height() {
-                out.row_mut(dst_y).copy_from_slice(seg.row(sy));
+            let img = self.materialize_segment(seg)?;
+            for sy in 0..img.height() {
+                out.row_mut(dst_y).copy_from_slice(img.row(sy));
                 dst_y += 1;
             }
         }
@@ -1673,5 +1821,94 @@ mod tests {
         // 撤回刚前置的顶段应精确恢复至 200 行
         assert!(stitcher.undo_last_segment());
         assert_eq!(stitcher.total_rows(), 200);
+    }
+
+    #[test]
+    fn scroll_spill_activates_above_32mb_and_cleans_temp_dir_on_drop() {
+        use crate::spill_store::SCROLL_SPILL_THRESHOLD_BYTES;
+
+        assert_eq!(SCROLL_SPILL_THRESHOLD_BYTES, 32 * 1024 * 1024);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "t3k_spill_test_root_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).unwrap();
+
+        // 1. 验证 1D 垂直长截图分段累计 > 32MB 时自动溢写至临时目录、常驻内存回落，且拼接无损、Drop 零残留
+        let spill_dir_1d: std::path::PathBuf;
+        {
+            let w = 2400u32;
+            let view_h = 1400u32; // 单帧 ~10.08 MB，5 帧累计增量 > 32 MB
+            let doc = make_unique_doc(w, 6000);
+            let mut stitcher =
+                VerticalScrollStitcher::with_spill_base_dir(&sandbox, SCROLL_SPILL_THRESHOLD_BYTES);
+            spill_dir_1d = stitcher.spill_store().spill_dir().to_path_buf();
+
+            for i in 0..5u32 {
+                let frame = crop_rows(&doc, (i * 1020) as usize, view_h as usize).unwrap();
+                let tr = stitcher.push_frame(&frame);
+                assert!(tr.matched, "frame {i} should stitch cleanly");
+            }
+            assert!(
+                stitcher.spill_store().has_spilled_chunks(),
+                "exceeding 32MB must activate ScrollDiskSpillStore"
+            );
+            assert!(
+                stitcher.spill_store().spilled_bytes() > 0,
+                "spilled_bytes must be > 0"
+            );
+            assert!(
+                stitcher.resident_segment_bytes() <= SCROLL_SPILL_THRESHOLD_BYTES,
+                "resident segment bytes ({}) should drop back <= 32MB",
+                stitcher.resident_segment_bytes()
+            );
+            assert!(spill_dir_1d.exists(), "spill temp dir must exist while active");
+
+            let stitched = stitcher.build_stitched_image().expect("stitched from spilled chunks");
+            assert_eq!(stitched.width(), w);
+            assert_eq!(stitched.height(), stitcher.total_rows() as u32);
+        }
+        assert!(
+            !spill_dir_1d.exists(),
+            "ScrollDiskSpillStore Drop must clean temp dir with zero residue"
+        );
+
+        // 2. 验证 2D 全景撤销栈累计 > 32MB 时自动溢写历史快照、支持无损 undo_last，且 Drop 零残留
+        let spill_dir_2d: std::path::PathBuf;
+        {
+            use crate::ScrollPanCanvas;
+            let w = 2000u32;
+            let h = 1400u32; // 单快照 (prev + canvas + mask) > 19MB，3 步撤销栈即 > 32MB
+            let world = make_unique_doc(2600, 1500);
+            let mut canvas =
+                ScrollPanCanvas::with_spill_base_dir(&sandbox, SCROLL_SPILL_THRESHOLD_BYTES);
+            spill_dir_2d = canvas.spill_store().spill_dir().to_path_buf();
+
+            for step in 0..4u32 {
+                let f = crop_rect_bgr(&world, (step * 140) as usize, 40, w as usize, h as usize)
+                    .unwrap();
+                let res = canvas.add_frame(&f, true, 512 * 1024 * 1024);
+                assert_eq!(res, crate::scroll_pan_2d::PanAddResult::Updated);
+            }
+            assert!(
+                canvas.spill_store().has_spilled_chunks(),
+                "2D pan undo stack > 32MB must spill to disk"
+            );
+            assert!(
+                canvas.resident_undo_bytes() <= SCROLL_SPILL_THRESHOLD_BYTES,
+                "2D resident undo bytes must drop <= 32MB"
+            );
+            assert!(spill_dir_2d.exists());
+            let before_undo_w = canvas.image().unwrap().width();
+            assert!(canvas.undo_last());
+            assert!(canvas.image().unwrap().width() < before_undo_w);
+        }
+        assert!(
+            !spill_dir_2d.exists(),
+            "2D ScrollPanCanvas Drop must clean spill temp dir"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 }

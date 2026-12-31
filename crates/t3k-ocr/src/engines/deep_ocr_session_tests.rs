@@ -555,12 +555,15 @@ fn deep_ocr_session_dml_canary_fallback_and_three_stage_pipeline_with_mock_ort()
     ));
 
     {
-        // 1. DML 返回全 0 概率图 -> Canary 失败 -> 自动降级至 CPU EP 且 CPU Canary 通过！
-        let mut sess = DeepOcrSession::try_open_with_runtime(rt, &dir, Some("latin"), true)
+        // 1. DML 返回全 0 概率图 -> Canary 失败 -> 自动降级至 CPU EP 且 CPU Canary 通过，同时锁存 SafeCpuCooldownLatch！
+        let mut sess = DeepOcrSession::try_open_with_runtime(Arc::clone(&rt), &dir, Some("latin"), true)
             .expect("DML canary failure must gracefully fall back to CPU EP");
         assert_eq!(sess.backend_kind(), DeepOcrBackendKind::OrtCpu);
         assert_eq!(sess.active_tier(), "ort_ppocr_cpu");
         assert_eq!(sess.vocab_with_blank()[0], "");
+        assert!(sess.is_safe_cpu_latched(unix_now_seconds()));
+        sess.set_model_tier(Some("mobile"));
+        assert_eq!(sess.model_tier(), "mobile");
 
         // 2. 运行真实 3-Stage 推理闭环（含 script_session 与同一 OrtEnv 绑定）
         let img =
@@ -581,4 +584,25 @@ fn deep_ocr_session_dml_canary_fallback_and_three_stage_pipeline_with_mock_ort()
     assert!(env_sessions_map().lock().unwrap().is_empty());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dml_bucket_preprocessing_uses_fixed_det_and_svtr_rec_buckets() {
+    use crate::policy::compute::{SVTR_DML_REC_BUCKETS, select_det_canvas_bucket};
+
+    let img = OcrImage::filled(640, 320, OcrPixelFormat::Bgr8, [240, 240, 240, 255]).unwrap();
+    let bucket = select_det_canvas_bucket(img.width, img.height);
+    assert_eq!(bucket.label, "960x640");
+    let (det_buf, det_shape, rw, rh) = preprocess_det_bgr_bucket_nchw_f32(&img, bucket).unwrap();
+    assert_eq!(det_shape, [1, 3, 640, 960]);
+    assert_eq!(det_buf.len(), 3 * 640 * 960);
+    assert!(rw > 1.0 && rh > 1.0);
+
+    let crop = OcrImage::filled(120, 48, OcrPixelFormat::Bgr8, [200, 200, 200, 255]).unwrap();
+    let rec_bucket = SVTR_DML_REC_BUCKETS[1];
+    let (rec_buf, rec_shape, ratios) =
+        preprocess_rec_batch_bgr_nchw_f32_fixed_width(&[&crop], rec_bucket.width).unwrap();
+    assert_eq!(rec_shape, [1, 3, 48, 320]);
+    assert_eq!(rec_buf.len(), 3 * 48 * 320);
+    assert!((ratios[0] - (120.0 / 320.0)).abs() < 0.02);
 }

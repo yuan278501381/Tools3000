@@ -501,3 +501,82 @@
         assert!(llm_res.success, "llm failed: {:?}", llm_res);
         assert_eq!(llm_res.raw_text, r#"{"steps":["Step1"]}"#);
     }
+
+    #[test]
+    fn cache_isolates_credentials_and_bypass_cache_forces_live_probe() {
+        let req_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let req_count_srv = Arc::clone(&req_count);
+        let (addr, _srv) = spawn_mock_server(4, move |_idx, req, stream| {
+            req_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if req.contains("Bearer sk-valid-key") {
+                write_http_response(
+                    stream,
+                    "200 OK",
+                    &["Content-Type: application/json"],
+                    r#"{"choices":[{"message":{"content":"真网译文"}}]}"#,
+                );
+            } else {
+                write_http_response(
+                    stream,
+                    "401 Unauthorized",
+                    &["Content-Type: application/json"],
+                    r#"{"error":{"message":"invalid api key"}}"#,
+                );
+            }
+        });
+
+        let cfg = Arc::new(ConfigStore::new());
+        let exec = WinHttpSingleEngineExecutor::new(Arc::clone(&cfg), None);
+        let mut settings = TranslationSettings {
+            profiles: vec![TranslationProfile {
+                id: "cred_iso".to_string(),
+                kind: PROVIDER_OPENAI_COMPATIBLE.to_string(),
+                base_url: format!("http://{addr}/v1"),
+                model: "gpt-4o-mini".to_string(),
+                api_key: "sk-valid-key".to_string(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // 1. 首次合法密钥请求 -> 命中真实服务端
+        let ok1 = exec.translate_single_with_options(
+            "cred_iso",
+            "Hello, Tools3000!",
+            "auto",
+            "zh-CN",
+            &settings,
+            false,
+        );
+        assert!(ok1.success);
+        assert_eq!(ok1.translated_text, "真网译文");
+        assert_eq!(req_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 2. 立即篡改同一 profile 的 apiKey 为无效密钥 -> 即使 bypass_cache=false 也绝不命中旧密钥缓存，必须真实发起第 2 次请求并返回 auth_failed
+        settings.profiles[0].api_key = "sk-wrong-key".to_string();
+        let bad = exec.translate_single_with_options(
+            "cred_iso",
+            "Hello, Tools3000!",
+            "auto",
+            "zh-CN",
+            &settings,
+            false,
+        );
+        assert!(!bad.success);
+        assert_eq!(bad.error_code, "auth_failed");
+        assert_eq!(req_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // 3. 切回合法密钥并启用 bypass_cache=true（模拟 translate.testConnection）-> 必须绕过缓存发起第 3 次真实探网
+        settings.profiles[0].api_key = "sk-valid-key".to_string();
+        let bypass = exec.translate_single_with_options(
+            "cred_iso",
+            "Hello, Tools3000!",
+            "auto",
+            "zh-CN",
+            &settings,
+            true,
+        );
+        assert!(bypass.success);
+        assert_eq!(req_count.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }

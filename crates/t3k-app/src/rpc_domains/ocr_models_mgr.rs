@@ -31,6 +31,12 @@ pub const OCR_V6_DET_FILE: &str = "PP-OCRv6_det_small.onnx";
 pub const OCR_CLS_FILE: &str = "ch_ppocr_mobile_v2.0_cls.onnx";
 pub const OCR_V6_REC_FILE: &str = "PP-OCRv6_rec_small.onnx";
 pub const OCR_V6_SERVER_REC_FILE: &str = "PP-OCRv6_rec_medium.onnx";
+pub const ORT_RUNTIME_SUBDIR: &str = "runtime";
+pub const ORT_DLL_NAME: &str = "onnxruntime.dll";
+pub const ORT_DML_PROVIDER_DLL_NAME: &str = "onnxruntime_providers_dml.dll";
+pub const ORT_DIRECTML_DLL_NAME: &str = "DirectML.dll";
+pub const ORT_DML_NUPKG_FILE: &str = "Microsoft.ML.OnnxRuntime.DirectML.1.19.2.nupkg";
+const MAX_ORT_DLL_BYTES: u64 = 160 * 1024 * 1024;
 
 // 兼容历史 v4/v5 命名（仅用于升级检测与只读识别）
 pub const OCR_V4_DET_FILE: &str = "ch_PP-OCRv4_det.onnx";
@@ -162,6 +168,22 @@ pub const V6_SERVER_SPEC: OcrModelFileSpec = OcrModelFileSpec {
         },
         ModelMirrorSpec {
             url: "https://www.modelscope.ai/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv6/rec/PP-OCRv6_rec_medium.onnx",
+            region: "global",
+        },
+    ],
+};
+
+pub const ORT_DML_NUPKG_SPEC: OcrModelFileSpec = OcrModelFileSpec {
+    file_name: ORT_DML_NUPKG_FILE,
+    min_valid_bytes: 1024,
+    estimated_bytes: 28_000_000,
+    mirrors: &[
+        ModelMirrorSpec {
+            url: "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.19.2/microsoft.ml.onnxruntime.directml.1.19.2.nupkg",
+            region: "global",
+        },
+        ModelMirrorSpec {
+            url: "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.19.2",
             region: "global",
         },
     ],
@@ -616,6 +638,177 @@ pub fn ocr_model_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join("ocr")
 }
 
+pub fn ocr_runtime_dir(model_dir: &Path) -> PathBuf {
+    model_dir.join(ORT_RUNTIME_SUBDIR)
+}
+
+/// 校验 PE DLL 头部及宿主目标架构（`x86_64` / `aarch64`）。
+pub fn is_valid_pe_dll_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 64 || &bytes[0..2] != b"MZ" {
+        return false;
+    }
+    let lfanew = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    if lfanew + 6 > bytes.len() || &bytes[lfanew..lfanew + 4] != b"PE\0\0" {
+        return false;
+    }
+    let machine = u16::from_le_bytes([bytes[lfanew + 4], bytes[lfanew + 5]]);
+    #[cfg(target_arch = "x86_64")]
+    const EXPECTED_MACHINE: u16 = 0x8664;
+    #[cfg(target_arch = "aarch64")]
+    const EXPECTED_MACHINE: u16 = 0xAA64;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const EXPECTED_MACHINE: u16 = 0;
+
+    EXPECTED_MACHINE == 0 || machine == EXPECTED_MACHINE
+}
+
+pub fn is_valid_pe_dll_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 64 || meta.len() > MAX_ORT_DLL_BYTES {
+        return false;
+    }
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let to_read = (meta.len() as usize).min(4096);
+    let mut buf = vec![0u8; to_read];
+    let Ok(n) = f.read(&mut buf) else {
+        return false;
+    };
+    is_valid_pe_dll_bytes(&buf[..n])
+}
+
+/// 统一按 `<app_dir>/onnxruntime.dll` -> `<models_dir>/runtime/onnxruntime.dll` 顺序探测可用运行时。
+pub fn resolve_ocr_runtime_dll_path(host_bin_dir: &Path, model_dir: &Path) -> Option<PathBuf> {
+    let app_candidate = host_bin_dir.join(ORT_DLL_NAME);
+    if is_valid_pe_dll_file(&app_candidate) {
+        return Some(app_candidate);
+    }
+    let runtime_candidate = ocr_runtime_dir(model_dir).join(ORT_DLL_NAME);
+    if is_valid_pe_dll_file(&runtime_candidate) {
+        return Some(runtime_candidate);
+    }
+    None
+}
+
+/// 动态加载系统 `wintrust.dll` (`LOAD_LIBRARY_SEARCH_SYSTEM32`) 对下载解压出的 DLL 执行 Authenticode 签名校验。
+pub fn verify_pe_authenticode_signature(dll_path: &Path) -> Result<(), String> {
+    if !is_valid_pe_dll_file(dll_path) {
+        return Err("invalid_pe_dll_header".to_string());
+    }
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows::core::{GUID, HSTRING, PCSTR};
+
+    #[repr(C)]
+    struct WinTrustFileInfo {
+        cb_struct: u32,
+        pcwsz_file_path: *const u16,
+        h_file: *mut c_void,
+        pg_known_subject: *const c_void,
+    }
+
+    #[repr(C)]
+    struct WinTrustData {
+        cb_struct: u32,
+        p_policy_callback_data: *mut c_void,
+        p_sip_client_data: *mut c_void,
+        dw_ui_choice: u32,
+        fdw_revocation_checks: u32,
+        dw_union_choice: u32,
+        p_file: *mut WinTrustFileInfo,
+        dw_state_action: u32,
+        h_wvt_state_data: *mut c_void,
+        pwsz_url_reference: *const u16,
+        dw_prov_flags: u32,
+        dw_ui_context: u32,
+        p_signature_settings: *mut c_void,
+    }
+
+    type WinVerifyTrustFn =
+        unsafe extern "system" fn(*mut c_void, *mut GUID, *mut c_void) -> i32;
+
+    const WTD_UI_NONE: u32 = 2;
+    const WTD_REVOKE_NONE: u32 = 0;
+    const WTD_CHOICE_FILE: u32 = 1;
+    const WTD_STATEACTION_VERIFY: u32 = 1;
+    const WTD_STATEACTION_CLOSE: u32 = 2;
+
+    let wintrust = HSTRING::from("wintrust.dll");
+    let module = unsafe { LoadLibraryExW(&wintrust, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .map_err(|e| format!("load wintrust.dll failed: {e}"))?;
+    let proc = unsafe { GetProcAddress(module, PCSTR(c"WinVerifyTrust".as_ptr().cast())) };
+    let Some(sym) = proc else {
+        unsafe {
+            let _ = FreeLibrary(module);
+        }
+        return Err("missing WinVerifyTrust export".to_string());
+    };
+    let win_verify_trust: WinVerifyTrustFn = unsafe { std::mem::transmute(sym) };
+
+    let wide_path: Vec<u16> = dll_path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut file_info = WinTrustFileInfo {
+        cb_struct: std::mem::size_of::<WinTrustFileInfo>() as u32,
+        pcwsz_file_path: wide_path.as_ptr(),
+        h_file: std::ptr::null_mut(),
+        pg_known_subject: std::ptr::null(),
+    };
+    let mut wtd = WinTrustData {
+        cb_struct: std::mem::size_of::<WinTrustData>() as u32,
+        p_policy_callback_data: std::ptr::null_mut(),
+        p_sip_client_data: std::ptr::null_mut(),
+        dw_ui_choice: WTD_UI_NONE,
+        fdw_revocation_checks: WTD_REVOKE_NONE,
+        dw_union_choice: WTD_CHOICE_FILE,
+        p_file: &mut file_info,
+        dw_state_action: WTD_STATEACTION_VERIFY,
+        h_wvt_state_data: std::ptr::null_mut(),
+        pwsz_url_reference: std::ptr::null(),
+        dw_prov_flags: 0,
+        dw_ui_context: 0,
+        p_signature_settings: std::ptr::null_mut(),
+    };
+    let mut action = GUID::from_values(
+        0x00aa_c56b,
+        0xcd44,
+        0x11d0,
+        [0x8c, 0xc2, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee],
+    );
+
+    let hr = unsafe {
+        win_verify_trust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&raw mut wtd).cast::<c_void>(),
+        )
+    };
+    wtd.dw_state_action = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = win_verify_trust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&raw mut wtd).cast::<c_void>(),
+        );
+        let _ = FreeLibrary(module);
+    }
+
+    if hr == 0 {
+        Ok(())
+    } else {
+        Err(format!("authenticode_verify_failed:0x{hr:08X}"))
+    }
+}
+
 pub fn is_v6_base_bundle_present(dir: &Path) -> bool {
     V6_BASE_SPECS
         .iter()
@@ -877,8 +1070,19 @@ impl OcrDownloadManager {
                 if self.cancel_token.is_cancelled() {
                     return Err("cancelled".to_string());
                 }
-                let dest = target_dir.join(file_name);
-                if expected_sha256.is_none() && is_valid_onnx_file(&dest, *min_bytes) {
+                let is_runtime_nupkg = file_name.to_ascii_lowercase().ends_with(".nupkg");
+                let dest = if is_runtime_nupkg {
+                    ocr_runtime_dir(&target_dir).join(ORT_DLL_NAME)
+                } else {
+                    target_dir.join(file_name)
+                };
+                if is_runtime_nupkg {
+                    if expected_sha256.is_none() && is_valid_pe_dll_file(&dest) {
+                        let fsz = fs::metadata(&dest).map(|m| m.len()).unwrap_or(*est_bytes);
+                        cumulative_done = cumulative_done.saturating_add(fsz);
+                        continue;
+                    }
+                } else if expected_sha256.is_none() && is_valid_onnx_file(&dest, *min_bytes) {
                     let fsz = fs::metadata(&dest).map(|m| m.len()).unwrap_or(*est_bytes);
                     cumulative_done = cumulative_done.saturating_add(fsz);
                     continue;
@@ -970,7 +1174,61 @@ impl OcrDownloadManager {
                         st.speed_bytes_per_sec = 0;
                     }
 
-                    // 严格验证完整性：显式 SHA-256 或 ONNX ModelProto 全量完整性校验 + IR<=8 无损钳位
+                    // 严格验证完整性：.nupkg 运行时走 SHA-256/PE/Authenticode 与安全解压；.onnx 模型走 SHA-256 或 ModelProto 全量校验 + IR<=8 钳位
+                    if is_runtime_nupkg {
+                        let sha_ok = if let Some(ref exp_sha) = expected_sha256 {
+                            let actual_sha =
+                                t3k_update::compute_file_sha256_hex(&part_path).unwrap_or_default();
+                            if !actual_sha.eq_ignore_ascii_case(exp_sha.trim()) {
+                                last_err = "sha256_mismatch".to_string();
+                                false
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
+                        let installed_runtime = if sha_ok {
+                            match install_ort_runtime_from_nupkg(
+                                &part_path,
+                                &target_dir,
+                                expected_sha256.is_none(),
+                            ) {
+                                Ok(paths) => Some(paths),
+                                Err(e) => {
+                                    last_err = format!("invalid_ort_nupkg:{e}");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let Some(installed_paths) = installed_runtime else {
+                            t3k_warn!(
+                                "[WARN] ORT 运行时校验/解压失败，剔除坏源重试: file={}, mirror={}, err={}",
+                                file_name,
+                                outcome.active_mirror_host,
+                                last_err
+                            );
+                            let _ = fs::remove_file(&part_path);
+                            let bad_host = outcome.active_mirror_host;
+                            let prev_len = mirrors.len();
+                            mirrors.retain(|m| extract_url_host(&m.url) != bad_host);
+                            if mirrors.len() == prev_len {
+                                break;
+                            }
+                            continue;
+                        };
+                        let _ = fs::remove_file(&part_path);
+                        let sum_sz: u64 = installed_paths
+                            .iter()
+                            .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
+                            .sum();
+                        cumulative_done = cumulative_done.saturating_add(sum_sz.max(outcome.bytes_written));
+                        file_ok = true;
+                        break;
+                    }
+
                     let verify_ok = if let Some(ref exp_sha) = expected_sha256 {
                         let actual_sha =
                             t3k_update::compute_file_sha256_hex(&part_path).unwrap_or_default();
@@ -1127,10 +1385,13 @@ fn collect_onnx_from_dir(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// 纯 Rust 安全 ZIP 解包器（仅读取 Store=0 / Deflate=8 压缩方法的 `.onnx` 条目，拒绝路径穿越）。
-fn extract_onnx_entries_from_zip(zip_path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// 纯 Rust 安全 ZIP 条目提取器（防 Zip Slip，仅提取满足后缀与大小上限的匹配文件）。
+fn extract_zip_entries_matching(
+    zip_path: &Path,
+    predicate: impl Fn(&str, &str) -> bool,
+    max_entry_bytes: u64,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let data = fs::read(zip_path).map_err(|e| format!("read zip failed: {e}"))?;
-    // 定位 End of Central Directory (EOCD: 0x06054b50)
     let min_eocd = 22usize;
     if data.len() < min_eocd {
         return Err("zip file too small".to_string());
@@ -1191,17 +1452,17 @@ fn extract_onnx_entries_from_zip(zip_path: &Path) -> Result<Vec<(String, Vec<u8>
         let raw_name = String::from_utf8_lossy(&data[pos + 46..pos + 46 + name_len]).to_string();
         pos += 46 + name_len + extra_len + comment_len;
 
-        // 严格防 Zip Slip：只取末级文件名且仅处理 .onnx 且体积 <= MAX_ONNX_MODEL_BYTES
         if raw_name.contains("..") || raw_name.ends_with('/') || raw_name.ends_with('\\') {
             continue;
         }
-        let leaf = raw_name
-            .rsplit(['/', '\\'])
+        let norm_rel = raw_name.replace('\\', "/");
+        let leaf = norm_rel
+            .rsplit('/')
             .next()
             .unwrap_or("")
             .trim()
             .to_string();
-        if !leaf.to_ascii_lowercase().ends_with(".onnx") || uncomp_size > MAX_ONNX_MODEL_BYTES {
+        if !predicate(&norm_rel, &leaf) || uncomp_size > max_entry_bytes {
             continue;
         }
         if local_off + 30 > data.len() || &data[local_off..local_off + 4] != b"PK\x03\x04" {
@@ -1220,8 +1481,8 @@ fn extract_onnx_entries_from_zip(zip_path: &Path) -> Result<Vec<(String, Vec<u8>
             8 => {
                 let dec = DeflateDecoder::new(comp_slice);
                 let mut buf = Vec::with_capacity((uncomp_size as usize).min(32 * 1024 * 1024));
-                let mut limited = dec.take(MAX_ONNX_MODEL_BYTES + 1);
-                if limited.read_to_end(&mut buf).is_err() || buf.len() as u64 > MAX_ONNX_MODEL_BYTES {
+                let mut limited = dec.take(max_entry_bytes + 1);
+                if limited.read_to_end(&mut buf).is_err() || buf.len() as u64 > max_entry_bytes {
                     continue;
                 }
                 buf
@@ -1231,6 +1492,99 @@ fn extract_onnx_entries_from_zip(zip_path: &Path) -> Result<Vec<(String, Vec<u8>
         out.push((leaf, extracted));
     }
     Ok(out)
+}
+
+/// 纯 Rust 安全 ZIP 解包器（仅读取 Store=0 / Deflate=8 压缩方法的 `.onnx` 条目，拒绝路径穿越）。
+fn extract_onnx_entries_from_zip(zip_path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    extract_zip_entries_matching(
+        zip_path,
+        |_norm_rel, leaf| leaf.to_ascii_lowercase().ends_with(".onnx"),
+        MAX_ONNX_MODEL_BYTES,
+    )
+}
+
+/// 从官方 `Microsoft.ML.OnnxRuntime.DirectML` `.nupkg` 安全提取当前宿主架构对应的原生 DLL 载荷（校验 PE 头）。
+pub fn extract_ort_runtime_dlls_from_nupkg(
+    nupkg_path: &Path,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    #[cfg(target_arch = "aarch64")]
+    const EXPECTED_NATIVE_PREFIX: &str = "runtimes/win-arm64/native/";
+    #[cfg(not(target_arch = "aarch64"))]
+    const EXPECTED_NATIVE_PREFIX: &str = "runtimes/win-x64/native/";
+
+    let entries = extract_zip_entries_matching(
+        nupkg_path,
+        |norm_rel, leaf| {
+            let rel_low = norm_rel.to_ascii_lowercase();
+            let leaf_low = leaf.to_ascii_lowercase();
+            rel_low.starts_with(EXPECTED_NATIVE_PREFIX)
+                && matches!(
+                    leaf_low.as_str(),
+                    "onnxruntime.dll" | "onnxruntime_providers_dml.dll" | "directml.dll"
+                )
+        },
+        MAX_ORT_DLL_BYTES,
+    )?;
+
+    let mut validated = Vec::new();
+    let mut has_main_ort = false;
+    for (leaf, bytes) in entries {
+        if !is_valid_pe_dll_bytes(&bytes) {
+            return Err(format!("invalid PE DLL header in nupkg entry: {leaf}"));
+        }
+        let canonical = if leaf.eq_ignore_ascii_case(ORT_DLL_NAME) {
+            has_main_ort = true;
+            ORT_DLL_NAME.to_string()
+        } else if leaf.eq_ignore_ascii_case(ORT_DML_PROVIDER_DLL_NAME) {
+            ORT_DML_PROVIDER_DLL_NAME.to_string()
+        } else {
+            ORT_DIRECTML_DLL_NAME.to_string()
+        };
+        validated.push((canonical, bytes));
+    }
+    if !has_main_ort {
+        return Err(format!(
+            "missing {EXPECTED_NATIVE_PREFIX}{ORT_DLL_NAME} in nupkg"
+        ));
+    }
+    Ok(validated)
+}
+
+/// 解压校验并原子落盘 `onnxruntime.dll`（及同架构 DirectML 配套 DLL）至 `<model_dir>/runtime/`。
+pub fn install_ort_runtime_from_nupkg(
+    nupkg_path: &Path,
+    model_dir: &Path,
+    require_authenticode: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let dlls = extract_ort_runtime_dlls_from_nupkg(nupkg_path)?;
+    let rt_dir = ocr_runtime_dir(model_dir);
+    fs::create_dir_all(&rt_dir).map_err(|e| format!("create runtime dir failed: {e}"))?;
+
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(dlls.len());
+    for (name, bytes) in dlls {
+        let stage_path = rt_dir.join(format!("{name}.stage"));
+        if let Err(e) = atomic_write_bytes(&stage_path, &bytes, true) {
+            for (s, _) in &staged {
+                let _ = fs::remove_file(s);
+            }
+            return Err(format!("write staged runtime dll {name} failed: {e}"));
+        }
+        if require_authenticode && let Err(e) = verify_pe_authenticode_signature(&stage_path) {
+            let _ = fs::remove_file(&stage_path);
+            for (s, _) in &staged {
+                let _ = fs::remove_file(s);
+            }
+            return Err(format!("authenticode check failed for {name}: {e}"));
+        }
+        staged.push((stage_path, rt_dir.join(name)));
+    }
+
+    let mut installed_paths = Vec::with_capacity(staged.len());
+    for (stage_path, final_path) in staged {
+        atomic_move_part_to_dest(&stage_path, &final_path)?;
+        installed_paths.push(final_path);
+    }
+    Ok(installed_paths)
 }
 
 pub fn import_offline_pack_sources(
@@ -1351,6 +1705,14 @@ fn import_single_onnx_file(
 // ── 完整前端契约状态快照 ─────────────────────────────────────────────────────
 
 pub fn build_ocr_model_status(data_dir: &Path, cfg: Option<&ConfigStore>) -> Value {
+    build_ocr_model_status_with_bin_dir(data_dir, cfg, &resolve_host_bin_dir())
+}
+
+pub fn build_ocr_model_status_with_bin_dir(
+    data_dir: &Path,
+    cfg: Option<&ConfigStore>,
+    host_bin_dir: &Path,
+) -> Value {
     let model_dir = ocr_model_dir(data_dir);
     let v6_installed = is_v6_base_bundle_present(&model_dir);
     let v4_installed = is_v4_base_bundle_present(&model_dir);
@@ -1415,33 +1777,67 @@ pub fn build_ocr_model_status(data_dir: &Path, cfg: Option<&ConfigStore>) -> Val
         0
     };
 
+    let worker_available = host_bin_dir.join(EXE_WORKER).is_file();
+    let resolved_ort_dll = resolve_ocr_runtime_dll_path(host_bin_dir, &model_dir);
+    let ort_runtime_available = resolved_ort_dll.is_some();
+    let ort_runtime_source = match resolved_ort_dll.as_deref() {
+        Some(p) if p.starts_with(host_bin_dir) => "app_dir",
+        Some(_) => "models_runtime_dir",
+        None => "",
+    };
+    let ort_runtime_dir = resolved_ort_dll
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|d| d.to_path_buf());
+    let ort_dml_provider_available = ort_runtime_dir
+        .as_deref()
+        .is_some_and(|d| is_valid_pe_dll_file(&d.join(ORT_DML_PROVIDER_DLL_NAME)));
+
     let probe_cache_path = OcrProbeCache::default_cache_path(data_dir);
     let gpu_blacklisted = OcrProbeCache::is_prefer_cpu_cached(&probe_cache_path);
-    let active_backend = if !installed {
+    let active_backend = if !installed || !ort_runtime_available {
         "winrt_ocr"
     } else if compute_backend == "cpu" || safe_cpu_mode || (compute_backend == "auto" && gpu_blacklisted) {
         "ort_cpu"
     } else {
         "ort_dml_gpu"
     };
+    let runtime_diagnostic = if installed && !ort_runtime_available {
+        "missing onnxruntime.dll in application directory or models/ocr/runtime (degraded to winrt_ocr)".to_string()
+    } else {
+        String::new()
+    };
 
     let mut script_packs = Vec::with_capacity(OCR_SCRIPT_PACK_SPECS.len());
+    let mut active_script_slot_ready = script_mode == "auto";
     for sp in OCR_SCRIPT_PACK_SPECS {
         let actual_bytes = script_pack_installed_bytes(&model_dir, sp);
         let is_dl_this = dl.downloading
             && (dl.downloading_script_pack.eq_ignore_ascii_case(sp.id)
                 || dl.downloading_script_pack.eq_ignore_ascii_case("all"));
+        let slot_ready = actual_bytes.is_some() && installed && ort_runtime_available;
+        if script_mode == sp.id {
+            active_script_slot_ready = slot_ready;
+        }
         script_packs.push(json!({
             "id": sp.id,
             "fileName": sp.file.file_name,
             "installed": actual_bytes.is_some(),
+            "ready": slot_ready,
             "downloading": is_dl_this,
             "fileBytes": actual_bytes.unwrap_or(0),
             "estimatedBytes": sp.file.estimated_bytes,
         }));
     }
 
-    let worker_available = resolve_host_bin_dir().join(EXE_WORKER).is_file();
+    let active_script_slot = if !installed || !ort_runtime_available {
+        "winrt_only"
+    } else if script_mode != "auto" && active_script_slot_ready {
+        script_mode.as_str()
+    } else {
+        "auto"
+    };
+
     json!({
         "state": state,
         "installed": installed,
@@ -1465,8 +1861,15 @@ pub fn build_ocr_model_status(data_dir: &Path, cfg: Option<&ConfigStore>) -> Val
         "modelTier": configured_tier,
         "activeModelTier": active_tier,
         "scriptMode": script_mode,
+        "activeScriptSlot": active_script_slot,
+        "activeScriptSlotReady": active_script_slot_ready,
         "computeBackend": compute_backend,
         "activeBackend": active_backend,
+        "ortRuntimeAvailable": ort_runtime_available,
+        "ortRuntimeSource": ort_runtime_source,
+        "ortDllPath": resolved_ort_dll.map(|p| p.display().to_string()).unwrap_or_default(),
+        "ortDmlProviderAvailable": ort_dml_provider_available,
+        "runtimeDiagnostic": runtime_diagnostic,
         "gpuRuntimeBlacklisted": gpu_blacklisted,
         "safeCpuMode": safe_cpu_mode,
         "safeCpuCooldownRemainingSec": cooldown_remaining,
@@ -1643,6 +2046,129 @@ mod tests {
         assert_eq!(st2["installed"], json!(true));
         assert_eq!(st2["serverInstalled"], json!(false));
         assert_eq!(st2["scriptPacks"][0]["installed"], json!(true));
+
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn model_status_reports_winrt_honestly_when_onnxruntime_dll_is_missing() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("t3k_ocr_ort_diag_{nanos}"));
+        let model_dir = ocr_model_dir(&data_dir);
+        let bin_dir = data_dir.join("bin");
+        fs::create_dir_all(&model_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+
+        let valid_onnx = synthetic_valid_onnx(320);
+        fs::write(model_dir.join(OCR_V6_DET_FILE), &valid_onnx).unwrap();
+        fs::write(model_dir.join(OCR_CLS_FILE), &valid_onnx).unwrap();
+        fs::write(model_dir.join(OCR_V6_REC_FILE), &valid_onnx).unwrap();
+        fs::write(model_dir.join("korean_PP-OCRv5_rec_mobile.onnx"), &valid_onnx).unwrap();
+
+        let cfg = ConfigStore::new();
+        cfg.set_value("/ocr/scriptMode", json!("korean")).unwrap();
+        cfg.set_value("/ocr/computeBackend", json!("gpu")).unwrap();
+
+        // 1. 缺失 onnxruntime.dll 时绝不能谎报 ort_dml_gpu / ort_cpu
+        let st_missing = build_ocr_model_status_with_bin_dir(&data_dir, Some(&cfg), &bin_dir);
+        assert_eq!(st_missing["installed"], json!(true));
+        assert_eq!(st_missing["ortRuntimeAvailable"], json!(false));
+        assert_eq!(st_missing["activeBackend"], json!("winrt_ocr"));
+        assert_eq!(st_missing["activeScriptSlot"], json!("winrt_only"));
+        assert_eq!(st_missing["activeScriptSlotReady"], json!(false));
+        assert_eq!(st_missing["scriptPacks"][0]["ready"], json!(false));
+        assert!(
+            st_missing["runtimeDiagnostic"]
+                .as_str()
+                .unwrap_or("")
+                .contains("onnxruntime.dll")
+        );
+
+        // 2. 应用目录或 models/ocr/runtime 存在有效 PE onnxruntime.dll 时，按配置与安全 CPU 模式精确回报 ORT 后端与扩展槽就绪态
+        let mut valid_pe = vec![0u8; 128];
+        valid_pe[0..2].copy_from_slice(b"MZ");
+        valid_pe[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        valid_pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        #[cfg(target_arch = "x86_64")]
+        let arch: u16 = 0x8664;
+        #[cfg(target_arch = "aarch64")]
+        let arch: u16 = 0xAA64;
+        valid_pe[0x44..0x46].copy_from_slice(&arch.to_le_bytes());
+
+        // 2a. 仅 <models_dir>/runtime/onnxruntime.dll 存在（app dir 仍缺失）时同样就绪
+        let runtime_dir = ocr_runtime_dir(&model_dir);
+        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::write(runtime_dir.join(ORT_DLL_NAME), &valid_pe).unwrap();
+        let st_rt = build_ocr_model_status_with_bin_dir(&data_dir, Some(&cfg), &bin_dir);
+        assert_eq!(st_rt["ortRuntimeAvailable"], json!(true));
+        assert_eq!(st_rt["ortRuntimeSource"], json!("models_runtime_dir"));
+        assert_eq!(st_rt["activeBackend"], json!("ort_dml_gpu"));
+
+        // 2b. <app_dir>/onnxruntime.dll 存在时优先命中 app_dir
+        fs::write(bin_dir.join("onnxruntime.dll"), &valid_pe).unwrap();
+        let st_gpu = build_ocr_model_status_with_bin_dir(&data_dir, Some(&cfg), &bin_dir);
+        assert_eq!(st_gpu["ortRuntimeAvailable"], json!(true));
+        assert_eq!(st_gpu["ortRuntimeSource"], json!("app_dir"));
+        assert_eq!(st_gpu["activeBackend"], json!("ort_dml_gpu"));
+        assert_eq!(st_gpu["activeScriptSlot"], json!("korean"));
+        assert_eq!(st_gpu["activeScriptSlotReady"], json!(true));
+        assert_eq!(st_gpu["scriptPacks"][0]["ready"], json!(true));
+        assert_eq!(st_gpu["runtimeDiagnostic"], json!(""));
+
+        cfg.set_value("/ocr/safeCpuMode", json!(true)).unwrap();
+        let st_cpu = build_ocr_model_status_with_bin_dir(&data_dir, Some(&cfg), &bin_dir);
+        assert_eq!(st_cpu["activeBackend"], json!("ort_cpu"));
+
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn nupkg_runtime_extraction_validates_pe_rejects_zipslip_and_installs_to_runtime_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("t3k_ort_nupkg_{nanos}"));
+        let model_dir = ocr_model_dir(&data_dir);
+        fs::create_dir_all(&model_dir).unwrap();
+
+        let mut valid_pe = vec![0u8; 128];
+        valid_pe[0..2].copy_from_slice(b"MZ");
+        valid_pe[0x3C..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        valid_pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        #[cfg(target_arch = "x86_64")]
+        let arch: u16 = 0x8664;
+        #[cfg(target_arch = "aarch64")]
+        let arch: u16 = 0xAA64;
+        valid_pe[0x44..0x46].copy_from_slice(&arch.to_le_bytes());
+
+        #[cfg(target_arch = "aarch64")]
+        let arch_dir = "runtimes/win-arm64/native";
+        #[cfg(not(target_arch = "aarch64"))]
+        let arch_dir = "runtimes/win-x64/native";
+
+        let nupkg_bytes = build_store_zip(&[
+            ("../evil/onnxruntime.dll", &valid_pe),
+            ("runtimes/linux-x64/native/onnxruntime.dll", &valid_pe),
+            (&format!("{arch_dir}/onnxruntime.dll"), &valid_pe),
+            (&format!("{arch_dir}/onnxruntime_providers_dml.dll"), &valid_pe),
+        ]);
+        let nupkg_path = data_dir.join("ort.nupkg");
+        fs::write(&nupkg_path, &nupkg_bytes).unwrap();
+
+        // 1. require_authenticode=true 时未签名测试 PE 必须被 WinVerifyTrust 拒绝且不落地
+        let rejected = install_ort_runtime_from_nupkg(&nupkg_path, &model_dir, true);
+        assert!(rejected.is_err());
+        assert!(!ocr_runtime_dir(&model_dir).join(ORT_DLL_NAME).exists());
+
+        // 2. 经过 SHA-256/离线受控校验后提取落盘至 <models_dir>/runtime/ 并可被探测
+        let installed = install_ort_runtime_from_nupkg(&nupkg_path, &model_dir, false).unwrap();
+        assert_eq!(installed.len(), 2);
+        let resolved = resolve_ocr_runtime_dll_path(&data_dir.join("empty_bin"), &model_dir);
+        assert_eq!(resolved, Some(ocr_runtime_dir(&model_dir).join(ORT_DLL_NAME)));
 
         let _ = fs::remove_dir_all(&data_dir);
     }

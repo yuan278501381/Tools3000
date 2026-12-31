@@ -47,7 +47,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_pin::{PinSnapPolicy, compute_pin_effective_corner_radius_px};
+use t3k_capture_pin::{
+    PinMemoryGovernor, PinSnapPolicy, compute_pin_effective_corner_radius_px,
+};
 use t3k_graphics::{ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId};
 use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{
@@ -837,7 +839,34 @@ pub fn read_clipboard_dib_as_image_buf() -> Option<ImageBuf> {
     }
 }
 
-/// 高清缩放渲染（优先 `ID2D1DeviceContext::DrawBitmap(HIGH_QUALITY_CUBIC)`，否则可分离高速预乘面积/双线性精绘）。
+/// 计算 D2D 位图二维瓦片切分网格：未超硬件上限时返回单块，超长/超宽大图（如 `>16384px`）切分为 `<= max_bmp.min(4096)` 瓦片防白板。
+pub(crate) fn compute_d2d_bitmap_tile_rects(src_w: u32, src_h: u32, max_bmp: u32) -> Vec<RectI> {
+    if src_w == 0 || src_h == 0 {
+        return Vec::new();
+    }
+    let safe_max = max_bmp.max(256);
+    if src_w <= safe_max && src_h <= safe_max {
+        return vec![RectI::from_xywh(0, 0, src_w as i32, src_h as i32)];
+    }
+    let step = safe_max.min(4096) as i32;
+    let sw = src_w as i32;
+    let sh = src_h as i32;
+    let mut tiles = Vec::new();
+    let mut ty = 0;
+    while ty < sh {
+        let th = (sh - ty).min(step);
+        let mut tx = 0;
+        while tx < sw {
+            let tw = (sw - tx).min(step);
+            tiles.push(RectI::from_xywh(tx, ty, tw, th));
+            tx += step;
+        }
+        ty += step;
+    }
+    tiles
+}
+
+/// 高清缩放渲染（优先 `ID2D1DeviceContext::DrawBitmap(HIGH_QUALITY_CUBIC)`，自动接入 `should_downscale_to_lod` 与 `>16384px` 瓦片分片防白板）。
 pub(crate) fn draw_image_buf_high_quality_d2d(
     rt: &ID2D1RenderTarget,
     img: &ImageBuf,
@@ -850,8 +879,13 @@ pub(crate) fn draw_image_buf_high_quality_d2d(
     let dw = dst.width().round().max(1.0) as u32;
     let dh = dst.height().round().max(1.0) as u32;
     let dc_opt = rt.cast::<ID2D1DeviceContext>().ok();
+    let eff_scale = (dst.width() / (img.width().max(1) as f32))
+        .min(dst.height() / (img.height().max(1) as f32));
+    let use_lod = PinMemoryGovernor::should_downscale_to_lod(img.width(), img.height(), eff_scale);
 
-    let owned_upload: Option<ImageBuf> = if dc_opt.is_none() && (dw != img.width() || dh != img.height()) {
+    let owned_upload: Option<ImageBuf> = if (dc_opt.is_none() || use_lod)
+        && (dw != img.width() || dh != img.height())
+    {
         wheel_zoom_fast::resample_premul_high_quality(img, dw, dh)
             .or_else(|| Some(img.convert_to(PixelFormat::Bgra8Premul)))
     } else if img.format() == PixelFormat::Bgra8Premul {
@@ -869,46 +903,108 @@ pub(crate) fn draw_image_buf_high_quality_d2d(
         dpiX: 96.0,
         dpiY: 96.0,
     };
-    let size = D2D_SIZE_U {
-        width: upload_img.width(),
-        height: upload_img.height(),
-    };
-    let Ok(bmp): Result<ID2D1Bitmap, _> = (unsafe {
-        rt.CreateBitmap(
-            size,
-            Some(upload_img.as_bytes().as_ptr().cast()),
-            upload_img.stride() as u32,
-            &props,
-        )
-    }) else {
-        return;
-    };
-    let dst_rc = rect_f_to_d2d(dst);
     let safe_op = if opacity.is_finite() {
         opacity.clamp(0.05, 1.0)
     } else {
         1.0
     };
-    if let Some(dc) = dc_opt {
-        unsafe {
-            dc.DrawBitmap(
-                &bmp,
-                Some(&dst_rc),
-                safe_op,
-                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                None,
-                None,
-            );
+    let max_bmp = unsafe { rt.GetMaximumBitmapSize() }.max(256);
+    let tiles = compute_d2d_bitmap_tile_rects(upload_img.width(), upload_img.height(), max_bmp);
+    if tiles.len() <= 1 {
+        let size = D2D_SIZE_U {
+            width: upload_img.width(),
+            height: upload_img.height(),
+        };
+        let Ok(bmp): Result<ID2D1Bitmap, _> = (unsafe {
+            rt.CreateBitmap(
+                size,
+                Some(upload_img.as_bytes().as_ptr().cast()),
+                upload_img.stride() as u32,
+                &props,
+            )
+        }) else {
+            return;
+        };
+        let dst_rc = rect_f_to_d2d(dst);
+        if let Some(dc) = dc_opt {
+            unsafe {
+                dc.DrawBitmap(
+                    &bmp,
+                    Some(&dst_rc),
+                    safe_op,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    None,
+                    None,
+                );
+            }
+        } else {
+            unsafe {
+                rt.DrawBitmap(
+                    &bmp,
+                    Some(&dst_rc),
+                    safe_op,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
         }
-    } else {
-        unsafe {
-            rt.DrawBitmap(
-                &bmp,
-                Some(&dst_rc),
-                safe_op,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                None,
-            );
+        return;
+    }
+
+    // >16384px / 超出 D2D 最大位图尺寸时执行二维瓦片逐块上传绘制，彻底消除白板
+    let src_bytes = upload_img.as_bytes();
+    let src_stride = upload_img.stride();
+    let sx_scale = dst.width() / (upload_img.width().max(1) as f32);
+    let sy_scale = dst.height() / (upload_img.height().max(1) as f32);
+    for tile in tiles {
+        let tw = tile.width().max(1) as usize;
+        let th = tile.height().max(1) as usize;
+        let mut sub = vec![0u8; tw * th * 4];
+        for row in 0..th {
+            let s_off = ((tile.top as usize) + row) * src_stride + (tile.left as usize) * 4;
+            let d_off = row * tw * 4;
+            sub[d_off..d_off + tw * 4].copy_from_slice(&src_bytes[s_off..s_off + tw * 4]);
+        }
+        let Ok(bmp): Result<ID2D1Bitmap, _> = (unsafe {
+            rt.CreateBitmap(
+                D2D_SIZE_U {
+                    width: tw as u32,
+                    height: th as u32,
+                },
+                Some(sub.as_ptr().cast()),
+                (tw * 4) as u32,
+                &props,
+            )
+        }) else {
+            continue;
+        };
+        let tile_dst = rect_f(
+            dst.left + (tile.left as f32) * sx_scale,
+            dst.top + (tile.top as f32) * sy_scale,
+            dst.left + (tile.right as f32) * sx_scale,
+            dst.top + (tile.bottom as f32) * sy_scale,
+        );
+        if let Some(ref dc) = dc_opt {
+            unsafe {
+                dc.DrawBitmap(
+                    &bmp,
+                    Some(&tile_dst),
+                    safe_op,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    None,
+                    None,
+                );
+            }
+        } else {
+            unsafe {
+                rt.DrawBitmap(
+                    &bmp,
+                    Some(&tile_dst),
+                    safe_op,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
         }
     }
 }
@@ -1428,7 +1524,8 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
         return Ok(());
     }
 
-    inst.with_active_render_image(|full_img| {
+    inst.ensure_lod_image_if_needed();
+    inst.with_active_render_image_lod(|full_img| {
         present_layered_d2d_window(
             &pin_tag,
             hwnd,
@@ -1934,5 +2031,32 @@ mod tests {
         assert!(!note_popup::is_pin_note_caption_sync_redundant(
             pid, 0, rc, "hello", 1.25
         ));
+    }
+
+    #[test]
+    fn d2d_bitmap_tile_rects_split_oversized_above_16384_without_gaps() {
+        let single = compute_d2d_bitmap_tile_rects(1920, 1080, 16384);
+        assert_eq!(single, vec![RectI::from_xywh(0, 0, 1920, 1080)]);
+
+        // 超长 1080x20000 截图（>16384px）自动切分为 <=4096 高度的连续瓦片
+        let tall = compute_d2d_bitmap_tile_rects(1080, 20000, 16384);
+        assert_eq!(tall.len(), 5);
+        assert_eq!(tall[0], RectI::from_xywh(0, 0, 1080, 4096));
+        assert_eq!(tall[4], RectI::from_xywh(0, 16384, 1080, 3616));
+
+        // 验证真实 D2D 离屏渲染对 >16384px 巨图不会白板（像素非全零）
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let huge = ImageBuf::filled_bgra(16, 17000, PixelFormat::Bgra8Premul, [30, 140, 230, 255])
+            .expect("16x17000 image");
+        let rendered = crate::native_win::with_overlay_gfx(|gfx| {
+            crate::visual_snapshot::render_d2d_offscreen_premul(gfx, 16, 256, |rt| {
+                draw_image_buf_high_quality_d2d(rt, &huge, RectF::new(0.0, 0.0, 16.0, 256.0), 1.0);
+            })
+        })
+        .expect("SharedGraphics available")
+        .expect("offscreen render");
+        let center_off = 128 * rendered.stride() + 8 * 4;
+        assert!(rendered.as_bytes()[center_off + 3] > 200);
+        assert!(rendered.as_bytes()[center_off + 2] > 150);
     }
 }

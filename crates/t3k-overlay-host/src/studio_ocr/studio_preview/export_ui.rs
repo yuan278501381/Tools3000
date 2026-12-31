@@ -25,7 +25,7 @@ use crate::native_win::{load_sandbox_config, resolve_recording_save_dir};
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
-use super::drawers::draw_text_field_box;
+use super::drawers::draw_text_field_box_with_sel;
 use super::render::{
     StudioIcon, StudioUiPalette, draw_studio_icon, draw_studio_text, fill_pill, fill_stroke_pill,
     rect_xywh,
@@ -328,6 +328,7 @@ pub(crate) fn draw_modals(
     hovered: &HoverPart,
     inline_target: InlineEditTarget,
     inline_buf: &str,
+    inline_sel: Option<(usize, usize)>,
 ) {
     if lo.modal_rect.right <= lo.modal_rect.left {
         return;
@@ -624,7 +625,17 @@ pub(crate) fn draw_modals(
                 } else {
                     snap.export_name.clone()
                 };
-                draw_text_field_box(gfx, rt, brush, pal, ctrl.rect, &txt, editing, is_hov);
+                draw_text_field_box_with_sel(
+                    gfx,
+                    rt,
+                    brush,
+                    pal,
+                    ctrl.rect,
+                    &txt,
+                    editing,
+                    is_hov,
+                    if editing { inline_sel } else { None },
+                );
             }
             ModalAction::BrowseSaveDir => {
                 draw_modal_btn(gfx, rt, brush, pal, ctrl.rect, &i18n.tr("浏览...", "Browse"), false, ctrl.enabled, is_hov);

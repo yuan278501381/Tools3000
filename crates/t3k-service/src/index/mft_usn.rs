@@ -149,8 +149,129 @@ pub struct ExternalFolderDescriptor {
 
 /// 热态 USN 单次写锁合批上限（杜绝逐条抢 `RwLock` 写锁与高频推高 `index_generation`）。
 pub const USN_HOT_APPLY_BATCH_SIZE: usize = 2_048;
+/// 单次 USN 增量事件合批后同步刷新磁盘大小/时间戳的最大文件条数限额（对齐 `v1.7.25` MED-15）。
+pub const MAX_USN_SYNC_METADATA_REFRESH: usize = 64;
 /// 单卷增量前缀候选缓存最大槽位上限（超过则不缓存防大内存占用）。
 pub const MAX_PREFIX_CACHE_SLOTS: usize = 250_000;
+
+/// 统一解析后的 USN 记录（兼容 `USN_RECORD_V2` 与 `USN_RECORD_V3` 128-bit FileId）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUsnRecord {
+    pub major_version: u16,
+    pub frn: u64,
+    pub parent_frn: u64,
+    pub reason: u32,
+    pub file_attributes: u32,
+    pub file_name: String,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ReadUsnJournalDataV1Raw {
+    start_usn: i64,
+    reason_mask: u32,
+    return_only_on_close: u32,
+    timeout: u64,
+    bytes_to_wait_for: u64,
+    usn_journal_id: u64,
+    min_major_version: u16,
+    max_major_version: u16,
+}
+
+const USN_RECORD_V3_HEADER_SIZE: usize = 76;
+
+#[inline]
+pub fn fold_file_id_128_to_frn(id_bytes: &[u8; 16]) -> u64 {
+    let lo = u64::from_le_bytes(id_bytes[0..8].try_into().unwrap());
+    let hi = u64::from_le_bytes(id_bytes[8..16].try_into().unwrap());
+    if hi == 0 {
+        return lo;
+    }
+    let mixed = lo ^ hi.rotate_left(17);
+    if mixed == 0 || mixed == 5 {
+        mixed.wrapping_add(1)
+    } else {
+        mixed
+    }
+}
+
+/// 解析 `FSCTL_ENUM_USN_DATA` / `FSCTL_READ_USN_JOURNAL` 输出缓冲区中的 `USN_RECORD_V2` 与 `USN_RECORD_V3` 记录。
+pub fn parse_usn_records_buffer(
+    buf: &[u8],
+    bytes_ret: usize,
+    skip_dollar_names: bool,
+) -> Vec<ParsedUsnRecord> {
+    let limit = bytes_ret.min(buf.len());
+    let mut out = Vec::new();
+    let mut offset = 8usize;
+    while offset + 8 <= limit {
+        let rec_len = u32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
+        let major = u16::from_le_bytes(buf[offset + 4..offset + 6].try_into().unwrap());
+        if rec_len < 8 || offset + rec_len > limit {
+            break;
+        }
+        let parsed_opt = if major == 2 && rec_len >= std::mem::size_of::<USN_RECORD_V2>() {
+            let rec = unsafe {
+                core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
+            };
+            Some((
+                2u16,
+                rec.FileReferenceNumber,
+                rec.ParentFileReferenceNumber,
+                rec.Reason,
+                rec.FileAttributes,
+                rec.FileNameOffset as usize,
+                rec.FileNameLength as usize,
+            ))
+        } else if major == 3 && rec_len >= USN_RECORD_V3_HEADER_SIZE {
+            let id_bytes: [u8; 16] = buf[offset + 8..offset + 24].try_into().unwrap();
+            let parent_bytes: [u8; 16] = buf[offset + 24..offset + 40].try_into().unwrap();
+            let reason = u32::from_le_bytes(buf[offset + 56..offset + 60].try_into().unwrap());
+            let attrs = u32::from_le_bytes(buf[offset + 68..offset + 72].try_into().unwrap());
+            let name_len = u16::from_le_bytes(buf[offset + 72..offset + 74].try_into().unwrap()) as usize;
+            let name_off = u16::from_le_bytes(buf[offset + 74..offset + 76].try_into().unwrap()) as usize;
+            Some((
+                3u16,
+                fold_file_id_128_to_frn(&id_bytes),
+                fold_file_id_128_to_frn(&parent_bytes),
+                reason,
+                attrs,
+                name_off,
+                name_len,
+            ))
+        } else {
+            None
+        };
+
+        if let Some((ver, frn, parent_frn, reason, file_attributes, name_off, name_bytes)) = parsed_opt
+        {
+            let name_start = offset + name_off;
+            if name_off >= 8
+                && name_start + name_bytes <= offset + rec_len
+                && name_bytes.is_multiple_of(2)
+            {
+                let mut units = Vec::with_capacity(name_bytes / 2);
+                for k in 0..(name_bytes / 2) {
+                    let p = name_start + k * 2;
+                    units.push(u16::from_le_bytes([buf[p], buf[p + 1]]));
+                }
+                let file_name = String::from_utf16_lossy(&units);
+                if !file_name.is_empty() && (!skip_dollar_names || !file_name.starts_with('$')) {
+                    out.push(ParsedUsnRecord {
+                        major_version: ver,
+                        frn,
+                        parent_frn,
+                        reason,
+                        file_attributes,
+                        file_name,
+                    });
+                }
+            }
+        }
+        offset += rec_len;
+    }
+    out
+}
 
 /// 单卷增量前缀候选缓存（对连续击键如 `建邦` -> `建邦 账号密码` 实现 `<1ms` 候选集缩窄）。
 #[derive(Debug, Clone)]
@@ -693,43 +814,18 @@ impl VolumeIndex {
             }
 
             let next_frn = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-            let mut offset = 8usize;
-            while offset + std::mem::size_of::<USN_RECORD_V2>() <= bytes_ret as usize {
-                // SAFETY: 逐字段读取未对齐安全（或通过 read_unaligned），兼容 x64 与 ARM64。
-                let rec = unsafe {
-                    core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
-                };
-                if rec.RecordLength == 0 || offset + (rec.RecordLength as usize) > bytes_ret as usize {
-                    break;
-                }
-                if rec.MajorVersion == 2 {
-                    let name_start = offset + (rec.FileNameOffset as usize);
-                    let name_bytes = rec.FileNameLength as usize;
-                    if name_start + name_bytes <= offset + (rec.RecordLength as usize)
-                        && name_bytes.is_multiple_of(2)
-                    {
-                        let mut units = Vec::with_capacity(name_bytes / 2);
-                        for k in 0..(name_bytes / 2) {
-                            let p = name_start + k * 2;
-                            units.push(u16::from_le_bytes([buf[p], buf[p + 1]]));
-                        }
-                        let file_name = String::from_utf16_lossy(&units);
-                        if !file_name.is_empty() && !file_name.starts_with('$') {
-                            let is_dir = (rec.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
-                            batch_records.push(FileRecordInit {
-                                frn: rec.FileReferenceNumber,
-                                parent_frn: rec.ParentFileReferenceNumber,
-                                file_name,
-                                is_directory: is_dir,
-                                file_attributes: rec.FileAttributes,
-                                file_size: 0,
-                                creation_time: 0,
-                                last_write_time: 0,
-                            });
-                        }
-                    }
-                }
-                offset += rec.RecordLength as usize;
+            for rec in parse_usn_records_buffer(&buf, bytes_ret as usize, true) {
+                let is_dir = (rec.file_attributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+                batch_records.push(FileRecordInit {
+                    frn: rec.frn,
+                    parent_frn: rec.parent_frn,
+                    file_name: rec.file_name,
+                    is_directory: is_dir,
+                    file_attributes: rec.file_attributes,
+                    file_size: 0,
+                    creation_time: 0,
+                    last_write_time: 0,
+                });
             }
 
             if batch_records.len() >= 8192 {
@@ -934,33 +1030,83 @@ impl VolumeIndex {
         let mut buf = vec![0u8; USN_IO_BUFFER_BYTES];
         let mut applied_events = 0usize;
         let is_rotational = self.is_rotational_disk();
+        let mut prefer_v1_read = true;
 
         for batch_idx in 0..MAX_USN_CATCH_UP_BATCHES {
             if self.stop_listening.load(Ordering::Acquire) || self.volume_removed.load(Ordering::Acquire)
             {
                 break;
             }
-            let read_data = READ_USN_JOURNAL_DATA_V0 {
-                StartUsn: start_usn,
-                ReasonMask: reason_mask,
-                ReturnOnlyOnClose: 0,
-                Timeout: 0,
-                BytesToWaitFor: 0,
-                UsnJournalID: journal_id,
-            };
             let mut bytes_ret: u32 = 0;
-            // SAFETY: read_data 与 buf 均为有效栈/堆缓冲区且长度精确。
-            let ok = unsafe {
-                DeviceIoControl(
-                    handle_raw,
-                    FSCTL_READ_USN_JOURNAL,
-                    Some((&read_data as *const READ_USN_JOURNAL_DATA_V0).cast()),
-                    std::mem::size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
-                    Some(buf.as_mut_ptr().cast()),
-                    buf.len() as u32,
-                    Some(&mut bytes_ret),
-                    None,
-                )
+            let ok = if prefer_v1_read {
+                let read_v1 = ReadUsnJournalDataV1Raw {
+                    start_usn,
+                    reason_mask,
+                    return_only_on_close: 0,
+                    timeout: 0,
+                    bytes_to_wait_for: 0,
+                    usn_journal_id: journal_id,
+                    min_major_version: 2,
+                    max_major_version: 3,
+                };
+                let res_v1 = unsafe {
+                    DeviceIoControl(
+                        handle_raw,
+                        FSCTL_READ_USN_JOURNAL,
+                        Some((&read_v1 as *const ReadUsnJournalDataV1Raw).cast()),
+                        std::mem::size_of::<ReadUsnJournalDataV1Raw>() as u32,
+                        Some(buf.as_mut_ptr().cast()),
+                        buf.len() as u32,
+                        Some(&mut bytes_ret),
+                        None,
+                    )
+                };
+                if res_v1.is_err() && unsafe { GetLastError().0 } == 87 {
+                    prefer_v1_read = false;
+                    let read_data = READ_USN_JOURNAL_DATA_V0 {
+                        StartUsn: start_usn,
+                        ReasonMask: reason_mask,
+                        ReturnOnlyOnClose: 0,
+                        Timeout: 0,
+                        BytesToWaitFor: 0,
+                        UsnJournalID: journal_id,
+                    };
+                    unsafe {
+                        DeviceIoControl(
+                            handle_raw,
+                            FSCTL_READ_USN_JOURNAL,
+                            Some((&read_data as *const READ_USN_JOURNAL_DATA_V0).cast()),
+                            std::mem::size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                            Some(buf.as_mut_ptr().cast()),
+                            buf.len() as u32,
+                            Some(&mut bytes_ret),
+                            None,
+                        )
+                    }
+                } else {
+                    res_v1
+                }
+            } else {
+                let read_data = READ_USN_JOURNAL_DATA_V0 {
+                    StartUsn: start_usn,
+                    ReasonMask: reason_mask,
+                    ReturnOnlyOnClose: 0,
+                    Timeout: 0,
+                    BytesToWaitFor: 0,
+                    UsnJournalID: journal_id,
+                };
+                unsafe {
+                    DeviceIoControl(
+                        handle_raw,
+                        FSCTL_READ_USN_JOURNAL,
+                        Some((&read_data as *const READ_USN_JOURNAL_DATA_V0).cast()),
+                        std::mem::size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                        Some(buf.as_mut_ptr().cast()),
+                        buf.len() as u32,
+                        Some(&mut bytes_ret),
+                        None,
+                    )
+                }
             };
             if ok.is_err() {
                 let err_code = unsafe { GetLastError().0 };
@@ -989,59 +1135,32 @@ impl VolumeIndex {
                 break;
             }
             let next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
-            let mut offset = 8usize;
             let mut hot_batch: Vec<PendingUsnEvent> = Vec::new();
             let cold_mode = self.cold_usn_batching.load(Ordering::Acquire);
-            while offset + std::mem::size_of::<USN_RECORD_V2>() <= bytes_ret as usize {
-                let rec = unsafe {
-                    core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
+            for rec in parse_usn_records_buffer(&buf, bytes_ret as usize, false) {
+                let ev = if (rec.reason & USN_REASON_FILE_DELETE) != 0 {
+                    PendingUsnEvent::Delete(rec.frn)
+                } else {
+                    PendingUsnEvent::Upsert(FileRecordInit {
+                        frn: rec.frn,
+                        parent_frn: rec.parent_frn,
+                        file_name: rec.file_name,
+                        is_directory: (rec.file_attributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0,
+                        file_attributes: rec.file_attributes,
+                        file_size: 0,
+                        creation_time: 0,
+                        last_write_time: 0,
+                    })
                 };
-                if rec.RecordLength == 0 || offset + (rec.RecordLength as usize) > bytes_ret as usize
-                {
-                    break;
-                }
-                if rec.MajorVersion == 2 {
-                    let name_start = offset + (rec.FileNameOffset as usize);
-                    let name_bytes = rec.FileNameLength as usize;
-                    if name_start + name_bytes <= offset + (rec.RecordLength as usize)
-                        && name_bytes.is_multiple_of(2)
-                    {
-                        let mut units = Vec::with_capacity(name_bytes / 2);
-                        for k in 0..(name_bytes / 2) {
-                            let p = name_start + k * 2;
-                            units.push(u16::from_le_bytes([buf[p], buf[p + 1]]));
-                        }
-                        let file_name = String::from_utf16_lossy(&units);
-                        if !file_name.is_empty() {
-                            let ev = if (rec.Reason & USN_REASON_FILE_DELETE) != 0 {
-                                PendingUsnEvent::Delete(rec.FileReferenceNumber)
-                            } else {
-                                PendingUsnEvent::Upsert(FileRecordInit {
-                                    frn: rec.FileReferenceNumber,
-                                    parent_frn: rec.ParentFileReferenceNumber,
-                                    file_name,
-                                    is_directory: (rec.FileAttributes
-                                        & FILE_ATTRIBUTE_DIRECTORY.0)
-                                        != 0,
-                                    file_attributes: rec.FileAttributes,
-                                    file_size: 0,
-                                    creation_time: 0,
-                                    last_write_time: 0,
-                                })
-                            };
-                            if cold_mode {
-                                self.enqueue_or_apply_usn_event(ev);
-                            } else {
-                                hot_batch.push(ev);
-                                if hot_batch.len() >= USN_HOT_APPLY_BATCH_SIZE {
-                                    self.apply_usn_events_batch(std::mem::take(&mut hot_batch));
-                                }
-                            }
-                            applied_events += 1;
-                        }
+                if cold_mode {
+                    self.enqueue_or_apply_usn_event(ev);
+                } else {
+                    hot_batch.push(ev);
+                    if hot_batch.len() >= USN_HOT_APPLY_BATCH_SIZE {
+                        self.apply_usn_events_batch(std::mem::take(&mut hot_batch));
                     }
                 }
-                offset += rec.RecordLength as usize;
+                applied_events += 1;
             }
             if !hot_batch.is_empty() {
                 self.apply_usn_events_batch(hot_batch);
@@ -1078,20 +1197,42 @@ impl VolumeIndex {
         self.apply_usn_events_batch(vec![event]);
     }
 
-    /// 批量合批拿单次 `RwLock` 写锁应用一组 USN 事件，并仅对受影响 FRN 增量重算层级、合并触发一次 `bump_generation()`。
+    /// 批量合批拿单次 `RwLock` 写锁应用一组 USN 事件，并仅对受影响 FRN 增量重算层级、合并触发一次 `bump_generation()`；
+    /// 释放写锁后对非移动/非机械盘小批量非敏感文件执行限额 `<= 64` 同步元数据刷新，既保留既有大小/时间戳又保证增量文件新鲜准确。
     pub fn apply_usn_events_batch(&self, events: Vec<PendingUsnEvent>) -> usize {
         if events.is_empty() {
             return 0;
         }
         let count = events.len();
         let mut upserted_frns: Vec<u64> = Vec::with_capacity(count);
+        let mut refresh_targets: Vec<(u64, String)> = Vec::new();
+        let allow_sync_refresh = !self.is_external_folder
+            && !self.is_rotational_disk()
+            && (self.desc.drive_type == 0 || self.desc.drive_type == 3);
+        let refresh_cap = MAX_USN_SYNC_METADATA_REFRESH;
+
         self.with_store_write(|store| {
             for ev in events {
                 match ev {
                     PendingUsnEvent::Upsert(init) => {
                         let frn = init.frn;
+                        let is_dir = init.is_directory;
+                        let file_name = init.file_name.clone();
+                        let needs_refresh = allow_sync_refresh
+                            && !is_dir
+                            && init.file_size == 0
+                            && init.last_write_time == 0
+                            && refresh_targets.len() < refresh_cap;
                         store.upsert(&init, false, true);
                         upserted_frns.push(frn);
+                        if needs_refresh {
+                            let full_path = store.build_full_path(frn);
+                            if !full_path.is_empty()
+                                && !should_skip_metadata_handle_touch(&file_name, &full_path)
+                            {
+                                refresh_targets.push((frn, full_path));
+                            }
+                        }
                     }
                     PendingUsnEvent::Delete(frn) => {
                         store.erase(frn);
@@ -1102,6 +1243,24 @@ impl VolumeIndex {
                 store.recompute_tier_for_frn(frn);
             }
         });
+
+        // 写锁外执行有界无句柄元数据查询，绝不持锁做磁盘 I/O
+        if !refresh_targets.is_empty() {
+            let mut hydrated: Vec<(u64, u64, u64, u64)> = Vec::new();
+            for (frn, full_path) in refresh_targets {
+                if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&full_path) {
+                    hydrated.push((frn, sz, ct, mt));
+                }
+            }
+            if !hydrated.is_empty() {
+                self.with_store_write(|store| {
+                    for (frn, sz, ct, mt) in hydrated {
+                        let _ = store.update_metadata(frn, sz, ct, mt);
+                    }
+                });
+            }
+        }
+
         self.meaningful_mutations_since_persist
             .fetch_add(count as u64, Ordering::AcqRel);
         self.invalidate_prefix_cache();
@@ -1440,4 +1599,153 @@ pub(crate) fn query_disk_file_metadata_no_open(full_path: &str) -> Option<(u64, 
     let ctime = filetime_to_u64(fad.ftCreationTime);
     let mtime = filetime_to_u64(fad.ftLastWriteTime);
     Some((size, ctime, mtime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win_utils::unix_sec_to_filetime;
+
+    #[test]
+    fn parse_usn_records_buffer_supports_v2_and_v3_records() {
+        let name_v2: Vec<u16> = "v2_note.txt".encode_utf16().collect();
+        let v2_hdr = std::mem::size_of::<USN_RECORD_V2>();
+        let v2_len = (v2_hdr + name_v2.len() * 2 + 7) & !7;
+
+        let name_v3: Vec<u16> = "v3_refs.log".encode_utf16().collect();
+        let v3_hdr = USN_RECORD_V3_HEADER_SIZE;
+        let v3_len = (v3_hdr + name_v3.len() * 2 + 7) & !7;
+
+        let mut buf = vec![0u8; 8 + v2_len + v3_len];
+        buf[0..8].copy_from_slice(&12345i64.to_le_bytes());
+
+        // 构造 V2 记录
+        let off2 = 8usize;
+        buf[off2..off2 + 4].copy_from_slice(&(v2_len as u32).to_le_bytes());
+        buf[off2 + 4..off2 + 6].copy_from_slice(&2u16.to_le_bytes());
+        buf[off2 + 8..off2 + 16].copy_from_slice(&1001u64.to_le_bytes());
+        buf[off2 + 16..off2 + 24].copy_from_slice(&5u64.to_le_bytes());
+        buf[off2 + 40..off2 + 44].copy_from_slice(&USN_REASON_FILE_CREATE.to_le_bytes());
+        buf[off2 + 52..off2 + 56].copy_from_slice(&0x20u32.to_le_bytes());
+        buf[off2 + 56..off2 + 58].copy_from_slice(&((name_v2.len() * 2) as u16).to_le_bytes());
+        buf[off2 + 58..off2 + 60].copy_from_slice(&(v2_hdr as u16).to_le_bytes());
+        for (i, u) in name_v2.iter().enumerate() {
+            buf[off2 + v2_hdr + i * 2..off2 + v2_hdr + i * 2 + 2]
+                .copy_from_slice(&u.to_le_bytes());
+        }
+
+        // 构造 V3 记录 (128-bit FILE_ID_128)
+        let off3 = off2 + v2_len;
+        buf[off3..off3 + 4].copy_from_slice(&(v3_len as u32).to_le_bytes());
+        buf[off3 + 4..off3 + 6].copy_from_slice(&3u16.to_le_bytes());
+        let mut frn128 = [0u8; 16];
+        frn128[0..8].copy_from_slice(&2002u64.to_le_bytes());
+        frn128[8..16].copy_from_slice(&9u64.to_le_bytes());
+        buf[off3 + 8..off3 + 24].copy_from_slice(&frn128);
+        let mut p128 = [0u8; 16];
+        p128[0..8].copy_from_slice(&5u64.to_le_bytes());
+        buf[off3 + 24..off3 + 40].copy_from_slice(&p128);
+        buf[off3 + 56..off3 + 60].copy_from_slice(&USN_REASON_RENAME_NEW_NAME.to_le_bytes());
+        buf[off3 + 68..off3 + 72].copy_from_slice(&0x20u32.to_le_bytes());
+        buf[off3 + 72..off3 + 74].copy_from_slice(&((name_v3.len() * 2) as u16).to_le_bytes());
+        buf[off3 + 74..off3 + 76].copy_from_slice(&(v3_hdr as u16).to_le_bytes());
+        for (i, u) in name_v3.iter().enumerate() {
+            buf[off3 + v3_hdr + i * 2..off3 + v3_hdr + i * 2 + 2]
+                .copy_from_slice(&u.to_le_bytes());
+        }
+
+        let parsed = parse_usn_records_buffer(&buf, buf.len(), false);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].major_version, 2);
+        assert_eq!(parsed[0].frn, 1001);
+        assert_eq!(parsed[0].file_name, "v2_note.txt");
+
+        assert_eq!(parsed[1].major_version, 3);
+        assert_eq!(parsed[1].frn, fold_file_id_128_to_frn(&frn128));
+        assert_eq!(parsed[1].parent_frn, 5);
+        assert_eq!(parsed[1].file_name, "v3_refs.log");
+    }
+
+    #[test]
+    fn apply_usn_events_batch_preserves_metadata_and_sync_refreshes_disk_file() {
+        let dir = std::env::temp_dir().join(format!("t3k_usn_refresh_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk_file = dir.join("live_update.txt");
+        std::fs::write(&disk_file, b"hello-12345").unwrap();
+
+        let mount_root = format!("{}\\", dir.to_string_lossy().trim_end_matches('\\'));
+        let vol = VolumeIndex::new_local(VolumeDescriptor {
+            volume_key: "T".to_string(),
+            drive_letter: Some('T'),
+            host_drive_letter: Some('T'),
+            mount_root,
+            drive_type: 3,
+            ..Default::default()
+        });
+
+        let old_mtime = unix_sec_to_filetime(1_700_000_000);
+        vol.with_store_write(|s| {
+            s.upsert(
+                &FileRecordInit {
+                    frn: 500,
+                    parent_frn: 5,
+                    file_name: "cached_only.bin".to_string(),
+                    is_directory: false,
+                    file_attributes: 0x20,
+                    file_size: 4096,
+                    creation_time: old_mtime,
+                    last_write_time: old_mtime,
+                },
+                true,
+                false,
+            );
+        });
+
+        // 1) cached_only.bin 在磁盘上不存在，USN 事件携带 0 大小/时间时必须保留原 4096 和 old_mtime；
+        // 2) live_update.txt 在磁盘上存在，USN 事件应用后应同步刷新到真实大小 11 字节。
+        vol.apply_usn_events_batch(vec![
+            PendingUsnEvent::Upsert(FileRecordInit {
+                frn: 500,
+                parent_frn: 5,
+                file_name: "cached_only_renamed.bin".to_string(),
+                is_directory: false,
+                file_attributes: 0x20,
+                file_size: 0,
+                creation_time: 0,
+                last_write_time: 0,
+            }),
+            PendingUsnEvent::Upsert(FileRecordInit {
+                frn: 501,
+                parent_frn: 5,
+                file_name: "live_update.txt".to_string(),
+                is_directory: false,
+                file_attributes: 0x20,
+                file_size: 0,
+                creation_time: 0,
+                last_write_time: 0,
+            }),
+        ]);
+
+        vol.with_store_read(|s| {
+            let mut found_500 = None;
+            let mut found_501 = None;
+            s.for_each_live(|slot, rec, _| {
+                if rec.frn == 500 {
+                    found_500 = s.materialize_slot(slot);
+                } else if rec.frn == 501 {
+                    found_501 = s.materialize_slot(slot);
+                }
+            });
+            let item500 = found_500.unwrap();
+            assert_eq!(item500.file_size, 4096);
+            assert_eq!(item500.last_write_time, old_mtime);
+
+            let item501 = found_501.unwrap();
+            assert_eq!(item501.file_size, 11);
+            assert!(item501.last_write_time > 0);
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

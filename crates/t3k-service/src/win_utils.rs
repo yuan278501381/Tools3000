@@ -483,6 +483,55 @@ pub fn detect_drive_rotational_disk(drive_letter: char) -> bool {
     detect_volume_rotational_disk(&dev)
 }
 
+/// 查询卷所属的物理磁盘编号（`STORAGE_DEVICE_NUMBER.DeviceNumber`，0 权限仅查询元数据）。
+pub fn query_volume_physical_disk_number(
+    device_path: &str,
+    drive_letter: Option<char>,
+) -> Option<u32> {
+    let owned_dev;
+    let target_dev = if !device_path.is_empty() {
+        device_path
+    } else {
+        let d = drive_letter.filter(|c| c.is_ascii_alphabetic())?;
+        owned_dev = format!(r"\\.\{}:", d.to_ascii_uppercase());
+        owned_dev.as_str()
+    };
+    let wide = to_wide_null(target_dev);
+    let raw = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }
+    .ok()?;
+    let vol_handle = OwnedHandle::new(raw)?;
+    let mut dev_num = STORAGE_DEVICE_NUMBER::default();
+    let mut bytes_ret: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            vol_handle.raw(),
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            None,
+            0,
+            Some((&mut dev_num as *mut STORAGE_DEVICE_NUMBER).cast()),
+            std::mem::size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+            Some(&mut bytes_ret),
+            None,
+        )
+    }
+    .is_ok();
+    if ok && (bytes_ret as usize) >= std::mem::size_of::<STORAGE_DEVICE_NUMBER>() {
+        Some(dev_num.DeviceNumber)
+    } else {
+        None
+    }
+}
+
 /// 探测系统分页盘（Windows 系统盘）或数据库所在盘是否位于机械旋转硬盘。
 pub fn detect_system_or_db_on_rotational_hdd(db_path: Option<&Path>) -> bool {
     let mut win_dir = [0u16; 260];

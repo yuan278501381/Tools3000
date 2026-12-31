@@ -22,6 +22,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -476,12 +477,22 @@ impl ManagedProcessBackend for Win32ManagedProcessBackend {
         if pid == 0 {
             return false;
         }
-        let ok = if let Ok(h) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
+        let ok = if let Ok(h) =
+            unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) }
+        {
             let res = unsafe { TerminateProcess(h, 1).is_ok() };
+            let exited = if res {
+                unsafe { WaitForSingleObject(h, 1500) == WAIT_OBJECT_0 }
+            } else {
+                unsafe { WaitForSingleObject(h, 0) == WAIT_OBJECT_0 }
+            };
+            if res && !exited {
+                t3k_warn!("TerminateProcess 后等待子进程退出内核表超时 (1500ms): pid={pid}");
+            }
             unsafe {
                 let _ = CloseHandle(h);
             }
-            res
+            res || exited
         } else {
             false
         };
@@ -774,6 +785,7 @@ struct RegistryInner {
 pub struct ManagedChildRegistry {
     backend: Arc<dyn ManagedProcessBackend>,
     inner: Mutex<RegistryInner>,
+    shutting_down: AtomicBool,
     gpui_launch_gate: Mutex<()>,
     overlay_launch_gate: Mutex<()>,
     search_launch_gate: Mutex<()>,
@@ -823,7 +835,14 @@ impl ManagedChildRegistry {
             gpui_launch_gate: Mutex::new(()),
             overlay_launch_gate: Mutex::new(()),
             search_launch_gate: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
         }
+    }
+
+    /// 查询注册表是否已进入停机回收阶段。
+    #[inline]
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
     }
 
     fn launch_gate(&self, role: ResidentRole) -> &Mutex<()> {
@@ -914,6 +933,9 @@ impl ManagedChildRegistry {
         now_ms: u64,
     ) -> Result<u32, String> {
         let _launch_guard = self.launch_gate(role).lock().unwrap_or_else(|p| p.into_inner());
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("registry is shutting down".to_string());
+        }
 
         if role == ResidentRole::SearchService {
             let trig = search_trigger.unwrap_or(SearchLifecycleTrigger::AppStartup);
@@ -951,6 +973,9 @@ impl ManagedChildRegistry {
 
         let (req, pipe_names_opt, inbound_opt, rpc_intercept_opt, pending_rpcs) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err("registry is shutting down".to_string());
+            }
             g.manually_stopped_residents.remove(&role);
             if let Some(st) = g.residents.get(&role)
                 && let Some(pid) = st.pid
@@ -1117,8 +1142,25 @@ impl ManagedChildRegistry {
 
         let has_pipe = pipe_session.is_some();
         let outcome = self.backend.spawn(&req)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            if let Some(sess) = pipe_session {
+                let _ = sess.send_envelope(&HostEnvelope::shutdown(), OutboundPriority::ControlHigh);
+                sess.stop();
+            }
+            let _ = self.backend.terminate_pid(outcome.pid);
+            return Err("registry is shutting down".to_string());
+        }
         let spawn_listener = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if self.shutting_down.load(Ordering::Acquire) {
+                drop(g);
+                if let Some(sess) = pipe_session {
+                    let _ = sess.send_envelope(&HostEnvelope::shutdown(), OutboundPriority::ControlHigh);
+                    sess.stop();
+                }
+                let _ = self.backend.terminate_pid(outcome.pid);
+                return Err("registry is shutting down".to_string());
+            }
             let entry = g.residents.entry(role).or_default();
             entry.pid = Some(outcome.pid);
             entry.connected_since_ms = now_ms.max(1);
@@ -1138,7 +1180,7 @@ impl ManagedChildRegistry {
             let wait_res = wait_for_resident_pipe_handshake(
                 sig,
                 Duration::from_millis(GPUI_PIPE_HANDSHAKE_TIMEOUT_MS),
-                || self.backend.is_pid_alive(outcome.pid),
+                || !self.shutting_down.load(Ordering::Acquire) && self.backend.is_pid_alive(outcome.pid),
                 || {
                     self.inner
                         .lock()
@@ -1148,6 +1190,23 @@ impl ManagedChildRegistry {
                         .is_some_and(DuplexPipeHostSession::is_running)
                 },
             );
+            if self.shutting_down.load(Ordering::Acquire) {
+                let sess_opt = {
+                    let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(st) = g.residents.get_mut(&role)
+                        && st.pid == Some(outcome.pid)
+                    {
+                        st.pid = None;
+                    }
+                    g.resident_pipes.remove(&role)
+                };
+                if let Some(sess) = sess_opt {
+                    let _ = sess.send_envelope(&HostEnvelope::shutdown(), OutboundPriority::ControlHigh);
+                    sess.stop();
+                }
+                let _ = self.backend.terminate_pid(outcome.pid);
+                return Err("registry is shutting down".to_string());
+            }
             if let Err(reason) = wait_res {
                 t3k_warn!(
                     "{:?} (pid={}) 双工管道就绪等待未常规收敛: {reason}",
@@ -1525,6 +1584,7 @@ impl ManagedChildRegistry {
 
     /// 停机回收所有由 P1 直接托管的 UI 与短命子进程（严守 `DEMAND_START`，绝不停止独立 SearchService）。
     pub fn shutdown_all(&self) {
+        self.shutting_down.store(true, Ordering::Release);
         let (pids, pipes) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.manually_stopped_residents.insert(ResidentRole::GpuiHost);
@@ -1954,5 +2014,110 @@ mod tests {
         let pids: Vec<u32> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert!(pids.windows(2).all(|w| w[0] == w[1]));
         assert_eq!(backend.spawns.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn shutdown_all_blocks_new_ensure_resident_and_terminates_concurrent_spawn() {
+        struct RaceBackend {
+            next_pid: AtomicU32,
+            terminated: Mutex<Vec<u32>>,
+            on_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+        impl ManagedProcessBackend for RaceBackend {
+            fn is_current_process_elevated(&self) -> bool {
+                false
+            }
+            fn spawn(&self, _req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
+                let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
+                if let Some(hook) = self.on_spawn.lock().unwrap().take() {
+                    hook();
+                }
+                Ok(ManagedSpawnOutcome {
+                    pid,
+                    launched_demoted_medium_il: false,
+                    bound_to_job_object: false,
+                    foreground_granted: false,
+                })
+            }
+            fn is_pid_alive(&self, _pid: u32) -> bool {
+                true
+            }
+            fn terminate_pid(&self, pid: u32) -> bool {
+                self.terminated.lock().unwrap().push(pid);
+                true
+            }
+            fn allow_set_foreground(&self, _pid: u32) -> bool {
+                true
+            }
+        }
+
+        // 1. 并发在 backend.spawn 返回前触发 shutdown_all：必须立刻 terminate_pid 并发子进程并报错拒绝入表
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = "T3kShutdownRace".to_string();
+        ns.allow_scm_service = false;
+        let backend = Arc::new(RaceBackend {
+            next_pid: AtomicU32::new(8100),
+            terminated: Mutex::new(Vec::new()),
+            on_spawn: Mutex::new(None),
+        });
+        let reg = Arc::new(ManagedChildRegistry::with_backend(
+            ns,
+            PathBuf::from(r"C:\bin"),
+            PathBuf::from(r"C:\data"),
+            backend.clone(),
+        ));
+        let reg_hook = Arc::clone(&reg);
+        *backend.on_spawn.lock().unwrap() = Some(Box::new(move || {
+            reg_hook.shutdown_all();
+        }));
+
+        let err = reg
+            .ensure_resident(ResidentRole::GpuiHost, None, None, true, 1000)
+            .unwrap_err();
+        assert_eq!(err, "registry is shutting down");
+        assert_eq!(*backend.terminated.lock().unwrap(), vec![8100]);
+        assert_eq!(reg.resident_pid(ResidentRole::GpuiHost), None);
+
+        // 2. shutdown_all 后再次 ensure_resident 直接短路失败，不再调用 spawn
+        let err2 = reg
+            .ensure_resident(ResidentRole::OverlayHost, None, None, true, 1100)
+            .unwrap_err();
+        assert_eq!(err2, "registry is shutting down");
+        assert_eq!(backend.next_pid.load(Ordering::Relaxed), 8101);
+    }
+
+    #[test]
+    fn win32_backend_terminate_pid_waits_for_kernel_process_exit() {
+        let cmd_path = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        if !cmd_path.is_file() {
+            return;
+        }
+        let backend = Win32ManagedProcessBackend::new();
+        let req = ManagedSpawnRequest {
+            semantics: ChildSemanticsClass::EphemeralWorker,
+            executable: cmd_path,
+            args: vec![
+                "/c".to_string(),
+                "ping".to_string(),
+                "-n".to_string(),
+                "10".to_string(),
+                "127.0.0.1".to_string(),
+            ],
+            env_vars: Vec::new(),
+            require_medium_il_demotion: false,
+            attach_job_object: true,
+            grant_foreground_to_child: false,
+        };
+        let out = backend.spawn(&req).unwrap();
+        assert!(backend.is_pid_alive(out.pid));
+        assert!(backend.terminate_pid(out.pid));
+        assert!(!backend.is_pid_alive(out.pid));
+        assert!(
+            !backend
+                .tracked_handles
+                .lock()
+                .unwrap()
+                .contains_key(&out.pid)
+        );
     }
 }

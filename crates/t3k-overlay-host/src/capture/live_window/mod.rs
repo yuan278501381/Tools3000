@@ -1,6 +1,7 @@
 //! P3 实时 Win32 原生多屏取景覆盖层与 HUD 协调总控 (`capture/live_window/mod.rs`)。
 
 pub mod binding_popup;
+pub mod clipboard_pack;
 pub mod collage_capture;
 pub mod cursor_policy;
 pub mod drag_sprite;

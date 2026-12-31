@@ -1723,65 +1723,123 @@ pub fn write_image_png_to_dir(
     Ok(path)
 }
 
-/// 将 `ImageBuf` 作为标准 32-bit `CF_DIB` 写入 Windows 系统剪贴板。
-pub fn write_image_to_clipboard_dib(img: &ImageBuf) -> bool {
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
+fn alloc_clipboard_hglobal(bytes: &[u8]) -> Option<windows::Win32::Foundation::HGLOBAL> {
+    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_DIB;
 
-    let bgra = img.convert_to(PixelFormat::Bgra8Straight);
-    let w = bgra.width() as usize;
-    let h = bgra.height() as usize;
-    if w == 0 || h == 0 {
-        return false;
+    if bytes.is_empty() {
+        return None;
     }
-    let hdr_size = size_of::<BITMAPINFOHEADER>();
-    let px_bytes = w * h * 4;
-    let total_bytes = hdr_size + px_bytes;
     unsafe {
-        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total_bytes) else {
-            return false;
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+            return None;
         };
         let ptr = GlobalLock(hmem) as *mut u8;
         if ptr.is_null() {
             let _ = GlobalFree(Some(hmem));
-            return false;
+            return None;
         }
-        let bih = BITMAPINFOHEADER {
-            biSize: hdr_size as u32,
-            biWidth: w as i32,
-            biHeight: -(h as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            biSizeImage: px_bytes as u32,
-            ..Default::default()
-        };
-        std::ptr::copy_nonoverlapping(&bih as *const BITMAPINFOHEADER as *const u8, ptr, hdr_size);
-        let dst = std::slice::from_raw_parts_mut(ptr.add(hdr_size), px_bytes);
-        let stride = bgra.stride();
-        let row_bytes = w * 4;
-        for y in 0..h {
-            let srow = &bgra.as_bytes()[y * stride..y * stride + row_bytes];
-            dst[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(srow);
-        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         let _ = GlobalUnlock(hmem);
-
-        if OpenClipboard(None).is_err() {
-            let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
-            return false;
-        }
-        let _ = EmptyClipboard();
-        let ok = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(hmem.0))).is_ok();
-        let _ = CloseClipboard();
-        if !ok {
-            let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
-        }
-        ok
+        Some(hmem)
     }
+}
+
+/// 锁外单遍构造 `PNG` / `CF_DIBV5` / `CF_DIB` / 可选 `CF_HDROP` (`/capture/copyAsDropFile`) 并亚毫秒级持锁写入剪贴板。
+pub fn write_image_to_clipboard_with_options(
+    img: &ImageBuf,
+    pre_encoded_png: Option<&[u8]>,
+    preferred_file_path: Option<&std::path::Path>,
+    copy_as_drop_file: Option<bool>,
+) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Ole::CF_DIB;
+    use windows::core::w;
+
+    const CF_DIBV5_FMT: u32 = 17;
+    const CF_HDROP_FMT: u32 = 15;
+
+    let want_drop = copy_as_drop_file.unwrap_or_else(|| {
+        crate::capture::live_window::clipboard_pack::resolve_copy_as_drop_file_from_cfg(
+            &load_sandbox_config(),
+        )
+    });
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let temp_dir = t3k_system::resolve_app_data_directory(&ns)
+        .path
+        .join("temp");
+    let Some(pack) = crate::capture::live_window::clipboard_pack::prepare_clipboard_image_pack(
+        img,
+        pre_encoded_png,
+        preferred_file_path,
+        want_drop,
+        &temp_dir,
+    ) else {
+        return false;
+    };
+
+    let fmt_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    let h_png = if fmt_png != 0 {
+        alloc_clipboard_hglobal(&pack.png_bytes)
+    } else {
+        None
+    };
+    let h_dib = pack.dib_bytes.as_deref().and_then(alloc_clipboard_hglobal);
+    let h_dib5 = pack
+        .dibv5_bytes
+        .as_deref()
+        .and_then(alloc_clipboard_hglobal);
+    let h_drop = pack
+        .hdrop_bytes
+        .as_deref()
+        .and_then(alloc_clipboard_hglobal);
+
+    let mut opened = false;
+    for retry in 0..8 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(6 + retry * 4));
+    }
+    if !opened {
+        for h in [h_png, h_dib, h_dib5, h_drop].into_iter().flatten() {
+            let _ = unsafe { GlobalFree(Some(h)) };
+        }
+        return false;
+    }
+
+    unsafe {
+        let _ = EmptyClipboard();
+        let mut any_ok = false;
+        let mut put = |fmt: u32, h_opt: Option<windows::Win32::Foundation::HGLOBAL>| {
+            if let Some(h) = h_opt {
+                if SetClipboardData(fmt, Some(HANDLE(h.0))).is_ok() {
+                    any_ok = true;
+                } else {
+                    let _ = GlobalFree(Some(h));
+                }
+            }
+        };
+        if fmt_png != 0 {
+            put(fmt_png, h_png);
+        } else if let Some(h) = h_png {
+            let _ = GlobalFree(Some(h));
+        }
+        put(CF_DIBV5_FMT, h_dib5);
+        put(CF_DIB.0 as u32, h_dib);
+        put(CF_HDROP_FMT, h_drop);
+        let _ = CloseClipboard();
+        any_ok
+    }
+}
+
+/// 将 `ImageBuf` 多格式写入 Windows 系统剪贴板（兼容既有单参调用端，自动读取 `/capture/copyAsDropFile`）。
+pub fn write_image_to_clipboard_dib(img: &ImageBuf) -> bool {
+    write_image_to_clipboard_with_options(img, None, None, None)
 }
 
 /// 模态覆盖层强健夺取系统前台键盘焦点（Tier 1 常规解锁 + Tier 2 `AttachThreadInput` 跨线程抢锁 + Tier 3 无副作用掩码 Alt 破锁）。

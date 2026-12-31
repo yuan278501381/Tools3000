@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use t3k_capture_record::constants::STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX;
 use t3k_capture_record::{
     PcmStreamBuffer, StudioPreviewCanvasDimensions, compute_safe_preview_canvas_size,
     safe_clamp_f32, safe_clamp_f64,
@@ -550,6 +551,7 @@ pub(crate) struct DecodedBgraFrame {
     pub height: u32,
     pub timestamp_sec: f64,
     pub bgra: Vec<u8>,
+    pub is_proxy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -630,6 +632,7 @@ impl StudioVideoDecoder {
                 height: h,
                 timestamp_sec: 0.0,
                 bgra,
+                is_proxy: false,
             });
             return dec;
         }
@@ -701,12 +704,23 @@ impl StudioVideoDecoder {
     }
 
     pub fn decode_frame_at_sec(&mut self, target_sec: f64) -> Option<DecodedBgraFrame> {
+        self.decode_frame_at_sec_tiered(target_sec, false)
+    }
+
+    /// 分层解码：快速拖动/播放期 (`prefer_proxy = true`) 允许按 `STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX (1360px)`
+    /// 降采样加速预览，停手/停播满 `65ms` 后由 `StudioFramePrefetcher` 自动升采样回原生全清帧 (`prefer_proxy = false`)。
+    pub fn decode_frame_at_sec_tiered(
+        &mut self,
+        target_sec: f64,
+        prefer_proxy: bool,
+    ) -> Option<DecodedBgraFrame> {
         let clamped_sec = safe_clamp_f64(target_sec, 0.0, self.duration_sec.max(0.2));
         if self.last_decoded_sec >= 0.0
             && (clamped_sec - self.last_decoded_sec).abs() < 0.015
-            && self.cached_frame.is_some()
+            && let Some(ref cached) = self.cached_frame
+            && (prefer_proxy || !cached.is_proxy)
         {
-            return self.cached_frame.clone();
+            return Some(cached.clone());
         }
         let Some(ref reader) = self.reader else {
             return self.cached_frame.clone();
@@ -756,11 +770,29 @@ impl StudioVideoDecoder {
                 if let Some(bgra) =
                     extract_bgra_from_sample(&sample, self.source_width, self.source_height, self.stride_hint)
                 {
+                    let long_edge = self.source_width.max(self.source_height);
+                    if prefer_proxy && long_edge > STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX {
+                        let scale = (STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX as f64) / (long_edge as f64);
+                        let pw = (((self.source_width as f64) * scale).round() as u32).max(16);
+                        let ph = (((self.source_height as f64) * scale).round() as u32).max(16);
+                        let proxy_bgra = downsample_bgra(self.source_width, self.source_height, &bgra, pw, ph);
+                        if !proxy_bgra.is_empty() {
+                            decoded = Some(DecodedBgraFrame {
+                                width: pw,
+                                height: ph,
+                                timestamp_sec: sample_sec,
+                                bgra: proxy_bgra,
+                                is_proxy: true,
+                            });
+                            break;
+                        }
+                    }
                     decoded = Some(DecodedBgraFrame {
                         width: self.source_width,
                         height: self.source_height,
                         timestamp_sec: sample_sec,
                         bgra,
+                        is_proxy: false,
                     });
                     break;
                 }
@@ -1118,6 +1150,7 @@ pub(crate) fn build_synthetic_preview_frame(w: u32, h: u32, phase_sec: f64) -> D
         height: rh,
         timestamp_sec: phase_sec,
         bgra,
+        is_proxy: false,
     }
 }
 

@@ -1442,24 +1442,12 @@ impl HostCompositionRoot {
             Ok(json!({ "paused": hk_list.is_paused(), "hotkeys": items }))
         })?;
 
-        let hk_pause = Arc::clone(&self.hotkeys);
-        let arb_pause = Arc::clone(self.coordinator.arbitrator());
+        let coord_hk_pause = Arc::clone(&self.coordinator);
         self.register_host_fn("hotkey.setPaused", move |req| {
-            let paused = req
-                .payload
-                .get("paused")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            arb_pause.set_context_bit(
-                t3k_hooks::input_context_bits::UI_RECORDING_HOTKEY,
-                paused,
-            );
-            let summary = hk_pause.set_paused(paused);
-            Ok(json!({
-                "paused": hk_pause.is_paused(),
-                "attempted": summary.attempted,
-                "recovered": summary.recovered,
-            }))
+            Ok(crate::runtime_inbound::input_bridges::handle_hotkey_set_paused_rpc(
+                &coord_hk_pause,
+                &req.payload,
+            ))
         })?;
 
         let hk_reconcile = Arc::clone(&self.hotkeys);

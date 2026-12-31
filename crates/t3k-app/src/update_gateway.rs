@@ -14,14 +14,14 @@ use t3k_update::trust_policy::{
     needs_manifest_or_signature_fetch,
 };
 use t3k_update::{
-    CURRENT_APP_VERSION, ReleaseSelectionInput, UpdateCheckProvider, UpdateStateSnapshot,
-    UtcCalendarBuckets, build_gateway_latest_request, compute_file_sha256_hex,
+    CURRENT_APP_VERSION, ReleaseSelectionInput, ReleaseSelectionResult, UpdateCheckProvider,
+    UpdateStateSnapshot, UtcCalendarBuckets, build_gateway_latest_request, compute_file_sha256_hex,
     compute_utc_calendar_buckets, evaluate_halt_circuit_breaker,
     evaluate_release_selection_policy, extract_expected_sha256_for_asset,
-    extract_gateway_policy_candidates, is_newer_strict_release_semver, is_valid_local_rollout_seed,
-    normalize_strict_release_tag, parse_strict_loopback_test_origin,
-    validate_gateway_payload_json, verify_official_release_manifest,
-    verify_release_manifest_with_key,
+    extract_gateway_policy_candidates, is_newer_strict_release_semver,
+    is_strict_prerelease_semver, is_valid_local_rollout_seed, normalize_strict_release_tag,
+    parse_strict_loopback_test_origin, validate_gateway_payload_json,
+    verify_official_release_manifest, verify_release_manifest_with_key,
 };
 
 use crate::compliance_guard::ComplianceGuard;
@@ -457,11 +457,32 @@ fn find_asset_url(release_json: &Value, exact_name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn apply_rollout_selection_metadata(
+    next: &mut UpdateStateSnapshot,
+    sel: &ReleaseSelectionResult,
+) {
+    next.rollout_active = sel.rollout_active;
+    next.rollout_percent = sel.rollout_percent;
+    next.rollout_halted = sel.rollout_halted;
+    if !sel.stable_tag.is_empty() {
+        next.stable_latest_version = sel.stable_tag.clone();
+        next.stable_release_url = if sel.stable_release_url.trim().is_empty() {
+            format!(
+                "https://github.com/yuan278501381/Tools3000/releases/tag/{}",
+                sel.stable_tag
+            )
+        } else {
+            sel.stable_release_url.clone()
+        };
+    }
+}
+
 impl UpdateCheckProvider for HttpUpdateCheckProvider {
     fn check(&self, force: bool, current: &UpdateStateSnapshot) -> UpdateStateSnapshot {
         let mut next = current.clone();
         let current_version = resolve_effective_current_version();
         next.current_version = current_version.clone();
+        next.current_is_pre_release = is_strict_prerelease_semver(&current_version);
 
         let seed_hex = ensure_local_rollout_seed(&self.config);
 
@@ -606,9 +627,7 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                                 extra_halted_tags: extra_halted,
                             });
 
-                            next.rollout_active = sel.rollout_active;
-                            next.rollout_percent = sel.rollout_percent;
-                            next.rollout_halted = sel.rollout_halted;
+                            apply_rollout_selection_metadata(&mut next, &sel);
 
                             if !current.latest_version.is_empty() {
                                 let halt_dec = evaluate_halt_circuit_breaker(
@@ -674,6 +693,20 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                     tier_name,
                     ver
                 );
+                if next.stable_latest_version.is_empty()
+                    && (!receive_beta || !is_strict_prerelease_semver(&ver))
+                {
+                    next.stable_latest_version = ver.clone();
+                    next.stable_release_url = rel_json
+                        .get("html_url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            format!("https://github.com/yuan278501381/Tools3000/releases/tag/{ver}")
+                        });
+                }
                 selected_ver_and_release = Some((ver, rel_json));
             }
         }
@@ -838,5 +871,64 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
 
         next.normalize_status();
         next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_update::ReleaseCandidateMeta;
+
+    #[test]
+    fn beta_to_stable_switch_preserves_stable_version_and_url_even_when_up_to_date() {
+        let sel = evaluate_release_selection_policy(&ReleaseSelectionInput {
+            current_version: "1.8.0-beta.2".to_string(),
+            receive_beta_updates: false,
+            is_manual_check: true,
+            local_rollout_seed: "0123456789abcdef0123456789abcdef".to_string(),
+            stable: ReleaseCandidateMeta {
+                tag_name: "v1.7.26".to_string(),
+                raw_json: r#"{"tag_name":"v1.7.26","html_url":"https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26"}"#.to_string(),
+                release_url: "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26".to_string(),
+                is_prerelease: false,
+                halted: false,
+                halt_reason: String::new(),
+                percent: 100,
+            },
+            rollout: ReleaseCandidateMeta::default(),
+            beta: ReleaseCandidateMeta {
+                tag_name: "v1.8.0-beta.2".to_string(),
+                raw_json: r#"{"tag_name":"v1.8.0-beta.2","prerelease":true}"#.to_string(),
+                release_url: "https://github.com/yuan278501381/Tools3000/releases/tag/v1.8.0-beta.2".to_string(),
+                is_prerelease: true,
+                halted: false,
+                halt_reason: String::new(),
+                percent: 100,
+            },
+            extra_halted_tags: Vec::new(),
+        });
+
+        let mut snap = UpdateStateSnapshot {
+            current_version: "1.8.0-beta.2".to_string(),
+            status: "upToDate".to_string(),
+            has_update: false,
+            ..Default::default()
+        };
+        apply_rollout_selection_metadata(&mut snap, &sel);
+        snap.normalize_status();
+
+        assert!(snap.current_is_pre_release);
+        assert_eq!(snap.stable_latest_version, "v1.7.26");
+        assert_eq!(
+            snap.stable_release_url,
+            "https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26"
+        );
+        let serialized = serde_json::to_value(&snap).expect("serialize");
+        assert_eq!(serialized["currentIsPreRelease"], json!(true));
+        assert_eq!(serialized["stableLatestVersion"], json!("v1.7.26"));
+        assert_eq!(
+            serialized["stableReleaseUrl"],
+            json!("https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26")
+        );
     }
 }

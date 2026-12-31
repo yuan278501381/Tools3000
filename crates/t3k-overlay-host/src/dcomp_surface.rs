@@ -14,9 +14,10 @@
 //!   若环境不支持 DComp 或运行期 `CreateSurface` / `Present` 失败，自动销毁 `WS_EX_NOREDIRECTIONBITMAP`
 //!   并无缝回退至 `LayeredPresenter`，用户零感知。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::sync::{Mutex, MutexGuard};
 
 use t3k_capture_grab::CaptureViewportDirtyPlan;
 use t3k_graphics::{
@@ -313,6 +314,7 @@ impl DCompStaticPresenter {
             None
         };
 
+        let dcomp_draw_guard = try_lock_dcomp_surface_draw().map_err(str::to_string)?;
         let mut offset = POINT::default();
         let dxgi_surf: IDXGISurface = unsafe { surf.BeginDraw(None, &mut offset) }
             .map_err(|e| format!("IDCompositionSurface::BeginDraw: {e}"))?;
@@ -368,6 +370,7 @@ impl DCompStaticPresenter {
         drop(target_bmp);
         drop(dxgi_surf);
         let surf_end = unsafe { surf.EndDraw() };
+        drop(dcomp_draw_guard);
         end_res.map_err(|e| format!("D2D EndDraw: {e}"))?;
         surf_end.map_err(|e| format!("IDCompositionSurface::EndDraw: {e}"))?;
 
@@ -419,6 +422,19 @@ impl DCompStaticPresenter {
             }
             self.surface = None;
             self.surface_size = (0, 0);
+        }
+    }
+}
+
+impl Drop for DCompStaticPresenter {
+    fn drop(&mut self) {
+        self.backdrop_cache.on_window_hidden();
+        unsafe {
+            self.d2d_context.SetTarget(None);
+            let _ = self.visual.SetEffect(None);
+            let _ = self.visual.SetContent(None);
+            let _ = self._target.SetRoot(None);
+            let _ = self.dcomp_dev.Commit();
         }
     }
 }
@@ -511,6 +527,53 @@ thread_local! {
     static DCOMP_WINDOWS: RefCell<HashMap<isize, DCompWindowEntry>> = RefCell::new(HashMap::new());
     /// 记录运行期因设备异常主动退化为 `WS_EX_LAYERED` 的窗口类，避免短时间内反复重建。
     static DCOMP_FALLBACK_CLASSES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+static DCOMP_SURFACE_DRAW_MUTEX: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static DCOMP_DRAW_ACTIVE_ON_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct DcompSurfaceDrawGuard {
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Drop for DcompSurfaceDrawGuard {
+    fn drop(&mut self) {
+        DCOMP_DRAW_ACTIVE_ON_THREAD.with(|flag| flag.set(false));
+    }
+}
+
+/// 进程级 `IDCompositionSurface::BeginDraw..EndDraw` 串行互斥锁（附带同线程重入自死锁防御）：
+/// Windows DirectComposition 禁止同一 `IDCompositionDevice` 在多条线程同时存在活跃 `BeginDraw`
+/// （并发调用会触发 `DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED (0x88980801)`）。
+#[inline]
+pub(crate) fn try_lock_dcomp_surface_draw() -> Result<DcompSurfaceDrawGuard, &'static str> {
+    if DCOMP_DRAW_ACTIVE_ON_THREAD.with(|flag| flag.get()) {
+        return Err("re-entrant IDCompositionSurface::BeginDraw detected on same thread");
+    }
+    let guard = DCOMP_SURFACE_DRAW_MUTEX
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    DCOMP_DRAW_ACTIVE_ON_THREAD.with(|flag| flag.set(true));
+    Ok(DcompSurfaceDrawGuard { _guard: guard })
+}
+
+/// 判断 DComp `present` 错误是否属于真正的 GPU 设备丢失/重置，仅在此类错误时才允许销毁并重建全局共享 GPU 设备；
+/// `0x88980801` (`DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED`) 等单槽表面瞬态异常严禁 `invalidate_device()`，
+/// 防止跨线程/跨窗口产生混代 COM 强引用泄漏导致闲置无法归零。
+pub(crate) fn should_invalidate_gpu_device_on_present_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    if low.contains("0x88980801") || low.contains("being_rendered") || low.contains("surface_being_rendered") {
+        return false;
+    }
+    low.contains("device_removed")
+        || low.contains("device_reset")
+        || low.contains("recreate_target")
+        || low.contains("0x887a0005")
+        || low.contains("0x887a0007")
+        || low.contains("0x8899000c")
 }
 
 /// 隐藏单窗 L1 显存归零（由 `native_win::hide_native_window` 自动联动调用）。
@@ -783,11 +846,17 @@ where
     .unwrap_or_else(|| Err("SharedGraphics unavailable".to_string()));
 
     if let Err(err) = dcomp_res {
-        t3k_warn!(
-            "[WARN] dcomp_surface({tag}) present failed ({err}); clearing slot and invalidating GPU device for next frame"
-        );
         destroy_dcomp_presenter_for_hwnd(hwnd.0 as usize);
-        SharedGpuContext::global().invalidate_device();
+        if should_invalidate_gpu_device_on_present_error(&err) {
+            t3k_warn!(
+                "[WARN] dcomp_surface({tag}) present hit GPU device fault ({err}); coordinating cross-thread GPU release and rebuild"
+            );
+            crate::surface_host::invalidate_shared_gpu_device_coordinated();
+        } else {
+            t3k_warn!(
+                "[WARN] dcomp_surface({tag}) present failed ({err}); cleared single window slot while keeping shared GPU device intact"
+            );
+        }
         return Err(err);
     }
 
@@ -911,5 +980,127 @@ mod tests {
         let lay_back = compute_click_through_ex_style_transition(lay_pass, false, Some(false));
         assert_ne!(lay_back & WS_EX_LAYERED.0, 0);
         assert_eq!(lay_back & WS_EX_TRANSPARENT.0, 0);
+    }
+
+    #[test]
+    fn present_error_policy_never_invalidates_shared_gpu_on_surface_being_rendered() {
+        assert!(!should_invalidate_gpu_device_on_present_error(
+            "IDCompositionSurface::BeginDraw: DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED (0x88980801)"
+        ));
+        assert!(!should_invalidate_gpu_device_on_present_error(
+            "CreateSurface(320x120): E_OUTOFMEMORY"
+        ));
+        assert!(should_invalidate_gpu_device_on_present_error(
+            "D2D EndDraw: D2DERR_RECREATE_TARGET (0x8899000C)"
+        ));
+        assert!(should_invalidate_gpu_device_on_present_error(
+            "DXGI SwapChain Present failed: DXGI_ERROR_DEVICE_REMOVED (0x887A0005)"
+        ));
+    }
+
+    #[test]
+    fn concurrent_dcomp_surface_begin_draw_serialized_and_releases_to_zero() {
+        let ctx = std::sync::Arc::new(SharedGpuContext::new_isolated(Some(false)));
+        let Ok(probe_bundle) = ctx.acquire_d2d_device() else {
+            ctx.release_for_shutdown();
+            return;
+        };
+        let Ok(probe_dcomp) = ctx.acquire_dcomposition_device() else {
+            drop(probe_bundle);
+            assert!(ctx.release_idle_devices_if_unused());
+            ctx.release_for_shutdown();
+            return;
+        };
+        drop(probe_dcomp);
+        drop(probe_bundle);
+
+        let mut handles = Vec::new();
+        for tid_idx in 0..2 {
+            let ctx_c = std::sync::Arc::clone(&ctx);
+            handles.push(std::thread::spawn(move || {
+                let bundle_c = ctx_c.acquire_d2d_device().expect("acquire_d2d_device");
+                let dcomp_c = ctx_c
+                    .acquire_dcomposition_device()
+                    .expect("acquire_dcomposition_device");
+                let surf = unsafe {
+                    dcomp_c
+                        .CreateSurface(
+                            64,
+                            64,
+                            DXGI_FORMAT_B8G8R8A8_UNORM,
+                            DXGI_ALPHA_MODE_PREMULTIPLIED,
+                        )
+                        .expect("CreateSurface")
+                };
+                let d2d_ctx = unsafe {
+                    bundle_c
+                        .d2d_device
+                        .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                        .expect("CreateDeviceContext")
+                };
+                let bp = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    ..Default::default()
+                };
+                for iter in 0..24 {
+                    let _guard = try_lock_dcomp_surface_draw().expect("acquire dcomp draw lock");
+                    let mut offset = POINT::default();
+                    let dxgi_surf: IDXGISurface = unsafe { surf.BeginDraw(None, &mut offset) }
+                        .unwrap_or_else(|e| {
+                            panic!("thread {tid_idx} iter {iter} BeginDraw failed: {e}")
+                        });
+                    let bmp = unsafe { d2d_ctx.CreateBitmapFromDxgiSurface(&dxgi_surf, Some(&bp)) }
+                        .expect("CreateBitmapFromDxgiSurface");
+                    unsafe {
+                        d2d_ctx.SetTarget(&bmp);
+                        d2d_ctx.BeginDraw();
+                        d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }));
+                        d2d_ctx.EndDraw(None, None).expect("d2d EndDraw");
+                        d2d_ctx.SetTarget(None);
+                    }
+                    drop(bmp);
+                    drop(dxgi_surf);
+                    unsafe {
+                        surf.EndDraw().expect("surf EndDraw");
+                        dcomp_c.Commit().expect("dcomp Commit");
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("concurrent BeginDraw thread panicked");
+        }
+
+        assert!(
+            ctx.release_idle_devices_if_unused(),
+            "并发 DComp Surface 渲染全部释放后 SharedGpuContext 必须归零"
+        );
+        let probe = ctx.last_release_probe();
+        assert!(!ctx.has_live_devices());
+        assert!(probe.all_zero_released);
+        ctx.release_for_shutdown();
+    }
+
+    #[test]
+    fn dcomp_surface_draw_lock_rejects_same_thread_reentrancy() {
+        let g1 = try_lock_dcomp_surface_draw().expect("first draw lock acquisition");
+        assert!(
+            try_lock_dcomp_surface_draw().is_err(),
+            "同一线程 draw_fn 内若发生重入锁定必须立即报错返回，严禁自死锁"
+        );
+        drop(g1);
+        let g2 = try_lock_dcomp_surface_draw().expect("lock must be acquirable after drop");
+        drop(g2);
     }
 }

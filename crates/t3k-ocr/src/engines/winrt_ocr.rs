@@ -10,10 +10,13 @@ use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
+use crate::engines::preprocess::preprocess_image_for_ocr;
 use crate::policy::dedup::deduplicate_cross_block_overlaps;
 use crate::policy::homoglyph::pad_image_for_windows_ocr;
 use crate::policy::layout_xycut::assemble_lines_with_xycut;
 use crate::types::{OcrError, OcrImage, OcrPixelFormat, OcrResult, OcrWordToken, PixelRect};
+
+const WINRT_UPSCALE_HARD_CAP_PX: u32 = 3960;
 
 /// Windows OCR 预处理缩放规划。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,12 +43,19 @@ pub fn plan_windows_ocr_scaling(
     let padded_h = h + border_pad * 2;
     let max_padded = padded_w.max(padded_h);
 
+    let effective_upscale_cap = max_dim.min(WINRT_UPSCALE_HARD_CAP_PX);
     let mut scale = 1.0f32;
     let mut unsharp = false;
     if max_padded > max_dim {
         scale = (max_dim as f32) / (max_padded as f32);
     } else if h < 48 || w < 120 {
-        let up = (2.0f32).min((max_dim as f32) / (max_padded as f32));
+        let up = (2.0f32).min((effective_upscale_cap as f32) / (max_padded as f32));
+        if up > 1.05 {
+            scale = up;
+            unsharp = true;
+        }
+    } else if (1280..=2800).contains(&w) || (1280..=2800).contains(&h) {
+        let up = (1.5f32).min((effective_upscale_cap as f32) / (max_padded as f32));
         if up > 1.05 {
             scale = up;
             unsharp = true;
@@ -442,18 +452,32 @@ fn recognize_tile_with_clahe_fallback(
     max_dim: u32,
 ) -> Result<Vec<OcrResult>, OcrError> {
     let dark = is_dark_background_image(tile);
-    let primary = recognize_single_bitmap_winrt(engine, tile, max_dim)?;
-    let primary_chars: usize = primary.iter().map(|r| r.text.chars().count()).sum();
-    if !dark && primary_chars > 0 {
-        return Ok(primary);
+    let (preprocessed, prep_report) = preprocess_image_for_ocr(tile);
+    let mut best = recognize_single_bitmap_winrt(engine, tile, max_dim)?;
+    let mut best_chars: usize = best.iter().map(|r| r.text.chars().count()).sum();
+
+    if prep_report.any_applied() {
+        let prep_res = recognize_single_bitmap_winrt(engine, &preprocessed, max_dim).unwrap_or_default();
+        let prep_chars: usize = prep_res.iter().map(|r| r.text.chars().count()).sum();
+        if prep_chars > best_chars
+            || (prep_report.red_stamp_suppressed && prep_chars >= best_chars && prep_chars > 0)
+            || (prep_report.code_gutter_x.is_some() && prep_chars >= best_chars && prep_chars > 0)
+        {
+            best = prep_res;
+            best_chars = prep_chars;
+        }
+    }
+
+    if !dark && best_chars > 0 {
+        return Ok(best);
     }
     let (enhanced, _) = enhance_image_for_recognition(tile);
     let alt = recognize_single_bitmap_winrt(engine, &enhanced, max_dim).unwrap_or_default();
     let alt_chars: usize = alt.iter().map(|r| r.text.chars().count()).sum();
-    if alt_chars > primary_chars {
+    if alt_chars > best_chars {
         Ok(alt)
     } else {
-        Ok(primary)
+        Ok(best)
     }
 }
 
@@ -561,6 +585,16 @@ mod tests {
         let small = plan_windows_ocr_scaling(80, 24, 2600);
         assert!(small.scale_factor > 1.5);
         assert!(small.apply_unsharp_mask);
+
+        let mid = plan_windows_ocr_scaling(1600, 900, 2600);
+        assert!((mid.scale_factor - 1.5).abs() < 1e-4);
+        assert!(mid.apply_unsharp_mask);
+        assert!(mid.target_width <= 2600);
+
+        let capped_high_res = plan_windows_ocr_scaling(2800, 1800, 4096);
+        assert!(capped_high_res.scale_factor > 1.05);
+        assert!(capped_high_res.target_width <= 3960);
+        assert!(capped_high_res.target_height <= 3960);
 
         let huge = plan_windows_ocr_scaling(4000, 3000, 2600);
         assert!(huge.target_width <= 2600);

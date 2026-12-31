@@ -613,13 +613,17 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             &candidate.secondary_target_lang,
             &ui_lang,
         );
-        let exec = tr_svc_tc.engine_executor();
-        let res = exec.translate_single(
+        let exec = crate::translate_gateway::WinHttpSingleEngineExecutor::new(
+            Arc::clone(&cfg_tc),
+            Some(Arc::clone(&comp_tc)),
+        );
+        let res = exec.translate_single_with_options(
             &target_profile_id,
             "Hello, Tools3000!",
             "auto",
             &resolved_target,
             &candidate,
+            true,
         );
         Ok(json!({
             "success": res.success,

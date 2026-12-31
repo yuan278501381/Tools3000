@@ -10,15 +10,26 @@ use serde_json::json;
 use t3k_hooks::constants::{TAG_INTERNAL_MOUSE, TAG_REMAPPER_OUTPUT};
 use t3k_hooks::{KeyboardSlotKind, MouseSlotKind, input_context_bits};
 use t3k_ipc::{HostEnvelope, OutboundPriority};
-use t3k_overlays::{SelectionTranslatePolicy, SelectionTranslateTrigger};
-use t3k_system::{AutoThemeSnapshotState, SurfaceMaterialKind, VisualThemeInput};
-use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CURSORINFO, GUITHREADINFO, GetClassNameW, GetCursorInfo, GetForegroundWindow, GetGUIThreadInfo,
-    GetSystemMetrics, IDC_IBEAM, LoadCursorW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NCHITTEST,
-    WindowFromPoint,
+use t3k_overlays::{
+    SelectionContextSnapshot, SelectionGateDecision, SelectionGateInput, SelectionTranslatePolicy,
+    SelectionTranslateTrigger, SelectionTriggerKind, TextSelectionProbeState,
 };
+use t3k_system::{AutoThemeSnapshotState, SurfaceMaterialKind, VisualThemeInput};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+    IUIAutomationTextPattern, UIA_TextPatternId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CURSORINFO, GA_ROOT, GUITHREADINFO, GetAncestor, GetClassNameW, GetCursorInfo,
+    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowTextW, IDC_ARROW, IDC_HAND,
+    IDC_IBEAM, LoadCursorW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NCHITTEST, WindowFromPoint,
+};
+use windows::core::Interface;
 
 use super::super::managed_registry::ResidentRole;
 use super::super::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
@@ -224,10 +235,17 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
             let br_bg = Arc::clone(&br_sel);
             let (pt_x, pt_y) = (ev.x, ev.y);
             let fg_at_release = unsafe { GetForegroundWindow().0 as isize };
+            let trigger_kind = if is_dbl_click {
+                SelectionTriggerKind::DoubleClick
+            } else {
+                SelectionTriggerKind::Drag
+            };
             let _ = thread::Builder::new().name("t3k-sel-orb".into()).spawn(move || {
                 // L1 非客户区过滤 (WM_NCHITTEST != HTCLIENT=1)
                 let pt = POINT { x: pt_x, y: pt_y };
                 let hit_hwnd = unsafe { WindowFromPoint(pt) };
+                let mut has_nc_hit_test = false;
+                let mut nc_hit_test_code = SelectionTranslatePolicy::HT_CLIENT;
                 if !hit_hwnd.0.is_null() {
                     let mut ht_res = 0usize;
                     let lp = (((pt_y as i16 as u16) as u32) << 16) | ((pt_x as i16 as u16) as u32);
@@ -242,23 +260,39 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                             Some(&mut ht_res),
                         )
                     };
-                    if ok.0 != 0 && ht_res != 1 {
-                        return;
+                    if ok.0 != 0 {
+                        has_nc_hit_test = true;
+                        nc_hit_test_code = ht_res as i32;
+                        if SelectionTranslatePolicy::is_non_client_hit_test(nc_hit_test_code) {
+                            return;
+                        }
                     }
                 }
+                let ctx_before = capture_selection_context_snapshot(fg_at_release);
                 thread::sleep(std::time::Duration::from_millis(u64::from(
                     SelectionTranslatePolicy::CONFIRM_DELAY_MS,
                 )));
                 if seq_bg.load(Ordering::Acquire) != seq {
                     return;
                 }
-                // L4 上下文漂移守卫：松手到确认期间前景窗已切换则中止弹出
-                if fg_at_release != 0
-                    && unsafe { GetForegroundWindow().0 as isize } != fg_at_release
-                {
+                // L4 上下文漂移守卫：松手到确认期间前景窗或窗口标题切换则中止弹出
+                let fg_now = unsafe { GetForegroundWindow().0 as isize };
+                let ctx_after = capture_selection_context_snapshot(fg_now);
+                if SelectionTranslatePolicy::has_context_drifted(&ctx_before, &ctx_after) {
                     return;
                 }
-                let Some(sel_text) = probe_selection_for_orb_non_polluting() else {
+                let probe_ctx = OrbSelectionProbeContext {
+                    trigger_kind,
+                    drag_dx: dx,
+                    drag_dy: dy,
+                    monitor_width_px: virt_w,
+                    monitor_height_px: virt_h,
+                    has_nc_hit_test,
+                    nc_hit_test_code,
+                    pt,
+                    hit_hwnd,
+                };
+                let Some(sel_text) = probe_selection_for_orb_non_polluting(&probe_ctx) else {
                     return;
                 };
                 if let Ok(mut st) = st_bg.lock() {
@@ -624,53 +658,221 @@ pub(crate) fn restore_clipboard_snapshot_for_expander(
     coord_mgr.end_internal_clipboard_bypass(final_seq);
 }
 
-/// 零剪贴板污染异步探测当前选区文本与 I-Beam 光标状态（供 `MouseSlotKind::SelectionTranslate` 放行前核验）。
-fn probe_selection_for_orb_non_polluting() -> Option<String> {
+struct OrbSelectionProbeContext {
+    trigger_kind: SelectionTriggerKind,
+    drag_dx: i32,
+    drag_dy: i32,
+    monitor_width_px: i32,
+    monitor_height_px: i32,
+    has_nc_hit_test: bool,
+    nc_hit_test_code: i32,
+    pt: POINT,
+    hit_hwnd: HWND,
+}
+
+#[derive(Debug, Default)]
+struct UiaSelectionProbeResult {
+    text_probe_state: TextSelectionProbeState,
+    selected_text: Option<String>,
+    uia_control_type_id: i32,
+    uia_hit_non_text_interactive_control: bool,
+}
+
+fn read_window_class_name(hwnd: HWND) -> String {
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
+    }
+}
+
+fn capture_selection_context_snapshot(fg_hwnd_raw: isize) -> SelectionContextSnapshot {
+    if fg_hwnd_raw == 0 {
+        return SelectionContextSnapshot::default();
+    }
+    let fg_hwnd = HWND(fg_hwnd_raw as *mut std::ffi::c_void);
+    let mut title_buf = [0u16; 256];
+    let title_len = unsafe { GetWindowTextW(fg_hwnd, &mut title_buf) };
+    let title = if title_len > 0 {
+        String::from_utf16_lossy(&title_buf[..title_len as usize])
+    } else {
+        String::new()
+    };
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let focus_token = if unsafe { GetGUIThreadInfo(0, &mut gui) }.is_ok() {
+        gui.hwndFocus.0 as usize as u64
+    } else {
+        0
+    };
+    SelectionContextSnapshot {
+        foreground_hwnd_token: fg_hwnd_raw as usize as u64,
+        title_hash: SelectionTranslatePolicy::hash_title(&title),
+        focus_hwnd_token: focus_token,
+    }
+}
+
+fn read_uia_text_pattern_selection(el: &IUIAutomationElement) -> (TextSelectionProbeState, Option<String>) {
+    let Ok(text_pat) = (unsafe { el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }) else {
+        return (TextSelectionProbeState::Unavailable, None);
+    };
+    let Ok(sel_arr) = (unsafe { text_pat.GetSelection() }) else {
+        return (TextSelectionProbeState::Unavailable, None);
+    };
+    let count = unsafe { sel_arr.Length() }.unwrap_or(0);
+    if count <= 0 {
+        return (TextSelectionProbeState::SupportedButEmpty, None);
+    }
+    let mut saw_range = false;
+    for idx in 0..count.min(4) {
+        if let Ok(range) = unsafe { sel_arr.GetElement(idx) } {
+            saw_range = true;
+            if let Ok(bstr) = unsafe { range.GetText(4096) } {
+                let txt = String::from_utf16_lossy(&bstr);
+                if SelectionTranslatePolicy::has_meaningful_selection_text(&txt) {
+                    return (
+                        TextSelectionProbeState::SupportedWithNonEmptySelection,
+                        Some(txt),
+                    );
+                }
+            }
+        }
+    }
+    if saw_range {
+        (TextSelectionProbeState::SupportedButEmpty, None)
+    } else {
+        (TextSelectionProbeState::Unavailable, None)
+    }
+}
+
+/// 轻量只读 UIA `TextPattern` 选区探测（有界 120ms 连接/事务超时，兼容 Chrome/Electron/现代浏览器与文档控件）。
+fn probe_uia_text_selection_readonly(pt: POINT) -> UiaSelectionProbeResult {
+    let mut res = UiaSelectionProbeResult::default();
+    unsafe {
+        let co_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let need_uninit = co_hr.is_ok();
+
+        let uia_res =
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .or_else(|_| {
+                    CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                });
+        if let Ok(uia) = uia_res {
+            if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+                let _ = uia2.SetConnectionTimeout(SelectionTranslatePolicy::UIA_PROBE_TIMEOUT_MS);
+                let _ = uia2.SetTransactionTimeout(SelectionTranslatePolicy::UIA_PROBE_TIMEOUT_MS);
+            }
+            if let Ok(hit_el) = uia.ElementFromPoint(pt) {
+                let ctrl_type = hit_el.CurrentControlType().map(|c| c.0).unwrap_or(0);
+                res.uia_control_type_id = ctrl_type;
+                res.uia_hit_non_text_interactive_control =
+                    SelectionTranslatePolicy::is_non_text_interactive_control_type(ctrl_type);
+
+                let (state, txt) = read_uia_text_pattern_selection(&hit_el);
+                res.text_probe_state = state;
+                res.selected_text = txt;
+            }
+            if res.text_probe_state == TextSelectionProbeState::Unavailable
+                && !res.uia_hit_non_text_interactive_control
+                && let Ok(focused) = uia.GetFocusedElement()
+            {
+                if res.uia_control_type_id == 0 {
+                    let ctrl_type = focused.CurrentControlType().map(|c| c.0).unwrap_or(0);
+                    res.uia_control_type_id = ctrl_type;
+                    res.uia_hit_non_text_interactive_control =
+                        SelectionTranslatePolicy::is_non_text_interactive_control_type(ctrl_type);
+                }
+                let (state, txt) = read_uia_text_pattern_selection(&focused);
+                res.text_probe_state = state;
+                res.selected_text = txt;
+            }
+        }
+
+        if need_uninit {
+            CoUninitialize();
+        }
+    }
+    res
+}
+
+fn evaluate_selection_gate(input: &SelectionGateInput) -> SelectionGateDecision {
+    SelectionTranslatePolicy::evaluate(input)
+}
+
+/// 零剪贴板污染异步探测当前选区文本、Win32 Edit / UIA `TextPattern` 与光标状态，
+/// 统一交由 `SelectionTranslatePolicy::evaluate` 四层门控仲裁放行。
+fn probe_selection_for_orb_non_polluting(ctx: &OrbSelectionProbeContext) -> Option<String> {
     let mut ci = CURSORINFO {
         cbSize: std::mem::size_of::<CURSORINFO>() as u32,
         ..Default::default()
     };
-    let is_ibeam = unsafe {
-        GetCursorInfo(&mut ci).is_ok()
-            && LoadCursorW(None, IDC_IBEAM).is_ok_and(|ib| ci.hCursor == ib)
+    let (is_ibeam, is_arrow_or_hand) = unsafe {
+        if GetCursorInfo(&mut ci).is_ok() {
+            let ib = LoadCursorW(None, IDC_IBEAM).is_ok_and(|c| ci.hCursor == c);
+            let ah = LoadCursorW(None, IDC_ARROW).is_ok_and(|c| ci.hCursor == c)
+                || LoadCursorW(None, IDC_HAND).is_ok_and(|c| ci.hCursor == c);
+            (ib, ah)
+        } else {
+            (false, false)
+        }
     };
+
+    let root_hwnd = if !ctx.hit_hwnd.0.is_null() {
+        let r = unsafe { GetAncestor(ctx.hit_hwnd, GA_ROOT) };
+        if !r.0.is_null() { r } else { ctx.hit_hwnd }
+    } else {
+        unsafe { GetForegroundWindow() }
+    };
+    let root_window_class = read_window_class_name(root_hwnd);
+    let point_window_class = read_window_class_name(ctx.hit_hwnd);
 
     let mut gui = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
-    if unsafe { GetGUIThreadInfo(0, &mut gui) }.is_ok() && !gui.hwndFocus.0.is_null() {
-        let mut cls_buf = [0u16; 64];
-        let cls_len = unsafe { GetClassNameW(gui.hwndFocus, &mut cls_buf) };
-        let cls_name = if cls_len > 0 {
-            String::from_utf16_lossy(&cls_buf[..cls_len as usize])
-        } else {
-            String::new()
+    let focus_hwnd = if unsafe { GetGUIThreadInfo(0, &mut gui) }.is_ok() {
+        gui.hwndFocus
+    } else {
+        HWND::default()
+    };
+    let focus_control_class = read_window_class_name(focus_hwnd);
+    let is_native_edit_control =
+        SelectionTranslatePolicy::is_native_edit_class_name(&focus_control_class);
+
+    let mut native_edit_probe_succeeded = false;
+    let mut native_edit_has_selection = false;
+    let mut native_selected_text: Option<String> = None;
+
+    if !focus_hwnd.0.is_null() && is_native_edit_control {
+        const EM_GETSEL_MSG: u32 = 0x00B0;
+        let mut sel_start = 0u32;
+        let mut sel_end = 0u32;
+        let mut ret = 0usize;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                focus_hwnd,
+                EM_GETSEL_MSG,
+                WPARAM((&mut sel_start as *mut u32) as usize),
+                LPARAM((&mut sel_end as *mut u32) as isize),
+                SMTO_ABORTIFHUNG,
+                SelectionTranslatePolicy::WIN32_PROBE_TIMEOUT_MS,
+                Some(&mut ret),
+            )
         };
-        if SelectionTranslatePolicy::is_native_edit_class_name(&cls_name) {
-            const EM_GETSEL_MSG: u32 = 0x00B0;
-            let mut sel_start = 0u32;
-            let mut sel_end = 0u32;
-            let mut ret = 0usize;
-            let ok = unsafe {
-                SendMessageTimeoutW(
-                    gui.hwndFocus,
-                    EM_GETSEL_MSG,
-                    WPARAM((&mut sel_start as *mut u32) as usize),
-                    LPARAM((&mut sel_end as *mut u32) as isize),
-                    SMTO_ABORTIFHUNG,
-                    SelectionTranslatePolicy::WIN32_PROBE_TIMEOUT_MS,
-                    Some(&mut ret),
-                )
-            };
-            if ok.0 != 0 {
-                if sel_end <= sel_start {
-                    return None;
-                }
+        if ok.0 != 0 {
+            native_edit_probe_succeeded = true;
+            if sel_end > sel_start {
                 let mut total_len = 0usize;
                 let _ = unsafe {
                     SendMessageTimeoutW(
-                        gui.hwndFocus,
+                        focus_hwnd,
                         WM_GETTEXTLENGTH,
                         WPARAM(0),
                         LPARAM(0),
@@ -685,7 +887,7 @@ fn probe_selection_for_orb_non_polluting() -> Option<String> {
                     let mut copied = 0usize;
                     let ok_txt = unsafe {
                         SendMessageTimeoutW(
-                            gui.hwndFocus,
+                            focus_hwnd,
                             WM_GETTEXT,
                             WPARAM(cap),
                             LPARAM(text_buf.as_mut_ptr() as isize),
@@ -700,20 +902,169 @@ fn probe_selection_for_orb_non_polluting() -> Option<String> {
                         if e_idx > s_idx {
                             let sel = String::from_utf16_lossy(&text_buf[s_idx..e_idx]);
                             if SelectionTranslatePolicy::has_meaningful_selection_text(&sel) {
-                                return Some(sel);
+                                native_edit_has_selection = true;
+                                native_selected_text = Some(sel);
                             }
-                            return None;
                         }
                     }
+                } else {
+                    native_edit_has_selection = true;
                 }
-                return Some(String::new());
             }
         }
     }
 
-    if is_ibeam {
-        Some(String::new())
+    let uia_probe = if native_edit_probe_succeeded {
+        UiaSelectionProbeResult::default()
     } else {
-        None
+        probe_uia_text_selection_readonly(ctx.pt)
+    };
+
+    let gate_input = SelectionGateInput {
+        trigger_kind: ctx.trigger_kind,
+        drag_dx: ctx.drag_dx,
+        drag_dy: ctx.drag_dy,
+        monitor_width_px: ctx.monitor_width_px,
+        monitor_height_px: ctx.monitor_height_px,
+        has_nc_hit_test: ctx.has_nc_hit_test,
+        nc_hit_test_code: ctx.nc_hit_test_code,
+        root_window_class,
+        point_window_class,
+        focus_control_class,
+        is_native_edit_control,
+        native_edit_probe_succeeded,
+        native_edit_has_selection,
+        text_probe_state: uia_probe.text_probe_state,
+        is_i_beam_cursor: is_ibeam,
+        is_arrow_or_hand_cursor: is_arrow_or_hand,
+        uia_control_type_id: uia_probe.uia_control_type_id,
+        uia_hit_non_text_interactive_control: uia_probe.uia_hit_non_text_interactive_control,
+    };
+
+    let decision = evaluate_selection_gate(&gate_input);
+    if !decision.allow {
+        return None;
+    }
+    Some(
+        native_selected_text
+            .or(uia_probe.selected_text)
+            .unwrap_or_default(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_overlays::SelectionGateRejectReason;
+
+    #[test]
+    fn selection_copy_slow_poll_budget_supports_600ms_im_early_exit_and_zero_leak_on_empty() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        // 1. 生产常量预算校验：15ms * 40 = 600ms
+        assert_eq!(super::super::SELECTION_COPY_POLL_STEP_MS, 15);
+        assert_eq!(super::super::SELECTION_COPY_MAX_WAIT_MS, 600);
+        assert_eq!(super::super::SELECTION_COPY_MAX_POLL_ITERS, 40);
+
+        // 2. 模拟慢响应 IM（超出旧 210ms 上限、在第 18 步到达），验证早到早退不等待满窗口
+        let ticks = AtomicUsize::new(0);
+        let (changed, text, polls) = super::super::poll_selection_clipboard_with_budget(
+            100,
+            Duration::from_millis(1),
+            Duration::from_millis(40),
+            || {
+                let t = ticks.fetch_add(1, Ordering::Relaxed) + 1;
+                if t >= 18 { 101 } else { 100 }
+            },
+            || Some("微信慢拷贝选区文本".to_string()),
+        );
+        assert!(changed);
+        assert_eq!(text, "微信慢拷贝选区文本");
+        assert_eq!(polls, 18);
+
+        // 3. 无选区场景（剪贴板序列号始终未变）：必须跑满预算后返回空字符串，绝不泄漏旧剪贴板内容
+        let mut stale_reads = 0usize;
+        let t0 = Instant::now();
+        let (empty_changed, empty_text, empty_polls) =
+            super::super::poll_selection_clipboard_with_budget(
+                200,
+                Duration::from_millis(1),
+                Duration::from_millis(10),
+                || 200,
+                || {
+                    stale_reads += 1;
+                    Some("SECRET_OLD_CLIPBOARD".to_string())
+                },
+            );
+        assert!(!empty_changed);
+        assert!(empty_text.is_empty());
+        assert_eq!(empty_polls, 10);
+        assert_eq!(stale_reads, 0, "seq unchanged must never read stale clipboard");
+        assert!(t0.elapsed() >= Duration::from_millis(8));
+    }
+
+    #[test]
+    fn selection_gate_arbitrates_uia_text_pattern_and_non_text_controls() {
+        // 1. 浏览器/Electron 下即使光标不是 I-Beam，只要 UIA TextPattern 确认非空选区即放行
+        let browser_with_sel = SelectionGateInput {
+            trigger_kind: SelectionTriggerKind::Drag,
+            drag_dx: 80,
+            drag_dy: 2,
+            monitor_width_px: 1920,
+            monitor_height_px: 1080,
+            has_nc_hit_test: true,
+            nc_hit_test_code: SelectionTranslatePolicy::HT_CLIENT,
+            root_window_class: "Chrome_WidgetWin_1".to_string(),
+            text_probe_state: TextSelectionProbeState::SupportedWithNonEmptySelection,
+            is_i_beam_cursor: false,
+            is_arrow_or_hand_cursor: true,
+            uia_control_type_id: SelectionTranslatePolicy::UIA_DOCUMENT,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_selection_gate(&browser_with_sel),
+            SelectionGateDecision {
+                allow: true,
+                reason: SelectionGateRejectReason::Allowed,
+            }
+        );
+
+        // 2. UIA TextPattern 确认选区为空时，即使处于 I-Beam 也绝不弹出悬浮球
+        let empty_text_pat = SelectionGateInput {
+            trigger_kind: SelectionTriggerKind::DoubleClick,
+            has_nc_hit_test: true,
+            nc_hit_test_code: SelectionTranslatePolicy::HT_CLIENT,
+            text_probe_state: TextSelectionProbeState::SupportedButEmpty,
+            is_i_beam_cursor: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_selection_gate(&empty_text_pat),
+            SelectionGateDecision {
+                allow: false,
+                reason: SelectionGateRejectReason::TextPatternEmptySelection,
+            }
+        );
+
+        // 3. UIA 命中按钮等非文本交互控件时拦截
+        let button_hit = SelectionGateInput {
+            trigger_kind: SelectionTriggerKind::Drag,
+            drag_dx: 30,
+            drag_dy: 4,
+            monitor_width_px: 1920,
+            monitor_height_px: 1080,
+            text_probe_state: TextSelectionProbeState::Unavailable,
+            uia_control_type_id: SelectionTranslatePolicy::UIA_BUTTON,
+            uia_hit_non_text_interactive_control: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate_selection_gate(&button_hit),
+            SelectionGateDecision {
+                allow: false,
+                reason: SelectionGateRejectReason::DragWithoutTextCue,
+            }
+        );
     }
 }

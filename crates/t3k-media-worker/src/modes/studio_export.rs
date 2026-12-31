@@ -89,6 +89,110 @@ fn format_supports_audio(fmt: StudioExportFormat) -> bool {
     )
 }
 
+fn format_supports_srt_sidecar(fmt: StudioExportFormat) -> bool {
+    format_supports_audio(fmt)
+}
+
+/// 判断两帧合成画面是否近乎静止（对齐 `v1.7.25::isFrameNearlyIdentical`：单通道差 <= 2 且均值差 < 0.14）。
+pub(crate) fn is_frame_nearly_identical(a: &ImageBuf, b: &ImageBuf) -> bool {
+    if a.width() != b.width()
+        || a.height() != b.height()
+        || a.format() != b.format()
+        || a.width() == 0
+        || a.height() == 0
+    {
+        return false;
+    }
+    let w = a.width() as usize;
+    let h = a.height() as usize;
+    let bpp = a.format().bytes_per_pixel();
+    if bpp < 3 {
+        return false;
+    }
+    let step_y = (h / 180).max(1);
+    let step_x = (w / 240).max(1);
+    let mut diff_sum: u64 = 0;
+    let mut sample_count: u64 = 0;
+    for y in (0..h).step_by(step_y) {
+        let ra = a.row(y as u32);
+        let rb = b.row(y as u32);
+        for x in (0..w).step_by(step_x) {
+            let o = x * bpp;
+            let d0 = (ra[o] as i32 - rb[o] as i32).abs();
+            let d1 = (ra[o + 1] as i32 - rb[o + 1] as i32).abs();
+            let d2 = (ra[o + 2] as i32 - rb[o + 2] as i32).abs();
+            if d0 > 2 || d1 > 2 || d2 > 2 {
+                return false;
+            }
+            diff_sum += (d0 + d1 + d2) as u64;
+            sample_count += 3;
+        }
+    }
+    sample_count > 0 && ((diff_sum as f64) / (sample_count as f64)) < 0.14
+}
+
+/// 静态画面 VFR 抽帧去重状态机：
+/// - 静止期间每 `max_static_skip_frames`（最长 2s）才编码一次；
+/// - 当动作恢复前，先补落 `idx - 1` 静止锚帧，保证静止时长与运镜起手零偏移；
+/// - 结束时固定冲刷 `deferred_tail` 尾帧，精确保留成片总时长。
+pub(crate) struct StaticFrameVfrReducer {
+    max_static_skip_frames: i64,
+    last_encoded_frame: Option<ImageBuf>,
+    last_encoded_pts: i64,
+    deferred_tail: Option<(ImageBuf, i64)>,
+}
+
+impl StaticFrameVfrReducer {
+    pub(crate) fn new(max_static_skip_frames: i64) -> Self {
+        Self {
+            max_static_skip_frames: max_static_skip_frames.max(1),
+            last_encoded_frame: None,
+            last_encoded_pts: -1,
+            deferred_tail: None,
+        }
+    }
+
+    /// 推入一帧合成结果，返回本次需要真正送入编码器的 `(frame, pts)` 列表（0..=2 帧）。
+    pub(crate) fn feed(&mut self, frame: ImageBuf, pts: i64) -> Vec<(ImageBuf, i64)> {
+        if self.max_static_skip_frames <= 1 {
+            self.last_encoded_pts = pts;
+            return vec![(frame, pts)];
+        }
+        if self.last_encoded_pts >= 0
+            && (pts - self.last_encoded_pts) < self.max_static_skip_frames
+            && self
+                .last_encoded_frame
+                .as_ref()
+                .is_some_and(|prev| is_frame_nearly_identical(&frame, prev))
+        {
+            self.deferred_tail = Some((frame, pts));
+            return Vec::new();
+        }
+
+        let mut out = Vec::with_capacity(2);
+        if let Some((anchor, _)) = self.deferred_tail.take()
+            && self.last_encoded_pts >= 0
+            && (pts - self.last_encoded_pts) > 1
+        {
+            let anchor_pts = pts - 1;
+            self.last_encoded_pts = anchor_pts;
+            out.push((anchor, anchor_pts));
+        }
+        self.last_encoded_frame = Some(frame.clone());
+        self.last_encoded_pts = pts;
+        out.push((frame, pts));
+        out
+    }
+
+    /// 冲刷末尾滞留的静止尾帧（保证总时长与尾帧 PTS 不丢失）。
+    pub(crate) fn flush_tail(&mut self) -> Option<(ImageBuf, i64)> {
+        self.deferred_tail.take().map(|(frame, pts)| {
+            self.last_encoded_pts = pts;
+            (frame, pts)
+        })
+    }
+}
+
 /// `--worker=studio-export` 模式处理器。
 #[derive(Debug, Default)]
 pub struct StudioExportHandler {
@@ -514,6 +618,13 @@ impl StudioExportHandler {
         };
 
         let mut motion_state = StudioCompositorMotionState::new();
+        let max_static_skip = if encoder.supports_vfr() {
+            ((fps as i64) * 2).max(4)
+        } else {
+            1
+        };
+        let mut vfr_reducer = StaticFrameVfrReducer::new(max_static_skip);
+        let mut encoded_video_frames: usize = 0;
         let mut audio_frame_cursor: usize = 0;
         let total_audio_frames = edited_audio.as_ref().map_or(0, |a| a.total_frames());
         let audio_ch = STUDIO_AUDIO_CHANNELS as usize;
@@ -559,8 +670,11 @@ impl StudioExportHandler {
             )
             .ok_or_else(|| WorkerError::ExecutionFailed("compose_studio_frame_failed".into()))?;
 
-            if let Err(err) = encoder.push_frame(composed, idx as i64) {
-                return Self::fail_stream(stream, &err);
+            for (emit_frame, emit_pts) in vfr_reducer.feed(composed, idx as i64) {
+                if let Err(err) = encoder.push_frame(emit_frame, emit_pts) {
+                    return Self::fail_stream(stream, &err);
+                }
+                encoded_video_frames += 1;
             }
 
             // 音画时间交错推送：先推送本帧视频（确保首帧硬件回退已稳定），再推送对应时间段音频块
@@ -596,6 +710,14 @@ impl StudioExportHandler {
             }
         }
 
+        // 冲刷静态帧 VFR 尾帧（精确保留静止末帧时间戳与成片总时长）
+        if let Some((tail_frame, tail_pts)) = vfr_reducer.flush_tail() {
+            if let Err(err) = encoder.push_frame(tail_frame, tail_pts) {
+                return Self::fail_stream(stream, &err);
+            }
+            encoded_video_frames += 1;
+        }
+
         // 推送剩余尾段音频帧，确保音轨时长 100% 覆盖 kept_duration_ms
         if let Some(ref audio) = edited_audio
             && audio_frame_cursor < total_audio_frames
@@ -613,13 +735,25 @@ impl StudioExportHandler {
 
         match encoder.finalize() {
             Ok(committed_path) => {
+                if job.config.export_srt_sidecar
+                    && !timeline.captions.is_empty()
+                    && format_supports_srt_sidecar(job.export_opts.format)
+                {
+                    let srt_path = committed_path.with_extension("srt");
+                    let _ = StudioTimelineAnalyzer::export_srt_file(
+                        &srt_path,
+                        &timeline.captions,
+                        &timeline.cut_segments,
+                    );
+                }
                 ExportProgressPacket::write_with_error(stream, 1.0, ExportProgressState::DoneOk, "")
                     .map_err(|e| WorkerError::Io(e.to_string()))?;
                 let _ = stream.flush();
                 t3k_info!(
-                    "StudioExportHandler: 演播室导出完成 output={} frames={} audio={}",
+                    "StudioExportHandler: 演播室导出完成 output={} total_frames={} encoded_frames={} audio={}",
                     committed_path.display(),
                     total_frames,
+                    encoded_video_frames,
                     edited_audio.is_some()
                 );
                 Ok(ExportProgressState::DoneOk)
@@ -1561,6 +1695,113 @@ mod tests {
                 .unwrap();
         assert_eq!(outcome.terminal_state, ExportProgressState::DoneFail);
         assert!(outcome.error_detail.contains("missing_raw_input_media_file"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_export_static_scene_vfr_reduces_encoded_frames_and_preserves_tail_pts() {
+        let static_frame = ImageBuf::filled_bgra(64, 64, PixelFormat::Bgra8Straight, [24, 48, 96, 255]).unwrap();
+        let active_frame = ImageBuf::filled_bgra(64, 64, PixelFormat::Bgra8Straight, [220, 60, 40, 255]).unwrap();
+        assert!(is_frame_nearly_identical(&static_frame, &static_frame));
+        assert!(!is_frame_nearly_identical(&static_frame, &active_frame));
+
+        let mut reducer = StaticFrameVfrReducer::new(60); // 30fps * 2s = 60
+        let mut emitted_pts = Vec::new();
+        // 0..30: 30 帧连续静止画面 -> 仅编码首帧 PTS=0；第 30 帧恢复动作 -> 补写静态锚帧 PTS=29 与动作帧 PTS=30；
+        // 31..45: 再次静止 15 帧 -> 末尾 flush_tail 保留尾帧 PTS=44。
+        for i in 0..45i64 {
+            let f = if i == 30 {
+                active_frame.clone()
+            } else {
+                static_frame.clone()
+            };
+            for (_, pts) in reducer.feed(f, i) {
+                emitted_pts.push(pts);
+            }
+        }
+        if let Some((_, tail_pts)) = reducer.flush_tail() {
+            emitted_pts.push(tail_pts);
+        }
+        assert!(
+            emitted_pts.len() < 10,
+            "VFR reducer must dramatically drop static frame count from 45 to {}, got {:?}",
+            emitted_pts.len(),
+            emitted_pts
+        );
+        assert_eq!(emitted_pts.first().copied(), Some(0));
+        assert!(emitted_pts.contains(&29), "static anchor frame pts=29 before motion must be preserved");
+        assert!(emitted_pts.contains(&30), "motion frame pts=30 must be preserved");
+        assert_eq!(emitted_pts.last().copied(), Some(44), "tail frame pts=44 must be preserved");
+    }
+
+    #[test]
+    fn studio_export_writes_cut_aligned_srt_sidecar() {
+        use t3k_capture_record::StudioCaptionSegment;
+
+        let dir = unique_dir("srt_sidecar");
+        let raw_gif = dir.join("source.gif");
+        make_color_sample_gif(&raw_gif);
+
+        let out_mp4 = dir.join("with_subtitles.mp4");
+        let job_json = dir.join("job_srt.json");
+        let payload = StudioExportJobPayload {
+            raw_input_path_utf8: raw_gif.to_string_lossy().into_owned(),
+            final_output_path_utf8: out_mp4.to_string_lossy().into_owned(),
+            trace_id: "ut-srt-sidecar".to_string(),
+            timeline: StudioTimelineData {
+                source_width: 0,
+                source_height: 0,
+                fps: 10,
+                duration_ms: 600,
+                cut_segments: vec![StudioCutSegment {
+                    start_ms: 0,
+                    end_ms: 200,
+                    speed_factor: 0.0,
+                    enabled: true,
+                }],
+                captions: vec![
+                    StudioCaptionSegment {
+                        start_ms: 20,
+                        end_ms: 180,
+                        text: "已剪除段字幕".to_string(),
+                    },
+                    StudioCaptionSegment {
+                        start_ms: 220,
+                        end_ms: 560,
+                        text: "保留段有效字幕".to_string(),
+                    },
+                ],
+                ..StudioTimelineData::default()
+            },
+            config: StudioRenderConfig {
+                export_srt_sidecar: true,
+                auto_captions_enabled: false,
+                ..StudioRenderConfig::default()
+            },
+            export_opts: StudioExportOptions {
+                format: StudioExportFormat::Mp4H264,
+                fps: 10,
+                ..StudioExportOptions::default()
+            },
+        };
+        std::fs::write(&job_json, payload.to_json_string().unwrap()).unwrap();
+
+        let mut pipe = Vec::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let st = StudioExportHandler::new()
+            .execute_job_on_stream(&job_json, &mut pipe, &cancel)
+            .unwrap();
+        assert_eq!(st, ExportProgressState::DoneOk);
+
+        let srt_path = out_mp4.with_extension("srt");
+        assert!(srt_path.is_file(), "export_srt_sidecar must write sibling .srt file");
+        let srt_bytes = std::fs::read(&srt_path).unwrap();
+        assert!(srt_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let srt_txt = String::from_utf8_lossy(&srt_bytes[3..]);
+        assert!(!srt_txt.contains("已剪除段字幕"));
+        assert!(srt_txt.contains("保留段有效字幕"));
+        assert!(srt_txt.contains("00:00:00,020 --> 00:00:00,360"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

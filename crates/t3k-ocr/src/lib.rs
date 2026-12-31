@@ -22,8 +22,9 @@ pub use engines::deep_ocr_session::{
     clamp_onnx_ir_version, compute_det_resize_dims_32_aligned, compute_rec_scaled_width_48,
     decode_ctc_greedy_line, discover_ocr_model_pack, extract_embedded_character_dict_from_onnx,
     inspect_onnx_model_proto, load_dictionary_file, load_ocr_dictionary,
-    normalize_script_language, preprocess_cls_bgr_nchw_f32, preprocess_det_bgr_nchw_f32,
-    preprocess_rec_batch_bgr_nchw_f32, rotate_image_180,
+    normalize_script_language, preprocess_cls_bgr_nchw_f32, preprocess_det_bgr_bucket_nchw_f32,
+    preprocess_det_bgr_nchw_f32, preprocess_rec_batch_bgr_nchw_f32,
+    preprocess_rec_batch_bgr_nchw_f32_fixed_width, rotate_image_180,
 };
 pub use engines::deep_postprocess::{
     Homography3x3, WarpedQuadCrop, analyze_det_probability_map, apply_homography,
@@ -40,7 +41,11 @@ pub use engines::ort_runtime::{
     OrtEnvGuard, OrtErrorCode, OrtLoggingLevel, OrtMemType, OrtMemoryInfo, OrtMemoryInfoGuard,
     OrtModelMetadata, OrtModelMetadataGuard, OrtSession, OrtSessionGuard, OrtSessionOptions,
     OrtSessionOptionsGuard, OrtStatus, OrtTensorTypeAndShapeInfo, OrtTensorTypeAndShapeInfoGuard,
-    OrtValue, OrtValueGuard, is_valid_onnx_buffer, run_canary_self_test,
+    OrtValue, OrtValueGuard, is_valid_onnx_buffer, is_valid_pe_dll_file, run_canary_self_test,
+};
+pub use engines::preprocess::{
+    OcrPreprocessReport, enhance_local_dark_bands_for_ocr, isolate_code_gutter_for_ocr,
+    preprocess_image_for_ocr, suppress_diagonal_watermark_for_ocr, suppress_red_stamp_for_ocr,
 };
 pub use engines::tile_detector::{
     DEFAULT_DET_MAX_SIDE_LEN, DeepOcrTileDetector, DeepOcrTilePlan, DeepOcrVerticalTile,

@@ -41,13 +41,15 @@ use t3k_remapper::{
 use t3k_text_expander::{LocalDateTime, TextExpanderRule};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    DISPATCH_PROPERTYGET, DISPPARAMS, IDispatch,
+    CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, DISPATCH_PROPERTYGET, DISPPARAMS, IDispatch,
+    IServiceProvider,
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, OpenProcess, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    STARTF_USESHOWWINDOW, STARTUPINFOW,
 };
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VariantClear};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -57,11 +59,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW,
     SendInput, ToUnicodeEx, VIRTUAL_KEY,
 };
-use windows::Win32::UI::Shell::{IShellWindows, ShellWindows};
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+use windows::Win32::UI::Shell::{
+    IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+    SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
 };
-use windows::core::{BOOL, GUID, PCWSTR, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
+    GetWindowThreadProcessId, SW_HIDE, SW_SHOWNORMAL,
+};
+use windows::core::{BOOL, BSTR, GUID, Interface, PCWSTR, PWSTR};
 
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
@@ -397,9 +403,218 @@ fn try_activate_or_toggle_existing_window(exe_path: &str, toggle_minimize: bool)
 }
 
 #[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn CreateProcessAsUserW(
+        hToken: HANDLE,
+        lpApplicationName: *const u16,
+        lpCommandLine: *mut u16,
+        lpProcessAttributes: *const c_void,
+        lpThreadAttributes: *const c_void,
+        bInheritHandles: i32,
+        dwCreationFlags: u32,
+        lpEnvironment: *const c_void,
+        lpCurrentDirectory: *const u16,
+        lpStartupInfo: *const STARTUPINFOW,
+        lpProcessInformation: *mut PROCESS_INFORMATION,
+    ) -> i32;
+}
+
+/// 外部程序启动权限路由策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgramLaunchRoute {
+    /// 显式要求管理员权限 (`runAsAdmin = true`)：经 `ShellExecuteExW("runas")` 启动。
+    ElevatedRunAs,
+    /// 当前宿主已提权但目标无需管理员 (`!run_as_admin && host_elevated`)：强制降权至 Medium-IL 启动，避免子进程继承高权限导致 UIPI 隔离。
+    DemotedMediumIl,
+    /// 当前宿主非提权且目标无需管理员：普通权限直接启动。
+    DirectUnprivileged,
+}
+
+#[inline]
+pub(crate) const fn select_program_launch_route(
+    run_as_admin: bool,
+    host_is_elevated: bool,
+) -> ProgramLaunchRoute {
+    if run_as_admin {
+        ProgramLaunchRoute::ElevatedRunAs
+    } else if host_is_elevated {
+        ProgramLaunchRoute::DemotedMediumIl
+    } else {
+        ProgramLaunchRoute::DirectUnprivileged
+    }
+}
+
+#[cfg(windows)]
+fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(windows)]
+fn try_launch_via_desktop_shell_dispatch(spec: &ProgramLaunchSpec, path: &str) -> bool {
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    struct StaGuard(bool);
+    impl Drop for StaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let _sta = StaGuard(hr.is_ok());
+
+    let Ok(shell_windows) =
+        (unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL) })
+    else {
+        return false;
+    };
+    let mut hwnd_desk = 0i32;
+    let empty = VARIANT::default();
+    let Ok(disp) = (unsafe {
+        shell_windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd_desk, SWFO_NEEDDISPATCH)
+    }) else {
+        return false;
+    };
+    let Ok(sp) = disp.cast::<IServiceProvider>() else {
+        return false;
+    };
+    let Ok(browser) = (unsafe { sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) }) else {
+        return false;
+    };
+    let Ok(view) = (unsafe { browser.QueryActiveShellView() }) else {
+        return false;
+    };
+    let Ok(folder_view_dual) =
+        (unsafe { view.GetItemObject::<IShellFolderViewDual>(SVGIO_BACKGROUND) })
+    else {
+        return false;
+    };
+    let Ok(app_disp) = (unsafe { folder_view_dual.Application() }) else {
+        return false;
+    };
+    let Ok(shell_dispatch) = app_disp.cast::<IShellDispatch2>() else {
+        return false;
+    };
+
+    let file_bstr = BSTR::from(path);
+    let v_args = VARIANT::from(BSTR::from(spec.args.trim()));
+    let v_dir = VARIANT::from(BSTR::from(spec.working_dir.trim().trim_matches('"')));
+    let v_op = VARIANT::from(BSTR::from("open"));
+    let v_show = VARIANT::from(if spec.hide_window {
+        SW_HIDE.0
+    } else {
+        SW_SHOWNORMAL.0
+    });
+    unsafe {
+        shell_dispatch
+            .ShellExecute(&file_bstr, &v_args, &v_dir, &v_op, &v_show)
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
+fn try_launch_exe_demoted_medium_il(spec: &ProgramLaunchSpec, path: &str) -> bool {
+    let Ok(token) = t3k_isolation::build_medium_il_demoted_token() else {
+        return false;
+    };
+    let mut cmd_parts = vec![quote_win_arg(path)];
+    if !spec.args.trim().is_empty() {
+        for tok in split_command_args(&spec.args) {
+            cmd_parts.push(quote_win_arg(&tok));
+        }
+    }
+    let mut cmd_w = to_wide_null(&cmd_parts.join(" "));
+    let app_w = to_wide_null(path);
+    let dir_clean = spec.working_dir.trim().trim_matches('"');
+    let dir_w = (!dir_clean.is_empty()).then(|| to_wide_null(dir_clean));
+
+    let mut env_pairs: Vec<(String, String)> = std::env::vars().collect();
+    env_pairs.sort_by_key(|a| a.0.to_ascii_lowercase());
+    let mut env_block: Vec<u16> = Vec::new();
+    for (k, v) in env_pairs {
+        env_block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
+        env_block.push(0);
+    }
+    env_block.push(0);
+
+    let flags = CREATE_UNICODE_ENVIRONMENT.0
+        | if spec.hide_window {
+            CREATE_NO_WINDOW.0
+        } else {
+            0
+        };
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_USESHOWWINDOW,
+        wShowWindow: if spec.hide_window {
+            SW_HIDE.0 as u16
+        } else {
+            SW_SHOWNORMAL.0 as u16
+        },
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    let ok = unsafe {
+        CreateProcessAsUserW(
+            token.raw_handle(),
+            app_w.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            flags,
+            env_block.as_ptr().cast(),
+            dir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    unsafe {
+        if !pi.hThread.is_invalid() && !pi.hThread.0.is_null() {
+            let _ = CloseHandle(pi.hThread);
+        }
+        if !pi.hProcess.is_invalid() && !pi.hProcess.0.is_null() {
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
 fn shell_execute_program_spec(spec: &ProgramLaunchSpec, path: &str, verb: &str) -> bool {
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
     let verb_w = to_wide_null(verb);
     let file_w = to_wide_null(path);
@@ -451,41 +666,65 @@ pub fn launch_program_spec(spec: &ProgramLaunchSpec) {
         }
     }
 
-    // 2. 提权 (runAsAdmin) 或非 .exe（脚本/URL/快捷方式）经 ShellExecuteExW 执行
-    #[cfg(windows)]
-    {
-        let is_exe = path.to_ascii_lowercase().ends_with(".exe");
-        if spec.run_as_admin || !is_exe {
-            let verb = if spec.run_as_admin { "runas" } else { "open" };
-            if shell_execute_program_spec(spec, path, verb) {
-                return;
-            }
-            if spec.run_as_admin {
-                t3k_warn!("提权启动外部程序被取消或失败: path={path}");
-                return;
-            }
-        }
-    }
-
-    // 3. 普通 .exe 直走 Command::new（支持 CREATE_NO_WINDOW 防控制台黑框闪烁）
-    let mut cmd = Command::new(path);
-    if !spec.args.trim().is_empty() {
-        for tok in split_command_args(&spec.args) {
-            cmd.arg(tok);
-        }
-    }
-    if !spec.working_dir.trim().is_empty() {
-        cmd.current_dir(spec.working_dir.trim().trim_matches('"'));
-    }
-    if spec.hide_window {
-        cmd.creation_flags(CREATE_NO_WINDOW.0);
-    }
-    if let Err(err) = cmd.spawn() {
+    let host_elevated = {
         #[cfg(windows)]
-        if shell_execute_program_spec(spec, path, "open") {
-            return;
+        {
+            crate::elevation::is_current_process_elevated()
         }
-        t3k_warn!("键盘/鼠标映射启动外部程序失败: path={}, err={err}", path);
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+    let is_exe = path.to_ascii_lowercase().ends_with(".exe");
+
+    match select_program_launch_route(spec.run_as_admin, host_elevated) {
+        ProgramLaunchRoute::ElevatedRunAs => {
+            #[cfg(windows)]
+            if !shell_execute_program_spec(spec, path, "runas") {
+                t3k_warn!("提权启动外部程序被取消或失败: path={path}");
+            }
+        }
+        ProgramLaunchRoute::DemotedMediumIl => {
+            #[cfg(windows)]
+            {
+                let launched = if is_exe && spec.hide_window {
+                    try_launch_exe_demoted_medium_il(spec, path)
+                        || try_launch_via_desktop_shell_dispatch(spec, path)
+                } else {
+                    try_launch_via_desktop_shell_dispatch(spec, path)
+                        || (is_exe && try_launch_exe_demoted_medium_il(spec, path))
+                };
+                if !launched {
+                    t3k_warn!("提权宿主降权 Medium-IL 启动外部程序失败（拒绝继承高权限回退）: path={path}");
+                }
+            }
+        }
+        ProgramLaunchRoute::DirectUnprivileged => {
+            #[cfg(windows)]
+            if !is_exe && shell_execute_program_spec(spec, path, "open") {
+                return;
+            }
+            let mut cmd = Command::new(path);
+            if !spec.args.trim().is_empty() {
+                for tok in split_command_args(&spec.args) {
+                    cmd.arg(tok);
+                }
+            }
+            if !spec.working_dir.trim().is_empty() {
+                cmd.current_dir(spec.working_dir.trim().trim_matches('"'));
+            }
+            if spec.hide_window {
+                cmd.creation_flags(CREATE_NO_WINDOW.0);
+            }
+            if let Err(err) = cmd.spawn() {
+                #[cfg(windows)]
+                if shell_execute_program_spec(spec, path, "open") {
+                    return;
+                }
+                t3k_warn!("键盘/鼠标映射启动外部程序失败: path={}, err={err}", path);
+            }
+        }
     }
 }
 
@@ -2148,5 +2387,25 @@ mod tests {
         }
         let read_back = read_staging_bgra_shm(&name, 8, 2).expect("valid staging shm should read");
         assert_eq!(read_back, (1u8..=16u8).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn program_launch_route_enforces_medium_il_demotion_when_host_elevated() {
+        assert_eq!(
+            select_program_launch_route(false, true),
+            ProgramLaunchRoute::DemotedMediumIl
+        );
+        assert_eq!(
+            select_program_launch_route(true, true),
+            ProgramLaunchRoute::ElevatedRunAs
+        );
+        assert_eq!(
+            select_program_launch_route(true, false),
+            ProgramLaunchRoute::ElevatedRunAs
+        );
+        assert_eq!(
+            select_program_launch_route(false, false),
+            ProgramLaunchRoute::DirectUnprivileged
+        );
     }
 }

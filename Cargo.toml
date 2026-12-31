@@ -97,3 +97,7 @@ opt-level = 3
 
 [profile.release.package.tools3000_content_rs]
 opt-level = 3
+
+[profile.release.package.tools3000_cli]
+opt-level = "z"
+codegen-units = 1

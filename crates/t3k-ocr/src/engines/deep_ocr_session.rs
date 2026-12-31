@@ -10,20 +10,26 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::engines::deep_postprocess::{
-    DET_BINARY_THRESH, DET_BOX_SCORE_THRESH, DET_UNCLIP_RATIO, decode_ctc_greedy,
-    postprocess_db_map, project_char_spans_to_image, select_server_refine_candidates,
-    warp_perspective_quad,
+    DET_BINARY_THRESH, DET_BOX_SCORE_THRESH, DET_UNCLIP_RATIO, analyze_det_probability_map,
+    decode_ctc_greedy, postprocess_db_map, project_char_spans_to_image,
+    select_server_refine_candidates, warp_perspective_quad,
 };
 use crate::engines::ort_runtime::{
     DynamicOrtRuntime, GraphOptimizationLevel, ORT_API_VERSION_MIN, OrtAllocatorType, OrtEnvGuard,
     OrtLoggingLevel, OrtMemType, OrtMemoryInfoGuard, OrtSessionGuard, OrtSessionOptionsGuard,
     OrtValueGuard, is_valid_onnx_buffer, run_canary_self_test,
 };
+use crate::engines::preprocess::preprocess_image_for_ocr;
 use crate::engines::tile_detector::{DEFAULT_DET_MAX_SIDE_LEN, DeepOcrTileDetector, dedup_tiled_detections};
-use crate::policy::compute::is_pathologically_slow_gpu_inference;
+use crate::policy::compute::{
+    DetBucketLruTracker, DetCanvasBucket, RuntimeZeroQuadAction, SVTR_DML_REC_BUCKETS,
+    SafeCpuCooldownLatch, assign_strips_to_svtr_buckets, evaluate_runtime_zero_quad_guard,
+    has_strong_text_like_edge_contrast, is_pathologically_slow_gpu_inference,
+    select_det_canvas_bucket,
+};
 use crate::policy::dedup::deduplicate_cross_block_overlaps;
 use crate::policy::homoglyph::correct_line_ascii_homoglyphs;
 use crate::policy::layout_xycut::assemble_recognized_blocks_with_layout;
@@ -33,8 +39,8 @@ use crate::policy::probe_cache::{
 };
 use crate::policy::table::{OcrTableGrid, reconstruct_table};
 use crate::types::{
-    CtcDecodeOutput, DbDetectedQuad, DeepOcrRunStats, OcrError, OcrImage, OcrResult, PixelRect,
-    Point2f,
+    CtcDecodeOutput, DbDetectedQuad, DeepOcrRunStats, DetProbMapDiagnostics, OcrError, OcrImage,
+    OcrResult, PixelRect, Point2f,
 };
 
 pub const DET_IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -793,6 +799,127 @@ pub fn compute_rec_scaled_width_48(crop_w: u32, crop_h: u32) -> u32 {
 /// Stage 3 Rec 批量预处理输出：`(NCHW f32 缓冲, [B, 3, 48, W], 各样本有效宽度比例)`。
 pub type RecBatchPreprocessOutput = (Vec<f32>, [i64; 4], Vec<f32>);
 
+/// Stage 1 DBNet 固定画布桶预处理（专用于 DirectML GPU 固定输入形状零重编译）。
+pub fn preprocess_det_bgr_bucket_nchw_f32(
+    image: &OcrImage,
+    bucket: DetCanvasBucket,
+) -> Result<(Vec<f32>, [i64; 4], f32, f32), OcrError> {
+    if image.is_empty() {
+        return Err(OcrError::InvalidInput("empty image for det bucket".into()));
+    }
+    let w = image.width.max(1);
+    let h = image.height.max(1);
+    let fit_scale = (bucket.width as f32 / w as f32).min(bucket.height as f32 / h as f32);
+    let desired_scale = if w.max(h) < 240 {
+        fit_scale.min(2.0)
+    } else if w.max(h) < 1180 {
+        fit_scale.min(1.55)
+    } else {
+        fit_scale.min(1.0)
+    };
+    let scaled_w = (((w as f32) * desired_scale).round() as u32).clamp(1, bucket.width);
+    let scaled_h = (((h as f32) * desired_scale).round() as u32).clamp(1, bucket.height);
+    let ratio_w = (scaled_w as f32) / (w as f32);
+    let ratio_h = (scaled_h as f32) / (h as f32);
+
+    let bgr = image.to_bgr8();
+    let resized = if scaled_w == bgr.width && scaled_h == bgr.height {
+        bgr
+    } else if ratio_w < 1.0 && ratio_h < 1.0 {
+        bgr.resize_area(scaled_w, scaled_h)
+            .ok_or_else(|| OcrError::RuntimeFailure("det bucket resize_area failed".into()))?
+    } else {
+        bgr.resize_bilinear(scaled_w, scaled_h)
+            .ok_or_else(|| OcrError::RuntimeFailure("det bucket resize_bilinear failed".into()))?
+    };
+
+    let bw = bucket.width as usize;
+    let bh = bucket.height as usize;
+    let plane = bh * bw;
+    let mut tensor = vec![0.0f32; 3 * plane];
+    let inv255 = 1.0f32 / 255.0f32;
+    let inv_std = [
+        1.0f32 / DET_IMAGENET_STD[0],
+        1.0f32 / DET_IMAGENET_STD[1],
+        1.0f32 / DET_IMAGENET_STD[2],
+    ];
+    let (c0, rest) = tensor.split_at_mut(plane);
+    let (c1, c2) = rest.split_at_mut(plane);
+    for y in 0..scaled_h {
+        let row = resized.row(y);
+        let base = (y as usize) * bw;
+        for x in 0..scaled_w as usize {
+            let px = &row[x * 3..x * 3 + 3];
+            c0[base + x] = (f32::from(px[0]) * inv255 - DET_IMAGENET_MEAN[0]) * inv_std[0];
+            c1[base + x] = (f32::from(px[1]) * inv255 - DET_IMAGENET_MEAN[1]) * inv_std[1];
+            c2[base + x] = (f32::from(px[2]) * inv255 - DET_IMAGENET_MEAN[2]) * inv_std[2];
+        }
+    }
+    Ok((
+        tensor,
+        [1, 3, i64::from(bucket.height), i64::from(bucket.width)],
+        ratio_w,
+        ratio_h,
+    ))
+}
+
+/// Stage 3 Rec 固定甜点桶宽预处理（用于 DirectML 4 档甜点桶 `16x160 / 16x320 / 4x640 / 2x960` 零重编译）。
+pub fn preprocess_rec_batch_bgr_nchw_f32_fixed_width(
+    crops: &[&OcrImage],
+    fixed_width: u32,
+) -> Result<RecBatchPreprocessOutput, OcrError> {
+    if crops.is_empty() {
+        return Err(OcrError::InvalidInput("empty rec batch".into()));
+    }
+    let aligned_w = fixed_width.clamp(32, REC_MAX_WIDTH);
+    let plane = (REC_TARGET_HEIGHT as usize) * (aligned_w as usize);
+    let sample_floats = 3 * plane;
+    let mut batch = vec![0.0f32; crops.len() * sample_floats];
+    let mut valid_ratios = Vec::with_capacity(crops.len());
+    let scale = 2.0f32 / 255.0f32;
+
+    for (b, crop) in crops.iter().enumerate() {
+        if crop.is_empty() {
+            return Err(OcrError::InvalidInput("empty crop in rec batch".into()));
+        }
+        let target_w = compute_rec_scaled_width_48(crop.width, crop.height).min(aligned_w);
+        let bgr = crop.to_bgr8();
+        let resized = if bgr.height < REC_TARGET_HEIGHT {
+            bgr.resize_bilinear(target_w, REC_TARGET_HEIGHT)
+        } else {
+            bgr.resize_area(target_w, REC_TARGET_HEIGHT)
+        }
+        .ok_or_else(|| OcrError::RuntimeFailure("rec bucket resize failed".into()))?;
+
+        let copy_w = resized.width.min(aligned_w);
+        valid_ratios.push((copy_w as f32) / (aligned_w as f32));
+        let sample_slice = &mut batch[b * sample_floats..(b + 1) * sample_floats];
+        let (c0, rest) = sample_slice.split_at_mut(plane);
+        let (c1, c2) = rest.split_at_mut(plane);
+        for y in 0..REC_TARGET_HEIGHT {
+            let row = resized.row(y);
+            let base = (y as usize) * (aligned_w as usize);
+            for x in 0..copy_w as usize {
+                let px = &row[x * 3..x * 3 + 3];
+                c0[base + x] = f32::from(px[0]) * scale - 1.0;
+                c1[base + x] = f32::from(px[1]) * scale - 1.0;
+                c2[base + x] = f32::from(px[2]) * scale - 1.0;
+            }
+        }
+    }
+
+    Ok((
+        batch,
+        [
+            crops.len() as i64,
+            3,
+            i64::from(REC_TARGET_HEIGHT),
+            i64::from(aligned_w),
+        ],
+        valid_ratios,
+    ))
+}
+
 /// Stage 3 Rec 批量预处理：高度等比缩放到 48px，宽度对齐至批次内 32 倍数上限，右补零填充。
 pub fn preprocess_rec_batch_bgr_nchw_f32(
     crops: &[&OcrImage],
@@ -943,6 +1070,16 @@ pub struct DeepOcrSession {
     probe_signature: String,
     dict_keys: Vec<String>,
     vocab_with_blank: Vec<String>,
+    det_bucket_lru: DetBucketLruTracker,
+    safe_cpu_latch: SafeCpuCooldownLatch,
+    configured_model_tier: String,
+}
+
+fn unix_now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn infer_probe_cache_path_from_model_dir(model_dir: &Path) -> Option<PathBuf> {
@@ -978,13 +1115,14 @@ fn build_pack_probe_signature(pack: &OcrModelPack) -> String {
 }
 
 impl DeepOcrSession {
-    /// 打开模型目录并初始化 ONNX Runtime 三段式流水线（含 OcrProbeCache + DML 探测 + 96x320 Canary 自检与自动降级）。
+    /// 打开模型目录并初始化 ONNX Runtime 三段式流水线（含多路径探测 + OcrProbeCache + DML 探测 + 96x320 Canary 自检与自动降级）。
     pub fn try_open(
         model_dir: &Path,
         language: Option<&str>,
         prefer_dml: bool,
     ) -> Result<Self, OcrError> {
-        let runtime = Arc::new(DynamicOrtRuntime::load_from_application_dir(
+        let runtime = Arc::new(DynamicOrtRuntime::load_from_application_or_model_dir(
+            Some(model_dir),
             ORT_API_VERSION_MIN,
         )?);
         Self::try_open_with_runtime(runtime, model_dir, language, prefer_dml)
@@ -1073,6 +1211,11 @@ impl DeepOcrSession {
             probe_cache_path,
             probe_signature,
         )?;
+        if try_dml {
+            cpu_sess
+                .safe_cpu_latch
+                .engage(unix_now_seconds(), "dml_fallback_to_cpu");
+        }
         // 析构前先完成自检
         if let Err(err) = cpu_sess.verify_canary() {
             return Err(OcrError::RuntimeFailure(format!(
@@ -1149,6 +1292,11 @@ impl DeepOcrSession {
             None
         };
 
+        let configured_model_tier = if pack.server_rec_model_path.is_some() {
+            "server".to_string()
+        } else {
+            "mobile".to_string()
+        };
         Ok(Self {
             script_session: None,
             server_rec_session: None,
@@ -1164,6 +1312,9 @@ impl DeepOcrSession {
             probe_signature,
             dict_keys: dict_keys.to_vec(),
             vocab_with_blank: vocab_with_blank.to_vec(),
+            det_bucket_lru: DetBucketLruTracker::new(),
+            safe_cpu_latch: SafeCpuCooldownLatch::new(),
+            configured_model_tier,
         })
     }
 
@@ -1264,6 +1415,48 @@ impl DeepOcrSession {
         &self.vocab_with_blank
     }
 
+    #[inline]
+    pub fn safe_cpu_latch(&self) -> &SafeCpuCooldownLatch {
+        &self.safe_cpu_latch
+    }
+
+    #[inline]
+    pub const fn is_safe_cpu_latched(&self, now_unix_sec: i64) -> bool {
+        self.safe_cpu_latch.is_latched(now_unix_sec)
+    }
+
+    #[inline]
+    pub fn active_det_bucket_count(&self) -> usize {
+        self.det_bucket_lru.active_count()
+    }
+
+    pub fn set_model_tier(&mut self, tier: Option<&str>) {
+        let norm = tier
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        self.configured_model_tier = match norm.as_deref() {
+            Some("mobile") | Some("small") => "mobile".to_string(),
+            Some("server") | Some("medium") => "server".to_string(),
+            _ => {
+                if self.pack.server_rec_model_path.is_some() {
+                    "server".to_string()
+                } else {
+                    "mobile".to_string()
+                }
+            }
+        };
+    }
+
+    pub fn model_tier(&self) -> &str {
+        &self.configured_model_tier
+    }
+
+    fn should_allow_server_refine(&self) -> bool {
+        self.pack.server_rec_model_path.is_some()
+            && !matches!(self.configured_model_tier.as_str(), "mobile" | "small")
+    }
+
     /// 运行 96x320 合成 Canary 真实 Det+Rec 推理闭环自检。
     pub fn verify_canary(&mut self) -> Result<(), OcrError> {
         let runtime = Arc::clone(&self.runtime);
@@ -1349,16 +1542,30 @@ impl DeepOcrSession {
         true
     }
 
-    fn run_det_single(&mut self, image: &OcrImage) -> Result<Vec<DbDetectedQuad>, OcrError> {
-        let (data, shape, ratio_w, ratio_h) =
-            preprocess_det_bgr_nchw_f32(image, DEFAULT_DET_MAX_SIDE_LEN as u32)?;
+    fn run_det_single_with_diag(
+        &mut self,
+        image: &OcrImage,
+    ) -> Result<(Vec<DbDetectedQuad>, DetProbMapDiagnostics, Option<DetCanvasBucket>), OcrError>
+    {
+        let (data, shape, ratio_w, ratio_h, used_bucket) =
+            if self.backend_kind == DeepOcrBackendKind::OrtDirectMl {
+                let bucket = select_det_canvas_bucket(image.width, image.height);
+                let _evicted = self.det_bucket_lru.touch(bucket.index);
+                let (d, s, rw, rh) = preprocess_det_bgr_bucket_nchw_f32(image, bucket)?;
+                (d, s, rw, rh, Some(bucket))
+            } else {
+                let (d, s, rw, rh) =
+                    preprocess_det_bgr_nchw_f32(image, DEFAULT_DET_MAX_SIDE_LEN as u32)?;
+                (d, s, rw, rh, None)
+            };
         let in_val =
             OrtValueGuard::from_f32_vec(Arc::clone(&self.runtime), &self.cpu_mem, data, &shape)?;
         let out_val = self.det_session.run_single(&in_val)?;
         let (dims, probs) = out_val.extract_f32_tensor()?;
         let (map_h, map_w) =
             extract_hw_from_det_dims(&dims).map_err(OcrError::RuntimeFailure)?;
-        Ok(postprocess_db_map(
+        let diag = analyze_det_probability_map(&probs, map_w, map_h, DET_BINARY_THRESH);
+        let quads = postprocess_db_map(
             &probs,
             map_w,
             map_h,
@@ -1369,7 +1576,8 @@ impl DeepOcrSession {
             DET_BINARY_THRESH,
             DET_BOX_SCORE_THRESH,
             DET_UNCLIP_RATIO,
-        ))
+        );
+        Ok((quads, diag, used_bucket))
     }
 
     fn check_rotate_180(&mut self, crop: &mut OcrImage) -> bool {
@@ -1410,27 +1618,63 @@ impl DeepOcrSession {
         false
     }
 
-    /// 执行 PP-OCRv4/v5/v6 三段式全链路识别（含分片检测、方向纠偏、透视矫正、批识别、同形字、段落与表格重建）。
+    /// 执行 PP-OCRv4/v5/v6 三段式全链路识别（含预处理抗干扰、分桶策略、方向纠偏、透视矫正、批识别、同形字、段落与表格重建）。
     pub fn recognize(
         &mut self,
         image: &OcrImage,
         language: Option<&str>,
     ) -> Result<DeepOcrPageOutput, OcrError> {
+        let allow_server = self.should_allow_server_refine();
+        self.recognize_with_options(image, language, allow_server)
+    }
+
+    /// 带二阶 Server 精修开关的完整三段式推理入口。
+    pub fn recognize_with_options(
+        &mut self,
+        image: &OcrImage,
+        language: Option<&str>,
+        allow_server_refine: bool,
+    ) -> Result<DeepOcrPageOutput, OcrError> {
         if image.is_empty() {
             return Err(OcrError::InvalidInput("empty input image".into()));
         }
-        let t_total = Instant::now();
-        let bgr = image.to_bgr8();
+        let now_sec = unix_now_seconds();
+        if self.backend_kind == DeepOcrBackendKind::OrtDirectMl
+            && self.safe_cpu_latch.is_latched(now_sec)
+        {
+            return Err(OcrError::RuntimeFailure(format!(
+                "directml_safe_cpu_cooldown_latched: {}",
+                self.safe_cpu_latch.last_reason()
+            )));
+        }
 
-        // Stage 1: DBNet 检测（常规图直通 / 超长图纵向滑窗切块 + 跨片去重）
+        let t_total = Instant::now();
+        let raw_bgr = image.to_bgr8();
+        let (proc_bgr, prep_report) = preprocess_image_for_ocr(&raw_bgr);
+        let bgr = if prep_report.red_stamp_suppressed
+            || prep_report.watermark_suppressed
+            || prep_report.local_dark_bands_enhanced
+            || prep_report.code_gutter_x.is_some()
+        {
+            proc_bgr
+        } else {
+            raw_bgr
+        };
+
+        // Stage 1: DBNet 检测（常规图直通 / 超长图纵向滑窗切块 + 跨片去重 + DirectML 固定画布桶）
         let t_det = Instant::now();
         let plan = DeepOcrTileDetector::plan_vertical_tiles(
             bgr.width as i32,
             bgr.height as i32,
             DEFAULT_DET_MAX_SIDE_LEN,
         );
+        let mut last_det_diag = DetProbMapDiagnostics::default();
+        let mut det_bucket_label: Option<&'static str> = None;
         let quads = if !plan.use_tiling {
-            self.run_det_single(&bgr)?
+            let (q, diag, bucket) = self.run_det_single_with_diag(&bgr)?;
+            last_det_diag = diag;
+            det_bucket_label = bucket.map(|b| b.label);
+            q
         } else {
             let mut per_tile = Vec::with_capacity(plan.tiles.len());
             for tile in &plan.tiles {
@@ -1438,7 +1682,12 @@ impl DeepOcrSession {
                 let tile_img = bgr
                     .crop(roi)
                     .ok_or_else(|| OcrError::RuntimeFailure("tile crop failed".into()))?;
-                per_tile.push(self.run_det_single(&tile_img)?);
+                let (q, diag, bucket) = self.run_det_single_with_diag(&tile_img)?;
+                last_det_diag = diag;
+                if det_bucket_label.is_none() {
+                    det_bucket_label = bucket.map(|b| b.label);
+                }
+                per_tile.push(q);
             }
             dedup_tiled_detections(&per_tile, &plan, bgr.width as i32, bgr.height as i32)
         };
@@ -1446,11 +1695,50 @@ impl DeepOcrSession {
         let detected_quads = quads.len() as u32;
 
         if quads.is_empty() {
+            if self.backend_kind == DeepOcrBackendKind::OrtDirectMl {
+                let strong_contrast = has_strong_text_like_edge_contrast(&bgr);
+                match evaluate_runtime_zero_quad_guard(true, strong_contrast, &last_det_diag, false) {
+                    RuntimeZeroQuadAction::ImmediateBackendFault => {
+                        self.safe_cpu_latch.engage(now_sec, "dml_det_non_finite_or_empty");
+                        if let Some(ref cp) = self.probe_cache_path {
+                            let _ = OcrProbeCache::save_prefer_cpu_decision(
+                                &self.probe_signature,
+                                det_ms,
+                                0,
+                                "dml_det_non_finite_or_empty",
+                                cp,
+                            );
+                        }
+                        return Err(OcrError::RuntimeFailure(
+                            "DirectML det returned non-finite or empty prob map".to_string(),
+                        ));
+                    }
+                    RuntimeZeroQuadAction::RunOneShotCanaryRecheck => {
+                        if let Err(err) = self.verify_canary() {
+                            self.safe_cpu_latch.engage(now_sec, "dml_runtime_zero_quad_canary_failed");
+                            if let Some(ref cp) = self.probe_cache_path {
+                                let _ = OcrProbeCache::save_prefer_cpu_decision(
+                                    &self.probe_signature,
+                                    det_ms,
+                                    0,
+                                    "dml_runtime_zero_quad_canary_failed",
+                                    cp,
+                                );
+                            }
+                            return Err(OcrError::RuntimeFailure(format!(
+                                "DirectML zero-quad Canary recheck failed: {err}"
+                            )));
+                        }
+                    }
+                    RuntimeZeroQuadAction::None => {}
+                }
+            }
             let stats = DeepOcrRunStats {
                 total_ms: t_total.elapsed().as_millis() as i64,
                 det_ms,
                 detected_quads: 0,
                 active_sessions: if self.cls_session.is_some() { 3 } else { 2 },
+                bucket_profile: det_bucket_label.map(|l| format!("det={l}")).unwrap_or_default(),
                 active_tier: self.active_tier().to_string(),
                 engine_generation: self.pack.generation.clone(),
                 active_backend: self.backend_kind.as_backend_name().to_string(),
@@ -1506,6 +1794,7 @@ impl DeepOcrSession {
         }
 
         // Stage 3: SVTR / CRNN 微批推理 + CTC Greedy 解码 + 字符盒逆透视反投影
+        // DirectML 路径严格走 SVTR_DML_REC_BUCKETS (16x160 / 16x320 / 4x640 / 2x960) 甜点桶零重编译
         let t_rec = Instant::now();
         let req_script = normalize_script_language(language);
         let use_script = req_script.is_some_and(|s| self.ensure_script_session(s));
@@ -1516,46 +1805,98 @@ impl DeepOcrSession {
         };
 
         let strip_count = prepared.len() as u32;
-        let mut raw_decoded: Vec<CtcDecodeOutput> = Vec::with_capacity(prepared.len());
-        const REC_BATCH_SIZE: usize = 8;
+        let mut raw_decoded: Vec<CtcDecodeOutput> = vec![CtcDecodeOutput::default(); prepared.len()];
+        let mut rec_bucket_labels: Vec<&'static str> = Vec::new();
 
-        for chunk in prepared.chunks(REC_BATCH_SIZE) {
-            let refs: Vec<&OcrImage> = chunk.iter().map(|p| &p.crop).collect();
-            let (batch_data, shape, valid_ratios) = preprocess_rec_batch_bgr_nchw_f32(&refs)?;
-            let in_val = OrtValueGuard::from_f32_vec(
-                Arc::clone(&self.runtime),
-                &self.cpu_mem,
-                batch_data,
-                &shape,
-            )?;
-
-            let (out_val, active_keys): (OrtValueGuard, &[String]) = if use_script {
-                let s_ref = self.script_session.as_mut().expect("checked use_script");
-                let out = s_ref.session.run_single(&in_val)?;
-                (out, &s_ref.dict_keys)
-            } else {
-                let out = self.rec_session.run_single(&in_val)?;
-                (out, &self.dict_keys)
-            };
-
-            let (dims, logits) = out_val.extract_f32_tensor()?;
-            let (seq_t, num_classes) =
-                extract_tc_from_rec_dims(&dims).map_err(OcrError::RuntimeFailure)?;
-            let sample_floats = seq_t.saturating_mul(num_classes);
-            for (b, _prep) in chunk.iter().enumerate() {
-                let off = b.saturating_mul(sample_floats);
-                if off + sample_floats > logits.len() {
-                    raw_decoded.push(CtcDecodeOutput::default());
+        if self.backend_kind == DeepOcrBackendKind::OrtDirectMl {
+            let strip_widths: Vec<u32> = prepared
+                .iter()
+                .map(|p| compute_rec_scaled_width_48(p.crop.width, p.crop.height))
+                .collect();
+            let bucket_groups = assign_strips_to_svtr_buckets(&strip_widths);
+            for (bucket_idx, indices) in bucket_groups.iter().enumerate() {
+                if indices.is_empty() {
                     continue;
                 }
-                let dec = decode_ctc_greedy_line(
-                    &logits[off..off + sample_floats],
-                    seq_t,
-                    num_classes,
-                    active_keys,
-                    valid_ratios[b],
-                );
-                raw_decoded.push(dec);
+                let spec = SVTR_DML_REC_BUCKETS[bucket_idx];
+                rec_bucket_labels.push(spec.label);
+                for chunk_indices in indices.chunks(spec.batch_size) {
+                    let refs: Vec<&OcrImage> =
+                        chunk_indices.iter().map(|&idx| &prepared[idx].crop).collect();
+                    let (batch_data, shape, valid_ratios) =
+                        preprocess_rec_batch_bgr_nchw_f32_fixed_width(&refs, spec.width)?;
+                    let in_val = OrtValueGuard::from_f32_vec(
+                        Arc::clone(&self.runtime),
+                        &self.cpu_mem,
+                        batch_data,
+                        &shape,
+                    )?;
+                    let (out_val, active_keys): (OrtValueGuard, &[String]) = if use_script {
+                        let s_ref = self.script_session.as_mut().expect("checked use_script");
+                        let out = s_ref.session.run_single(&in_val)?;
+                        (out, &s_ref.dict_keys)
+                    } else {
+                        let out = self.rec_session.run_single(&in_val)?;
+                        (out, &self.dict_keys)
+                    };
+                    let (dims, logits) = out_val.extract_f32_tensor()?;
+                    let (seq_t, num_classes) =
+                        extract_tc_from_rec_dims(&dims).map_err(OcrError::RuntimeFailure)?;
+                    let sample_floats = seq_t.saturating_mul(num_classes);
+                    for (b, &orig_idx) in chunk_indices.iter().enumerate() {
+                        let off = b.saturating_mul(sample_floats);
+                        if off + sample_floats > logits.len() {
+                            continue;
+                        }
+                        raw_decoded[orig_idx] = decode_ctc_greedy_line(
+                            &logits[off..off + sample_floats],
+                            seq_t,
+                            num_classes,
+                            active_keys,
+                            valid_ratios[b],
+                        );
+                    }
+                }
+            }
+        } else {
+            const REC_BATCH_SIZE: usize = 8;
+            for (chunk_idx, chunk) in prepared.chunks(REC_BATCH_SIZE).enumerate() {
+                let base_idx = chunk_idx * REC_BATCH_SIZE;
+                let refs: Vec<&OcrImage> = chunk.iter().map(|p| &p.crop).collect();
+                let (batch_data, shape, valid_ratios) = preprocess_rec_batch_bgr_nchw_f32(&refs)?;
+                let in_val = OrtValueGuard::from_f32_vec(
+                    Arc::clone(&self.runtime),
+                    &self.cpu_mem,
+                    batch_data,
+                    &shape,
+                )?;
+
+                let (out_val, active_keys): (OrtValueGuard, &[String]) = if use_script {
+                    let s_ref = self.script_session.as_mut().expect("checked use_script");
+                    let out = s_ref.session.run_single(&in_val)?;
+                    (out, &s_ref.dict_keys)
+                } else {
+                    let out = self.rec_session.run_single(&in_val)?;
+                    (out, &self.dict_keys)
+                };
+
+                let (dims, logits) = out_val.extract_f32_tensor()?;
+                let (seq_t, num_classes) =
+                    extract_tc_from_rec_dims(&dims).map_err(OcrError::RuntimeFailure)?;
+                let sample_floats = seq_t.saturating_mul(num_classes);
+                for (b, _prep) in chunk.iter().enumerate() {
+                    let off = b.saturating_mul(sample_floats);
+                    if off + sample_floats > logits.len() {
+                        continue;
+                    }
+                    raw_decoded[base_idx + b] = decode_ctc_greedy_line(
+                        &logits[off..off + sample_floats],
+                        seq_t,
+                        num_classes,
+                        active_keys,
+                        valid_ratios[b],
+                    );
+                }
             }
         }
 
@@ -1586,7 +1927,7 @@ impl DeepOcrSession {
         let t_refine = Instant::now();
         let mut server_refine_candidate_count = 0u32;
         let mut server_refined_count = 0u32;
-        if !use_script && self.pack.server_rec_model_path.is_some() {
+        if allow_server_refine && !use_script && self.pack.server_rec_model_path.is_some() {
             let candidates = select_server_refine_candidates(
                 &raw_decoded,
                 self.backend_kind == DeepOcrBackendKind::OrtDirectMl,
@@ -1646,6 +1987,16 @@ impl DeepOcrSession {
         let merged = smart_merge_paragraphs_with_layout(&assembled, None);
         let table_grid = reconstruct_table(&assembled);
 
+        let bucket_profile = if let Some(dl) = det_bucket_label {
+            if rec_bucket_labels.is_empty() {
+                format!("det={dl}")
+            } else {
+                format!("det={dl};rec={}", rec_bucket_labels.join(","))
+            }
+        } else {
+            String::new()
+        };
+
         let stats = DeepOcrRunStats {
             total_ms: t_total.elapsed().as_millis() as i64,
             load_ms: 0,
@@ -1661,7 +2012,7 @@ impl DeepOcrSession {
                 + u32::from(self.script_session.is_some())
                 + u32::from(self.server_rec_session.is_some()),
             auto_script_switched: use_script,
-            bucket_profile: String::new(),
+            bucket_profile,
             detected_script,
             active_tier: self.active_tier().to_string(),
             engine_generation: self.pack.generation.clone(),
@@ -1669,23 +2020,28 @@ impl DeepOcrSession {
         };
 
         // 运行期病态慢 GPU 熔断落盘（保护后续调用免二次等待）
-        if self.backend_kind == DeepOcrBackendKind::OrtDirectMl
-            && is_pathologically_slow_gpu_inference(&stats)
-            && let Some(ref cp) = self.probe_cache_path
-        {
-            t3k_logging::t3k_warn!(
-                "DeepOcrSession 检测到运行期病态慢 GPU (total={}ms, rec={}ms, strips={})，持久化切换 CPU EP",
-                stats.total_ms,
-                stats.rec_ms,
-                stats.strip_count
-            );
-            let _ = OcrProbeCache::save_prefer_cpu_decision(
-                &self.probe_signature,
-                stats.total_ms,
-                0,
-                "runtime_pathologically_slow_gpu",
-                cp,
-            );
+        if self.backend_kind == DeepOcrBackendKind::OrtDirectMl {
+            if is_pathologically_slow_gpu_inference(&stats) {
+                self.safe_cpu_latch
+                    .engage(now_sec, "runtime_pathologically_slow_gpu");
+                if let Some(ref cp) = self.probe_cache_path {
+                    t3k_logging::t3k_warn!(
+                        "DeepOcrSession 检测到运行期病态慢 GPU (total={}ms, rec={}ms, strips={})，持久化切换 CPU EP",
+                        stats.total_ms,
+                        stats.rec_ms,
+                        stats.strip_count
+                    );
+                    let _ = OcrProbeCache::save_prefer_cpu_decision(
+                        &self.probe_signature,
+                        stats.total_ms,
+                        0,
+                        "runtime_pathologically_slow_gpu",
+                        cp,
+                    );
+                }
+            } else {
+                self.safe_cpu_latch.record_success();
+            }
         }
 
         Ok(DeepOcrPageOutput {

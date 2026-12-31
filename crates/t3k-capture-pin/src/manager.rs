@@ -762,6 +762,11 @@ impl PinRecycleBin {
 
 // ── 5. PinSessionStore：原子会话持久化、孤儿清理与多屏钳位 ────────────────────
 
+#[inline]
+const fn default_pin_session_dpi() -> u32 {
+    96
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PinSessionRecord {
     pub id: String,
@@ -781,6 +786,16 @@ pub struct PinSessionRecord {
     pub grayscale: bool,
     pub note: String,
     pub source_text: String,
+    #[serde(default = "default_pin_session_dpi")]
+    pub dpi: u32,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub sidecar_key: String,
+    #[serde(default)]
+    pub clipboard_item_id: u64,
+    #[serde(default)]
+    pub content_hash: String,
     #[serde(default)]
     pub rotation_deg: i32,
     #[serde(default)]
@@ -791,6 +806,40 @@ pub struct PinSessionRecord {
     pub translate_mode: String,
     #[serde(default)]
     pub translate_target_lang: String,
+}
+
+impl Default for PinSessionRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            media_file: String::new(),
+            rect: RectI::default(),
+            orig_width: 0,
+            orig_height: 0,
+            scale: 1.0,
+            opacity: 1.0,
+            group_id: 0,
+            collapsed: false,
+            always_on_top: true,
+            click_through: false,
+            show_shadow: true,
+            show_border: true,
+            inverted: false,
+            grayscale: false,
+            note: String::new(),
+            source_text: String::new(),
+            dpi: default_pin_session_dpi(),
+            locked: false,
+            sidecar_key: String::new(),
+            clipboard_item_id: 0,
+            content_hash: String::new(),
+            rotation_deg: 0,
+            flip_h: false,
+            flip_v: false,
+            translate_mode: String::new(),
+            translate_target_lang: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -805,6 +854,16 @@ pub struct PinSessionDocument {
 pub struct LoadedPinSession {
     pub document: PinSessionDocument,
     pub items: Vec<(PinSessionRecord, ImageBuf)>,
+}
+
+/// 跨进程（如 P1 `OverlaySessionLedger`）直传原始 BGRA 缓冲的会话持久化条目。
+#[derive(Debug, Clone)]
+pub struct PinSessionRawEntry {
+    pub record: PinSessionRecord,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub bgra_pixels: Vec<u8>,
 }
 
 /// 原子贴图会话存储引擎。
@@ -892,31 +951,12 @@ impl PinSessionStore {
         pins: &[PinWindow],
         groups: &PinGroupManager,
     ) -> Result<usize, String> {
-        ensure_directory_safe_no_reparse(&self.session_dir)
-            .map_err(|e| format!("prepare pin session dir failed: {e}"))?;
-
-        let mut records = Vec::new();
-        let mut live_media_files = HashSet::new();
-
+        let mut entries = Vec::with_capacity(pins.len().min(PIN_SESSION_MAX_PERSISTED_PINS));
         for pin in pins.iter().take(PIN_SESSION_MAX_PERSISTED_PINS) {
-            let safe_id: String = pin
-                .session_id
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            let media_file = format!("pin_{safe_id}_v1.png");
-            if !Self::is_safe_media_file_name(&media_file) {
-                continue;
-            }
             let png_bytes = pin.image_slot.export_png_bytes()?;
-            let media_path = self.session_dir.join(&media_file);
-            atomic_write_bytes(&media_path, &png_bytes, true)
-                .map_err(|e| format!("atomic write pin media failed: {e}"))?;
-            live_media_files.insert(media_file.clone());
-
-            records.push(PinSessionRecord {
+            let rec = PinSessionRecord {
                 id: pin.session_id.clone(),
-                media_file,
+                media_file: String::new(),
                 rect: pin.rect,
                 orig_width: pin.orig_width,
                 orig_height: pin.orig_height,
@@ -932,18 +972,140 @@ impl PinSessionStore {
                 grayscale: pin.grayscale,
                 note: pin.note.clone(),
                 source_text: pin.source_text.clone(),
+                dpi: 96,
+                locked: false,
+                sidecar_key: String::new(),
+                clipboard_item_id: 0,
+                content_hash: String::new(),
                 rotation_deg: 0,
                 flip_h: false,
                 flip_v: false,
                 translate_mode: String::new(),
                 translate_target_lang: String::new(),
+            };
+            entries.push((rec, png_bytes));
+        }
+        self.save_encoded_entries(&entries, groups.active_filter, groups.all_hidden)
+    }
+
+    /// 供 P1 `OverlaySessionLedger` 或 P3 `PinHostRegistry` 直接传入贴图元数据与 BGRA 图像进行原子会话落盘。
+    pub fn save_session_entries(
+        &self,
+        entries: &[(PinSessionRecord, ImageBuf)],
+        active_group_filter: i32,
+        all_hidden: bool,
+    ) -> Result<usize, String> {
+        let mut encoded = Vec::with_capacity(entries.len().min(PIN_SESSION_MAX_PERSISTED_PINS));
+        for (rec, img) in entries.iter().take(PIN_SESSION_MAX_PERSISTED_PINS) {
+            let png_bytes = encode_image_png_bytes(img, png::Compression::Fast)?;
+            encoded.push((rec.clone(), png_bytes));
+        }
+        self.save_encoded_entries(&encoded, active_group_filter, all_hidden)
+    }
+
+    /// 供 P1 `OverlaySessionLedger` 直接从 BGRA SHM 原始像素切片进行原子会话落盘（无需额外图像库依赖）。
+    pub fn save_raw_bgra_entries(
+        &self,
+        entries: &[PinSessionRawEntry],
+        active_group_filter: i32,
+        all_hidden: bool,
+    ) -> Result<usize, String> {
+        let mut encoded = Vec::with_capacity(entries.len().min(PIN_SESSION_MAX_PERSISTED_PINS));
+        for item in entries.iter().take(PIN_SESSION_MAX_PERSISTED_PINS) {
+            if item.width == 0 || item.height == 0 {
+                continue;
+            }
+            let min_stride = (item.width as usize).saturating_mul(4);
+            let stride = (item.stride as usize).max(min_stride);
+            let expected = stride.saturating_mul(item.height as usize);
+            if item.bgra_pixels.len() < expected {
+                continue;
+            }
+            let mut img = ImageBuf::new_zeroed(item.width, item.height, PixelFormat::Bgra8Straight)
+                .ok_or_else(|| "alloc ImageBuf for session persist failed".to_string())?;
+            let dst_stride = img.stride();
+            let dst = img.as_bytes_mut();
+            for row in 0..(item.height as usize) {
+                let s_off = row * stride;
+                let d_off = row * dst_stride;
+                dst[d_off..d_off + min_stride]
+                    .copy_from_slice(&item.bgra_pixels[s_off..s_off + min_stride]);
+            }
+            let png_bytes = encode_image_png_bytes(&img, png::Compression::Fast)?;
+            encoded.push((item.record.clone(), png_bytes));
+        }
+        self.save_encoded_entries(&encoded, active_group_filter, all_hidden)
+    }
+
+    /// 供 P1 `OverlaySessionLedger` 加载持久化的贴图会话为原始 BGRA 像素缓冲并执行多屏工作区安全钳位。
+    pub fn load_raw_bgra_session(
+        &self,
+        monitor_work_areas: &[RectI],
+        primary_work_area: RectI,
+    ) -> Result<Option<(PinSessionDocument, Vec<PinSessionRawEntry>)>, String> {
+        let Some(loaded) = self.load_session(monitor_work_areas, primary_work_area)? else {
+            return Ok(None);
+        };
+        let mut raw_items = Vec::with_capacity(loaded.items.len());
+        for (rec, img) in loaded.items {
+            raw_items.push(PinSessionRawEntry {
+                record: rec,
+                width: img.width(),
+                height: img.height(),
+                stride: img.stride() as u32,
+                bgra_pixels: img.as_bytes().to_vec(),
             });
+        }
+        Ok(Some((loaded.document, raw_items)))
+    }
+
+    /// 检查磁盘是否存在可恢复的贴图会话文档。
+    pub fn has_persisted_session(&self) -> bool {
+        self.session_dir.join("session.json").is_file()
+    }
+
+    /// 清空当前会话并删除所有孤儿媒体文件（无任何残留）。
+    pub fn clear_session(&self) -> Result<(), String> {
+        self.save_encoded_entries(&[], -1, false)?;
+        Ok(())
+    }
+
+    fn save_encoded_entries(
+        &self,
+        entries: &[(PinSessionRecord, Vec<u8>)],
+        active_group_filter: i32,
+        all_hidden: bool,
+    ) -> Result<usize, String> {
+        ensure_directory_safe_no_reparse(&self.session_dir)
+            .map_err(|e| format!("prepare pin session dir failed: {e}"))?;
+
+        let mut records = Vec::new();
+        let mut live_media_files = HashSet::new();
+
+        for (raw_rec, png_bytes) in entries.iter().take(PIN_SESSION_MAX_PERSISTED_PINS) {
+            let safe_id: String = raw_rec
+                .id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let media_file = format!("pin_{safe_id}_v1.png");
+            if !Self::is_safe_media_file_name(&media_file) {
+                continue;
+            }
+            let media_path = self.session_dir.join(&media_file);
+            atomic_write_bytes(&media_path, png_bytes, true)
+                .map_err(|e| format!("atomic write pin media failed: {e}"))?;
+            live_media_files.insert(media_file.clone());
+
+            let mut rec = raw_rec.clone();
+            rec.media_file = media_file;
+            records.push(rec);
         }
 
         let doc = PinSessionDocument {
             schema_version: PIN_SESSION_SCHEMA_VERSION,
-            active_group_filter: groups.active_filter,
-            all_hidden: groups.all_hidden,
+            active_group_filter,
+            all_hidden,
             items: records,
         };
         let json_bytes =
@@ -953,8 +1115,8 @@ impl PinSessionStore {
             .map_err(|e| format!("atomic write session json failed: {e}"))?;
 
         // 清理不再被引用的孤儿 pin_* 媒体文件
-        if let Ok(entries) = fs::read_dir(&self.session_dir) {
-            for ent in entries.flatten() {
+        if let Ok(dir_entries) = fs::read_dir(&self.session_dir) {
+            for ent in dir_entries.flatten() {
                 let p = ent.path();
                 let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
                     continue;

@@ -441,6 +441,12 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 payload: payload.clone(),
             });
         }
+        ("capture", "pinImageFile" | "pinGifFile" | "pasteAsPin")
+        | (_, "capture.pinImageFile" | "capture.pinGifFile" | "capture.pasteAsPin") => {
+            push_ui_command(OverlayUiCommand::PinCreateOrPaste {
+                payload: payload.clone(),
+            });
+        }
         ("capture", "toolbarConfigChanged") | (_, "capture.toolbarConfigChanged") => {
             push_ui_command(OverlayUiCommand::CaptureToolbarConfigChanged {
                 payload: payload.clone(),
@@ -2159,5 +2165,26 @@ mod tests {
             "D:\\Media"
         ])));
         assert_eq!(folders, vec!["C:\\Work".to_string(), "D:\\Media".to_string()]);
+    }
+
+    #[test]
+    fn capture_pin_image_file_dispatches_to_pin_create_or_paste() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let rx = init_ui_command_channel();
+        dispatch_host_command(&HostEnvelope {
+            kind: "cmd".to_string(),
+            id: 0,
+            target: "capture".to_string(),
+            method: "pinImageFile".to_string(),
+            payload: json!({ "path": "C:\\demo\\shot.png" }),
+            trace_id: None,
+        });
+        let cmd = rx.try_recv().expect("PinCreateOrPaste command");
+        match cmd {
+            OverlayUiCommand::PinCreateOrPaste { payload } => {
+                assert_eq!(payload["path"], json!("C:\\demo\\shot.png"));
+            }
+            _ => panic!("unexpected command variant for capture.pinImageFile"),
+        }
     }
 }

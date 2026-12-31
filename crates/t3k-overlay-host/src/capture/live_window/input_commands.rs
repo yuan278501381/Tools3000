@@ -1038,3 +1038,103 @@ pub fn handle_left_button_double_click(
 
     DoubleClickOutcome::Ignored
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::live_window::input_handler::{
+        MouseDownOutcome, handle_left_button_down, handle_left_button_up,
+    };
+    use crate::capture::live_window::toolbar_layout::{
+        DEFAULT_TOOLBAR_ORDER, RecordToolbarExtras, ToolbarExtraContext, ToolbarLayoutInput,
+        command_for_tool_id, solve_toolbar_layout_full,
+    };
+    use t3k_capture_grab::AspectRatioPreset;
+    use t3k_capture_markup::MarkupPreferences;
+    use t3k_graphics::{MonitorWorkArea, RectI};
+
+    #[test]
+    fn hist_056_save_button_left_click_triggers_save_as_and_right_click_triggers_quick_save() {
+        let mut ov = CaptureOverlayMultiMonitor {
+            virtual_bounds: RectI::new(0, 0, 1920, 1080),
+            ..Default::default()
+        };
+        ov.active = true;
+        ov.scene.mode = OverlayModeKind::Screenshot;
+        let sel = RectI::new(200, 160, 1100, 760);
+        ov.scene.drag_start = (sel.left, sel.top);
+        ov.scene.drag_end = (sel.right, sel.bottom);
+        let _ = ov.selector.set_selection_clamped(
+            ScreenRect::new(sel.left, sel.top, sel.width(), sel.height()),
+            4,
+        );
+        let order: Vec<String> = DEFAULT_TOOLBAR_ORDER.iter().map(|s| (*s).to_string()).collect();
+        let prefs = MarkupPreferences::default();
+        let monitors = [MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1040.0), 1.0)];
+        let layout = solve_toolbar_layout_full(
+            &ToolbarLayoutInput {
+                selection: sel,
+                mode: OverlayModeKind::Screenshot,
+                lifecycle: OverlayLifecycleState::Selected,
+                active_tool: None,
+                prefs: &prefs,
+                can_undo: false,
+                can_redo: false,
+                has_annotations: false,
+                beauty_enabled: false,
+                watermark_enabled: false,
+                aspect_ratio: AspectRatioPreset::Free,
+                toolbar_order: &order,
+                toolbar_hidden: &[],
+                has_custom_origin: false,
+                custom_origin: PointF::default(),
+                monitors: &monitors,
+                is_customizer_open: false,
+                record_format_idx: 0,
+                record_fps: 30,
+                record_bitrate_mbps: 8,
+                record_studio_mode: true,
+                record_mic: false,
+                record_sys: true,
+            },
+            RecordToolbarExtras::default(),
+            None,
+            &ToolbarExtraContext::default(),
+        );
+        let save_btn = layout
+            .primary_buttons
+            .iter()
+            .find(|b| b.custom_id == "save")
+            .expect("primary toolbar must contain save button");
+        let center = (
+            ((save_btn.rect.left + save_btn.rect.right) * 0.5).round() as i32,
+            ((save_btn.rect.top + save_btn.rect.bottom) * 0.5).round() as i32,
+        );
+
+        let mut st = CaptureInteractionState {
+            last_toolbar_layout: layout,
+            ..Default::default()
+        };
+
+        // 左键点击主栏保存按钮 -> 必须走 SaveAs (35)
+        let down = handle_left_button_down(&mut ov, &mut st, center);
+        assert_eq!(down, MouseDownOutcome::Handled);
+        let up = handle_left_button_up(&mut ov, &mut st, center);
+        match up {
+            MouseDownOutcome::InvokeCommandWithAnchor { cmd, .. } => {
+                assert_eq!(cmd, ToolbarCommand::SaveAs);
+                assert_eq!(apply_toolbar_command(&mut ov, cmd), Some(35));
+            }
+            other => panic!("expected InvokeCommandWithAnchor(SaveAs), got {other:?}"),
+        }
+
+        // 右键点击主栏保存按钮 -> 必须走 QuickSave (24)
+        let r_out = handle_right_button_up(&mut ov, &mut st, center);
+        assert_eq!(r_out, RightClickOutcome::InvokeCommand(24));
+
+        // 折叠到「更多工具」面板中的保存按钮同样必须左键走 SaveAs (35)
+        let more_cmd = command_for_tool_id("save", &prefs).expect("save command in more tools");
+        assert_eq!(more_cmd, ToolbarCommand::SaveAs);
+        assert_eq!(apply_toolbar_command(&mut ov, more_cmd), Some(35));
+    }
+}
