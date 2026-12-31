@@ -28,6 +28,13 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2026-12-31] 拼图工作台 `AppHangB1` 同线程死锁与全站按钮/拖拽点击失灵根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **现场证据与双料致命根因**：用户 `22:41:23` 截屏后点拼图触发 `Tools3000_Overlay.exe` 87 秒假死直至 `22:42:51` Windows `AppHangB1` 强杀。深查锁定 3 项直接根因与 1 项同类隐患：
+  1. **P0 同线程不可重入 `Mutex::lock()` 死锁 (`collage_editor/{mod,input}.rs`, `collage_capture.rs`, `toolbar_dispatch.rs`, `ipc_dispatch.rs`, `pin_windows/edit_and_ocr.rs`)**：全部 4 处打开入口均在持有 `CollageEditorWindow::global().lock()` 期间调用 `CreateWindowExW`/`SetWindowPos`/`ShowWindow(SW_SHOWNORMAL)`/`SetForegroundWindow`，且工作台内关闭/最小化/最大化/继续截图/复制完成/贴图/进入标注/右键平移松手均在持锁期间调用 `DestroyWindow`/`ShowWindow`/`ReleaseCapture`/`SetCapture`；在 150% DPI 真实桌面下，Windows 同步重入 `collage_editor_wnd_proc`（`WM_PAINT` / `WM_DPICHANGED` / `WM_CAPTURECHANGED`）再次请求 `CollageEditorWindow::global().lock()` 瞬间永久死锁；单测因使用局部实例与 `cfg!(test)` `SW_HIDE` 漏过此链路；
+  2. **P0 全站 20 颗按钮与拖拽/缩放 100% 点击失灵 (`collage_editor/input.rs`)**：`WM_LBUTTONUP` 先调用 `ReleaseCapture()` 再取 `pressed_btn` / `dragging_tile` / `resizing_tile`，Win32 在 `ReleaseCapture()` 内同步派发 `WM_CAPTURECHANGED` 抢先清空全部按压/拖拽状态，导致工作台内关闭/模式切换/复制完成/保存/贴图/继续截图等全部按钮毫无反应；
+  3. **截图多区拼图捕获锁内捕获操作与同类长截图精修窗加固 (`collage_capture.rs`, `scroll_overlay/editor_overlay.rs`)**：`collage_capture.rs` 将 `SetCapture`/`ReleaseCapture` 100% 移出 `CaptureOverlayMultiMonitor::global().lock()` 并在 `WM_LBUTTONUP` 脱锁释放捕获；同步将长截图精修窗 `render_editor_surface` / `WM_DPICHANGED` 加固为 `try_lock()` 防同类死锁。
+- **架构终局**：建立纯状态 `prepare_*` + 脱锁 `open_collage_editor_unlocked` / `set_collage_editor_mode_unlocked` / `close_collage_editor_unlocked` / `CollagePostLockAction` 唯一事实源，物理保证所有同步派发 Win32 API 100% 在锁外执行，`WM_LBUTTONUP` 严格先锁内 `.take()` 再锁外 `ReleaseCapture()`；新增真实 Win32 `SendMessageW` 按钮点击/右键平移/渲染/关闭端到端回归测试守护。
+
 ### [2026-12-31] 历史剪贴板图片预览、无焦 `Space` 看图、悬停放大浮窗与截图 `CF_HDROP` 全链路回归根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **实机根因（对照 `v1.7.25` 查出 7 项协同倒退）**：
   1. **默认无焦点悬浮态按 `Space` 看图 100% 失效 (`overlay_nav.rs`, `actions.rs`)**：默认 `autoFocusSearchOnShow=false` 以 `WS_EX_NOACTIVATE` 无焦态弹出，悬停浮窗底栏明示 `Space 查看原图`，但 `overlay_nav.rs` 未消费 `VK_SPACE` 反而触发礼貌退让放行空格；现依据 `active_hover_preview_image_id`（优先打开眼睛正悬停的图片）与 `active_preview_image_id` 精准放行无焦 `Space` 看图，非图片条目维持礼貌退让不干扰后台输入空格，聚焦态 `actions.rs` 亦同步优先打开悬停图片；

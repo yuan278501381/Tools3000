@@ -1033,13 +1033,10 @@ pub fn handle_toolbar_invoke(id: usize) {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
             let imgs = payload.map(|(_sel, img)| vec![img]).unwrap_or_default();
-            if let Ok(mut ed) = crate::capture::collage_editor::CollageEditorWindow::global().lock()
-            {
-                ed.open_with_tiles(
-                    imgs,
-                    t3k_capture_scroll::CollageLayoutMode::Horizontal,
-                );
-            }
+            crate::capture::collage_editor::open_collage_editor_unlocked(
+                imgs,
+                t3k_capture_scroll::CollageLayoutMode::Horizontal,
+            );
         }
         _ => {}
     }

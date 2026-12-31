@@ -395,14 +395,15 @@ fn click_through_syncs_ws_ex_transparent_and_cancel_all_unlocks_safely() {
 #[test]
 fn text_replace_apply_ocr_annotate_undo_redo_and_merge_collage_flow() {
     let _ui_guard = lock_test_ui();
+    let _collage_serial = crate::capture::collage_editor::test_collage_global_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     close_all_pins();
     struct Cleanup;
     impl Drop for Cleanup {
         fn drop(&mut self) {
             close_all_pins();
-            if let Ok(mut ed) = crate::capture::collage_editor::CollageEditorWindow::global().lock() {
-                ed.close();
-            }
+            crate::capture::collage_editor::close_collage_editor_unlocked();
         }
     }
     let _c = Cleanup;

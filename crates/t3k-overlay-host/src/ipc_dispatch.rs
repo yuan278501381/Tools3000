@@ -20,7 +20,7 @@ use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
 use tools3000_ipc_client::HostEnvelope;
 
-use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
+use crate::capture::collage_editor::decode_image_file_wic;
 use crate::capture::live_window::screen_grab::enumerate_monitor_topology;
 use crate::capture::live_window::{
     handle_ipc_edit_image_with_sidecar, handle_ipc_toolbar_config_changed,
@@ -1484,28 +1484,19 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             }
         }
         OverlayUiCommand::CollageOpen { mode, paths } => {
-            if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                let mut tiles: Vec<ImageBuf> = paths
-                    .iter()
-                    .filter_map(|p| decode_image_file_wic(p))
-                    .collect();
-                if tiles.is_empty()
-                    && let Some(sample) = ImageBuf::new_zeroed(320, 240, PixelFormat::Bgra8Straight)
-                {
-                    tiles.push(sample);
-                }
-                g.open_with_tiles(tiles, mode);
+            let mut tiles: Vec<ImageBuf> = paths.iter().filter_map(|p| decode_image_file_wic(p)).collect();
+            if tiles.is_empty()
+                && let Some(sample) = ImageBuf::new_zeroed(320, 240, PixelFormat::Bgra8Straight)
+            {
+                tiles.push(sample);
             }
+            crate::capture::collage_editor::open_collage_editor_unlocked(tiles, mode);
         }
         OverlayUiCommand::CollageSetMode { mode } => {
-            if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                g.set_mode(mode);
-            }
+            crate::capture::collage_editor::set_collage_editor_mode_unlocked(mode);
         }
         OverlayUiCommand::CollageClose => {
-            if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                g.close();
-            }
+            crate::capture::collage_editor::close_collage_editor_unlocked();
         }
         OverlayUiCommand::StudioOpenPreview {
             path,

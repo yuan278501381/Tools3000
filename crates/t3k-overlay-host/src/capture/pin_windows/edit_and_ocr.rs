@@ -24,7 +24,6 @@ use super::actions::{
 };
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
 use super::{PinHideBatch, pin_registry};
-use crate::capture::collage_editor::CollageEditorWindow;
 use crate::capture::inplace_translate_flow::{
     InPlaceTranslateMode, OcrLineBox, TranslateSessionState, run_inplace_translate_with_boxes,
     run_ocr_line_boxes, run_text_replace_apply,
@@ -1139,8 +1138,6 @@ pub fn merge_all_pins_to_collage() -> Result<usize, String> {
     } else {
         CollageLayoutMode::Vertical
     };
-    if let Ok(mut editor) = CollageEditorWindow::global().lock() {
-        editor.open_with_tiles(images, mode);
-    }
+    crate::capture::collage_editor::open_collage_editor_unlocked(images, mode);
     Ok(count)
 }
