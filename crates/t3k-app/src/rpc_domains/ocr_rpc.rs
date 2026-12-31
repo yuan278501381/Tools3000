@@ -11,9 +11,10 @@ use crate::composition::HostCompositionRoot;
 use crate::managed_registry::{ResidentRole, WorkerMode};
 
 use super::ocr_models_mgr::{
-    OCR_SCRIPT_PACK_SPECS, OcrDownloadManager, V6_BASE_SPECS, V6_SERVER_SPEC,
+    OCR_SCRIPT_PACK_SPECS, ORT_DML_NUPKG_SPEC, OcrDownloadManager, V6_BASE_SPECS, V6_SERVER_SPEC,
     build_ocr_model_status, delete_script_pack_files, delete_server_model_files,
-    find_script_pack_spec, import_offline_pack_sources,
+    find_script_pack_spec, import_offline_pack_sources, ocr_model_dir,
+    resolve_ocr_runtime_dll_path,
 };
 use super::{
     check_airgap, check_and_set_pointer, dispatch_p4_worker_job, notify_resident,
@@ -177,7 +178,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
-    // 5. ocr.downloadModel（支持 tier="mobile"|"server" + 兼容 custom url/name/sha256，多镜像异步容灾）
+    // 5. ocr.downloadModel（支持 tier="mobile"|"server"|"runtime" + 自动按需补齐 onnxruntime.dll 运行时 + 兼容 custom url/name/sha256）
     let comp_dm = root.compliance();
     let cfg_dm = root.config();
     let dir_dm = data_dir.clone();
@@ -188,6 +189,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("mobile");
+        let is_runtime_only = tier.eq_ignore_ascii_case("runtime");
         let is_server = tier.eq_ignore_ascii_case("server");
         let custom_url = req
             .payload
@@ -206,7 +208,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
         let audit_url = custom_url
             .as_deref()
-            .unwrap_or(if is_server {
+            .unwrap_or(if is_runtime_only {
+                ORT_DML_NUPKG_SPEC.mirrors[0].url
+            } else if is_server {
                 V6_SERVER_SPEC.mirrors[0].url
             } else {
                 V6_BASE_SPECS[0].mirrors[0].url
@@ -224,22 +228,42 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             return Ok(json!({
                 "success": true,
                 "dryRun": true,
-                "tier": if is_server { "server" } else { "mobile" },
+                "tier": if is_runtime_only { "runtime" } else if is_server { "server" } else { "mobile" },
                 "url": audit_url,
                 "status": st,
                 "modelStatus": st,
             }));
         }
 
-        let specs: Vec<(String, u64, u64, Vec<String>)> = if let Some(url) = custom_url {
+        let include_runtime = req
+            .payload
+            .get("includeRuntime")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let runtime_missing = resolve_ocr_runtime_dll_path(
+            &crate::supervisor::resolve_host_bin_dir(),
+            &ocr_model_dir(&dir_dm),
+        )
+        .is_none();
+
+        let mut specs: Vec<(String, u64, u64, Vec<String>)> = if let Some(url) = custom_url {
             let fname = custom_name.unwrap_or_else(|| {
-                if is_server {
+                if is_runtime_only {
+                    ORT_DML_NUPKG_SPEC.file_name.to_string()
+                } else if is_server {
                     V6_SERVER_SPEC.file_name.to_string()
                 } else {
                     V6_BASE_SPECS[2].file_name.to_string()
                 }
             });
             vec![(fname, 16, 1024, vec![url])]
+        } else if is_runtime_only {
+            vec![(
+                ORT_DML_NUPKG_SPEC.file_name.to_string(),
+                ORT_DML_NUPKG_SPEC.min_valid_bytes,
+                ORT_DML_NUPKG_SPEC.estimated_bytes,
+                ORT_DML_NUPKG_SPEC.mirrors.iter().map(|m| m.url.to_string()).collect(),
+            )]
         } else if is_server {
             vec![(
                 V6_SERVER_SPEC.file_name.to_string(),
@@ -260,6 +284,19 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 })
                 .collect()
         };
+
+        if !is_runtime_only
+            && include_runtime
+            && runtime_missing
+            && req.payload.get("url").is_none()
+        {
+            specs.push((
+                ORT_DML_NUPKG_SPEC.file_name.to_string(),
+                ORT_DML_NUPKG_SPEC.min_valid_bytes,
+                ORT_DML_NUPKG_SPEC.estimated_bytes,
+                ORT_DML_NUPKG_SPEC.mirrors.iter().map(|m| m.url.to_string()).collect(),
+            ));
+        }
 
         let expected_sha = req
             .payload

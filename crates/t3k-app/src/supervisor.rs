@@ -23,7 +23,8 @@ use t3k_ipc::{
     WindowKitFeatures,
 };
 use t3k_isolation::{
-    RuntimeNamespace, build_current_user_pipe_sddl, probe_current_session_identity,
+    RuntimeNamespace, build_current_user_pipe_sddl, build_medium_il_demoted_token,
+    probe_current_session_identity,
 };
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_search::{
@@ -32,7 +33,12 @@ use t3k_search::{
 };
 use t3k_system::ProcessShutdownCoordinator;
 use windows::Win32::Foundation::{
-    ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HWND, LPARAM, SetLastError, WPARAM,
+    CloseHandle, ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HANDLE, HWND, LPARAM, SetLastError,
+    WPARAM,
+};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_STYLE, GetClassNameW, GetParent,
@@ -332,7 +338,10 @@ impl SupervisedDomain {
     pub const fn requires_medium_il(self) -> bool {
         matches!(
             self,
-            Self::Domain2MainGpui | Self::Domain3ClipboardGpui | Self::Domain3WindowKit
+            Self::Domain2MainGpui
+                | Self::Domain3ClipboardGpui
+                | Self::Domain3WindowKit
+                | Self::Domain4MediaWorker
         )
     }
 }
@@ -371,10 +380,151 @@ pub trait ProcessSpawner: Send + Sync {
     fn terminate(&self, domain: SupervisedDomain, pid: u32) -> bool;
 }
 
-/// 生产级进程拉起器（记录已拉起子进程句柄，支持精准回收与命名空间环境变量透传）。
+#[cfg(windows)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn CreateProcessAsUserW(
+        hToken: HANDLE,
+        lpApplicationName: *const u16,
+        lpCommandLine: *mut u16,
+        lpProcessAttributes: *const core::ffi::c_void,
+        lpThreadAttributes: *const core::ffi::c_void,
+        bInheritHandles: i32,
+        dwCreationFlags: u32,
+        lpEnvironment: *const core::ffi::c_void,
+        lpCurrentDirectory: *const u16,
+        lpStartupInfo: *const STARTUPINFOW,
+        lpProcessInformation: *mut PROCESS_INFORMATION,
+    ) -> i32;
+}
+
+enum SpawnedChildHandle {
+    Std(Child),
+    Win32(HANDLE),
+}
+
+// Win32 进程句柄仅作托管存续、Wait 与 Terminate/CloseHandle
+unsafe impl Send for SpawnedChildHandle {}
+
+impl Drop for SpawnedChildHandle {
+    fn drop(&mut self) {
+        if let Self::Win32(h) = self
+            && !h.is_invalid()
+            && !h.0.is_null()
+        {
+            unsafe {
+                let _ = CloseHandle(*h);
+            }
+            h.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+fn quote_supervisor_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            out.push_str(&"\\".repeat(backslashes * 2 + 1));
+            out.push('"');
+            backslashes = 0;
+        } else {
+            out.push_str(&"\\".repeat(backslashes));
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
+fn spawn_demoted_medium_il_child(spec: &ChildLaunchSpec) -> Result<(u32, HANDLE), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    let token = build_medium_il_demoted_token()
+        .map_err(|e| format!("构建隔离域 {:?} Medium-IL 降权令牌失败: {e}", spec.domain))?;
+
+    let mut cmd_parts = vec![quote_supervisor_arg(&spec.executable.display().to_string())];
+    for a in &spec.args {
+        cmd_parts.push(quote_supervisor_arg(a));
+    }
+    let mut cmd_w: Vec<u16> = OsStr::new(&cmd_parts.join(" "))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let app_w: Vec<u16> = spec
+        .executable
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    env_map.insert(
+        "TOOLS3000_DATA_ROOT".to_string(),
+        spec.data_dir.display().to_string(),
+    );
+    env_map.insert(
+        "TOOLS3000_RUNTIME_NS".to_string(),
+        spec.namespace_prefix.clone(),
+    );
+    env_map.insert(
+        "TOOLS3000_ALLOW_SCM_SERVICE".to_string(),
+        if spec.allow_scm_service { "1" } else { "0" }.to_string(),
+    );
+    let mut env_block: Vec<u16> = Vec::new();
+    for (k, v) in env_map {
+        env_block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
+        env_block.push(0);
+    }
+    env_block.push(0);
+
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    let ok = unsafe {
+        CreateProcessAsUserW(
+            token.raw_handle(),
+            app_w.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_NO_WINDOW.0 | CREATE_UNICODE_ENVIRONMENT.0,
+            env_block.as_ptr().cast(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        let code = unsafe { GetLastError().0 };
+        return Err(format!(
+            "CreateProcessAsUserW(Medium-IL) 拉起隔离域 {:?} 失败 (win32Error={code})",
+            spec.domain
+        ));
+    }
+    if !pi.hThread.is_invalid() && !pi.hThread.0.is_null() {
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+        }
+    }
+    Ok((pi.dwProcessId, pi.hProcess))
+}
+
+/// 生产级进程拉起器（记录已拉起子进程句柄，支持精准回收、Medium-IL 降权与命名空间环境变量透传）。
 #[derive(Default)]
 pub struct Win32ProcessSpawner {
-    children: Mutex<HashMap<(SupervisedDomain, u32), Child>>,
+    children: Mutex<HashMap<(SupervisedDomain, u32), SpawnedChildHandle>>,
 }
 
 impl Win32ProcessSpawner {
@@ -392,6 +542,14 @@ impl ProcessSpawner for Win32ProcessSpawner {
                 spec.executable.display()
             ));
         }
+        if spec.medium_il && crate::elevation::is_current_process_elevated() {
+            let (pid, proc_h) = spawn_demoted_medium_il_child(spec)?;
+            self.children
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert((spec.domain, pid), SpawnedChildHandle::Win32(proc_h));
+            return Ok(pid);
+        }
         let mut cmd = Command::new(&spec.executable);
         cmd.args(&spec.args);
         cmd.env("TOOLS3000_DATA_ROOT", &spec.data_dir);
@@ -407,15 +565,27 @@ impl ProcessSpawner for Win32ProcessSpawner {
         self.children
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert((spec.domain, pid), child);
+            .insert((spec.domain, pid), SpawnedChildHandle::Std(child));
         Ok(pid)
     }
 
     fn terminate(&self, domain: SupervisedDomain, pid: u32) -> bool {
         let mut guard = self.children.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(mut child) = guard.remove(&(domain, pid)) {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(mut entry) = guard.remove(&(domain, pid)) {
+            match &mut entry {
+                SpawnedChildHandle::Std(child) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                SpawnedChildHandle::Win32(h) => {
+                    if !h.is_invalid() && !h.0.is_null() {
+                        unsafe {
+                            let _ = TerminateProcess(*h, 1);
+                            let _ = WaitForSingleObject(*h, 2000);
+                        }
+                    }
+                }
+            }
             return true;
         }
         false
@@ -1484,5 +1654,34 @@ mod tests {
         sup.shutdown_managed_domains();
         assert!(sup.active_pipe_prefix(SupervisedDomain::Domain2MainGpui).is_none());
         assert!(sup.active_pipe_prefix(SupervisedDomain::Domain3WindowKit).is_none());
+    }
+
+    #[test]
+    fn domain4_media_worker_requires_medium_il_while_search_service_stays_unmarked() {
+        assert!(SupervisedDomain::Domain2MainGpui.requires_medium_il());
+        assert!(SupervisedDomain::Domain3ClipboardGpui.requires_medium_il());
+        assert!(SupervisedDomain::Domain3WindowKit.requires_medium_il());
+        assert!(
+            SupervisedDomain::Domain4MediaWorker.requires_medium_il(),
+            "Domain4MediaWorker 必须在提权宿主下标记 requires_medium_il=true"
+        );
+        assert!(!SupervisedDomain::Domain5SearchService.requires_medium_il());
+
+        let ns = RuntimeNamespace::from_lookup(|_| None);
+        let sup = HostSupervisor::with_backends(
+            ns,
+            PathBuf::from(r"C:\test\bin"),
+            Arc::new(MockSpawner::new()),
+            Arc::new(MockProber {
+                hung: AtomicBool::new(false),
+            }),
+            Arc::new(ProcessShutdownCoordinator::new()),
+        );
+        let mw_spec = sup.build_launch_spec(SupervisedDomain::Domain4MediaWorker, Some("shell-dialog"));
+        assert!(mw_spec.medium_il);
+        assert!(mw_spec.args.iter().any(|a| a == "--worker=shell-dialog"));
+
+        let svc_spec = sup.build_launch_spec(SupervisedDomain::Domain5SearchService, None);
+        assert!(!svc_spec.medium_il);
     }
 }

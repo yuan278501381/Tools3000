@@ -1550,10 +1550,69 @@ pub fn compact_todo_database_with_wal(base_db: Option<&Value>, wal_text: &str) -
     db
 }
 
+fn detect_local_sync_folders_with_probe<FDir, FDrive>(
+    user_profile: &str,
+    local_app_data: &str,
+    onedrive_vars: &[&str],
+    dir_exists: FDir,
+    mut probe_drive_my_drive: FDrive,
+) -> Vec<DetectedSyncFolder>
+where
+    FDir: Fn(&Path) -> bool,
+    FDrive: FnMut(char) -> Option<PathBuf>,
+{
+    use std::collections::HashSet;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut try_add = |id: &str, label: &str, base: PathBuf| {
+        if base.as_os_str().is_empty() || !dir_exists(&base) {
+            return;
+        }
+        let target = base.join("Tools3000Backups");
+        let path_str = target.to_string_lossy().into_owned();
+        if seen.insert(path_str.to_ascii_lowercase()) {
+            out.push(DetectedSyncFolder {
+                id: id.to_string(),
+                label: label.to_string(),
+                path: path_str,
+            });
+        }
+    };
+
+    for v in onedrive_vars {
+        if !v.trim().is_empty() {
+            try_add("onedrive", "Microsoft OneDrive", PathBuf::from(v.trim()));
+        }
+    }
+    if !user_profile.trim().is_empty() {
+        let home = PathBuf::from(user_profile.trim());
+        try_add("onedrive", "Microsoft OneDrive", home.join("OneDrive"));
+        try_add("google-drive", "Google Drive", home.join("Google Drive"));
+        try_add("google-drive", "Google Drive", home.join("My Drive"));
+        try_add("dropbox", "Dropbox", home.join("Dropbox"));
+        try_add("icloud", "iCloud Drive", home.join("iCloudDrive"));
+        try_add("nutstore", "Nutstore", home.join("Nutstore"));
+    }
+
+    // 仅当 %LOCALAPPDATA%\Google\DriveFS 存在时定向探测 G:-Z:\My Drive，避免盲扫唤醒休眠盘
+    if !local_app_data.trim().is_empty() {
+        let drive_fs_dir = Path::new(local_app_data.trim()).join("Google").join("DriveFS");
+        if dir_exists(&drive_fs_dir) {
+            for letter in 'G'..='Z' {
+                if let Some(my_drive_dir) = probe_drive_my_drive(letter) {
+                    try_add("google-drive", "Google Drive", my_drive_dir);
+                }
+            }
+        }
+    }
+
+    out
+}
+
 /// 探测本机常见云同步盘目录（OneDrive / Google Drive / Dropbox / iCloud Drive / 坚果云），
 /// 带 10 分钟内存缓存，避免打开设置页重复触碰磁盘。
 pub fn detect_local_sync_folders() -> Vec<DetectedSyncFolder> {
-    use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
@@ -1589,37 +1648,16 @@ pub fn detect_local_sync_folders() -> Vec<DetectedSyncFolder> {
         return guard.folders.clone();
     }
 
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut try_add = |id: &str, label: &str, base: PathBuf| {
-        if base.as_os_str().is_empty() || !base.is_dir() {
-            return;
-        }
-        let target = base.join("Tools3000Backups");
-        let path_str = target.to_string_lossy().into_owned();
-        if seen.insert(path_str.to_ascii_lowercase()) {
-            out.push(DetectedSyncFolder {
-                id: id.to_string(),
-                label: label.to_string(),
-                path: path_str,
-            });
-        }
-    };
-
-    for v in [&onedrive, &onedrive_consumer, &onedrive_commercial] {
-        if !v.trim().is_empty() {
-            try_add("onedrive", "Microsoft OneDrive", PathBuf::from(v));
-        }
-    }
-    if !user_profile.trim().is_empty() {
-        let home = PathBuf::from(&user_profile);
-        try_add("onedrive", "Microsoft OneDrive", home.join("OneDrive"));
-        try_add("google-drive", "Google Drive", home.join("Google Drive"));
-        try_add("google-drive", "Google Drive", home.join("My Drive"));
-        try_add("dropbox", "Dropbox", home.join("Dropbox"));
-        try_add("icloud", "iCloud Drive", home.join("iCloudDrive"));
-        try_add("nutstore", "Nutstore", home.join("Nutstore"));
-    }
+    let out = detect_local_sync_folders_with_probe(
+        &user_profile,
+        &local_app_data,
+        &[&onedrive, &onedrive_consumer, &onedrive_commercial],
+        |p| p.is_dir(),
+        |letter| {
+            let candidate = PathBuf::from(format!("{letter}:\\My Drive"));
+            candidate.is_dir().then_some(candidate)
+        },
+    );
 
     if let Ok(mut guard) = lock.lock() {
         guard.key = cache_key;
@@ -1715,4 +1753,58 @@ fn parse_iso_utc_to_unix_secs(raw: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + (doe as i64) - 719_468;
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_local_sync_folders_probes_drive_letters_only_when_google_drivefs_exists() {
+        let root = std::env::temp_dir().join(format!("t3k_sync_drivefs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let local_app = root.join("LocalAppData");
+        let fake_g_my_drive = root.join("FakeDriveG").join("My Drive");
+        fs::create_dir_all(&local_app).unwrap();
+        fs::create_dir_all(&fake_g_my_drive).unwrap();
+
+        // 1. 无 %LOCALAPPDATA%\Google\DriveFS 时，绝不允许盲扫 G:-Z:
+        let mut probed_without_drivefs = Vec::new();
+        let res_no_fs = detect_local_sync_folders_with_probe(
+            "",
+            &local_app.to_string_lossy(),
+            &[],
+            |p| p.is_dir(),
+            |letter| {
+                probed_without_drivefs.push(letter);
+                None
+            },
+        );
+        assert!(probed_without_drivefs.is_empty());
+        assert!(res_no_fs.is_empty());
+
+        // 2. 存在 %LOCALAPPDATA%\Google\DriveFS 时，仅定向扫描 G..=Z 并识别 My Drive
+        fs::create_dir_all(local_app.join("Google").join("DriveFS")).unwrap();
+        let mut probed_with_drivefs = Vec::new();
+        let res_with_fs = detect_local_sync_folders_with_probe(
+            "",
+            &local_app.to_string_lossy(),
+            &[],
+            |p| p.is_dir(),
+            |letter| {
+                probed_with_drivefs.push(letter);
+                (letter == 'G').then(|| fake_g_my_drive.clone())
+            },
+        );
+        assert_eq!(probed_with_drivefs, ('G'..='Z').collect::<Vec<char>>());
+        assert_eq!(res_with_fs.len(), 1);
+        assert_eq!(res_with_fs[0].id, "google-drive");
+        assert_eq!(res_with_fs[0].label, "Google Drive");
+        assert_eq!(
+            res_with_fs[0].path,
+            fake_g_my_drive.join("Tools3000Backups").to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

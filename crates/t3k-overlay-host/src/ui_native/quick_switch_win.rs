@@ -50,8 +50,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const TIMER_QS_CARET: usize = 101;
+const TIMER_QS_ANIM: usize = 102;
+const QS_ANIM_TICK_MS: u32 = 8;
+const QS_ANIM_TAU_MS: f32 = 42.0;
 const DRAG_THRESHOLD_DIP: f32 = 4.0;
 const DOCK_ACTIONS: [&str; 5] = ["pin", "minimize", "maximize", "tray", "close"];
+
+/// 增量合并 QuickSwitch 视图状态：`items_changed == false` 且新列表为空时必须无损保留旧 `items`，
+/// 彻底杜绝按 Tab / 上下键 / 悬停切行时清空左侧列表显示「没有匹配的窗口」。
+pub(crate) fn merge_quick_switch_state(
+    prev: Option<QuickSwitchViewState>,
+    mut next: QuickSwitchViewState,
+    rebuild_items: bool,
+) -> QuickSwitchViewState {
+    if !rebuild_items
+        && next.items.is_empty()
+        && let Some(old) = prev
+        && !old.items.is_empty()
+    {
+        next.items = old.items;
+    }
+    next
+}
 
 #[inline]
 fn now_ms() -> u64 {
@@ -113,6 +133,10 @@ pub struct QuickSwitchNativeWindow {
     row_bitmaps: Vec<Option<ID2D1Bitmap>>,
     selected_bitmap: Option<ID2D1Bitmap>,
     suppress_next_char: Option<u16>,
+    /// 丝滑选中高亮条纵坐标（120/144Hz 指数阻尼缓动，静止即停表 0% CPU）
+    anim_sel_y: Option<f32>,
+    anim_last_ms: u64,
+    anim_timer_active: bool,
 }
 
 impl QuickSwitchNativeWindow {
@@ -162,6 +186,9 @@ impl QuickSwitchNativeWindow {
                 row_bitmaps: Vec::new(),
                 selected_bitmap: None,
                 suppress_next_char: None,
+                anim_sel_y: None,
+                anim_last_ms: 0,
+                anim_timer_active: false,
             });
             newly_created = true;
         }
@@ -174,19 +201,25 @@ impl QuickSwitchNativeWindow {
         let reposition = state.reposition_window;
         let rebuild_items = newly_created || state.items_changed;
 
-        win.list_ratio = clamp_finite_f32(state.list_width_ratio, 0.20, 0.52);
-        win.input.set_text_external(&state.filter_text);
+        let prev_sel_idx = win.state.as_ref().map(|s| s.selected_index);
+        let prev_state = win.state.take();
+        let merged_state = merge_quick_switch_state(prev_state, state, rebuild_items);
+
+        win.list_ratio = clamp_finite_f32(merged_state.list_width_ratio, 0.20, 0.52);
+        win.input.set_text_external(&merged_state.filter_text);
         if rebuild_items {
             win.row_bitmaps.clear();
+            win.selected_bitmap = None;
+        } else if prev_sel_idx != Some(merged_state.selected_index) {
+            win.selected_bitmap = None;
         }
-        win.selected_bitmap = None;
 
-        let target_changed = win.thumb_target != state.preview_target_hwnd;
+        let target_changed = win.thumb_target != merged_state.preview_target_hwnd;
         if target_changed {
             win.unregister_thumb();
-            win.thumb_target = state.preview_target_hwnd;
+            win.thumb_target = merged_state.preview_target_hwnd;
         }
-        win.state = Some(state);
+        win.state = Some(merged_state);
         win.no_activate = no_activate;
         QS_NO_ACTIVATE_HWND.store(hwnd.0 as isize, Ordering::Release);
         QS_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
@@ -194,6 +227,8 @@ impl QuickSwitchNativeWindow {
 
         if reposition {
             win.visible = true;
+            win.anim_sel_y = None;
+            win.stop_anim_timer();
             let dpi = window_dpi(hwnd);
             win.surface.resize(w as u32, h as u32, dpi);
             position_frameless_window(hwnd, rect, true, no_activate);
@@ -212,6 +247,7 @@ impl QuickSwitchNativeWindow {
 
         win.recompute_layout_and_scroll();
         win.ensure_selected_visible();
+        win.sync_selection_animation(reposition || rebuild_items);
         win.update_thumbnail();
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -262,6 +298,8 @@ impl QuickSwitchNativeWindow {
 
     pub fn hide_and_clear_buffers(&mut self) {
         self.visible = false;
+        self.stop_anim_timer();
+        self.anim_sel_y = None;
         self.unregister_thumb();
         self.row_bitmaps.clear();
         self.selected_bitmap = None;
@@ -326,6 +364,76 @@ impl QuickSwitchNativeWindow {
         let idx = state.selected_index.max(0) as f32;
         self.scroll
             .ensure_visible(idx * self.layout.row_stride, self.layout.row_h);
+    }
+
+    fn target_selected_content_y(&self) -> Option<f32> {
+        let state = self.state.as_ref()?;
+        if state.items.is_empty() || state.selected_index < 0 {
+            return None;
+        }
+        let idx = (state.selected_index as usize).min(state.items.len() - 1);
+        Some((idx as f32) * self.layout.row_stride)
+    }
+
+    fn stop_anim_timer(&mut self) {
+        if self.anim_timer_active && !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_QS_ANIM);
+            }
+        }
+        self.anim_timer_active = false;
+    }
+
+    fn sync_selection_animation(&mut self, snap_immediately: bool) {
+        let Some(target) = self.target_selected_content_y() else {
+            self.anim_sel_y = None;
+            self.stop_anim_timer();
+            return;
+        };
+        let reduced = t3k_system::RuntimeCapabilitiesHub::global()
+            .snapshot()
+            .reduced_motion;
+        if snap_immediately || reduced || !self.visible {
+            self.anim_sel_y = Some(target);
+            self.stop_anim_timer();
+            return;
+        }
+        match self.anim_sel_y {
+            Some(cur) if (cur - target).abs() > 0.5 => {
+                self.anim_last_ms = now_ms();
+                if !self.anim_timer_active && !self.hwnd.0.is_null() {
+                    unsafe {
+                        let _ = SetTimer(Some(self.hwnd), TIMER_QS_ANIM, QS_ANIM_TICK_MS, None);
+                    }
+                    self.anim_timer_active = true;
+                }
+            }
+            _ => {
+                self.anim_sel_y = Some(target);
+                self.stop_anim_timer();
+            }
+        }
+    }
+
+    fn tick_selection_animation(&mut self) -> bool {
+        let Some(target) = self.target_selected_content_y() else {
+            self.anim_sel_y = None;
+            self.stop_anim_timer();
+            return false;
+        };
+        let cur = self.anim_sel_y.unwrap_or(target);
+        let now = now_ms();
+        let dt = now.saturating_sub(self.anim_last_ms).clamp(1, 50) as f32;
+        self.anim_last_ms = now;
+        let alpha = 1.0 - (-dt / QS_ANIM_TAU_MS).exp();
+        let next = cur + (target - cur) * alpha;
+        if (next - target).abs() <= 0.5 {
+            self.anim_sel_y = Some(target);
+            self.stop_anim_timer();
+        } else {
+            self.anim_sel_y = Some(next);
+        }
+        true
     }
 
     pub fn update_thumbnail(&mut self) {
@@ -543,6 +651,7 @@ impl QuickSwitchNativeWindow {
             dragging_splitter: self.dragging_splitter,
             has_live_thumb: self.preview_has_live_thumb,
             scroll: self.scroll,
+            anim_sel_y: self.anim_sel_y,
             row_bitmaps: &row_bitmaps,
             selected_bitmap: &selected_bitmap,
         };
@@ -779,6 +888,20 @@ unsafe extern "system" fn qs_wnd_proc(
                             c.try_borrow_mut()
                                 .ok()
                                 .and_then(|mut o| o.as_mut().map(|w| w.input.tick_caret_blink()))
+                                .unwrap_or(false)
+                        });
+                        if changed {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        return LRESULT(0);
+                    }
+                    if wparam.0 == TIMER_QS_ANIM {
+                        let changed = QS_SLOT.with(|c| {
+                            c.try_borrow_mut()
+                                .ok()
+                                .and_then(|mut o| {
+                                    o.as_mut().map(|w| w.tick_selection_animation())
+                                })
                                 .unwrap_or(false)
                         });
                         if changed {
@@ -1192,5 +1315,81 @@ unsafe extern "system" fn qs_wnd_proc(
             }
         }));
         res.unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_quick_switch_state;
+    use t3k_window_manager::core::geometry::RectI;
+    use t3k_window_manager::core::i18n::WindowKitLanguage;
+    use t3k_window_manager::pal::{QuickSwitchRowData, QuickSwitchViewState, SlintThemeSpec};
+
+    fn sample_state(item_count: usize, selected_index: i32) -> QuickSwitchViewState {
+        let items = (0..item_count)
+            .map(|i| QuickSwitchRowData {
+                index: i as i32,
+                title: format!("Window {i}"),
+                app_name: format!("app{i}.exe"),
+                icon_rgba: None,
+                number_label: format!("{}", i + 1),
+                is_minimized: false,
+                is_pinned: false,
+                is_tray: false,
+                state_badge: String::new(),
+            })
+            .collect();
+        QuickSwitchViewState {
+            session_gen: 1,
+            theme: SlintThemeSpec {
+                dark: true,
+                accent_hex: "#3b82f6".to_string(),
+                lang: WindowKitLanguage::ZhCN,
+                ui_scale: 1.0,
+            },
+            window_rect: RectI::new(0, 0, 860, 520),
+            items,
+            items_changed: item_count > 0,
+            selected_index,
+            selected_title: format!("Window {selected_index}"),
+            selected_app_name: format!("app{selected_index}.exe"),
+            selected_icon_rgba: None,
+            selected_is_pinned: false,
+            filter_text: String::new(),
+            search_visible: true,
+            search_locked: false,
+            show_numbers: true,
+            show_app_names: true,
+            compact_list: false,
+            same_app_mode: false,
+            scope_title: String::new(),
+            list_width_ratio: 0.45,
+            show_live_preview: true,
+            preview_in_desktop_position: false,
+            preview_target_hwnd: 100 + selected_index as isize,
+            preview_target_minimized: false,
+            preview_target_norm_rect: None,
+            reposition_window: false,
+        }
+    }
+
+    #[test]
+    fn merge_quick_switch_state_preserves_existing_items_when_rebuild_is_false() {
+        let prev = sample_state(4, 0);
+        let mut next = sample_state(0, 2);
+        next.items_changed = false;
+        let merged = merge_quick_switch_state(Some(prev), next, false);
+        assert_eq!(merged.items.len(), 4);
+        assert_eq!(merged.selected_index, 2);
+        assert_eq!(merged.items[2].title, "Window 2");
+    }
+
+    #[test]
+    fn merge_quick_switch_state_allows_empty_list_when_rebuild_is_true() {
+        let prev = sample_state(4, 0);
+        let mut next = sample_state(0, 0);
+        next.items_changed = true;
+        let merged = merge_quick_switch_state(Some(prev), next, true);
+        assert!(merged.items.is_empty());
     }
 }

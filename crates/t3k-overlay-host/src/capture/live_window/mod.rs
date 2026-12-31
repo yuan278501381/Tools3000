@@ -1,9 +1,11 @@
 //! P3 实时 Win32 原生多屏取景覆盖层与 HUD 协调总控 (`capture/live_window/mod.rs`)。
 
 pub mod binding_popup;
+pub mod clipboard_pack;
 pub mod collage_capture;
 pub mod cursor_policy;
 pub mod drag_sprite;
+pub mod gpu_freeze;
 pub mod hover_menu;
 pub mod hud_renderer;
 pub mod hud_size;
@@ -62,11 +64,9 @@ use t3k_graphics::first_run_guide::{
 use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI, should_use_frosted_backdrop};
 use t3k_screen_selector::SelectorClientRole;
 use t3k_system::RuntimeCapabilitiesHub;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1RenderTarget};
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SetWindowRgn,
-};
+use windows::Win32::Graphics::Gdi::SetWindowRgn;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, ReleaseCapture, VK_CONTROL,
@@ -82,8 +82,8 @@ use crate::dcomp_presenter::{DCompPresenter, FlipModelDirtyTracker};
 use crate::ipc_client::OverlayIpcClient;
 use crate::layered_presenter::LayeredPresenter;
 use crate::native_win::{
-    apply_display_affinity, apply_focus_assist_avoidance_rect, crop_image_buf,
-    full_virtual_screen_rect, now_epoch_ms, to_wide_null, with_overlay_gfx,
+    apply_focus_assist_avoidance_rect, crop_image_buf, full_virtual_screen_rect, now_epoch_ms,
+    to_wide_null, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::surface_host::{
@@ -114,8 +114,7 @@ use self::scene_render::{
     solve_toolbar_layout_cached,
 };
 use self::screen_grab::{
-    ScreenFreezeOptions, capture_frozen_virtual_desktop_with_options, enumerate_monitor_topology,
-    resolve_include_cursor_config, resolve_monitor_work_for_point, resolve_monitor_work_for_rect,
+    enumerate_monitor_topology, resolve_monitor_work_for_point, resolve_monitor_work_for_rect,
 };
 use self::shortcut_hint::{
     ShortcutAvoidPriority, ShortcutHintContext, ShortcutObstacle, current_shortcut_hint_rect,
@@ -552,7 +551,10 @@ pub(super) fn create_or_recreate_capture_hwnd(
 
     CAPTURE_HWND.store(hwnd.0 as isize, Ordering::Release);
     CAPTURE_EX_NOREDIR.store(prefer_dcomp, Ordering::Release);
-    apply_display_affinity(hwnd, false);
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     Ok(hwnd)
 }
 
@@ -597,87 +599,9 @@ fn ensure_presenter_for_capture(hwnd: HWND, bounds: RectI, transparent_per_pixel
     });
 }
 
-/// 探测指定前台窗口是否处于全屏独占态（用于 `/capture/autoBypassFullscreen` 免打扰守卫，[2.12]）。
-fn is_foreground_fullscreen_app(fg: HWND, self_hwnd: HWND) -> bool {
-    if fg.0.is_null() || fg == self_hwnd {
-        return false;
-    }
-    unsafe {
-        if !IsWindow(Some(fg)).as_bool() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool()
-        {
-            return false;
-        }
-        let mut cls_buf = [0u16; 96];
-        let len = GetClassNameW(fg, &mut cls_buf) as usize;
-        let cls = String::from_utf16_lossy(&cls_buf[..len]);
-        if matches!(
-            cls.as_str(),
-            "Progman"
-                | "WorkerW"
-                | "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "Tools3000_CaptureOverlay"
-        ) {
-            return false;
-        }
-        let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
-        let borderless = (style & WS_POPUP.0) != 0 || (style & WS_CAPTION.0) != WS_CAPTION.0;
-        if !borderless {
-            return false;
-        }
-        let mut wrc = RECT::default();
-        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        GetWindowRect(fg, &mut wrc).is_ok()
-            && !mon.is_invalid()
-            && GetMonitorInfoW(mon, &mut mi).as_bool()
-            && wrc.left <= mi.rcMonitor.left + 1
-            && wrc.top <= mi.rcMonitor.top + 1
-            && wrc.right >= mi.rcMonitor.right - 1
-            && wrc.bottom >= mi.rcMonitor.bottom - 1
-    }
-}
-
-/// 记录当前可安全还焦的原前台窗口句柄（过滤本进程窗口、不可见/最小化窗口，[2.12]）。
-fn capture_safe_previous_foreground(self_hwnd_raw: usize) -> usize {
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.0.is_null() || fg.0 as usize == self_hwnd_raw {
-        return 0;
-    }
-    unsafe {
-        if !IsWindow(Some(fg)).as_bool()
-            || !IsWindowVisible(fg).as_bool()
-            || IsIconic(fg).as_bool()
-        {
-            return 0;
-        }
-        let mut fg_pid = 0u32;
-        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-        if fg_pid == std::process::id() {
-            return 0;
-        }
-    }
-    fg.0 as usize
-}
-
-/// 退出截图后安全还焦至启动前的原前台窗口（[2.12]）。
-fn restore_previous_foreground(prev_raw: usize) {
-    if prev_raw == 0 {
-        return;
-    }
-    let hwnd = HWND(prev_raw as *mut _);
-    unsafe {
-        if IsWindow(Some(hwnd)).as_bool()
-            && IsWindowVisible(hwnd).as_bool()
-            && !IsIconic(hwnd).as_bool()
-        {
-            let _ = SetForegroundWindow(hwnd);
-        }
-    }
-}
+use self::wndproc::{
+    capture_safe_previous_foreground, is_foreground_fullscreen_app, restore_previous_foreground,
+};
 
 #[inline]
 fn sync_keycast_frozen_visibility(hidden: bool) {
@@ -713,33 +637,27 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
     RECORDING_MODE_FLAG.store(is_recording, Ordering::Release);
     MODELESS_PIN_ID.store(0, Ordering::Release);
 
+    let startup_t0 = std::time::Instant::now();
     // 冻屏严格使用完整物理虚拟桌面（彻底消灭 HDR vw-1 静默丢帧与边缘 1px 假灰，[2.7] / [1.5]）
     let full_bounds = full_virtual_screen_rect();
     let topology = enumerate_monitor_topology(full_bounds);
 
     if prev_hwnd_raw != 0 {
-        unsafe {
-            let _ = ShowWindow(HWND(prev_hwnd_raw as *mut _), SW_HIDE);
-            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+        let prev_h = HWND(prev_hwnd_raw as *mut _);
+        // 仅当旧覆盖层确实处于可见态时隐藏并同步 DWM；已隐藏态直接跳过，省去 16.7ms 冗余 VSync 等待！
+        if unsafe { IsWindowVisible(prev_h).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(prev_h, SW_HIDE);
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
         }
     }
 
-    let freeze_out = if !is_recording {
-        sync_keycast_frozen_visibility(true);
-        let opts = ScreenFreezeOptions {
-            include_cursor: resolve_include_cursor_config(),
-            ..Default::default()
-        };
-        capture_frozen_virtual_desktop_with_options(full_bounds, &topology, opts)
-    } else {
-        sync_keycast_frozen_visibility(false);
-        screen_grab::ScreenFreezeOutput {
-            canvas: None,
-            hdr_displays: Vec::new(),
-            used_hdr_tone_map: false,
-        }
-    };
+    sync_keycast_frozen_visibility(!is_recording);
+    let freeze_out = self::gpu_freeze::capture_frozen_for_session(is_recording, full_bounds, &topology);
+    let has_frozen_source = freeze_out.canvas.is_some() || freeze_out.used_gpu_zero_copy;
 
+    let presenter_t0 = std::time::Instant::now();
     let already_layered = CAPTURE_PRESENTER.with(|c| {
         c.borrow()
             .as_ref()
@@ -747,7 +665,7 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
     });
     let prefer_dcomp = DCompPresenter::should_prefer_dcomp() && !already_layered;
     let transparent_per_pixel =
-        resolve_capture_transparent_per_pixel(is_recording, false) || freeze_out.canvas.is_none();
+        resolve_capture_transparent_per_pixel(is_recording, false) || !has_frozen_source;
     let mut cap_hwnd = create_or_recreate_capture_hwnd(hinst, full_bounds, prefer_dcomp)?;
     ensure_presenter_for_capture(cap_hwnd, full_bounds, transparent_per_pixel);
 
@@ -764,6 +682,14 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
             )));
         });
     }
+    let effective_layered = !prefer_dcomp || fell_back_to_layered;
+    let initial_canvas = if effective_layered && freeze_out.used_gpu_zero_copy {
+        let cpu_img = self::gpu_freeze::materialize_active_gpu_to_image_buf();
+        self::gpu_freeze::clear_active_gpu_frozen();
+        cpu_img
+    } else {
+        freeze_out.canvas
+    };
 
     let (tb_order, tb_hidden) = load_toolbar_custom_config();
     let mut cur_pt = POINT::default();
@@ -785,7 +711,7 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
             full_bounds,
             &topology.monitor_rects,
             &topology.effective_scales,
-            freeze_out.canvas,
+            initial_canvas,
         );
         guard.monitor_works = topology.monitor_works.clone();
         guard.monitor_topology = Some(topology.clone());
@@ -855,7 +781,10 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
     });
     LAST_SPRING_TICK_MS.with(|c| c.set(now_epoch_ms()));
 
+    let presenter_ms = presenter_t0.elapsed().as_secs_f64() * 1000.0;
+    let first_frame_t0 = std::time::Instant::now();
     render_capture_overlay_frame();
+    let first_frame_ms = first_frame_t0.elapsed().as_secs_f64() * 1000.0;
     let downgraded_during_first_frame = prefer_dcomp
         && CAPTURE_PRESENTER.with(|c| {
             c.borrow()
@@ -863,6 +792,9 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
                 .is_some_and(|p| p.kind() == SurfacePresenterKind::LayeredFallback)
         });
     if downgraded_during_first_frame {
+        if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
+            let _ = self::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut guard);
+        }
         cap_hwnd = create_or_recreate_capture_hwnd(hinst, full_bounds, false)?;
         CAPTURE_PRESENTER.with(|c| {
             *c.borrow_mut() = Some(UnifiedSurfacePresenter::Layered(LayeredPresenter::new(
@@ -876,6 +808,24 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
     }
     sync_capture_ime_state(cap_hwnd, false, true);
     sync_render_timer(cap_hwnd);
+    if freeze_out.used_gpu_zero_copy && !effective_layered && !downgraded_during_first_frame {
+        unsafe {
+            let _ = SetTimer(
+                Some(cap_hwnd),
+                self::gpu_freeze::GPU_MATERIALIZE_TIMER_ID,
+                self::gpu_freeze::GPU_MATERIALIZE_DELAY_MS,
+                None,
+            );
+        }
+    }
+    t3k_logging::t3k_info!(
+        "[PERF] CaptureOverlay startup: backend={} freeze={:.2}ms presenter={:.2}ms first_frame={:.2}ms total={:.2}ms",
+        freeze_out.backend_label,
+        freeze_out.freeze_ms,
+        presenter_ms,
+        first_frame_ms,
+        startup_t0.elapsed().as_secs_f64() * 1000.0
+    );
 
     if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock() {
         sp.sync_capture_modal_visible(true);
@@ -988,6 +938,7 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
             let _ = KillTimer(Some(h), RENDER_TIMER_ID);
             let _ = KillTimer(Some(h), PACING_TAIL_TIMER_ID);
             let _ = KillTimer(Some(h), FOCUS_RECLAIM_TIMER_ID);
+            let _ = KillTimer(Some(h), self::gpu_freeze::GPU_MATERIALIZE_TIMER_ID);
             let _ = SetWindowRgn(h, None, false);
         }
         if unsafe { GetCapture() } == h {
@@ -1005,10 +956,11 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
         restore_previous_foreground(prev_fg);
     }
 
+    // L1 轻冷回收：立刻归还大块单窗显存并 Trim，但保活 SharedGpuContext 设备壳，杜绝下次 F1 重建 GPU 设备！
     if crate::surface_host::visible_window_count() == 0
         && crate::capture::pin_windows::live_pin_count() == 0
     {
-        crate::surface_host::on_all_windows_closed_cold_path();
+        crate::surface_host::on_window_hidden_l1_surface_trim();
     }
 }
 
@@ -1702,10 +1654,10 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
 
         let draw_toolbar = sel.is_some() && !dragging_select_initial;
         let popup_open = !active_popup_rects.is_empty();
+        // 仅当真正需要绘制微晶毛玻璃面板时才构建背板（首帧 Selecting 态绝不因 snap_rect 误触发模糊阻塞！）
         let has_glass_hud = draw_toolbar
             || popup_open
             || sel.is_some()
-            || snap_rect.is_some()
             || is_rec
             || first_run_guide_snap.active_in_session;
         let backdrop_ctx = if has_glass_hud
@@ -1930,6 +1882,18 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         }
 
         // 6. 瞬态 HUD（仅全帧或活跃瞬态叠层存在时绘制，避免打字局部帧白跑）
+        let suppress_mag_reticle = self::gpu_freeze::resolve_suppress_dynamic_magnifier_reticle(
+            active_tool,
+            is_marking_or_manip,
+            is_adjusting_sel,
+            popup_open,
+            hovered_handle,
+            &elements,
+            cursor_pos,
+            sel_mon.dpi_scale,
+            selected_id,
+            bounds.height(),
+        );
         let has_transient_items = !loupe_toast_text.is_empty()
             || !hierarchy_badge_text.is_empty()
             || !qr_results.is_empty()
@@ -1949,6 +1913,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                     modeless,
                     dragging_sel: dragging_select_initial,
                     resizing_sel,
+                    suppress_magnifier_reticle: suppress_mag_reticle,
                     active_tool,
                     prefs: &prefs,
                     ctrl_held,
@@ -2158,7 +2123,10 @@ pub(super) fn extract_selected_capture_image() -> Option<(RectI, ImageBuf)> {
     CaptureOverlayMultiMonitor::global()
         .lock()
         .ok()
-        .and_then(|g| extract_selected_capture_image_from_state(&g))
+        .and_then(|mut g| {
+            let _ = self::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
+            extract_selected_capture_image_from_state(&g)
+        })
 }
 
 /// 同步录屏快捷键提示条（[3.8] 传入真实物理显示器拓扑切片，彻底修复被钳死在录屏选区内！）。

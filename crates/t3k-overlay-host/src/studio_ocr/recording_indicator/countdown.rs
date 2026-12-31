@@ -35,8 +35,7 @@ use windows::core::PCWSTR;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::native_win::{
-    color_to_d2d, compute_effective_ui_scale_for_point, ensure_layered_popup_window,
-    load_sandbox_config, present_layered_glass_d2d_window,
+    color_to_d2d, compute_effective_ui_scale_for_point, load_sandbox_config,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
@@ -292,7 +291,7 @@ pub(super) fn render_countdown_window_locked(guard: &mut RecordingIndicator, now
     let ui_scale = compute_effective_ui_scale_for_point(anchor_pt).max(1.0);
     let c_rect = compute_countdown_window_rect(target_opt, mon_rect, has_effect_tip, ui_scale);
 
-    let Ok(c_hwnd) = ensure_layered_popup_window(
+    let Ok(c_hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut guard.countdown_hwnd_raw,
         CLASS_RECORDING_COUNTDOWN,
         "Tools3000 Recording Countdown",
@@ -301,7 +300,7 @@ pub(super) fn render_countdown_window_locked(guard: &mut RecordingIndicator, now
         c_rect,
         true,
         true,
-        false, // WDA_NONE: 严格禁止对 ULW_ALPHA 倒计时窗设置 WDA_EXCLUDEFROMCAPTURE
+        false,
         0,
     ) else {
         return;
@@ -311,13 +310,15 @@ pub(super) fn render_countdown_window_locked(guard: &mut RecordingIndicator, now
     let total_elapsed_ms = now_ms.saturating_sub(guard.countdown_start_ms) as f32;
     let initial_total = guard.countdown_initial_total.max(1);
 
-    let _ = present_layered_glass_d2d_window(
+    let _ = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "recording_countdown",
         c_hwnd,
         c_rect,
         CountdownVisualMetrics::CARD_CORNER_RADIUS as i32,
         255,
         true,
+        Some(true),
         None,
         |gfx, rt, palette, _style, _bg_ctx| {
             draw_countdown_scene_d2d(
@@ -358,7 +359,12 @@ pub fn draw_countdown_scene_d2d(
     i18n: &OverlayI18n,
 ) {
     let motion = evaluate_countdown_motion(sub_sec_ms, total_elapsed_ms);
-    let base_xf = scale_matrix(ui_scale, ui_scale);
+    // 严格保留 DComp StaticSurface::BeginDraw 预设的图集偏移矩阵 origin_xf，严禁裸覆盖抹零！
+    let mut origin_xf = Matrix3x2::identity();
+    unsafe {
+        rt.GetTransform(&mut origin_xf);
+    }
+    let base_xf = mul_matrix(scale_matrix(ui_scale, ui_scale), origin_xf);
     unsafe {
         rt.SetTransform(&base_xf);
         let clear = D2D1_COLOR_F {
@@ -956,6 +962,7 @@ pub fn draw_countdown_scene_d2d(
                 }
             }
         }
+        rt.SetTransform(&origin_xf);
     }
 }
 

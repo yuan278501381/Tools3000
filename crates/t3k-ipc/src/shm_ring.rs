@@ -20,6 +20,9 @@ use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
     MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
 };
+use windows::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SYNCHRONIZATION_ACCESS_RIGHTS, SetEvent,
+};
 use windows::core::PCWSTR;
 
 /// 共享输入协调块魔数 (`"T3IC"`)。
@@ -39,6 +42,12 @@ pub const FRAME_PIXEL_FORMAT_BGRA8: u32 = 1;
 
 /// 默认跨进程输入流环形缓冲槽位数（2 的幂 = 2048）。
 pub const DEFAULT_INPUT_STREAM_CAPACITY: usize = 2048;
+
+/// 手势轨迹高频点无锁 SPSC 环形缓冲魔数 (`"T3GT"`)。
+pub const GESTURE_TRAIL_RING_MAGIC: u32 = 0x5433_4754;
+pub const GESTURE_TRAIL_RING_VERSION: u32 = 1;
+/// 手势轨迹环形缓冲默认槽位数（2 的幂 = 1024，总 SHM 仅 32KB）。
+pub const DEFAULT_GESTURE_TRAIL_CAPACITY: usize = 1024;
 
 /// 独立 64 字节缓存行对齐原子计数器，消除多核伪共享。
 #[repr(C, align(64))]
@@ -246,6 +255,282 @@ pub fn frame_shm_name(ns_prefix: &str, pid: u32, frame_id: u64) -> String {
 
 pub fn pin_shm_name(ns_prefix: &str, pid: u32, pin_id: u64) -> String {
     format!(r"Local\{ns_prefix}_PinShm_{pid}_{pin_id}")
+}
+
+/// 手势高频轨迹点无锁 SPSC 共享内存名称（供 P1 `t3k-gesture-dispatch` -> P3 `t3k-gesture-render` 直通）。
+pub fn gesture_trail_shm_name(ns_prefix: &str, pid: u32) -> String {
+    format!(r"Local\{ns_prefix}_GestureTrailShm_{pid}")
+}
+
+/// 手势高频轨迹点直唤 Win32 Auto-Reset Event 名称（配合 `gesture_trail_shm_name` 消除管道排队与 JSON 序列化）。
+pub fn gesture_trail_wake_event_name(ns_prefix: &str, pid: u32) -> String {
+    format!(r"Local\{ns_prefix}_GestureTrailWake_{pid}")
+}
+
+/// 固定尺寸 32 字节 POD 手势轨迹点槽位（零堆分配、零 JSON 跨进程直写）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GestureTrailShmSlot {
+    pub epoch: u64,
+    pub x: i32,
+    pub y: i32,
+    pub flags: u32,
+    pub timestamp_ms: u32,
+    pub _reserved: [u32; 2],
+}
+
+const _: () = {
+    assert!(size_of::<GestureTrailShmSlot>() == 32);
+    assert!(align_of::<GestureTrailShmSlot>() == 8);
+};
+
+/// 手势轨迹点无锁 SPSC 环形队列字节总长度。
+pub const fn gesture_trail_shm_total_bytes(capacity_pow2: usize) -> usize {
+    size_of::<InputStreamRingHeader>() + capacity_pow2 * size_of::<GestureTrailShmSlot>()
+}
+
+/// 手势轨迹点无锁跨进程 SPSC 环形队列视图（单生产 P1 `t3k-gesture-dispatch` -> 单消费 P3 `t3k-gesture-render`）。
+pub struct GestureTrailRingView {
+    base: NonNull<u8>,
+    capacity: u32,
+}
+
+unsafe impl Send for GestureTrailRingView {}
+unsafe impl Sync for GestureTrailRingView {}
+
+impl GestureTrailRingView {
+    /// 初始化一块已分配且 64B 对齐的共享内存作为手势轨迹 SPSC 环。
+    ///
+    /// # Safety
+    /// 调用方须保证 `base` 至少有 `gesture_trail_shm_total_bytes(capacity_pow2)` 字节且 64B 对齐。
+    pub unsafe fn init_in_buffer(base: NonNull<u8>, capacity_pow2: u32) -> Result<Self, String> {
+        if !capacity_pow2.is_power_of_two() || capacity_pow2 < 2 {
+            return Err("capacity_pow2 must be a power of 2 >= 2".to_string());
+        }
+        if !(base.as_ptr() as usize).is_multiple_of(64) {
+            return Err("GestureTrailRingView base must be 64-byte aligned".to_string());
+        }
+        let header = unsafe { &mut *(base.as_ptr() as *mut InputStreamRingHeader) };
+        header.capacity_pow2 = capacity_pow2;
+        header.slot_size = size_of::<GestureTrailShmSlot>() as u32;
+        header.drop_count.store(0, Ordering::Relaxed);
+        header.write_idx.value.store(0, Ordering::Relaxed);
+        header.read_idx.value.store(0, Ordering::Relaxed);
+        header
+            .version
+            .store(GESTURE_TRAIL_RING_VERSION, Ordering::Relaxed);
+        header
+            .magic
+            .store(GESTURE_TRAIL_RING_MAGIC, Ordering::Release);
+        Ok(Self {
+            base,
+            capacity: capacity_pow2,
+        })
+    }
+
+    /// 挂载到已初始化的手势轨迹共享内存缓冲。
+    ///
+    /// # Safety
+    /// 调用方须保证 `base` 指向合法映射视图并在本视图存活期间有效。
+    pub unsafe fn attach(base: NonNull<u8>) -> Result<Self, String> {
+        if !(base.as_ptr() as usize).is_multiple_of(64) {
+            return Err("GestureTrailRingView base must be 64-byte aligned".to_string());
+        }
+        let header = unsafe { &*(base.as_ptr() as *const InputStreamRingHeader) };
+        if header.magic.load(Ordering::Acquire) != GESTURE_TRAIL_RING_MAGIC
+            || header.version.load(Ordering::Acquire) != GESTURE_TRAIL_RING_VERSION
+            || !header.capacity_pow2.is_power_of_two()
+            || header.capacity_pow2 < 2
+            || header.slot_size != size_of::<GestureTrailShmSlot>() as u32
+        {
+            return Err("invalid GestureTrailRingHeader magic/version".to_string());
+        }
+        Ok(Self {
+            base,
+            capacity: header.capacity_pow2,
+        })
+    }
+
+    #[inline]
+    fn header(&self) -> &InputStreamRingHeader {
+        unsafe { &*(self.base.as_ptr() as *const InputStreamRingHeader) }
+    }
+
+    #[inline]
+    fn slots_ptr(&self) -> *mut GestureTrailShmSlot {
+        unsafe {
+            self.base
+                .as_ptr()
+                .add(size_of::<InputStreamRingHeader>()) as *mut GestureTrailShmSlot
+        }
+    }
+
+    /// 无锁写入一条轨迹点（满载覆写最旧点，绝不阻塞高优输入线程）。
+    #[inline]
+    pub fn push_overwrite(&self, slot: GestureTrailShmSlot) {
+        let hdr = self.header();
+        let mask = self.capacity - 1;
+        let w = hdr.write_idx.value.load(Ordering::Relaxed);
+        let r = hdr.read_idx.value.load(Ordering::Acquire);
+        if w.wrapping_sub(r) >= self.capacity {
+            let next_r = w.wrapping_sub(self.capacity).wrapping_add(1);
+            hdr.read_idx.value.store(next_r, Ordering::Release);
+            hdr.drop_count.fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe {
+            self.slots_ptr().add((w & mask) as usize).write(slot);
+        }
+        hdr.write_idx
+            .value
+            .store(w.wrapping_add(1), Ordering::Release);
+    }
+
+    /// 无锁弹出一条轨迹点。
+    #[inline]
+    pub fn pop(&self) -> Option<GestureTrailShmSlot> {
+        let hdr = self.header();
+        let mask = self.capacity - 1;
+        let w = hdr.write_idx.value.load(Ordering::Acquire);
+        let mut r = hdr.read_idx.value.load(Ordering::Relaxed);
+        if w == r {
+            return None;
+        }
+        if w.wrapping_sub(r) > self.capacity {
+            r = w.wrapping_sub(self.capacity);
+        }
+        let slot = unsafe { self.slots_ptr().add((r & mask) as usize).read() };
+        hdr.read_idx
+            .value
+            .store(r.wrapping_add(1), Ordering::Release);
+        Some(slot)
+    }
+
+    #[inline]
+    pub fn len(&self) -> u32 {
+        let hdr = self.header();
+        let w = hdr.write_idx.value.load(Ordering::Acquire);
+        let r = hdr.read_idx.value.load(Ordering::Acquire);
+        w.wrapping_sub(r).min(self.capacity)
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// 跨进程 Win32 命名自动重置事件（带当前用户 + Medium-IL SACL，支持高权限 P1 直唤 Medium-IL P3）。
+pub struct NamedWakeEvent {
+    handle: HANDLE,
+}
+
+unsafe impl Send for NamedWakeEvent {}
+unsafe impl Sync for NamedWakeEvent {}
+
+impl NamedWakeEvent {
+    /// P1 创建命名 Auto-Reset Event。
+    pub fn create_named(name: &str) -> Result<Self, String> {
+        let wide: Vec<u16> = OsStr::new(name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        struct ScopedSd(PSECURITY_DESCRIPTOR);
+        impl Drop for ScopedSd {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    unsafe {
+                        let _ = LocalFree(Some(HLOCAL(self.0.0)));
+                    }
+                    self.0.0 = null_mut();
+                }
+            }
+        }
+        let mut scoped_sd = ScopedSd(PSECURITY_DESCRIPTOR::default());
+        let mut sa_opt: Option<SECURITY_ATTRIBUTES> = None;
+        if let Ok(sid) = query_current_process_user_sid() {
+            let sddl = build_current_user_pipe_sddl(&sid, true);
+            let wide_sddl: Vec<u16> = OsStr::new(&sddl)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut raw_sd = PSECURITY_DESCRIPTOR::default();
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(wide_sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut raw_sd,
+                    None,
+                )
+            }
+            .is_ok()
+                && !raw_sd.0.is_null()
+            {
+                scoped_sd.0 = raw_sd;
+                sa_opt = Some(SECURITY_ATTRIBUTES {
+                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: scoped_sd.0.0,
+                    bInheritHandle: false.into(),
+                });
+            }
+        }
+
+        let handle = unsafe {
+            CreateEventW(
+                sa_opt.as_ref().map(|sa| sa as *const SECURITY_ATTRIBUTES),
+                false,
+                false,
+                PCWSTR(wide.as_ptr()),
+            )
+            .map_err(|e| format!("CreateEventW({name}) failed: {e}"))?
+        };
+        if handle.is_invalid() || handle.0.is_null() {
+            return Err(format!("CreateEventW({name}) returned invalid handle"));
+        }
+        Ok(Self { handle })
+    }
+
+    /// P3 打开已由 P1 创建的命名事件（仅需 `SYNCHRONIZE | EVENT_MODIFY_STATE` 最小权限）。
+    pub fn open_named(name: &str) -> Result<Self, String> {
+        let wide: Vec<u16> = OsStr::new(name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let access = SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000 | EVENT_MODIFY_STATE.0);
+        let handle = unsafe {
+            OpenEventW(access, false, PCWSTR(wide.as_ptr()))
+                .map_err(|e| format!("OpenEventW({name}) failed: {e}"))?
+        };
+        if handle.is_invalid() || handle.0.is_null() {
+            return Err(format!("OpenEventW({name}) returned invalid handle"));
+        }
+        Ok(Self { handle })
+    }
+
+    #[inline]
+    pub fn signal(&self) {
+        if !self.handle.is_invalid() && !self.handle.0.is_null() {
+            unsafe {
+                let _ = SetEvent(self.handle);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn raw_handle(&self) -> HANDLE {
+        self.handle
+    }
+}
+
+impl Drop for NamedWakeEvent {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() && !self.handle.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+            self.handle = HANDLE::default();
+        }
+    }
 }
 
 /// 无锁跨进程 SPSC 环形队列安全视图（支持满载丢弃最旧策略与 `u32` 回绕安全）。
@@ -612,5 +897,43 @@ mod tests {
             let hdr = &*(p3_reattached.as_ptr() as *const FrameShmHeader);
             assert_eq!(hdr.color_profile_crc, 0x1234_5678);
         }
+    }
+
+    #[test]
+    fn gesture_trail_shm_ring_and_named_wake_event_roundtrip() {
+        let pid = std::process::id();
+        let shm_name = gesture_trail_shm_name("Tools3000RustDev", pid);
+        let ev_name = gesture_trail_wake_event_name("Tools3000RustDev", pid);
+        let total = gesture_trail_shm_total_bytes(32);
+
+        let mut host_shm = SharedMemoryMapping::create_named_rw(&shm_name, total).unwrap();
+        let host_base = NonNull::new(host_shm.as_mut_ptr().unwrap()).unwrap();
+        let producer = unsafe { GestureTrailRingView::init_in_buffer(host_base, 32) }.unwrap();
+        let host_ev = NamedWakeEvent::create_named(&ev_name).unwrap();
+
+        let mut client_shm = SharedMemoryMapping::open_named(&shm_name, total, true).unwrap();
+        let client_base = NonNull::new(client_shm.as_mut_ptr().unwrap()).unwrap();
+        let consumer = unsafe { GestureTrailRingView::attach(client_base) }.unwrap();
+        let client_ev = NamedWakeEvent::open_named(&ev_name).unwrap();
+
+        producer.push_overwrite(GestureTrailShmSlot {
+            epoch: 42,
+            x: 1234,
+            y: 567,
+            flags: 0,
+            timestamp_ms: 999,
+            _reserved: [0; 2],
+        });
+        host_ev.signal();
+
+        let wait = unsafe {
+            windows::Win32::System::Threading::WaitForSingleObject(client_ev.raw_handle(), 100)
+        };
+        assert_eq!(wait.0, 0);
+        let got = consumer.pop().expect("pop gesture trail slot");
+        assert_eq!(got.epoch, 42);
+        assert_eq!(got.x, 1234);
+        assert_eq!(got.y, 567);
+        assert!(consumer.is_empty());
     }
 }

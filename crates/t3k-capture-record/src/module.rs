@@ -157,7 +157,7 @@ impl Default for RecordingSettings {
             hide_desktop_icons: false,
             hide_taskbar: false,
             typing_auto_zoom: false,
-            hide_indicator_in_capture: true,
+            hide_indicator_in_capture: false,
             copy_to_clipboard: false,
             studio_mode: true,
             studio_auto_zoom: true,

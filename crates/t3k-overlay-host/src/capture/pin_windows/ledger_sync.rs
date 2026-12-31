@@ -2,18 +2,22 @@
 
 use std::collections::VecDeque;
 use std::mem::size_of;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use std::time::Instant;
 
-use serde_json::json;
+use serde_json::{Value, json};
+use t3k_capture_pin::{PinSessionRecord as DiskPinSessionRecord, PinSessionStore};
+use t3k_graphics::RectI;
 use t3k_ipc::{FrameShmHeader, SharedMemoryMapping};
 use t3k_logging::t3k_warn;
 use t3k_system::encode_base64;
 
 use super::{
-    PinHostDefaults, PinHostInstance, build_pin_host_instance_with_defaults, pin_registry,
+    NEXT_PIN_ID, PinHostDefaults, PinHostInstance, build_pin_host_instance_with_defaults,
+    pin_registry,
 };
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 #[allow(unused_imports)]
@@ -26,8 +30,8 @@ use crate::capture::pin_window_native::{
 use crate::capture::pin_windows::query_work_area_for_rect;
 use crate::surface_host::mark_layered_windows_visible_batch;
 use crate::ipc_client::OverlayIpcClient;
-use crate::ledger_restore::RestoredPinEntry;
-use crate::native_win::now_epoch_ms;
+use crate::ledger_restore::{LedgerPinRecord, LedgerRectDto, RestoredPinEntry};
+use crate::native_win::{load_sandbox_config, now_epoch_ms};
 use crate::theme_sync::OverlayThemeHub;
 
 const METADATA_SYNC_THROTTLE_MS: u64 = 120;
@@ -314,6 +318,7 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
     let mut visible_tags = Vec::with_capacity(entries.len());
     for entry in entries {
         let rec = &entry.record;
+        NEXT_PIN_ID.fetch_max(rec.pin_id.saturating_add(1), Ordering::AcqRel);
         let rect = rec.rect.to_rect_i();
         let existing_hwnd = reg
             .instances
@@ -356,6 +361,18 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
         }
         if inst.rotation_deg != 0 || inst.flip_h || inst.flip_v || inst.grayscale || inst.inverted {
             inst.rebuild_transformed_cache();
+        }
+        if rec.collapsed {
+            inst.border_chrome.visible = false;
+            let uw = ((inst.base_width.max(1) as f32) * rec.zoom_scale.max(0.05))
+                .round()
+                .max(40.0) as i32;
+            let uh = ((inst.base_height.max(1) as f32) * rec.zoom_scale.max(0.05))
+                .round()
+                .max(40.0) as i32;
+            let cx = rect.left + rect.width() / 2;
+            let cy = rect.top + rect.height() / 2;
+            inst.unfolded_rect = Some(RectI::from_xywh(cx - uw / 2, cy - uh / 2, uw, uh));
         }
         let main_res = if let Some(ctx) = batch_ctx.as_mut() {
             sync_pin_main_window_fast_batch_ctx(&mut inst, ctx)
@@ -406,6 +423,162 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
         mark_layered_windows_visible_batch(&visible_tags, now_epoch_ms());
     }
     refresh_global_group_bar_window_fast();
+}
+
+/// 查询当前配置是否启用开机/启动恢复贴图 (`/capture/restorePinsOnStartup`, 默认 `true`)。
+#[allow(dead_code)]
+pub fn is_restore_pins_on_startup_enabled() -> bool {
+    load_sandbox_config()
+        .get("capture")
+        .and_then(|c| c.get("restorePinsOnStartup"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// 将 P3 当前活跃贴图实例直接原子持久化至 `PinSessionStore`。
+#[allow(dead_code)]
+pub fn save_live_pins_to_session_store(session_dir: &Path) -> Result<usize, String> {
+    let entries: Vec<(DiskPinSessionRecord, t3k_graphics::ImageBuf)> = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let active_filter = reg.global_group_bar.active_filter;
+        let all_hidden = reg.all_hidden_flag;
+        let mut out = Vec::with_capacity(reg.instances.len());
+        for inst in reg.instances.values_mut() {
+            inst.ensure_hot_image_materialized();
+            let tr_mode = if inst.translate_bar.visible
+                || !inst.translate_state.translated_lines.is_empty()
+            {
+                translate_mode_str(inst.translate_state.mode).to_string()
+            } else {
+                String::new()
+            };
+            let tr_lang = if !inst.translate_bar.target_lang.is_empty() {
+                inst.translate_bar.target_lang.clone()
+            } else {
+                inst.translate_state.target_lang.clone()
+            };
+            let rec = DiskPinSessionRecord {
+                id: inst.pin_id.to_string(),
+                media_file: String::new(),
+                rect: inst.rect,
+                orig_width: inst.image.width(),
+                orig_height: inst.image.height(),
+                scale: inst.zoom_scale,
+                opacity: inst.opacity,
+                group_id: inst.group_id.trim().parse::<i32>().unwrap_or(0),
+                collapsed: inst.collapsed,
+                always_on_top: inst.always_on_top,
+                click_through: inst.click_through,
+                show_shadow: inst.border_chrome.show_shadow,
+                show_border: inst.border_chrome.show_border,
+                inverted: inst.inverted,
+                grayscale: inst.grayscale,
+                note: inst.note_caption.caption.clone(),
+                source_text: inst.pinned_source_text.clone(),
+                dpi: inst.dpi,
+                locked: inst.locked,
+                sidecar_key: inst.sidecar_key.clone(),
+                clipboard_item_id: inst.clipboard_item_id,
+                content_hash: inst.content_hash.clone(),
+                rotation_deg: inst.rotation_deg,
+                flip_h: inst.flip_h,
+                flip_v: inst.flip_v,
+                translate_mode: tr_mode,
+                translate_target_lang: tr_lang,
+            };
+            out.push((rec, inst.image.clone()));
+        }
+        let _ = (active_filter, all_hidden);
+        out
+    };
+    let (active_filter, all_hidden) = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        (reg.global_group_bar.active_filter, reg.all_hidden_flag)
+    };
+    PinSessionStore::new(session_dir.to_path_buf()).save_session_entries(
+        &entries,
+        active_filter,
+        all_hidden,
+    )
+}
+
+/// 从指定 `PinSessionStore` 目录加载会话（遵循 `/capture/restorePinsOnStartup` 开关）并重建桌面贴图。
+#[allow(dead_code)]
+pub fn restore_pins_from_session_store(
+    session_dir: &Path,
+    monitor_work_areas: &[RectI],
+    primary_work_area: RectI,
+) -> Result<usize, String> {
+    if !is_restore_pins_on_startup_enabled() {
+        return Ok(0);
+    }
+    let store = PinSessionStore::new(session_dir.to_path_buf());
+    let Some(loaded) = store.load_session(monitor_work_areas, primary_work_area)? else {
+        return Ok(0);
+    };
+    let items = loaded.items;
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let mut next_id = NEXT_PIN_ID.load(Ordering::Acquire).max(100);
+    let mut restored_entries = Vec::with_capacity(items.len());
+    for (rec, img) in items {
+        let pin_id = rec
+            .id
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|&v| v != 0)
+            .unwrap_or_else(|| {
+                let id = next_id;
+                next_id = next_id.saturating_add(1);
+                id
+            });
+        next_id = next_id.max(pin_id.saturating_add(1));
+        restored_entries.push(RestoredPinEntry {
+            record: LedgerPinRecord {
+                pin_id,
+                rect: LedgerRectDto {
+                    x: rec.rect.left,
+                    y: rec.rect.top,
+                    width: rec.rect.width().max(1),
+                    height: rec.rect.height().max(1),
+                },
+                dpi: rec.dpi.max(96),
+                opacity: rec.opacity,
+                zoom_scale: rec.scale,
+                collapsed: rec.collapsed,
+                locked: rec.locked,
+                click_through: rec.click_through,
+                group_id: if rec.group_id > 0 {
+                    rec.group_id.to_string()
+                } else {
+                    String::new()
+                },
+                note_text: rec.note,
+                shm_mapping_name: String::new(),
+                sidecar_key: rec.sidecar_key,
+                width: img.width(),
+                height: img.height(),
+                stride: img.stride() as u32,
+                color_profile_crc: 0,
+                rotation_deg: rec.rotation_deg,
+                flip_h: rec.flip_h,
+                flip_v: rec.flip_v,
+                grayscale: rec.grayscale,
+                inverted: rec.inverted,
+                translate_mode: rec.translate_mode,
+                translate_target_lang: rec.translate_target_lang,
+                clipboard_item_id: rec.clipboard_item_id,
+                content_hash: rec.content_hash,
+            },
+            image: img,
+            no_activate: true,
+        });
+    }
+    let count = restored_entries.len();
+    apply_restored_pins_from_ledger(&restored_entries);
+    Ok(count)
 }
 
 #[cfg(test)]

@@ -6,5 +6,6 @@ pub mod deep_ocr_session;
 pub mod deep_postprocess;
 #[cfg(feature = "worker-ort")]
 pub mod ort_runtime;
+pub mod preprocess;
 pub mod tile_detector;
 pub mod winrt_ocr;

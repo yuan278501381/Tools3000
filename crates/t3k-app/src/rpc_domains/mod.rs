@@ -160,6 +160,8 @@ pub const ASYNC_RPC_METHODS: &[&str] = &[
     "backup.syncNow",
     "windowManager.browseExecutable",
     "windowManager.browseFolder",
+    "windowManager.captureWorkspace",
+    "windowManager.startWorkspaceCapture",
     // 同源防阻塞：剪贴板历史查询与 OLE 拖放纳入异步池
     "clipboard.queryItems",
     "clipboard.queryTrash",
@@ -998,10 +1000,18 @@ mod tests {
     use super::*;
 
     fn make_full_test_root(tag: &str) -> HostCompositionRoot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static RPC_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = RPC_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kRpcDomains_{tag}_{}", std::process::id());
+        ns.prefix = format!("T3kRpcDomains_{tag}_{}_{}_{}", std::process::id(), nanos, seq);
         ns.allow_scm_service = false;
         let data_dir = std::env::temp_dir().join(&ns.prefix);
+        let _ = std::fs::remove_dir_all(&data_dir);
         HostCompositionRoot::bootstrap(crate::composition::HostBootConfig::for_probe(
             ns, data_dir,
         ))

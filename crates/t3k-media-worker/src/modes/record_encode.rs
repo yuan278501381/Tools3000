@@ -9,9 +9,11 @@
 use std::ffi::{CString, c_int, c_void};
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use t3k_capture_record::constants::MF_DEFAULT_AUDIO_FRAME_SAMPLES;
+use t3k_capture_record::constants::{
+    MF_DEFAULT_AUDIO_FRAME_SAMPLES, REC_INIT_TIMEOUT_MS, TOTAL_HW_PROBE_BUDGET_MS,
+};
 use t3k_capture_record::ffmpeg_ffi::{
     AV_CODEC_FLAG_GLOBAL_HEADER, AV_CODEC_ID_AAC, AV_CODEC_ID_OPUS, AV_COL_PRI_BT709,
     AV_COL_RANGE_MPEG, AV_COL_SPC_BT709, AV_COL_TRC_BT709, AV_OPT_SEARCH_CHILDREN,
@@ -26,8 +28,9 @@ use t3k_capture_record::{
     RecInitReplyWire, RecInitWire, RecVideoFrameWire, RecWirePixelFormat, RecordEncoderMode,
     RecordFormat, StagedShmVideoFrame, build_dual_track_encoder_candidate_plan,
     convert_bgr_to_nv12_bt709, detect_primary_gpu_identity, hns_to_samples,
-    is_native_d3d11_mf_codec, probe_mf_d3d11_hardware_encoders, read_ipc_string,
-    resolve_actual_hardware_encoder_flag, split_csv_tokens, write_ipc_string,
+    is_hardware_encoder_codec_name, is_native_d3d11_mf_codec, probe_mf_d3d11_hardware_encoders,
+    read_ipc_string, resolve_actual_hardware_encoder_flag, run_with_timeout_budget,
+    split_csv_tokens, write_ipc_string,
 };
 use t3k_logging::{TraceScope, t3k_info, t3k_warn};
 
@@ -107,6 +110,62 @@ pub trait RecordEncoderFactory: Send + Sync {
 /// 真实双轨录屏编码器工厂。
 pub struct DualTrackRecordEncoderFactory;
 
+impl DualTrackRecordEncoderFactory {
+    fn select_and_open_candidate_with_budget<S, TProbe, FProbe, FTryCand>(
+        encoder_mode: RecordEncoderMode,
+        plan: &[S],
+        hw_probe_budget_ms: u64,
+        init_timeout_ms: u64,
+        probe_mf_fn: FProbe,
+        mut try_open_cand: FTryCand,
+    ) -> Result<(Box<dyn RecordEncoderBackend>, RecordInitOutcome), String>
+    where
+        S: AsRef<str>,
+        TProbe: Send + 'static,
+        FProbe: FnOnce() -> TProbe + Send + 'static,
+        FTryCand:
+            FnMut(&str, Option<&TProbe>) -> Option<(Box<dyn RecordEncoderBackend>, RecordInitOutcome)>,
+    {
+        let probe_started = Instant::now();
+        let mf_probe = if encoder_mode != RecordEncoderMode::SoftwareOnly {
+            let timed = run_with_timeout_budget(hw_probe_budget_ms, probe_mf_fn);
+            if timed.timed_out {
+                t3k_warn!(
+                    "DualTrackRecordEncoderFactory: MF D3D11 探测超出 {}ms 预算，主动放弃硬编探测并降级软编",
+                    hw_probe_budget_ms
+                );
+            }
+            timed.value
+        } else {
+            None
+        };
+
+        for cand_item in plan {
+            let cand = cand_item.as_ref();
+            let elapsed_ms = probe_started.elapsed().as_millis() as u64;
+            let is_hw = is_hardware_encoder_codec_name(cand) || is_native_d3d11_mf_codec(cand);
+            if is_hw && (elapsed_ms >= hw_probe_budget_ms || elapsed_ms >= init_timeout_ms) {
+                t3k_warn!(
+                    "DualTrackRecordEncoderFactory: 已耗时 {}ms（探测预算={}ms / 总超时={}ms），跳过硬件候选 {} 直降软编",
+                    elapsed_ms,
+                    hw_probe_budget_ms,
+                    init_timeout_ms,
+                    cand
+                );
+                continue;
+            }
+            if elapsed_ms >= init_timeout_ms && cand != "libx264" && cand != "libopenh264" {
+                continue;
+            }
+            if let Some(res) = try_open_cand(cand, mf_probe.as_ref()) {
+                return Ok(res);
+            }
+        }
+
+        Err("no_supported_media_encoder_runtime_available".to_string())
+    }
+}
+
 impl RecordEncoderFactory for DualTrackRecordEncoderFactory {
     fn create_session(
         &self,
@@ -148,88 +207,96 @@ impl RecordEncoderFactory for DualTrackRecordEncoderFactory {
             ));
         }
 
-        let mf_probe = if params.encoder_mode != RecordEncoderMode::SoftwareOnly {
-            Some(probe_mf_d3d11_hardware_encoders())
-        } else {
-            None
-        };
         let ff_api = FfmpegDynamicApi::global();
-
         let area = (params.width as f64) * (params.height as f64);
         let area_scale = (area / (1920.0 * 1080.0)).clamp(0.5, 6.0);
         let min_area_bitrate = (area_scale * 8_500_000.0).round() as u64;
         let target_bitrate = ((params.bitrate_mbps as u64) * 1_000_000).max(min_area_bitrate);
 
-        for cand in &plan {
-            // 轨道 2：纯 Windows 原生 D3D11 + Media Foundation 真实硬件 MFT
-            if is_native_d3d11_mf_codec(cand) {
-                let is_hevc = cand.starts_with("hevc");
-                let has_hw_mft = mf_probe.as_ref().is_some_and(|p| {
-                    if is_hevc {
-                        p.hevc_hardware_mft_available
-                    } else {
-                        p.h264_hardware_mft_available
+        Self::select_and_open_candidate_with_budget(
+            params.encoder_mode,
+            &plan,
+            TOTAL_HW_PROBE_BUDGET_MS,
+            REC_INIT_TIMEOUT_MS as u64,
+            probe_mf_d3d11_hardware_encoders,
+            |cand, mf_probe_opt| {
+                let mf_probe = mf_probe_opt.cloned();
+                // 轨道 2：纯 Windows 原生 D3D11 + Media Foundation 真实硬件 MFT
+                if is_native_d3d11_mf_codec(cand) {
+                    let is_hevc = cand.starts_with("hevc");
+                    let has_hw_mft = mf_probe.as_ref().is_some_and(|p| {
+                        if is_hevc {
+                            p.hevc_hardware_mft_available
+                        } else {
+                            p.h264_hardware_mft_available
+                        }
+                    });
+                    if !has_hw_mft {
+                        return None;
                     }
-                });
-                if !has_hw_mft {
-                    continue;
-                }
-                on_probe_codec(cand);
-                let mf_cfg = MfD3d11EncoderConfig {
-                    codec: if is_hevc {
-                        MfVideoCodec::Hevc
-                    } else {
-                        MfVideoCodec::H264
-                    },
-                    width: params.width,
-                    height: params.height,
-                    fps: params.fps,
-                    bitrate_bps: target_bitrate,
-                    enable_audio: params.enable_audio,
-                    audio_sample_rate: params.audio_sample_rate,
-                    audio_channels: params.audio_channels,
-                    output_path_utf8: params.output_path_utf8.clone(),
-                };
-                let mut enc = MfD3d11Encoder::new();
-                if let Ok(info) = enc.initialize(mf_cfg)
-                    && info.ok
-                    && info.hardware_verified
-                {
-                    on_probe_codec("");
-                    let hw_flag =
-                        resolve_actual_hardware_encoder_flag(&info.encoder_id, 0, info.hardware_verified);
-                    return Ok((
-                        Box::new(MfD3d11BackendAdapter {
-                            inner: enc,
-                            audio_sample_rate: params.audio_sample_rate,
-                        }),
-                        RecordInitOutcome {
-                            encoder_name: info.encoder_id,
-                            hardware_encoder: hw_flag,
-                            audio_enabled: info.audio_enabled,
-                            audio_encoder_name: info.audio_encoder_name,
-                            audio_frame_samples: info.audio_frame_samples,
+                    on_probe_codec(cand);
+                    let mf_cfg = MfD3d11EncoderConfig {
+                        codec: if is_hevc {
+                            MfVideoCodec::Hevc
+                        } else {
+                            MfVideoCodec::H264
                         },
-                    ));
-                }
-                on_probe_codec("");
-                continue;
-            }
-
-            // 轨道 1 / 兼容层 / 软编：按需动态加载 FFmpeg 音视频编码 + MP4/MKV/WebM 复用
-            if ff_api.has_encode_mux_api() {
-                on_probe_codec(cand);
-                if let Ok((backend, outcome)) =
-                    FfmpegMuxEncoderBackend::try_open(ff_api, params, cand, target_bitrate, &mf_probe)
-                {
+                        width: params.width,
+                        height: params.height,
+                        fps: params.fps,
+                        bitrate_bps: target_bitrate,
+                        enable_audio: params.enable_audio,
+                        audio_sample_rate: params.audio_sample_rate,
+                        audio_channels: params.audio_channels,
+                        output_path_utf8: params.output_path_utf8.clone(),
+                    };
+                    let mut enc = MfD3d11Encoder::new();
+                    if let Ok(info) = enc.initialize(mf_cfg)
+                        && info.ok
+                        && info.hardware_verified
+                    {
+                        on_probe_codec("");
+                        let hw_flag = resolve_actual_hardware_encoder_flag(
+                            &info.encoder_id,
+                            0,
+                            info.hardware_verified,
+                        );
+                        return Some((
+                            Box::new(MfD3d11BackendAdapter {
+                                inner: enc,
+                                audio_sample_rate: params.audio_sample_rate,
+                            }),
+                            RecordInitOutcome {
+                                encoder_name: info.encoder_id,
+                                hardware_encoder: hw_flag,
+                                audio_enabled: info.audio_enabled,
+                                audio_encoder_name: info.audio_encoder_name,
+                                audio_frame_samples: info.audio_frame_samples,
+                            },
+                        ));
+                    }
                     on_probe_codec("");
-                    return Ok((Box::new(backend), outcome));
+                    return None;
                 }
-                on_probe_codec("");
-            }
-        }
 
-        Err("no_supported_media_encoder_runtime_available".to_string())
+                // 轨道 1 / 兼容层 / 软编：按需动态加载 FFmpeg 音视频编码 + MP4/MKV/WebM 复用
+                if ff_api.has_encode_mux_api() {
+                    on_probe_codec(cand);
+                    if let Ok((backend, outcome)) = FfmpegMuxEncoderBackend::try_open(
+                        ff_api,
+                        params,
+                        cand,
+                        target_bitrate,
+                        &mf_probe,
+                    ) {
+                        on_probe_codec("");
+                        return Some((Box::new(backend), outcome));
+                    }
+                    on_probe_codec("");
+                }
+                None
+            },
+        )
     }
 }
 
@@ -384,16 +451,21 @@ impl FfmpegMuxEncoderBackend {
                 c_out.as_ptr(),
             )
         };
-        if alloc_res < 0 || fmt_ctx.is_null() {
+        let Some(mut fmt_nn) = std::ptr::NonNull::new(fmt_ctx.cast::<AvFormatContextPrefix>())
+        else {
+            return Err(format!("avformat_alloc_output_context2_failed:{alloc_res}"));
+        };
+        if alloc_res < 0 {
+            unsafe { api.avformat_free_context(fmt_nn.as_ptr().cast()) };
             return Err(format!("avformat_alloc_output_context2_failed:{alloc_res}"));
         }
 
         let oformat_flags = unsafe {
-            let fc = &*(fmt_ctx.cast::<AvFormatContextPrefix>());
-            if fc.oformat.is_null() {
-                0
+            let fc = fmt_nn.as_ref();
+            if let Some(ofmt) = std::ptr::NonNull::new(fc.oformat.cast_mut()) {
+                ofmt.as_ref().flags
             } else {
-                (*fc.oformat).flags
+                0
             }
         };
 
@@ -755,7 +827,7 @@ impl FfmpegMuxEncoderBackend {
         }
 
         if (oformat_flags & AVFMT_NOFILE) == 0 {
-            let pb_ptr = unsafe { &mut (*(fmt_ctx.cast::<AvFormatContextPrefix>())).pb };
+            let pb_ptr = unsafe { &mut fmt_nn.as_mut().pb };
             if unsafe { api.avio_open(pb_ptr, c_out.as_ptr(), AVIO_FLAG_WRITE) } < 0 {
                 return Err("avio_open_failed".to_string());
             }
@@ -777,13 +849,17 @@ impl FfmpegMuxEncoderBackend {
         }
         backend.header_written = true;
 
-        backend.video_frame = api.av_frame_alloc();
+        let raw_vframe = api.av_frame_alloc();
+        backend.video_frame = raw_vframe;
         backend.video_pkt = api.av_packet_alloc();
-        if backend.video_frame.is_null() || backend.video_pkt.is_null() {
+        let Some(mut vf_nn) = std::ptr::NonNull::new(raw_vframe.cast::<AvFramePrefix>()) else {
+            return Err("av_frame_or_packet_alloc_failed".to_string());
+        };
+        if backend.video_pkt.is_null() {
             return Err("av_frame_or_packet_alloc_failed".to_string());
         }
         unsafe {
-            let vf = &mut *(backend.video_frame.cast::<AvFramePrefix>());
+            let vf = vf_nn.as_mut();
             vf.format = pix_fmt as c_int;
             vf.width = params.width as c_int;
             vf.height = params.height as c_int;
@@ -791,7 +867,7 @@ impl FfmpegMuxEncoderBackend {
             vf.color_primaries = AV_COL_PRI_BT709;
             vf.color_trc = AV_COL_TRC_BT709;
             vf.color_range = AV_COL_RANGE_MPEG;
-            if api.av_frame_get_buffer(backend.video_frame, 0) < 0 {
+            if api.av_frame_get_buffer(vf_nn.as_ptr().cast(), 0) < 0 {
                 return Err("av_frame_get_buffer_video_failed".to_string());
             }
         }
@@ -1398,12 +1474,20 @@ impl RecordEncodeHostClient {
             .map_err(|e| WorkerError::Io(e.to_string()))?;
         self.pipe.flush_buffers();
 
+        let init_started = Instant::now();
         let reply = RecInitReplyWire::read_from(&mut self.pipe)
             .map_err(|e| WorkerError::Protocol(e.to_string()))?;
         let enc_name =
             read_ipc_string(&mut self.pipe).map_err(|e| WorkerError::Protocol(e.to_string()))?;
         let audio_name =
             read_ipc_string(&mut self.pipe).map_err(|e| WorkerError::Protocol(e.to_string()))?;
+        if init_started.elapsed().as_millis() > REC_INIT_TIMEOUT_MS as u128 {
+            t3k_warn!(
+                "RecordEncodeHostClient::init 耗时 {}ms 超出 {}ms 预算",
+                init_started.elapsed().as_millis(),
+                REC_INIT_TIMEOUT_MS
+            );
+        }
         Ok((reply, enc_name, audio_name))
     }
 
@@ -1941,5 +2025,86 @@ mod tests {
         assert_eq!(guard[1], (100_000, 480, 0.35));
         assert_eq!(guard[2], (200_000, 480, 0.35));
         assert_eq!(guard[3], (300_000, 480, 0.35));
+    }
+
+    #[test]
+    fn record_init_exceeding_6000ms_triggers_soft_encoder_fallback() {
+        use t3k_capture_record::resolve_encoder_init_with_timeout_budget;
+
+        assert_eq!(TOTAL_HW_PROBE_BUDGET_MS, 4_500);
+        assert_eq!(REC_INIT_TIMEOUT_MS, 6_000);
+
+        let (chosen, timed_out) = resolve_encoder_init_with_timeout_budget(
+            35,
+            || {
+                std::thread::sleep(Duration::from_millis(160));
+                Ok::<_, String>("hevc_amf".to_string())
+            },
+            || "libx264".to_string(),
+        );
+        assert!(timed_out);
+        assert_eq!(chosen, "libx264");
+    }
+
+    #[test]
+    fn dual_track_factory_probe_budget_skips_hardware_candidates_to_software() {
+        struct DummySoftBackend;
+        impl RecordEncoderBackend for DummySoftBackend {
+            fn encode_video_frame(
+                &mut self,
+                _shm_pixels: &[u8],
+                _frame: &RecVideoFrameWire,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn encode_audio_chunk(
+                &mut self,
+                _interleaved_f32_pcm: &[f32],
+                _chunk: &RecAudioChunkWire,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn finalize(&mut self) -> Result<bool, String> {
+                Ok(true)
+            }
+            fn abort(&mut self) {}
+        }
+
+        let mut probed: Vec<String> = Vec::new();
+        let plan = ["h264_mf_d3d11", "h264_nvenc", "hevc_qsv", "libx264"];
+
+        let res = DualTrackRecordEncoderFactory::select_and_open_candidate_with_budget(
+            RecordEncoderMode::Auto,
+            &plan,
+            25,  // hw_probe_budget_ms 较短以触发探测预算超限
+            45,  // init_timeout_ms
+            || {
+                std::thread::sleep(Duration::from_millis(110));
+                true
+            },
+            |cand, mf_probe_opt| {
+                probed.push(cand.to_string());
+                assert!(mf_probe_opt.is_none(), "探测超时后 mf_probe 必须放弃结果");
+                if cand == "libx264" {
+                    Some((
+                        Box::new(DummySoftBackend) as Box<dyn RecordEncoderBackend>,
+                        RecordInitOutcome {
+                            encoder_name: "libx264".to_string(),
+                            hardware_encoder: false,
+                            audio_enabled: false,
+                            audio_encoder_name: String::new(),
+                            audio_frame_samples: MF_DEFAULT_AUDIO_FRAME_SAMPLES,
+                        },
+                    ))
+                } else {
+                    None
+                }
+            },
+        );
+        let (_backend, outcome) = res.expect("超预算后应成功降级至 libx264");
+        assert_eq!(outcome.encoder_name, "libx264");
+        assert!(!outcome.hardware_encoder);
+        // 所有硬件候选均应被预算熔断跳过，仅实际打开软编 libx264
+        assert_eq!(probed, vec!["libx264".to_string()]);
     }
 }

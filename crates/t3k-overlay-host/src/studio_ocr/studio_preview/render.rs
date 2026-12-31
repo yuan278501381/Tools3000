@@ -837,6 +837,7 @@ pub fn render_studio_preview_snapshot_to_d2d(
         None,
         InlineEditTarget::None,
         "",
+        None,
         false,
         false,
     );
@@ -930,6 +931,7 @@ pub(crate) fn render_studio_scene_to_d2d(
     hover_sec: Option<f64>,
     inline_target: InlineEditTarget,
     inline_buf: &str,
+    inline_sel: Option<(usize, usize)>,
     can_undo: bool,
     can_redo: bool,
 ) {
@@ -951,6 +953,7 @@ pub(crate) fn render_studio_scene_to_d2d(
         selected_annot_idx,
         inline_target,
         inline_buf,
+        inline_sel,
     );
 
     // 4. 中央演播室舞台
@@ -1006,6 +1009,7 @@ pub(crate) fn render_studio_scene_to_d2d(
         hovered,
         inline_target,
         inline_buf,
+        inline_sel,
     );
 
     // 8. 顶栏与时间轴工具按钮悬停微晶玻璃 Tooltip + 快捷键键帽胶囊（DIP 逻辑坐标系，零遮挡防裁切）

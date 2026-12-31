@@ -421,114 +421,139 @@ pub fn try_handle_collage_window_msg(
     };
 
     let ctrl_down = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16) & 0x8000 != 0 };
-    let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() else {
-        return None;
+    // 严格遵守零锁内 Win32 派发铁律：先在锁内更新状态并记录 capture_op，释锁后再调用 SetCapture / ReleaseCapture。
+    let (outcome, capture_op) = {
+        let mut g = if msg == WM_CAPTURECHANGED {
+            match CaptureOverlayMultiMonitor::global().try_lock() {
+                Ok(g) => g,
+                Err(_) => return None,
+            }
+        } else {
+            match CaptureOverlayMultiMonitor::global().lock() {
+                Ok(g) => g,
+                Err(_) => return None,
+            }
+        };
+        if !g.active {
+            return None;
+        }
+
+        // 入口：未激活拼图时，已有选区且用户在选区外按住 Ctrl + 左键按下 -> 自动启动多区拼图采集！
+        if !g.collage.active() {
+            if msg == WM_LBUTTONDOWN
+                && ctrl_down
+                && let Some(pt) = pt_screen
+                && can_start_collage_capture(&g)
+                && let Some(sel) =
+                    crate::capture::live_window::input_handler::current_selection_rect(&g)
+            {
+                let in_sel = pt.0 >= sel.left
+                    && pt.0 <= sel.right
+                    && pt.1 >= sel.top
+                    && pt.1 <= sel.bottom;
+                let vb = g.virtual_bounds;
+                if !in_sel && g.collage.start_with_first_region(sel, Some(pt), vb) {
+                    g.close_all_popups(false);
+                    (Some(CollageActionOutcome::Redraw), Some(true))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            let bounds = g.virtual_bounds;
+            match msg {
+                WM_MOUSEMOVE => {
+                    if let Some(pt) = pt_screen {
+                        g.cursor_pos = pt;
+                        g.scene.current_cursor = pt;
+                        if g.collage.dragging {
+                            g.collage.end = pt;
+                        } else {
+                            let next_hover = g.collage.hit(pt);
+                            if next_hover != g.collage.hover {
+                                g.collage.hover = next_hover;
+                            }
+                        }
+                    }
+                    (Some(CollageActionOutcome::Redraw), None)
+                }
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                    let mut want_cap = None;
+                    if let Some(pt) = pt_screen {
+                        g.collage.pressed = g.collage.hit(pt);
+                        if g.collage.pressed < 0 {
+                            g.collage.start = pt;
+                            g.collage.end = pt;
+                            g.collage.dragging = true;
+                            g.collage.rejected = false;
+                        }
+                        want_cap = Some(true);
+                    }
+                    (Some(CollageActionOutcome::Redraw), want_cap)
+                }
+                WM_LBUTTONUP => {
+                    let pressed = g.collage.pressed;
+                    g.collage.pressed = -1;
+                    let mut out = CollageActionOutcome::Redraw;
+                    if let Some(pt) = pt_screen {
+                        if g.collage.dragging {
+                            g.collage.end = pt;
+                            g.collage.finish_drag(bounds);
+                        }
+                        if pressed >= 0 && g.collage.hit(pt) == pressed {
+                            out = perform_collage_button(&mut g, pressed);
+                        }
+                    }
+                    // 松手后脱锁释放鼠标捕获，避免阻塞外部切窗或同步 WM_CAPTURECHANGED 抢清状态
+                    (Some(out), Some(false))
+                }
+                WM_RBUTTONUP => {
+                    let out = if !g.collage.dragging && g.collage.pressed < 0 {
+                        if let Some(pt) = pt_screen
+                            && g.collage.hit(pt) == 2
+                            && g.collage.regions.len() >= 2
+                        {
+                            CollageActionOutcome::QuickSaveComposed
+                        } else {
+                            perform_collage_button(&mut g, 1)
+                        }
+                    } else {
+                        CollageActionOutcome::Redraw
+                    };
+                    (Some(out), None)
+                }
+                WM_CAPTURECHANGED | WM_CANCELMODE => {
+                    if msg == WM_CAPTURECHANGED && (lparam.0 as usize) == (hwnd.0 as usize) {
+                        (Some(CollageActionOutcome::Redraw), None)
+                    } else {
+                        g.collage.pressed = -1;
+                        if g.collage.dragging {
+                            g.collage.undo();
+                        }
+                        let cap_op = if msg == WM_CANCELMODE { Some(false) } else { None };
+                        (Some(CollageActionOutcome::Redraw), cap_op)
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    let vk = wparam.0 as u16;
+                    (Some(handle_collage_key_down(&mut g, vk, ctrl_down)), None)
+                }
+                _ => (None, None),
+            }
+        }
     };
-    if !g.active {
-        return None;
+    match capture_op {
+        Some(true) => unsafe {
+            let _ = SetCapture(hwnd);
+        },
+        Some(false) => unsafe {
+            let _ = ReleaseCapture();
+        },
+        None => {}
     }
-
-    // 入口：未激活拼图时，已有选区且用户在选区外按住 Ctrl + 左键按下 -> 自动启动多区拼图采集！
-    if !g.collage.active() {
-        if msg == WM_LBUTTONDOWN
-            && ctrl_down
-            && let Some(pt) = pt_screen
-            && can_start_collage_capture(&g)
-            && let Some(sel) = crate::capture::live_window::input_handler::current_selection_rect(&g)
-        {
-            let in_sel = pt.0 >= sel.left && pt.0 <= sel.right && pt.1 >= sel.top && pt.1 <= sel.bottom;
-            let vb = g.virtual_bounds;
-            if !in_sel && g.collage.start_with_first_region(sel, Some(pt), vb) {
-                g.close_all_popups(false);
-                unsafe {
-                    let _ = SetCapture(hwnd);
-                }
-                return Some(CollageActionOutcome::Redraw);
-            }
-        }
-        return None;
-    }
-
-    let bounds = g.virtual_bounds;
-    match msg {
-        WM_MOUSEMOVE => {
-            if let Some(pt) = pt_screen {
-                g.cursor_pos = pt;
-                g.scene.current_cursor = pt;
-                if g.collage.dragging {
-                    g.collage.end = pt;
-                    return Some(CollageActionOutcome::Redraw);
-                }
-                let next_hover = g.collage.hit(pt);
-                if next_hover != g.collage.hover {
-                    g.collage.hover = next_hover;
-                    return Some(CollageActionOutcome::Redraw);
-                }
-            }
-            Some(CollageActionOutcome::Redraw)
-        }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            if let Some(pt) = pt_screen {
-                g.collage.pressed = g.collage.hit(pt);
-                if g.collage.pressed < 0 {
-                    g.collage.start = pt;
-                    g.collage.end = pt;
-                    g.collage.dragging = true;
-                    g.collage.rejected = false;
-                }
-                unsafe {
-                    let _ = SetCapture(hwnd);
-                }
-            }
-            Some(CollageActionOutcome::Redraw)
-        }
-        WM_LBUTTONUP => {
-            let pressed = g.collage.pressed;
-            g.collage.pressed = -1;
-            if let Some(pt) = pt_screen {
-                if g.collage.dragging {
-                    g.collage.end = pt;
-                    g.collage.finish_drag(bounds);
-                }
-                if pressed >= 0 && g.collage.hit(pt) == pressed {
-                    return Some(perform_collage_button(&mut g, pressed));
-                }
-            }
-            Some(CollageActionOutcome::Redraw)
-        }
-        WM_RBUTTONUP => {
-            if !g.collage.dragging && g.collage.pressed < 0 {
-                if let Some(pt) = pt_screen
-                    && g.collage.hit(pt) == 2
-                    && g.collage.regions.len() >= 2
-                {
-                    return Some(CollageActionOutcome::QuickSaveComposed);
-                }
-                return Some(perform_collage_button(&mut g, 1));
-            }
-            Some(CollageActionOutcome::Redraw)
-        }
-        WM_CAPTURECHANGED | WM_CANCELMODE => {
-            if msg == WM_CAPTURECHANGED && (lparam.0 as usize) == (hwnd.0 as usize) {
-                return Some(CollageActionOutcome::Redraw);
-            }
-            g.collage.pressed = -1;
-            if g.collage.dragging {
-                g.collage.undo();
-            }
-            if msg == WM_CANCELMODE {
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-            }
-            Some(CollageActionOutcome::Redraw)
-        }
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let vk = wparam.0 as u16;
-            Some(handle_collage_key_down(&mut g, vk, ctrl_down))
-        }
-        _ => None,
-    }
+    outcome
 }
 
 /// 执行拼图捕获动作结果（导出拼接图、打开拼图工作台、直接贴图或退出覆盖层）。
@@ -557,7 +582,8 @@ pub fn execute_collage_outcome(
         CaptureOverlayMultiMonitor::global()
             .lock()
             .ok()
-            .map(|g| {
+            .map(|mut g| {
+                let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
                 let img = g
                     .frozen_canvas
                     .as_deref()
@@ -673,7 +699,8 @@ pub fn execute_collage_outcome(
             let (img, pin_rc) = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
-                .map(|g| {
+                .map(|mut g| {
+                    let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
                     let img = g
                         .frozen_canvas
                         .as_deref()
@@ -709,7 +736,8 @@ pub fn execute_collage_outcome(
             let (crops, mode) = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
-                .map(|g| {
+                .map(|mut g| {
+                    let _ = crate::capture::live_window::gpu_freeze::ensure_capture_frozen_cpu_materialized(&mut g);
                     let imgs = g
                         .frozen_canvas
                         .as_deref()
@@ -724,10 +752,8 @@ pub fn execute_collage_outcome(
                 })
                 .unwrap_or((Vec::new(), t3k_capture_scroll::CollageLayoutMode::Vertical));
             close_capture_overlay_with_reason("commit");
-            if !crops.is_empty()
-                && let Ok(mut ed) = crate::capture::collage_editor::CollageEditorWindow::global().lock()
-            {
-                ed.open_with_tiles(crops, mode);
+            if !crops.is_empty() {
+                crate::capture::collage_editor::open_collage_editor_unlocked(crops, mode);
             }
         }
     }
@@ -761,12 +787,10 @@ pub fn draw_collage_capture_d2d(
     };
     let surface_rc = RectF::from_xywh(0.0, 0.0, bounds.width() as f32, bounds.height() as f32);
 
-    // 1. 整屏冻屏底图 + 暗场遮罩
-    if let Some(img) = frozen {
-        crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_d2d(
-            rt, img, surface_rc,
-        );
-    }
+    // 1. 整屏冻屏底图 + 暗场遮罩（支持纯 GPU 零拷贝冻屏与常规 CPU 底图双轨）
+    crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
+        rt, frozen, surface_rc,
+    );
     if let Ok(dim) = unsafe {
         rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.50)), None)
     } {
@@ -787,15 +811,15 @@ pub fn draw_collage_capture_d2d(
             (clipped.right - bounds.left) as f32,
             (clipped.bottom - bounds.top) as f32,
         );
-        if let Some(img) = frozen {
+        if frozen.is_some() || crate::capture::live_window::gpu_freeze::has_active_gpu_frozen() {
             unsafe {
                 rt.PushAxisAlignedClip(
                     &rect_f_to_d2d(local_rc),
                     windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
                 );
             }
-            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_d2d(
-                rt, img, surface_rc,
+            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
+                rt, frozen, surface_rc,
             );
             unsafe {
                 rt.PopAxisAlignedClip();

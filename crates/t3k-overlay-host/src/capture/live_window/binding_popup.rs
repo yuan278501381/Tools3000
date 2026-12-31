@@ -66,7 +66,7 @@ use crate::capture::live_window::prefs_io::{
 };
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    TextDrawOptions, apply_display_affinity, color_to_d2d, compute_effective_ui_scale_for_point,
+    TextDrawOptions, color_to_d2d, compute_effective_ui_scale_for_point,
     draw_themed_text_with_options_d2d, rect_f_to_d2d, render_vector_icon_d2d, to_wide_null,
     with_overlay_gfx,
 };
@@ -2037,7 +2037,10 @@ pub fn open_binding_popup(owner: HWND, scope: BindingScope, anchor: RectI) {
             let _ = ReleaseCapture();
         }
     }
-    apply_display_affinity(hwnd, true);
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     let host = Box::new(PopupWindowHost {
         hwnd,
         owner: owner_opt.unwrap_or_default(),

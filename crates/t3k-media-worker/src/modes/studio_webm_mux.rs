@@ -95,16 +95,21 @@ impl FfmpegWebmWriter {
                 c_out.as_ptr(),
             )
         };
-        if alloc_res < 0 || fmt_ctx.is_null() {
+        let Some(mut fmt_nn) = std::ptr::NonNull::new(fmt_ctx.cast::<AvFormatContextPrefix>())
+        else {
+            return Err(format!("webm_alloc_output_context_failed:{alloc_res}"));
+        };
+        if alloc_res < 0 {
+            unsafe { api.avformat_free_context(fmt_nn.as_ptr().cast()) };
             return Err(format!("webm_alloc_output_context_failed:{alloc_res}"));
         }
 
         let oformat_flags = unsafe {
-            let fc = &*(fmt_ctx.cast::<AvFormatContextPrefix>());
-            if fc.oformat.is_null() {
-                0
+            let fc = fmt_nn.as_ref();
+            if let Some(ofmt) = std::ptr::NonNull::new(fc.oformat.cast_mut()) {
+                ofmt.as_ref().flags
             } else {
-                (*fc.oformat).flags
+                0
             }
         };
 
@@ -219,7 +224,7 @@ impl FfmpegWebmWriter {
         }
 
         if (oformat_flags & AVFMT_NOFILE) == 0 {
-            let pb_ptr = unsafe { &mut (*(fmt_ctx.cast::<AvFormatContextPrefix>())).pb };
+            let pb_ptr = unsafe { &mut fmt_nn.as_mut().pb };
             if unsafe { api.avio_open(pb_ptr, c_out.as_ptr(), AVIO_FLAG_WRITE) } < 0 {
                 return Err("webm_avio_open_failed".to_string());
             }
@@ -231,13 +236,17 @@ impl FfmpegWebmWriter {
         }
         writer.header_written = true;
 
-        writer.video_frame = api.av_frame_alloc();
+        let raw_vframe = api.av_frame_alloc();
+        writer.video_frame = raw_vframe;
         writer.video_pkt = api.av_packet_alloc();
-        if writer.video_frame.is_null() || writer.video_pkt.is_null() {
+        let Some(mut vf_nn) = std::ptr::NonNull::new(raw_vframe.cast::<AvFramePrefix>()) else {
+            return Err("webm_video_frame_alloc_failed".to_string());
+        };
+        if writer.video_pkt.is_null() {
             return Err("webm_video_frame_alloc_failed".to_string());
         }
         unsafe {
-            let vf = &mut *(writer.video_frame.cast::<AvFramePrefix>());
+            let vf = vf_nn.as_mut();
             vf.format = AvPixelFormat::Yuv420p as c_int;
             vf.width = width as c_int;
             vf.height = height as c_int;
@@ -245,7 +254,7 @@ impl FfmpegWebmWriter {
             vf.color_primaries = AV_COL_PRI_BT709;
             vf.color_trc = AV_COL_TRC_BT709;
             vf.color_range = AV_COL_RANGE_MPEG;
-            if api.av_frame_get_buffer(writer.video_frame, 0) < 0 {
+            if api.av_frame_get_buffer(vf_nn.as_ptr().cast(), 0) < 0 {
                 return Err("webm_video_frame_get_buffer_failed".to_string());
             }
         }
@@ -473,20 +482,20 @@ impl FfmpegWebmWriter {
     }
 
     fn encode_audio_block(&mut self, nb_samples: usize, pts: i64) -> Result<(), String> {
-        if self.audio_ctx.is_null()
-            || self.audio_frame.is_null()
-            || self.audio_swr.is_null()
-            || nb_samples == 0
-        {
+        let Some(mut af_nn) = std::ptr::NonNull::new(self.audio_frame.cast::<AvFramePrefix>())
+        else {
+            return Ok(());
+        };
+        if self.audio_ctx.is_null() || self.audio_swr.is_null() || nb_samples == 0 {
             return Ok(());
         }
-        if unsafe { self.api.av_frame_make_writable(self.audio_frame) } < 0 {
+        if unsafe { self.api.av_frame_make_writable(af_nn.as_ptr().cast()) } < 0 {
             return Err("webm_audio_frame_not_writable".to_string());
         }
         let total = nb_samples * (STUDIO_AUDIO_CHANNELS as usize);
         let input_planes: [*const u8; 1] = [self.audio_fifo.as_ptr().cast::<u8>()];
         unsafe {
-            let af = &mut *(self.audio_frame.cast::<AvFramePrefix>());
+            let af = af_nn.as_mut();
             af.nb_samples = nb_samples as c_int;
             let converted = self.api.swr_convert(
                 self.audio_swr,
@@ -500,7 +509,7 @@ impl FfmpegWebmWriter {
             }
             af.pts = pts;
             af.nb_samples = converted;
-            if self.api.avcodec_send_frame(self.audio_ctx, self.audio_frame) < 0 {
+            if self.api.avcodec_send_frame(self.audio_ctx, af_nn.as_ptr().cast()) < 0 {
                 return Err("webm_send_audio_frame_failed".to_string());
             }
         }
@@ -559,12 +568,14 @@ impl FfmpegWebmWriter {
             if !self.video_ctx.is_null() {
                 self.api.avcodec_free_context(&mut self.video_ctx);
             }
-            if !self.fmt_ctx.is_null() {
-                let fc = &mut *(self.fmt_ctx.cast::<AvFormatContextPrefix>());
+            if let Some(mut fc_nn) =
+                std::ptr::NonNull::new(self.fmt_ctx.cast::<AvFormatContextPrefix>())
+            {
+                let fc = fc_nn.as_mut();
                 if !fc.pb.is_null() {
                     let _ = self.api.avio_closep(&mut fc.pb);
                 }
-                self.api.avformat_free_context(self.fmt_ctx);
+                self.api.avformat_free_context(fc_nn.as_ptr().cast());
                 self.fmt_ctx = std::ptr::null_mut();
             }
         }

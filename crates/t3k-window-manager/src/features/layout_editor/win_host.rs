@@ -695,7 +695,11 @@ impl LayoutEditorManager {
 
     pub fn close_discard(&mut self, trace_id: &str) {
         if let Some(sess) = self.session.take() {
-            destroy_editor_session(sess, false, false, trace_id);
+            let mut cancel_ev = JsonValue::object();
+            cancel_ev.insert("saved", JsonValue::Bool(false));
+            cancel_ev.insert("restoreSettings", JsonValue::Bool(false));
+            let ipc_sent = crate::pal::emit_host_event("editorResult", &cancel_ev.to_string_compact());
+            destroy_editor_session(sess, false, false, ipc_sent, trace_id);
         }
     }
 
@@ -710,6 +714,7 @@ impl LayoutEditorManager {
             return EditorCloseOutcome::StillOpen;
         };
         let return_to_hub = sess.return_to_hub;
+        let mut ipc_sent = false;
         let mut actually_saved = false;
         if save {
             let (out_id, out_name, out_builtin) = if sess.source_built_in && sess.dirty {
@@ -785,7 +790,7 @@ impl LayoutEditorManager {
                     ipc_ev.insert("restoreSettings", JsonValue::Bool(!return_to_hub && sess.restore_settings_hwnd.is_some()));
                     ipc_ev.insert("resultPath", JsonValue::String(result_path.to_string_lossy().into_owned()));
                     ipc_ev.insert("result", root);
-                    let _ = crate::pal::emit_host_event("editorResult", &ipc_ev.to_string_compact());
+                    ipc_sent = crate::pal::emit_host_event("editorResult", &ipc_ev.to_string_compact());
                     wk_info!(
                         trace_id,
                         "layoutEditor",
@@ -814,10 +819,10 @@ impl LayoutEditorManager {
                 "restoreSettings",
                 JsonValue::Bool(!return_to_hub && sess.restore_settings_hwnd.is_some()),
             );
-            let _ = crate::pal::emit_host_event("editorResult", &cancel_ev.to_string_compact());
+            ipc_sent = crate::pal::emit_host_event("editorResult", &cancel_ev.to_string_compact());
             wk_debug!(trace_id, "layoutEditor", "closed editor without saving");
         }
-        destroy_editor_session(sess, actually_saved, !return_to_hub, trace_id);
+        destroy_editor_session(sess, actually_saved, !return_to_hub, ipc_sent, trace_id);
         EditorCloseOutcome::Closed {
             saved: actually_saved,
             return_to_hub,
@@ -835,6 +840,7 @@ fn destroy_editor_session(
     sess: EditorSession,
     saved: bool,
     allow_restore_settings: bool,
+    ipc_sent: bool,
     trace_id: &str,
 ) {
     let hwnd = sess.hwnd;
@@ -854,7 +860,11 @@ fn destroy_editor_session(
     }
     EDITOR_CURSOR_KIND.store(CURSOR_ARROW, Ordering::Release);
 
-    // 异步零阻塞通知 C++ 宿主读取保存结果并恢复设置窗口
+    if ipc_sent {
+        return;
+    }
+
+    // 独立兼容回退：仅未走命名空间隔离管道时通知旧宿主消息窗
     let cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
     if let Ok(host_hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }
         && !host_hwnd.0.is_null() {

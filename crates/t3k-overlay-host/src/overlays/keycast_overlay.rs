@@ -29,7 +29,6 @@ use t3k_keycast::{
     PrivacyMuteDecision, PushKeyOutcome, clamp_custom_compact_placement, compute_overlay_placement,
     evaluate_privacy_mute, is_function_key_token, is_modifier_token, resolve_style_tokens,
 };
-use t3k_system::memory::trim_working_set_guarded;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
@@ -40,18 +39,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HTCLIENT,
-    HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, LoadCursorW, MA_NOACTIVATE,
-    SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetCursor,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_HELP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR,
-    WM_SYSCOMMAND, WS_EX_TRANSPARENT,
+    DefWindowProcW, GetCursorPos, GetForegroundWindow, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
+    IDC_ARROW, IDC_SIZEALL, LoadCursorW, MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_HELP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_SYSCOMMAND,
 };
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    ensure_layered_popup_window, hide_native_window, now_epoch_ms,
-    present_layered_glass_d2d_window, query_primary_work_area, release_native_presenter_for_hwnd,
+    hide_native_window, now_epoch_ms, query_primary_work_area, release_native_presenter_for_hwnd,
     with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
@@ -764,10 +761,7 @@ impl KeycastHostOverlay {
                 }
             }
             if self.alt_drag.interactive_hit_test {
-                unsafe {
-                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_TRANSPARENT.0 as isize));
-                }
+                crate::dcomp_surface::sync_popup_click_through_ex_style(hwnd, true, None);
                 self.alt_drag.interactive_hit_test = false;
             }
         }
@@ -781,15 +775,16 @@ impl KeycastHostOverlay {
         hide_native_window("keycast_overlay", self.hwnd_raw);
     }
 
-    /// 淡出完成 1.5s 后或低内存/手动清理信号到来时的冷路径资源回收（严禁热路径调用）。
+    /// 淡出完成 1.5s 后的 L1 轻量回收：释放 Keycast 自身表面显存与 D2D 缓存并执行 `dxgi3.Trim()`，
+    /// **保活核心 `SharedGpuContext` GPU 设备壳**（避免按一次键盘就摧毁全进程 GPU 设备导致 F1 截屏变慢）。
     fn run_post_fade_cold_cleanup(&mut self) {
         if self.visible {
             return;
         }
         clear_keycast_render_caches();
+        crate::dcomp_surface::release_dcomp_surface_for_hwnd(self.hwnd_raw);
         release_native_presenter_for_hwnd(self.hwnd_raw);
-        let _ = SharedGpuContext::global().release_idle_devices_if_unused();
-        let _ = trim_working_set_guarded(false, false);
+        SharedGpuContext::global().trim_cold_path();
         self.post_fade_cold_cleaned = true;
     }
 
@@ -803,15 +798,7 @@ impl KeycastHostOverlay {
         let want_interactive = !docked && (self.alt_drag.is_dragging || alt_down);
         if want_interactive != self.alt_drag.interactive_hit_test {
             let hwnd = HWND(self.hwnd_raw as *mut std::ffi::c_void);
-            unsafe {
-                let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                if want_interactive {
-                    ex &= !(WS_EX_TRANSPARENT.0 as isize);
-                } else {
-                    ex |= WS_EX_TRANSPARENT.0 as isize;
-                }
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
-            }
+            crate::dcomp_surface::sync_popup_click_through_ex_style(hwnd, !want_interactive, None);
             self.alt_drag.interactive_hit_test = want_interactive;
         }
         if self.alt_drag.is_dragging {
@@ -1207,19 +1194,26 @@ impl KeycastHostOverlay {
         if !rect.is_valid() {
             return Ok(());
         }
-        // 1:1 对齐 main:KeycastOverlay.cpp:225 — 零隐私防截黑框 (exclude_from_capture = false -> WDA_NONE)
-        let hwnd = ensure_layered_popup_window(
+        // 1:1 对齐 main:KeycastOverlay.cpp:225 — 经通用 DComp B 档硬件表面呈递，默认允许截取并支持热切防捕获
+        let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_KEYCAST_OVERLAY,
             "Tools3000 Keycast",
             Some(keycast_wnd_proc),
             IDC_ARROW,
             rect,
+            !self.alt_drag.interactive_hit_test,
             true,
-            true,
-            false,
+            hide_assist,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
 
         let tokens = self.current_style_tokens();
         let settings = self.machine.settings().clone();
@@ -1233,13 +1227,15 @@ impl KeycastHostOverlay {
         // 严禁传入 backdrop_query (None)：Keycast 为纯矢量微晶胶囊，消除每次按键整窗抓屏模糊与 GPU 位图暴涨！
         // 严格对齐原正式版：整窗全局 alpha 恒为 255，由像素级预乘 alpha 控制胶囊透明与同步淡出，
         // 彻底保障文字永久 ~98% 锐利不发虚且淡出零跳闪！
-        present_layered_glass_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "keycast_overlay",
             hwnd,
             rect,
             10,
             255u8,
             true,
+            Some(true),
             None,
             |gfx, rt, palette, style, bg_ctx| {
                 let params = KeycastSceneRenderParams {

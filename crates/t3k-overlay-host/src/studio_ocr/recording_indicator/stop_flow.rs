@@ -583,6 +583,7 @@ pub(super) fn apply_session_options_to_indicator(
     guard.session_fps = opts.fps.clamp(15, 120);
     guard.session_bitrate_mbps = opts.bitrate_mbps.clamp(2, 60);
     guard.session_include_keycast = opts.include_keycast;
+    guard.session_target_window_hwnd = opts.target_window_hwnd;
     guard.system_audio_active = opts.capture_sys;
     guard.microphone_active = opts.capture_mic;
     guard.floating_bar.keycast_enabled = opts.include_keycast;

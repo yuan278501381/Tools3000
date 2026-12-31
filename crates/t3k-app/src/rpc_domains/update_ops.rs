@@ -38,8 +38,13 @@ use super::resilient_downloader::{
 };
 use super::check_airgap;
 
+const GITHUB_RELEASE_DOWNLOAD_PREFIX: &str =
+    "https://github.com/yuan278501381/tools3000/releases/download/";
+const OFFICIAL_R2_RELEASES_PREFIX: &str = "https://dl.tools3000.org/releases/";
+
 const TRUSTED_DOWNLOAD_PREFIXES: &[&str] = &[
-    "https://github.com/yuan278501381/tools3000/releases/download/",
+    GITHUB_RELEASE_DOWNLOAD_PREFIX,
+    OFFICIAL_R2_RELEASES_PREFIX,
     "https://objects.githubusercontent.com/",
     "https://release-assets.githubusercontent.com/",
     "https://github-releases.githubusercontent.com/",
@@ -64,7 +69,10 @@ fn unix_now_secs() -> i64 {
 /// 严格校验更新下载 URL 是否属于官方发布资产、内置镜像或经环境变量授权的 loopback 测试源。
 pub(crate) fn is_trusted_release_download_url(raw_url: &str) -> bool {
     let trimmed = raw_url.trim();
-    if trimmed.is_empty() || trimmed.contains(['\r', '\n', ' ', '"', '\'', '@']) {
+    if trimmed.is_empty()
+        || trimmed.contains(['\r', '\n', ' ', '"', '\'', '@'])
+        || trimmed.contains("..")
+    {
         return false;
     }
     let low = trimmed.to_ascii_lowercase();
@@ -86,7 +94,7 @@ pub(crate) fn is_trusted_release_download_url(raw_url: &str) -> bool {
     false
 }
 
-/// 为官方 GitHub Release URL 生成双区域候选镜像列表（含原 URL + 可选国内加速镜像）。
+/// 为官方 GitHub Release / `dl.tools3000.org` URL 生成双区域候选镜像列表（含 `dl.tools3000.org` 边缘加速 + GitHub 直连回退）。
 pub(crate) fn build_update_download_mirrors(
     primary_url: &str,
     mirror_enabled: bool,
@@ -97,9 +105,15 @@ pub(crate) fn build_update_download_mirrors(
         return out;
     }
     let low = trimmed.to_ascii_lowercase();
-    if mirror_enabled
-        && low.starts_with("https://github.com/yuan278501381/tools3000/releases/download/")
-    {
+    if mirror_enabled && low.starts_with(GITHUB_RELEASE_DOWNLOAD_PREFIX) {
+        let rel_suffix = &trimmed[GITHUB_RELEASE_DOWNLOAD_PREFIX.len()..];
+        if !rel_suffix.is_empty() {
+            out.push(MirrorEndpoint::new(
+                format!("{OFFICIAL_R2_RELEASES_PREFIX}{rel_suffix}"),
+                MirrorRegion::China,
+                "dl-tools3000-r2",
+            ));
+        }
         out.push(MirrorEndpoint::new(
             format!("https://ghfast.top/{trimmed}"),
             MirrorRegion::China,
@@ -110,6 +124,20 @@ pub(crate) fn build_update_download_mirrors(
             MirrorRegion::Global,
             "github-direct",
         ));
+    } else if mirror_enabled && low.starts_with(OFFICIAL_R2_RELEASES_PREFIX) {
+        let rel_suffix = &trimmed[OFFICIAL_R2_RELEASES_PREFIX.len()..];
+        out.push(MirrorEndpoint::new(
+            trimmed.to_string(),
+            MirrorRegion::China,
+            "dl-tools3000-r2",
+        ));
+        if !rel_suffix.is_empty() {
+            out.push(MirrorEndpoint::new(
+                format!("https://github.com/yuan278501381/Tools3000/releases/download/{rel_suffix}"),
+                MirrorRegion::Global,
+                "github-direct",
+            ));
+        }
     } else {
         out.push(MirrorEndpoint::new(
             trimmed.to_string(),
@@ -1348,4 +1376,46 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dl_tools3000_org_mirror_is_trusted_and_scheduled_in_dual_source_mirrors() {
+        let gh_url =
+            "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/Tools3000-v1.7.26-Setup-x64.exe";
+        let dl_url =
+            "https://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup-x64.exe";
+
+        assert!(is_trusted_release_download_url(gh_url));
+        assert!(is_trusted_release_download_url(dl_url));
+        assert!(!is_trusted_release_download_url(
+            "http://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup-x64.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "https://dl.tools3000.org.evil.example/releases/v1.7.26/a.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "https://dl.tools3000.org/releases/v1.7.26/../evil.exe"
+        ));
+
+        let mirrors = build_update_download_mirrors(gh_url, true);
+        assert_eq!(mirrors.len(), 3);
+        assert_eq!(mirrors[0].url, dl_url);
+        assert_eq!(mirrors[0].label, "dl-tools3000-r2");
+        assert_eq!(mirrors[1].label, "ghfast-mirror");
+        assert_eq!(mirrors[2].url, gh_url);
+        assert_eq!(mirrors[2].label, "github-direct");
+
+        let from_r2 = build_update_download_mirrors(dl_url, true);
+        assert_eq!(from_r2.len(), 2);
+        assert_eq!(from_r2[0].url, dl_url);
+        assert_eq!(from_r2[1].url, gh_url);
+
+        let disabled = build_update_download_mirrors(gh_url, false);
+        assert_eq!(disabled.len(), 1);
+        assert_eq!(disabled[0].url, gh_url);
+    }
 }

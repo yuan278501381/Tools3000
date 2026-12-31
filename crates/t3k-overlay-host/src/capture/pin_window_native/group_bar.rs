@@ -39,8 +39,8 @@ use crate::capture::pin_windows::{
 };
 use crate::native_win::{
     color_to_d2d, compute_effective_ui_scale_for_point, draw_themed_card_with_backdrop_d2d,
-    draw_themed_text_d2d, ensure_class_registered, ensure_layered_popup_window, hide_native_window,
-    make_backdrop_query, now_epoch_ms, present_layered_glass_d2d_window, query_primary_work_area,
+    draw_themed_text_d2d, ensure_class_registered, hide_native_window, make_backdrop_query,
+    now_epoch_ms, query_primary_work_area,
     to_wide_null,
 };
 use crate::overlay_i18n::OverlayI18n;
@@ -459,7 +459,7 @@ fn refresh_global_group_bar_window_inner(capture_backdrop: bool, defer_d2d: bool
         if mode == PinGroupBarDisplayMode::AutoPeek && eligible {
             if hwnd_raw == 0 {
                 let dummy = RectI::from_xywh(work.left + work.width() / 2, work.top + 10, 120, 36);
-                if let Ok(hw) = ensure_layered_popup_window(
+                if let Ok(hw) = crate::dcomp_surface::ensure_dcomp_popup_window(
                     &mut hwnd_raw,
                     CLASS_PIN_GROUP_BAR,
                     "Tools3000 Pin Group",
@@ -490,7 +490,10 @@ fn refresh_global_group_bar_window_inner(capture_backdrop: bool, defer_d2d: bool
     let x = work.left + (work.width() - bar_w) / 2;
     let y = work.top + 10;
     let bar_rect = RectI::from_xywh(x, y, bar_w, bar_h);
-    let Ok(hwnd) = ensure_layered_popup_window(
+    let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
+    let Ok(hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut hwnd_raw,
         CLASS_PIN_GROUP_BAR,
         "Tools3000 Pin Group",
@@ -499,11 +502,15 @@ fn refresh_global_group_bar_window_inner(capture_backdrop: bool, defer_d2d: bool
         bar_rect,
         false,
         true,
-        false,
+        hide_assist,
         0,
     ) else {
         return;
     };
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     enable_class_dblclks(hwnd);
     sync_auto_peek_timer(hwnd, mode == PinGroupBarDisplayMode::AutoPeek);
     {
@@ -525,13 +532,15 @@ fn refresh_global_group_bar_window_inner(capture_backdrop: bool, defer_d2d: bool
     } else {
         None
     };
-    let _ = present_layered_glass_d2d_window(
+    let _ = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "pin_global_group_bar",
         hwnd,
         bar_rect,
         10,
         248,
         true,
+        Some(true),
         bq.as_ref(),
         |gfx, rt, palette, style, bg_ctx| {
             draw_pin_group_bar_scene_d2d(
@@ -563,7 +572,10 @@ pub fn sync_pin_group_bar_window(
         hide_native_window(&format!("pin_group_{group_id}"), *hwnd_raw);
         return Ok(());
     }
-    let hwnd = ensure_layered_popup_window(
+    let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
+    let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         hwnd_raw,
         CLASS_PIN_GROUP_BAR,
         "Tools3000 Pin Group",
@@ -572,9 +584,13 @@ pub fn sync_pin_group_bar_window(
         bar_rect,
         false,
         true,
-        false,
+        hide_assist,
         0,
     )?;
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     enable_class_dblclks(hwnd);
     let rtl = OverlayI18n::global().is_rtl();
     let title = OverlayI18n::global().tr_fmt(
@@ -587,13 +603,15 @@ pub fn sync_pin_group_bar_window(
         bar_rect.top + bar_rect.height() / 2,
     ))
     .clamp(1.0, 2.5);
-    present_layered_glass_d2d_window(
+    crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         &format!("pin_group_{group_id}"),
         hwnd,
         bar_rect,
         (8.0 * ui_scale).round() as i32,
         245,
         true,
+        Some(true),
         None,
         |gfx, rt, palette, style, bg_ctx| {
             let w = bar_rect.width().max(1) as f32;

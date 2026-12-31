@@ -11,8 +11,9 @@
 //!    与触发 `ConfigDomainSyncBridge` 脏域同步；
 //! 7. 命名空间隔离隐藏消息窗安全接收同会话第二实例转发的激活与退出指令。
 
+use std::collections::HashMap;
 use std::ptr::null_mut;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use t3k_config::ConfigDomainSyncBridge;
 use t3k_hooks::HotkeyManager;
@@ -310,6 +311,7 @@ impl HostMessageContext {
                 }
             }
             WM_HOTKEY => {
+                invoke_wm_hotkey_health_probe(&self.hotkeys);
                 let _ = self.hotkeys.handle_wm_hotkey(wparam as i32);
                 HostMessageDispatchResult::Handled {
                     lresult: 0,
@@ -729,6 +731,7 @@ unsafe extern "system" fn host_message_wnd_proc(
         if msg == WM_HOTKEY
             && let Some(ref hk_cb) = ext.on_wm_hotkey
         {
+            invoke_wm_hotkey_health_probe(&inner.context.hotkeys);
             let _ = hk_cb(wparam.0 as i32);
             return LRESULT(0);
         }
@@ -803,6 +806,43 @@ unsafe extern "system" fn host_message_wnd_proc(
 /// 占位辅助，保留给未来需要惰性进程级全局原子消息编号扩展。
 #[allow(dead_code)]
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
+
+type WmHotkeyHealthProbeFn = Arc<dyn Fn() + Send + Sync>;
+static WM_HOTKEY_HEALTH_PROBES: OnceLock<Mutex<HashMap<usize, WmHotkeyHealthProbeFn>>> =
+    OnceLock::new();
+
+/// 注册与指定 `HotkeyManager` 绑定的 `WM_HOTKEY` 外部触发钩子健康检测回调（按指针去重隔离，不破坏既有构造字面量）。
+pub fn register_wm_hotkey_health_probe(
+    hotkeys: &Arc<HotkeyManager>,
+    cb: Arc<dyn Fn() + Send + Sync>,
+) {
+    let key = Arc::as_ptr(hotkeys) as usize;
+    let map = WM_HOTKEY_HEALTH_PROBES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        g.insert(key, cb);
+    }
+}
+
+/// 注销指定 `HotkeyManager` 关联的 `WM_HOTKEY` 健康检测回调。
+pub fn unregister_wm_hotkey_health_probe(hotkeys: &Arc<HotkeyManager>) {
+    let key = Arc::as_ptr(hotkeys) as usize;
+    if let Some(map) = WM_HOTKEY_HEALTH_PROBES.get()
+        && let Ok(mut g) = map.lock()
+    {
+        g.remove(&key);
+    }
+}
+
+#[inline]
+fn invoke_wm_hotkey_health_probe(hotkeys: &Arc<HotkeyManager>) {
+    let key = Arc::as_ptr(hotkeys) as usize;
+    let cb_opt = WM_HOTKEY_HEALTH_PROBES
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.get(&key).cloned()));
+    if let Some(cb) = cb_opt {
+        cb();
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1138,5 +1178,31 @@ mod tests {
         // 实机校验 High-IL UIPI 白名单放行（含 WM_TRAYICON / TaskbarCreated / WM_COMMAND / ACTIVATE / QUIT）
         assert_eq!(install_host_uipi_message_filters(win.hwnd()), 5);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wm_hotkey_triggers_health_probe_check_for_bound_hotkey_manager() {
+        let em = Arc::new(AtomicUsize::new(0));
+        let soft = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicUsize::new(0));
+        let term = Arc::new(AtomicUsize::new(0));
+        let ctx = build_test_ctx(em, soft, cancel, term);
+
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let probe_cb = Arc::clone(&probe_calls);
+        register_wm_hotkey_health_probe(
+            &ctx.hotkeys,
+            Arc::new(move || {
+                probe_cb.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+
+        let res = ctx.handle_message(WM_HOTKEY, 1, 0);
+        assert!(matches!(res, HostMessageDispatchResult::Handled { .. }));
+        assert_eq!(probe_calls.load(Ordering::Acquire), 1);
+
+        unregister_wm_hotkey_health_probe(&ctx.hotkeys);
+        let _ = ctx.handle_message(WM_HOTKEY, 1, 0);
+        assert_eq!(probe_calls.load(Ordering::Acquire), 1);
     }
 }

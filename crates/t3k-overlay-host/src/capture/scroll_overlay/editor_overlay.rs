@@ -1343,7 +1343,9 @@ fn release_editor_surface(hwnd: HWND) {
 }
 
 fn render_editor_surface(hwnd: HWND) {
-    let Ok(g) = ScrollCaptureEditorWindow::global().lock() else {
+    // 纵深防御：WM_PAINT 同步重入时禁止阻塞锁死，偶发争用时延后一帧重绘
+    let Ok(g) = ScrollCaptureEditorWindow::global().try_lock() else {
+        invalidate(hwnd);
         return;
     };
     if !g.visible {
@@ -1661,7 +1663,7 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
                 unsafe {
                     let _ = SetWindowPos(hwnd, None, sr.left, sr.top, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
-                if let Ok(mut g) = ScrollCaptureEditorWindow::global().lock() {
+                if let Ok(mut g) = ScrollCaptureEditorWindow::global().try_lock() {
                     g.dpi_scale = new_s;
                     g.window_rect = RectI::new(sr.left, sr.top, sr.right, sr.bottom);
                 }

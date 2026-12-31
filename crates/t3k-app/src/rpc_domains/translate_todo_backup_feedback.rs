@@ -613,13 +613,17 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             &candidate.secondary_target_lang,
             &ui_lang,
         );
-        let exec = tr_svc_tc.engine_executor();
-        let res = exec.translate_single(
+        let exec = crate::translate_gateway::WinHttpSingleEngineExecutor::new(
+            Arc::clone(&cfg_tc),
+            Some(Arc::clone(&comp_tc)),
+        );
+        let res = exec.translate_single_with_options(
             &target_profile_id,
             "Hello, Tools3000!",
             "auto",
             &resolved_target,
             &candidate,
+            true,
         );
         Ok(json!({
             "success": res.success,
@@ -1409,7 +1413,16 @@ mod tests {
     #[test]
     fn translate_vocab_csv_anki_export_and_history_work() {
         let root = make_test_root("TranslateRpc");
-        let tmp_dir = std::env::temp_dir().join(format!("t3k_tr_export_{}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "t3k_tr_export_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         let _ = std::fs::create_dir_all(&tmp_dir);
 
         let tv = root.dispatch_rpc(RpcRequest {

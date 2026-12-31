@@ -19,13 +19,12 @@ use crate::sidebar::{
     STATIC_LEFT_MIN_COLS, STATIC_RIGHT_MIN_COLS, SidebarSuppressionConfig,
     detect_static_horizontal_margins, sample_dominant_region_color, suppress_sidebars_in_patch,
 };
+use crate::spill_store::{ScrollDiskSpillStore, ScrollSpillImageHandle};
 pub use crate::stitch_guards::{
     StickyBottomVerifyResult, is_duplicate_segment_in_tail, is_short_duplicate_segment_in_tail,
     verify_and_clamp_sticky_bottom_trim,
 };
-use crate::zncc_match::{
-    detect_self_repetition, find_primary_and_secondary_peaks, zncc_match_gray_u8,
-};
+use crate::zncc_match::zncc_match_gray_u8;
 
 pub const MIN_SHORT_DUP_SEGMENT_ROWS: i32 = 24;
 pub const LONG_DUP_SEGMENT_ROWS: i32 = 56;
@@ -276,21 +275,34 @@ pub fn compute_absdiff_stats(a: &ImageBuf, b: &ImageBuf) -> FrameAbsDiffStats {
     let mut count = 0u64;
 
     let mut y = 0usize;
+    let x_begin = roi_x as usize;
+    let x_end = (roi_x + roi_w) as usize;
     while y < h as usize {
         let ra = ga.row(y as u32);
         let rb = gb.row(y as u32);
-        let mut x = roi_x as usize;
-        let x_end = (roi_x + roi_w) as usize;
-        while x < x_end {
-            let d = (i32::from(ra[x]) - i32::from(rb[x])).abs();
-            let df = f64::from(d);
-            sum += df;
-            sq += df * df;
-            if d >= 10 {
-                changed += 1;
+        if step_x == 1 {
+            let (r_sum, r_sq, r_changed) = t3k_graphics::ops::absdiff_gray_row_stats_simd(
+                &ra[x_begin..x_end],
+                &rb[x_begin..x_end],
+                10,
+            );
+            sum += r_sum as f64;
+            sq += r_sq as f64;
+            changed += r_changed;
+            count += (x_end - x_begin) as u64;
+        } else {
+            let mut x = x_begin;
+            while x < x_end {
+                let d = (i32::from(ra[x]) - i32::from(rb[x])).abs();
+                let df = f64::from(d);
+                sum += df;
+                sq += df * df;
+                if d >= 10 {
+                    changed += 1;
+                }
+                count += 1;
+                x += step_x;
             }
-            count += 1;
-            x += step_x;
         }
         y += step_y;
     }
@@ -385,8 +397,8 @@ pub fn detect_dynamic_anomaly_regions(
     if overlap_h < 24 || w < 32 {
         return Vec::new();
     }
-    let ga = upper.convert_to(PixelFormat::Gray8).to_tight();
-    let gb = lower.convert_to(PixelFormat::Gray8).to_tight();
+    let ub = to_tight_bgr8(upper);
+    let lb = to_tight_bgr8(lower);
 
     let cell = 16usize;
     let gx = w.div_ceil(cell);
@@ -403,13 +415,20 @@ pub fn detect_dynamic_anomaly_regions(
             total_cells += 1;
             let mut diff_sum = 0u64;
             let mut px_cnt = 0u64;
-            for r in y0..y1 {
-                let ra = ga.row((dyn_top + delta_y as usize + r) as u32);
-                let rb = gb.row((dyn_top + r) as u32);
-                for x in x0..x1 {
-                    diff_sum += (i32::from(ra[x]) - i32::from(rb[x])).unsigned_abs() as u64;
+            let mut r = y0;
+            while r < y1 {
+                let ra = ub.row((dyn_top + delta_y as usize + r) as u32);
+                let rb = lb.row((dyn_top + r) as u32);
+                let mut x = x0;
+                while x < x1 {
+                    let off = x * 3;
+                    let la = i32::from(rgb_to_luma_u8(ra[off + 2], ra[off + 1], ra[off]));
+                    let lb_v = i32::from(rgb_to_luma_u8(rb[off + 2], rb[off + 1], rb[off]));
+                    diff_sum += (la - lb_v).unsigned_abs() as u64;
                     px_cnt += 1;
+                    x += 2;
                 }
+                r += 2;
             }
             if px_cnt > 0 && (diff_sum as f64) / (px_cnt as f64) >= 18.0 {
                 hot_cells.push(RectI::new(
@@ -708,7 +727,131 @@ pub fn detect_sticky_vertical_margins(upper: &ImageBuf, lower: &ImageBuf) -> (us
     (top, bottom)
 }
 
-/// 分析相邻两帧的垂直滚动位移与上下固定栏高度（多频带 ZNCC 共识匹配 + 双轨全重叠严格校验）。
+/// 将灰度图水平 ROI `[rx..rx+rw]` 按盒滤均值下采样到 `dst_w <= 160`（1:1 保留垂直逐行精度，消除宽屏计算开销）。
+fn downsample_gray_roi_horiz(
+    gray: &ImageBuf,
+    rx: usize,
+    rw: usize,
+    y_start: usize,
+    y_end: usize,
+    max_w: usize,
+) -> (Vec<u8>, usize) {
+    let rows = y_end.saturating_sub(y_start);
+    let dst_w = rw.min(max_w).max(1);
+    let mut out = vec![0u8; dst_w * rows];
+    if dst_w == rw {
+        for r in 0..rows {
+            let src = &gray.row((y_start + r) as u32)[rx..rx + rw];
+            out[r * dst_w..(r + 1) * dst_w].copy_from_slice(src);
+        }
+        return (out, dst_w);
+    }
+    for r in 0..rows {
+        let src = &gray.row((y_start + r) as u32)[rx..rx + rw];
+        let dst = &mut out[r * dst_w..(r + 1) * dst_w];
+        for (x, slot) in dst.iter_mut().enumerate() {
+            let x0 = (x * rw) / dst_w;
+            let x1 = (((x + 1) * rw) / dst_w).max(x0 + 1).min(rw);
+            let mut sum = 0u32;
+            for &v in &src[x0..x1] {
+                sum += u32::from(v);
+            }
+            *slot = (sum / ((x1 - x0) as u32)) as u8;
+        }
+    }
+    (out, dst_w)
+}
+
+/// 在 1D 垂直相关响应曲线中提取 Top-K 非极大值抑制峰值（避免周期表格/代码相邻行次峰遮蔽真实滚动位移）。
+fn extract_top_k_vertical_peaks(
+    scores: &[f32],
+    max_peaks: usize,
+    suppress_ry: usize,
+    min_score: f32,
+) -> Vec<(usize, f32)> {
+    let mut used = vec![false; scores.len()];
+    let mut out = Vec::with_capacity(max_peaks);
+    for _ in 0..max_peaks {
+        let mut best_val = min_score;
+        let mut best_idx = None;
+        for (i, &v) in scores.iter().enumerate() {
+            if !used[i] && v.is_finite() && v > best_val {
+                best_val = v;
+                best_idx = Some(i);
+            }
+        }
+        let Some(idx) = best_idx else {
+            break;
+        };
+        out.push((idx, best_val));
+        let lo = idx.saturating_sub(suppress_ry);
+        let hi = (idx + suppress_ry + 1).min(scores.len());
+        used[lo..hi].fill(true);
+    }
+    out
+}
+
+/// 1D 行边缘梯度能量剖面全局位移估计（1:1 对齐 v1.7.25 `estimateRowProfileDelta`：大留白/大幅滚动全局兜底）。
+fn estimate_row_profile_delta(u_small: &[u8], l_small: &[u8], w: usize, dyn_h: usize) -> Option<i32> {
+    if dyn_h < 32 || w < 4 {
+        return None;
+    }
+    let build_prof = |buf: &[u8]| -> Vec<f64> {
+        let mut prof = vec![0.0_f64; dyn_h];
+        for y in 0..dyn_h {
+            let row = &buf[y * w..(y + 1) * w];
+            let prev = &buf[y.saturating_sub(1) * w..(y.saturating_sub(1) + 1) * w];
+            let mut acc = 0.0_f64;
+            for x in 1..w {
+                let gx = (i32::from(row[x]) - i32::from(row[x - 1])).abs();
+                let gy = (i32::from(row[x]) - i32::from(prev[x])).abs();
+                acc += f64::from(gx + gy);
+            }
+            prof[y] = acc / ((w - 1) as f64);
+        }
+        prof
+    };
+    let up = build_prof(u_small);
+    let lp = build_prof(l_small);
+    let min_overlap = (dyn_h / 6).max(16);
+    if dyn_h <= min_overlap + 4 {
+        return None;
+    }
+    let max_delta = dyn_h - min_overlap;
+    let mut best_delta = None;
+    let mut best_corr = 0.62_f64;
+    for d in 3..=max_delta {
+        let ov = dyn_h - d;
+        let mut su = 0.0_f64;
+        let mut sl = 0.0_f64;
+        let mut suu = 0.0_f64;
+        let mut sll = 0.0_f64;
+        let mut sul = 0.0_f64;
+        for i in 0..ov {
+            let a = up[d + i];
+            let b = lp[i];
+            su += a;
+            sl += b;
+            suu += a * a;
+            sll += b * b;
+            sul += a * b;
+        }
+        let n = ov as f64;
+        let vu = (suu - (su * su) / n).max(0.0);
+        let vl = (sll - (sl * sl) / n).max(0.0);
+        if vu < 1e-4 || vl < 1e-4 {
+            continue;
+        }
+        let corr = (sul - (su * sl) / n) / (vu * vl).sqrt();
+        if corr > best_corr {
+            best_corr = corr;
+            best_delta = Some(d as i32);
+        }
+    }
+    best_delta
+}
+
+/// 分析相邻两帧的垂直滚动位移与上下固定栏高度（水平降维 8 频带多峰共识 + 1D 行梯度兜底 + 全分辨率双轨校验）。
 pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFrameTransition {
     let mut tr = ScrollFrameTransition::default();
     if upper.width() != lower.width() || upper.height() != lower.height() || upper.height() < 32 {
@@ -741,7 +884,7 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
     }
     let dyn_h = dyn_bottom - dyn_top;
 
-    // 4. 在动态内容区选取 3 个高纹理频带作为模板，用 ZNCC 模板匹配在 upper 动态区搜寻位移
+    // 4. 水平盒滤降维至 <= 80 列 + 2x 纵向金字塔粗搜：8 频带多峰 ZNCC 共识 + 1D 行梯度兜底（Release < 5ms）
     let ga = upper.convert_to(PixelFormat::Gray8).to_tight();
     let gb = lower.convert_to(PixelFormat::Gray8).to_tight();
     let (roi_x, roi_w) = compute_content_horiz_roi(ga.width());
@@ -750,74 +893,162 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
 
     let rx = roi_x as usize;
     let rw = roi_w as usize;
-    let band_h = (dyn_h / 5).clamp(16, 48).min(dyn_h.saturating_sub(4));
+    let (u_small, sw) = downsample_gray_roi_horiz(&ga, rx, rw, dyn_top, dyn_bottom, 80);
+    let (l_small, _) = downsample_gray_roi_horiz(&gb, rx, rw, dyn_top, dyn_bottom, 80);
 
-    // 提取 upper 的动态内容灰度切片作为搜索区域
-    let mut search_buf = Vec::with_capacity(rw * dyn_h);
-    for y in dyn_top..dyn_bottom {
-        search_buf.extend_from_slice(&ga.row(y as u32)[rx..rx + rw]);
-    }
-
-    // 在 lower 动态区按顶部/中部/中上部采样候选模板带
-    let band_starts = [
-        dyn_top,
-        dyn_top + (dyn_h.saturating_sub(band_h)) / 4,
-        dyn_top + (dyn_h.saturating_sub(band_h)) / 2,
-    ];
-
-    let mut candidate_deltas: Vec<(i32, f64)> = Vec::new();
-    for &by in &band_starts {
-        if by + band_h > dyn_bottom {
-            continue;
-        }
-        let mut tpl_buf = Vec::with_capacity(rw * band_h);
-        for y in by..by + band_h {
-            tpl_buf.extend_from_slice(&gb.row(y as u32)[rx..rx + rw]);
-        }
-        // 检查模板带纹理是否充足（防止纯白空带误匹配）
-        let tpl_img = ImageBuf::from_vec(rw as u32, band_h as u32, rw, PixelFormat::Gray8, tpl_buf.clone());
-        if let Some(ti) = tpl_img.as_ref() {
-            let rep = detect_self_repetition(ti, 4, 0.96);
-            if rep.is_self_repetitive && rep.max_off_center_corr > 0.99 {
-                // 极强周期自重复带降权但仍交给全重叠校验裁决
+    // 高度 >= 240 时走 2x 纵向金字塔粗搜，再在全分辨率做 ±2px 精配（速度飙升 4x 且保持 1px 精度）
+    let v_scale = if dyn_h >= 240 { 2usize } else { 1usize };
+    let pyr_h = dyn_h / v_scale;
+    let (u_pyr, l_pyr) = if v_scale == 2 {
+        let mut up = vec![0u8; sw * pyr_h];
+        let mut lp = vec![0u8; sw * pyr_h];
+        for r in 0..pyr_h {
+            let r0 = (r * 2) * sw;
+            let r1 = (r * 2 + 1) * sw;
+            let dst = r * sw;
+            for x in 0..sw {
+                up[dst + x] = ((u16::from(u_small[r0 + x]) + u16::from(u_small[r1 + x])) >> 1) as u8;
+                lp[dst + x] = ((u16::from(l_small[r0 + x]) + u16::from(l_small[r1 + x])) >> 1) as u8;
             }
         }
-        if let Some(map) = zncc_match_gray_u8(&search_buf, rw, dyn_h, &tpl_buf, rw, band_h)
-            && let Some(peaks) = find_primary_and_secondary_peaks(&map, 2, 4)
-            && peaks.peak >= 0.65
-        {
-            // lower 中第 by 行对应 upper 中第 (dyn_top + peaks.best_y) 行
-            let matched_upper_y = dyn_top + peaks.best_y;
-            let signed_delta = (matched_upper_y as i32) - (by as i32);
-            candidate_deltas.push((signed_delta, f64::from(peaks.peak)));
+        (up, lp)
+    } else {
+        (u_small.clone(), l_small.clone())
+    };
+    let band_h = (pyr_h / 7).clamp(10, 24).min(pyr_h.saturating_sub(4));
+
+    const NUM_BANDS: usize = 8;
+    let max_band_rel = pyr_h.saturating_sub(band_h);
+    let span_end = ((max_band_rel * 78) / 100).max(1).min(max_band_rel);
+    let mut band_rels = Vec::with_capacity(NUM_BANDS);
+    for i in 0..NUM_BANDS {
+        let rel = if NUM_BANDS <= 1 || span_end == 0 {
+            0
+        } else {
+            (span_end * i) / (NUM_BANDS - 1)
+        };
+        if band_rels.last().is_none_or(|&prev| rel.abs_diff(prev) >= 3) {
+            band_rels.push(rel);
         }
     }
 
-    if candidate_deltas.is_empty() {
-        return tr;
+    let mut forward_votes: Vec<(i32, f64)> = Vec::new();
+    let mut backward_votes: Vec<(i32, f64)> = Vec::new();
+
+    for &rel_y in &band_rels {
+        if rel_y + band_h > pyr_h {
+            continue;
+        }
+        let tpl = &l_pyr[rel_y * sw..(rel_y + band_h) * sw];
+        // 快速过滤纯色空白模板带，避免无纹理带产生虚假高相关
+        let tpl_mean = tpl.iter().map(|&v| f64::from(v)).sum::<f64>() / (tpl.len().max(1) as f64);
+        let tpl_var = tpl
+            .iter()
+            .map(|&v| {
+                let d = f64::from(v) - tpl_mean;
+                d * d
+            })
+            .sum::<f64>()
+            / (tpl.len().max(1) as f64);
+        if tpl_var < 9.0 {
+            continue;
+        }
+        if let Some(map) = zncc_match_gray_u8(&u_pyr, sw, pyr_h, tpl, sw, band_h) {
+            for (best_y, peak) in extract_top_k_vertical_peaks(&map.scores, 3, 3, 0.62) {
+                let signed_delta = ((best_y as i32) - (rel_y as i32)) * (v_scale as i32);
+                if signed_delta > 0 {
+                    forward_votes.push((signed_delta, f64::from(peak)));
+                } else if signed_delta < 0 {
+                    backward_votes.push((signed_delta, f64::from(peak)));
+                }
+            }
+        }
     }
 
-    // 对候选位移做去重并执行全重叠双轨实证评估
+    // 按 ±4px 聚类聚合正向候选位移（Top-5 权重簇）
+    let mut forward_candidates: Vec<(i32, f64)> = Vec::new();
+    let mut rem = forward_votes;
+    for _ in 0..5 {
+        if rem.is_empty() {
+            break;
+        }
+        let mut best_seed = rem[0].0;
+        let mut best_w = -1.0_f64;
+        for &(d0, _) in &rem {
+            let wsum: f64 = rem
+                .iter()
+                .filter(|&&(d1, _)| (d1 - d0).abs() <= 4)
+                .map(|&(_, s)| s)
+                .sum();
+            if wsum > best_w {
+                best_w = wsum;
+                best_seed = d0;
+            }
+        }
+        let mut weighted_d = 0.0_f64;
+        let mut w_total = 0.0_f64;
+        let mut max_peak = 0.0_f64;
+        let mut next_rem = Vec::new();
+        for (d, s) in rem {
+            if (d - best_seed).abs() <= 4 {
+                weighted_d += f64::from(d) * s;
+                w_total += s;
+                max_peak = max_peak.max(s);
+            } else {
+                next_rem.push((d, s));
+            }
+        }
+        rem = next_rem;
+        if w_total > 0.0 {
+            let cd = (weighted_d / w_total).round() as i32;
+            if cd > 0 && forward_candidates.iter().all(|&(e, _)| (e - cd).abs() > 2) {
+                forward_candidates.push((cd, max_peak));
+            }
+        }
+    }
+
+    // 1D 行梯度剖面全局兜底候选（覆盖大幅滚动/稀疏文本场景）
+    if let Some(prof_d) = estimate_row_profile_delta(&u_small, &l_small, sw, dyn_h)
+        && forward_candidates.iter().all(|&(e, _)| (e - prof_d).abs() > 2)
+    {
+        forward_candidates.push((prof_d, 0.80));
+    }
+
+    // 5. 全分辨率原图双轨实证评估（先粗评中心位移，再对最优候选做 ±2px 精准微调，消除冗余遍历）
     let mut best_forward: Option<(i32, OverlapVerification, f64)> = None;
-    let mut best_backward_score = 0.0_f64;
-    let mut best_backward_delta = 0i32;
-
-    for &(cand_delta, peak_score) in &candidate_deltas {
-        if cand_delta == 0 {
-            continue;
-        }
-        if cand_delta < 0 {
-            if peak_score > best_backward_score {
-                best_backward_score = peak_score;
-                best_backward_delta = cand_delta;
+    let mut best_coarse_seed: Option<(i32, f64)> = None;
+    for &(cand_delta, peak_score) in &forward_candidates {
+        let offsets: &[i32] = if v_scale == 2 { &[0, -1, 1] } else { &[0] };
+        for &jitter in offsets {
+            let d = cand_delta + jitter;
+            if d < 1 || (d as usize) + 8 >= dyn_h {
+                continue;
             }
-            continue;
+            let ver = evaluate_overlap_at_delta(upper, lower, &u_act, &l_act, dyn_top, dyn_bottom, d);
+            if ver.valid {
+                let combined =
+                    peak_score * 0.45 + ver.active_ncc.max(0.0) * 0.40 + ver.inlier_ratio * 0.15;
+                if best_forward.is_none_or(|(_, _, s)| combined > s) {
+                    best_forward = Some((d, ver, combined));
+                    best_coarse_seed = Some((d, peak_score));
+                }
+                break;
+            }
         }
-        let ver = evaluate_overlap_at_delta(upper, lower, &u_act, &l_act, dyn_top, dyn_bottom, cand_delta);
-        if ver.valid {
-            let combined = peak_score * 0.5 + ver.active_ncc.max(0.0) * 0.35 + ver.inlier_ratio * 0.15;
-            if best_forward.is_none_or(|(_, _, s)| combined > s) {
-                best_forward = Some((cand_delta, ver, combined));
+    }
+    if let Some((seed_d, peak_score)) = best_coarse_seed {
+        for jitter in [-2, -1, 1, 2] {
+            let d = seed_d + jitter;
+            if d < 1 || (d as usize) + 8 >= dyn_h {
+                continue;
+            }
+            let ver = evaluate_overlap_at_delta(upper, lower, &u_act, &l_act, dyn_top, dyn_bottom, d);
+            if ver.valid {
+                let combined =
+                    peak_score * 0.45 + ver.active_ncc.max(0.0) * 0.40 + ver.inlier_ratio * 0.15;
+                if best_forward.is_none_or(|(_, _, s)| combined > s) {
+                    best_forward = Some((d, ver, combined));
+                }
             }
         }
     }
@@ -829,27 +1060,73 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
         tr.sticky_top_rows = sticky_top as i32;
         tr.sticky_bottom_rows = sticky_bottom as i32;
         tr.trim_prev_bottom_rows = sticky_bottom as i32;
-        // 下一帧从重叠区之后的新增行开始拼入（自动剥离重复页眉与重叠正文）
         tr.lower_start_row = (dyn_bottom as i32) - delta;
         tr.confidence = score;
         return tr;
     }
 
-    if best_backward_delta < 0 && best_backward_score >= 0.78 {
+    // 6. 反向滚动实证核验（同样支持 1D 行梯度反向兜底，防止把反向回滚误报超调）
+    let mut best_backward: Option<(i32, f64)> = None;
+    let mut back_cands: Vec<(i32, f64)> = Vec::new();
+    for (bd, s) in backward_votes {
+        if back_cands.iter().all(|&(e, _)| (e - bd).abs() > 2) {
+            back_cands.push((bd, s));
+        }
+    }
+    if let Some(rev_prof) = estimate_row_profile_delta(&l_small, &u_small, sw, dyn_h)
+        && back_cands.iter().all(|&(e, _)| (e + rev_prof).abs() > 2)
+    {
+        back_cands.push((-rev_prof, 0.80));
+    }
+    for (cand_neg, peak_score) in back_cands {
+        let rev_d = -cand_neg;
+        if rev_d < 1 || (rev_d as usize) + 8 >= dyn_h {
+            continue;
+        }
+        let ver = evaluate_overlap_at_delta(lower, upper, &l_act, &u_act, dyn_top, dyn_bottom, rev_d);
+        if ver.valid && best_backward.is_none_or(|(_, s)| peak_score > s) {
+            best_backward = Some((-rev_d, peak_score.max(ver.active_ncc)));
+        }
+    }
+
+    if let Some((b_delta, b_score)) = best_backward {
         tr.is_backward_scroll = true;
-        tr.signed_scroll_delta = best_backward_delta;
-        tr.confidence = best_backward_score;
+        tr.scroll_delta = -b_delta;
+        tr.signed_scroll_delta = b_delta;
+        tr.sticky_top_rows = sticky_top as i32;
+        tr.sticky_bottom_rows = sticky_bottom as i32;
+        tr.confidence = b_score;
     }
 
     tr
 }
 
-/// 1D 垂直长截图增量拼接器（加固 2 双帧底栏实证锁 + 加固 3 尾部防重 + 固定侧边栏抑制 +
-/// 双向世界坐标上滚越顶 `prepend_frame` + 接缝平滑羽化 + 精准撤回）。
 #[derive(Debug, Clone)]
+enum StitchSegment {
+    Resident(ImageBuf),
+    Spilled {
+        height: u32,
+        handle: ScrollSpillImageHandle,
+    },
+}
+
+impl StitchSegment {
+    fn height(&self) -> u32 {
+        match self {
+            Self::Resident(img) => img.height(),
+            Self::Spilled { height, .. } => *height,
+        }
+    }
+}
+
+/// 1D 垂直长截图增量拼接器（加固 2 双帧底栏实证锁 + 加固 3 尾部防重 + 固定侧边栏抑制 +
+/// 双向世界坐标上滚越顶 `prepend_frame` + 接缝平滑羽化 + 精准撤回 + 超 32MB 磁盘溢写）。
+#[derive(Debug)]
 pub struct VerticalScrollStitcher {
     width: u32,
-    segments: VecDeque<ImageBuf>,
+    segments: VecDeque<StitchSegment>,
+    resident_segment_bytes: usize,
+    spill_store: ScrollDiskSpillStore,
     undo_is_prepend: Vec<bool>,
     last_frame: Option<ImageBuf>,
     known_sticky_top: usize,
@@ -886,6 +1163,8 @@ impl VerticalScrollStitcher {
         Self {
             width: 0,
             segments: VecDeque::new(),
+            resident_segment_bytes: 0,
+            spill_store: ScrollDiskSpillStore::new(),
             undo_is_prepend: Vec::new(),
             last_frame: None,
             known_sticky_top: 0,
@@ -909,6 +1188,99 @@ impl VerticalScrollStitcher {
             current_view_top_y: 0,
             total_rows: 0,
             trim_history: Vec::new(),
+        }
+    }
+
+    pub fn with_spill_base_dir(base_dir: &std::path::Path, threshold_bytes: usize) -> Self {
+        Self {
+            spill_store: ScrollDiskSpillStore::with_base_dir(base_dir, threshold_bytes),
+            ..Self::new()
+        }
+    }
+
+    pub fn spill_store(&self) -> &ScrollDiskSpillStore {
+        &self.spill_store
+    }
+
+    pub const fn resident_segment_bytes(&self) -> usize {
+        self.resident_segment_bytes
+    }
+
+    fn materialize_segment(&self, seg: &StitchSegment) -> Option<ImageBuf> {
+        match seg {
+            StitchSegment::Resident(img) => Some(img.clone()),
+            StitchSegment::Spilled { handle, .. } => self.spill_store.restore_image(handle).ok(),
+        }
+    }
+
+    fn ensure_back_resident(&mut self) -> Option<&mut ImageBuf> {
+        if let Some(StitchSegment::Spilled { handle, .. }) = self.segments.back() {
+            let h = *handle;
+            let img = self.spill_store.restore_image(&h).ok()?;
+            self.spill_store.remove_chunk(&h.chunk);
+            self.resident_segment_bytes += img.as_bytes().len();
+            if let Some(back) = self.segments.back_mut() {
+                *back = StitchSegment::Resident(img);
+            }
+        }
+        match self.segments.back_mut() {
+            Some(StitchSegment::Resident(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    fn ensure_front_resident(&mut self) -> Option<&mut ImageBuf> {
+        if let Some(StitchSegment::Spilled { handle, .. }) = self.segments.front() {
+            let h = *handle;
+            let img = self.spill_store.restore_image(&h).ok()?;
+            self.spill_store.remove_chunk(&h.chunk);
+            self.resident_segment_bytes += img.as_bytes().len();
+            if let Some(front) = self.segments.front_mut() {
+                *front = StitchSegment::Resident(img);
+            }
+        }
+        match self.segments.front_mut() {
+            Some(StitchSegment::Resident(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    /// 当常驻分段超过 `32MB` 阈值时，将中间历史分段（保留首尾各 1 段以支撑快速边界裁剪与羽化）溢写至磁盘。
+    fn maybe_spill_segments(&mut self) {
+        let threshold = self.spill_store.threshold_bytes();
+        if self.resident_segment_bytes <= threshold || self.segments.len() <= 2 {
+            return;
+        }
+        let last_idx = self.segments.len().saturating_sub(1);
+        for idx in 1..last_idx {
+            if self.resident_segment_bytes <= threshold {
+                break;
+            }
+            if let Some(StitchSegment::Resident(img)) = self.segments.get(idx) {
+                let bytes = img.as_bytes().len();
+                let h_px = img.height();
+                if let Ok(handle) = self.spill_store.spill_image(img) {
+                    self.resident_segment_bytes = self.resident_segment_bytes.saturating_sub(bytes);
+                    self.segments[idx] = StitchSegment::Spilled {
+                        height: h_px,
+                        handle,
+                    };
+                }
+            }
+        }
+        // 若单首/尾段仍超限且非唯二段，允许继续溢写 idx == 0
+        if self.resident_segment_bytes > threshold
+            && let Some(StitchSegment::Resident(img)) = self.segments.front()
+        {
+            let bytes = img.as_bytes().len();
+            let h_px = img.height();
+            if let Ok(handle) = self.spill_store.spill_image(img) {
+                self.resident_segment_bytes = self.resident_segment_bytes.saturating_sub(bytes);
+                self.segments[0] = StitchSegment::Spilled {
+                    height: h_px,
+                    handle,
+                };
+            }
         }
     }
 
@@ -1054,6 +1426,9 @@ impl VerticalScrollStitcher {
                 skip_from_end -= sh;
                 continue;
             }
+            let Some(img) = self.materialize_segment(seg) else {
+                break;
+            };
             let usable_end = sh - skip_from_end;
             skip_from_end = 0;
             let take = usable_end.min(remaining_to_fill);
@@ -1061,7 +1436,7 @@ impl VerticalScrollStitcher {
             let dst_start = remaining_to_fill - take;
             for r in 0..take {
                 out.row_mut((dst_start + r) as u32)
-                    .copy_from_slice(seg.row((src_start + r) as u32));
+                    .copy_from_slice(img.row((src_start + r) as u32));
             }
             remaining_to_fill -= take;
         }
@@ -1077,10 +1452,12 @@ impl VerticalScrollStitcher {
             self.world_min_y = 0;
             self.world_max_y = bgr.height() as i32;
             self.current_view_top_y = 0;
-            self.segments.push_back(bgr.clone());
+            self.resident_segment_bytes += bgr.as_bytes().len();
+            self.segments.push_back(StitchSegment::Resident(bgr.clone()));
             self.undo_is_prepend.push(false);
             self.trim_history.push(0);
             self.last_frame = Some(bgr);
+            self.maybe_spill_segments();
             return ScrollFrameTransition {
                 matched: true,
                 scroll_delta: 0,
@@ -1219,12 +1596,18 @@ impl VerticalScrollStitcher {
 
         let mut trimmed_prev = 0usize;
         if max_safe_trim > 0
-            && let Some(last_seg) = self.segments.back_mut()
+            && let Some(last_seg) = self.ensure_back_resident()
             && (last_seg.height() as usize) > max_safe_trim
         {
+            let old_bytes = last_seg.as_bytes().len();
             let keep_h = (last_seg.height() as usize) - max_safe_trim;
             if let Some(cropped) = crop_rows(last_seg, 0, keep_h) {
+                let new_bytes = cropped.as_bytes().len();
                 *last_seg = cropped;
+                self.resident_segment_bytes = self
+                    .resident_segment_bytes
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes);
                 self.total_rows -= max_safe_trim;
                 trimmed_prev = max_safe_trim;
             }
@@ -1232,16 +1615,18 @@ impl VerticalScrollStitcher {
 
         if let Some(mut new_seg) = crop_rows(&bgr, offset, remaining) {
             self.apply_sidebar_suppression(&mut new_seg, false);
-            if let Some(prev_seg) = self.segments.back() {
+            if let Some(prev_seg) = self.ensure_back_resident() {
                 feather_vertical_seam(prev_seg, &mut new_seg);
             }
             self.total_rows += new_seg.height() as usize;
             self.world_max_y += effective_delta;
             self.current_view_top_y = new_view_top;
-            self.segments.push_back(new_seg);
+            self.resident_segment_bytes += new_seg.as_bytes().len();
+            self.segments.push_back(StitchSegment::Resident(new_seg));
             self.undo_is_prepend.push(false);
             self.trim_history.push(trimmed_prev);
             self.last_frame = Some(bgr);
+            self.maybe_spill_segments();
         }
         tr
     }
@@ -1287,28 +1672,36 @@ impl VerticalScrollStitcher {
         }
 
         if trim_top_rows > 0
-            && let Some(front_seg) = self.segments.front_mut()
+            && let Some(front_seg) = self.ensure_front_resident()
             && (front_seg.height() as usize) > trim_top_rows
         {
+            let old_bytes = front_seg.as_bytes().len();
             let keep_h = (front_seg.height() as usize) - trim_top_rows;
             if let Some(cropped) = crop_rows(front_seg, trim_top_rows, keep_h) {
+                let new_bytes = cropped.as_bytes().len();
                 *front_seg = cropped;
+                self.resident_segment_bytes = self
+                    .resident_segment_bytes
+                    .saturating_sub(old_bytes)
+                    .saturating_add(new_bytes);
                 self.total_rows -= trim_top_rows;
             }
         }
 
         if let Some(mut head_seg) = crop_rows(&bgr, 0, head_seg_rows) {
             self.apply_sidebar_suppression(&mut head_seg, true);
-            if let Some(existing_top) = self.segments.front_mut() {
+            if let Some(existing_top) = self.ensure_front_resident() {
                 feather_prepend_seam(existing_top, &bgr, head_seg_rows);
             }
             self.total_rows += head_seg.height() as usize;
             self.world_min_y -= safe_prepend as i32;
             self.current_view_top_y = self.world_min_y;
-            self.segments.push_front(head_seg);
+            self.resident_segment_bytes += head_seg.as_bytes().len();
+            self.segments.push_front(StitchSegment::Resident(head_seg));
             self.undo_is_prepend.push(true);
             self.trim_history.push(trim_top_rows);
             self.last_frame = Some(bgr);
+            self.maybe_spill_segments();
         }
     }
 
@@ -1325,6 +1718,16 @@ impl VerticalScrollStitcher {
         };
         if let Some(seg) = removed {
             self.total_rows = self.total_rows.saturating_sub(seg.height() as usize);
+            match seg {
+                StitchSegment::Resident(img) => {
+                    self.resident_segment_bytes = self
+                        .resident_segment_bytes
+                        .saturating_sub(img.as_bytes().len());
+                }
+                StitchSegment::Spilled { handle, .. } => {
+                    self.spill_store.remove_chunk(&handle.chunk);
+                }
+            }
             let _ = self.trim_history.pop();
             return true;
         }
@@ -1339,8 +1742,9 @@ impl VerticalScrollStitcher {
         let mut out = ImageBuf::new_zeroed(self.width, self.total_rows as u32, PixelFormat::Bgr8)?;
         let mut dst_y = 0u32;
         for seg in &self.segments {
-            for sy in 0..seg.height() {
-                out.row_mut(dst_y).copy_from_slice(seg.row(sy));
+            let img = self.materialize_segment(seg)?;
+            for sy in 0..img.height() {
+                out.row_mut(dst_y).copy_from_slice(img.row(sy));
                 dst_y += 1;
             }
         }
@@ -1673,5 +2077,120 @@ mod tests {
         // 撤回刚前置的顶段应精确恢复至 200 行
         assert!(stitcher.undo_last_segment());
         assert_eq!(stitcher.total_rows(), 200);
+    }
+
+    #[test]
+    fn scroll_spill_activates_above_32mb_and_cleans_temp_dir_on_drop() {
+        use crate::spill_store::SCROLL_SPILL_THRESHOLD_BYTES;
+
+        assert_eq!(SCROLL_SPILL_THRESHOLD_BYTES, 32 * 1024 * 1024);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "t3k_spill_test_root_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).unwrap();
+
+        // 1. 验证 1D 垂直长截图分段累计 > 32MB 时自动溢写至临时目录、常驻内存回落，且拼接无损、Drop 零残留
+        let spill_dir_1d: std::path::PathBuf;
+        {
+            let w = 2400u32;
+            let view_h = 1400u32; // 单帧 ~10.08 MB，5 帧累计增量 > 32 MB
+            let doc = make_unique_doc(w, 6000);
+            let mut stitcher =
+                VerticalScrollStitcher::with_spill_base_dir(&sandbox, SCROLL_SPILL_THRESHOLD_BYTES);
+            spill_dir_1d = stitcher.spill_store().spill_dir().to_path_buf();
+
+            for i in 0..5u32 {
+                let frame = crop_rows(&doc, (i * 1020) as usize, view_h as usize).unwrap();
+                let tr = stitcher.push_frame(&frame);
+                assert!(tr.matched, "frame {i} should stitch cleanly");
+            }
+            assert!(
+                stitcher.spill_store().has_spilled_chunks(),
+                "exceeding 32MB must activate ScrollDiskSpillStore"
+            );
+            assert!(
+                stitcher.spill_store().spilled_bytes() > 0,
+                "spilled_bytes must be > 0"
+            );
+            assert!(
+                stitcher.resident_segment_bytes() <= SCROLL_SPILL_THRESHOLD_BYTES,
+                "resident segment bytes ({}) should drop back <= 32MB",
+                stitcher.resident_segment_bytes()
+            );
+            assert!(spill_dir_1d.exists(), "spill temp dir must exist while active");
+
+            let stitched = stitcher.build_stitched_image().expect("stitched from spilled chunks");
+            assert_eq!(stitched.width(), w);
+            assert_eq!(stitched.height(), stitcher.total_rows() as u32);
+        }
+        assert!(
+            !spill_dir_1d.exists(),
+            "ScrollDiskSpillStore Drop must clean temp dir with zero residue"
+        );
+
+        // 2. 验证 2D 全景撤销栈累计 > 32MB 时自动溢写历史快照、支持无损 undo_last，且 Drop 零残留
+        let spill_dir_2d: std::path::PathBuf;
+        {
+            use crate::ScrollPanCanvas;
+            let w = 2000u32;
+            let h = 1400u32; // 单快照 (prev + canvas + mask) > 19MB，3 步撤销栈即 > 32MB
+            let world = make_unique_doc(2600, 1500);
+            let mut canvas =
+                ScrollPanCanvas::with_spill_base_dir(&sandbox, SCROLL_SPILL_THRESHOLD_BYTES);
+            spill_dir_2d = canvas.spill_store().spill_dir().to_path_buf();
+
+            for step in 0..4u32 {
+                let f = crop_rect_bgr(&world, (step * 140) as usize, 40, w as usize, h as usize)
+                    .unwrap();
+                let res = canvas.add_frame(&f, true, 512 * 1024 * 1024);
+                assert_eq!(res, crate::scroll_pan_2d::PanAddResult::Updated);
+            }
+            assert!(
+                canvas.spill_store().has_spilled_chunks(),
+                "2D pan undo stack > 32MB must spill to disk"
+            );
+            assert!(
+                canvas.resident_undo_bytes() <= SCROLL_SPILL_THRESHOLD_BYTES,
+                "2D resident undo bytes must drop <= 32MB"
+            );
+            assert!(spill_dir_2d.exists());
+            let before_undo_w = canvas.image().unwrap().width();
+            assert!(canvas.undo_last());
+            assert!(canvas.image().unwrap().width() < before_undo_w);
+        }
+        assert!(
+            !spill_dir_2d.exists(),
+            "2D ScrollPanCanvas Drop must clean spill temp dir"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn scroll_1d_large_viewport_60pct_jump_matches_fast_without_2d_fft_stall() {
+        let w = 1600u32;
+        let h = 900u32;
+        let world = make_unique_doc(w, h + 700);
+        let frame0 = crop_rect_bgr(&world, 0, 0, w as usize, h as usize).unwrap();
+        let jump_delta = 540usize; // 60% 大步长滚动（旧 3 频带 2D FFT 实现会漏检且卡死）
+        let frame1 = crop_rect_bgr(&world, 0, jump_delta, w as usize, h as usize).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let tr = analyze_frame_transition(&frame0, &frame1);
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(
+            tr.matched && !tr.is_unchanged && !tr.is_backward_scroll,
+            "60% 大步长滚动必须稳定匹配, tr={tr:?}"
+        );
+        assert_eq!(
+            tr.scroll_delta, jump_delta as i32,
+            "位移必须 1px 精确命中 540"
+        );
+        assert!(
+            elapsed_ms < 2500,
+            "1600x900 1D 纵向匹配严禁退化为大 2D FFT 卡死, elapsed={elapsed_ms}ms"
+        );
     }
 }

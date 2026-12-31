@@ -30,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::clipboard_win32::{
-    ClipboardCaptureOutcome, build_app_meta_map_for_sources,
+    ClipboardCaptureOutcome, ImageOpenStrategy, build_app_meta_map_for_sources,
     capture_clipboard_update_into_manager_ex, ensure_app_meta_loaded_from_disk,
-    open_folder_and_select, open_image_in_viewer, resolve_blob_path,
+    open_folder_and_select, resolve_blob_path, resolve_image_open_strategy,
     write_history_item_to_os_clipboard, write_text_and_rich_to_os_clipboard,
 };
 use crate::clipboard_win32_focus::{
@@ -43,7 +43,9 @@ use crate::clipboard_win32_focus::{
 };
 use crate::input_exec;
 use crate::managed_registry::ResidentRole;
-use crate::runtime_inbound::clipboard_toggle::find_clipboard_window_hwnd;
+use crate::runtime_inbound::clipboard_toggle::{
+    find_clipboard_window_hwnd, query_clipboard_window_rect,
+};
 use crate::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 use crate::settings_compat_rpc::enumerate_system_monitors;
 
@@ -86,6 +88,7 @@ pub(crate) struct ClipboardBridgeUiState {
     pub(crate) last_group_id: String,
     pub(crate) last_limit: usize,
     pub(crate) active_preview_image_id: u64,
+    pub(crate) active_hover_preview_image_id: u64,
     pub(crate) previous_foreground_hwnd: isize,
     pub(crate) current_show_epoch: u64,
     pub(crate) in_native_drag: bool,
@@ -116,6 +119,7 @@ impl Default for ClipboardBridgeUiState {
             last_group_id: String::new(),
             last_limit: CLIPBOARD_DEFAULT_QUERY_LIMIT,
             active_preview_image_id: 0,
+            active_hover_preview_image_id: 0,
             previous_foreground_hwnd: 0,
             current_show_epoch: 0,
             in_native_drag: false,
@@ -437,7 +441,8 @@ fn build_clipboard_settings_payload(coord: &P1RuntimeCoordinator) -> Value {
     let s = coord.clipboard_mgr().get_settings();
     let pin_hk = coord
         .config_store()
-        .get_value("/hotkeys/pinPaste")
+        .get_value("/hotkeys/Pin Paste")
+        .or_else(|| coord.config_store().get_value("/hotkeys/pinPaste"))
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "F3".to_string());
     json!({
@@ -1133,7 +1138,9 @@ pub fn show_clipboard_window_with_sync(
     let (left, top, right, bottom) = placement.rect;
     let dpi = placement.target_dpi;
     if let Ok(mut g) = bridge_ui_state().lock() {
+        g.last_window_rect = Some((left, top, right, bottom));
         g.last_window_dpi = dpi.max(96);
+        g.active_hover_preview_image_id = 0;
     }
     let fixed_locked = s.window_position_mode == "fixed" && s.has_fixed_anchor;
     if !preserve_focus {
@@ -1262,13 +1269,72 @@ pub fn hide_clipboard_window_and_mark(coord: &P1RuntimeCoordinator, source: &str
         g.focused = false;
         g.pending_reveal = false;
         g.in_size_move = false;
+        g.active_hover_preview_image_id = 0;
     }
     overlay_nav::invalidate_pending_focus_requests();
     overlay_nav::clear_cached_modal_typing();
     overlay_nav::arm_interactive_focus_grace(0);
     overlay_nav::set_keyboard_nav_armed(false);
     overlay_nav::clear_consumed_nav_vks();
+    if coord
+        .registry()
+        .resident_pid(ResidentRole::OverlayHost)
+        .is_some()
+    {
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::cmd("clipboard", "hoverPreviewHide", json!({})),
+            OutboundPriority::ControlHigh,
+        );
+    }
     send_clipboard_cmd(coord, "hide", json!({ "source": source }));
+}
+
+pub(crate) fn set_active_hover_preview_image_id(image_id: u64) {
+    if let Ok(mut g) = bridge_ui_state().lock() {
+        g.active_hover_preview_image_id = image_id;
+    }
+}
+
+pub(crate) fn is_clipboard_ready_for_hover_preview() -> bool {
+    bridge_ui_state()
+        .lock()
+        .map(|g| g.visible && !g.in_size_move && !g.in_native_drag && !g.in_modal_dialog)
+        .unwrap_or(false)
+}
+
+/// 纯策略：判定剪贴板窗口当前上下文是否应直接消费 `F3` 贴图热键（1:1 对齐 `v1.7.25`）。
+pub const fn should_consume_contextual_clipboard_pin_paste(
+    visible: bool,
+    pinned: bool,
+    focused: bool,
+    active_preview_image_id: u64,
+) -> Option<u64> {
+    if visible && active_preview_image_id != 0 && (!pinned || focused) {
+        Some(active_preview_image_id)
+    } else {
+        None
+    }
+}
+
+/// 当历史剪贴板可见且当前聚焦/非置顶选中了图片项时，消费全局 `F3` 贴图热键直接贴出该选中图片。
+pub fn try_consume_contextual_clipboard_pin_paste(coord: &Arc<P1RuntimeCoordinator>) -> bool {
+    let target_id = bridge_ui_state()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            should_consume_contextual_clipboard_pin_paste(
+                g.visible,
+                g.pinned,
+                g.focused,
+                g.active_preview_image_id,
+            )
+        });
+    let Some(item_id) = target_id else {
+        return false;
+    };
+    dispatch_pin_clipboard_item_to_overlay(coord, item_id, false, false, None);
+    true
 }
 
 fn arm_paste_keep_open_grace() {
@@ -1727,12 +1793,15 @@ fn apply_adaptive_mode_width_resize(coord: &P1RuntimeCoordinator, settings: &Cli
     if settings.lock_window_bounds {
         return;
     }
-    let (rect_opt, dpi, maximized) = bridge_ui_state()
+    let (mut rect_opt, dpi, maximized) = bridge_ui_state()
         .lock()
         .map(|g| (g.last_window_rect, g.last_window_dpi, g.maximized))
         .unwrap_or((None, 96, false));
     if maximized {
         return;
+    }
+    if rect_opt.is_none() {
+        rect_opt = query_clipboard_window_rect(coord.registry().resident_pid(ResidentRole::GpuiHost));
     }
     let Some((left, top, _right, bottom)) = rect_opt else {
         return;

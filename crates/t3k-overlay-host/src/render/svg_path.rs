@@ -652,7 +652,9 @@ impl IconCache {
         unsafe {
             let mut prev = Matrix3x2::default();
             rt.GetTransform(&mut prev);
-            rt.SetTransform(&transform);
+            // 必须右乘 prev，保留父坐标系缩放与 DComp StaticSurface 图集 offset
+            let combined = transform * prev;
+            rt.SetTransform(&combined);
             brush.SetColor(&color);
             if filled {
                 rt.FillGeometry(&geo, brush, None);
@@ -718,5 +720,101 @@ mod tests {
         assert_eq!(sc.read_command(), Some(b'l'));
         assert!((sc.read_number().unwrap() - (-1.78)).abs() < 1e-4);
         assert!((sc.read_number().unwrap() - 0.9).abs() < 1e-4);
+    }
+
+    #[test]
+    fn svg_icon_preserves_parent_dcomp_atlas_transform() {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1_RENDER_TARGET_USAGE_NONE,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnDemand,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        };
+
+        let gfx = SharedGraphics::new().expect("SharedGraphics::new");
+        let cache = IconCache::new();
+        let (cw, ch) = (200u32, 160u32);
+        let (ox, oy) = (80u32, 64u32);
+        let atlas_xf = Matrix3x2::translation(ox as f32, oy as f32);
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("IWICImagingFactory");
+            let bmp = wic
+                .CreateBitmap(cw, ch, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand)
+                .expect("CreateBitmap");
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: Default::default(),
+            };
+            let wic_rt = gfx
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&bmp, &rt_props)
+                .expect("CreateWicBitmapRenderTarget");
+            let rt: ID2D1RenderTarget = wic_rt.cast().expect("cast RT");
+            let brush = rt
+                .CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    },
+                    None,
+                )
+                .expect("brush");
+            rt.BeginDraw();
+            rt.SetTransform(&atlas_xf);
+            cache.draw_icon(
+                &gfx,
+                &rt,
+                &brush,
+                LucideIcon::Pin,
+                8.0,
+                8.0,
+                24.0,
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 0.2,
+                    b: 0.2,
+                    a: 1.0,
+                },
+                2.0,
+                false,
+            );
+            rt.EndDraw(None, None).expect("EndDraw");
+
+            let mut buf = vec![0u8; (cw * ch * 4) as usize];
+            bmp.CopyPixels(std::ptr::null(), cw * 4, &mut buf)
+                .expect("CopyPixels");
+            let slot_px: usize = (oy..oy + 44)
+                .flat_map(|y| (ox..ox + 44).map(move |x| (x, y)))
+                .filter(|&(x, y)| buf[((y * cw + x) * 4 + 3) as usize] > 16)
+                .count();
+            let orig_px: usize = (0..50)
+                .flat_map(|y| (0..50).map(move |x| (x, y)))
+                .filter(|&(x, y)| buf[((y * cw + x) * 4 + 3) as usize] > 16)
+                .count();
+            assert!(slot_px > 20, "Lucide SVG 图标必须遵循父 DComp 图集偏移, actual={slot_px}");
+            assert_eq!(orig_px, 0, "Lucide SVG 图标严禁抹除父变换向 (0,0) 泄漏");
+        }
     }
 }

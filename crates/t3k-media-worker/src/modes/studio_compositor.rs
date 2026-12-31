@@ -23,6 +23,7 @@ use t3k_capture_record::{
     resolve_safe_frame_shell_layout, resolve_safe_studio_crop_rect, resolve_studio_backdrop_preset,
     safe_clamp_f32,
 };
+use t3k_graphics::gpu_ops::{GpuFrameComposeRequest, GpuFrameCompositor};
 use t3k_graphics::{ImageBuf, PixelFormat};
 
 use crate::modes::studio_annotations_draw::{
@@ -30,19 +31,32 @@ use crate::modes::studio_annotations_draw::{
     parse_hex_bgra, rounded_rect_sdf,
 };
 
-/// 跨帧运动模糊状态（记录上一帧摄像机中心/缩放与内嵌帧以计算定向运动模糊与柔和残影）。
-#[derive(Debug, Default, Clone)]
+/// 跨帧运动模糊与可复用硬件 GPU 帧合成状态。
+///
+/// 在连续导出的数百至数千帧期间复用单个 `GpuFrameCompositor`（背景纹理 1 次上传缓存 + 源帧原地更新），
+/// WARP 或无独显环境自动无感回退至已 SIMD 并行化的 CPU 管线。
+#[derive(Default)]
 pub(crate) struct StudioCompositorMotionState {
     prev_pts_ms: Option<i64>,
     prev_center_x: f32,
     prev_center_y: f32,
     prev_zoom: f32,
     prev_inner: Option<ImageBuf>,
+    gpu_compositor: Option<GpuFrameCompositor>,
+    gpu_init_attempted: bool,
 }
 
 impl StudioCompositorMotionState {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    fn ensure_gpu_compositor(&mut self) -> Option<&mut GpuFrameCompositor> {
+        if !self.gpu_init_attempted {
+            self.gpu_init_attempted = true;
+            self.gpu_compositor = GpuFrameCompositor::try_new();
+        }
+        self.gpu_compositor.as_mut()
     }
 }
 
@@ -244,12 +258,11 @@ pub(crate) fn resolve_studio_wallpaper_path(filename: &str) -> Option<PathBuf> {
     None
 }
 
-// ── 高质量图像重采样（Area/Box Downsampling + 亚像素 Bilinear） ──────────────
+// ── 高质量图像重采样（统一收口至 t3k_graphics::ops SIMD 零拷贝裁剪缩放） ────────
 
 /// 从 `src` 的浮点裁剪矩形 `[crop_x, crop_y, crop_w, crop_h]` 高质量重采样至 `dst_w x dst_h` BGRA8。
 ///
-/// - 缩小时（`scale_x > 1.15 || scale_y > 1.15`）自动启用面积平均（Box/Area downsampling）彻底消除混叠锯齿；
-/// - 放大或接近 1:1 时启用亚像素双线性插值（Bilinear）。
+/// 内部直通 `t3k_graphics::ops::resize_crop_region_simd`（AVX2/NEON `fast_image_resize` 零拷贝 ROI 裁剪缩放）。
 pub(crate) fn resample_crop_region_high_quality(
     src: &ImageBuf,
     crop_x: f32,
@@ -259,118 +272,7 @@ pub(crate) fn resample_crop_region_high_quality(
     dst_w: u32,
     dst_h: u32,
 ) -> Option<ImageBuf> {
-    let sw = src.width();
-    let sh = src.height();
-    let bpp = src.format().bytes_per_pixel();
-    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 || (bpp != 3 && bpp != 4) {
-        return None;
-    }
-
-    let mut out = ImageBuf::new_zeroed(dst_w, dst_h, PixelFormat::Bgra8Straight)?;
-    let cw = crop_w.max(1.0);
-    let ch = crop_h.max(1.0);
-    let scale_x = cw / (dst_w as f32);
-    let scale_y = ch / (dst_h as f32);
-    let max_sx = (sw - 1) as f32;
-    let max_sy = (sh - 1) as f32;
-
-    if scale_x > 1.15 || scale_y > 1.15 {
-        // 面积平均 Box/Area 降采样（带精确边界分数权重）
-        for dy in 0..dst_h {
-            let fy0 = (crop_y + (dy as f32) * scale_y).clamp(0.0, sh as f32);
-            let fy1 = (crop_y + ((dy + 1) as f32) * scale_y).clamp(fy0 + 1e-4, sh as f32);
-            let iy0 = (fy0.floor() as u32).min(sh - 1);
-            let iy1 = ((fy1.ceil() as u32).saturating_sub(1)).min(sh - 1).max(iy0);
-            let dst_row = out.row_mut(dy);
-
-            for dx in 0..dst_w {
-                let fx0 = (crop_x + (dx as f32) * scale_x).clamp(0.0, sw as f32);
-                let fx1 = (crop_x + ((dx + 1) as f32) * scale_x).clamp(fx0 + 1e-4, sw as f32);
-                let ix0 = (fx0.floor() as u32).min(sw - 1);
-                let ix1 = ((fx1.ceil() as u32).saturating_sub(1)).min(sw - 1).max(ix0);
-
-                let mut acc_b = 0.0_f32;
-                let mut acc_g = 0.0_f32;
-                let mut acc_r = 0.0_f32;
-                let mut w_sum = 0.0_f32;
-
-                for sy in iy0..=iy1 {
-                    let wy = ((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0);
-                    if wy <= 0.0 {
-                        continue;
-                    }
-                    let srow = src.row(sy);
-                    for sx in ix0..=ix1 {
-                        let wx = ((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0);
-                        let weight = wx * wy;
-                        if weight <= 0.0 {
-                            continue;
-                        }
-                        let off = (sx as usize) * bpp;
-                        acc_b += (srow[off] as f32) * weight;
-                        acc_g += (srow[off + 1] as f32) * weight;
-                        acc_r += (srow[off + 2] as f32) * weight;
-                        w_sum += weight;
-                    }
-                }
-
-                let inv = if w_sum > 1e-6 { 1.0 / w_sum } else { 1.0 };
-                let doff = (dx as usize) * 4;
-                dst_row[doff] = (acc_b * inv).round().clamp(0.0, 255.0) as u8;
-                dst_row[doff + 1] = (acc_g * inv).round().clamp(0.0, 255.0) as u8;
-                dst_row[doff + 2] = (acc_r * inv).round().clamp(0.0, 255.0) as u8;
-                dst_row[doff + 3] = 255;
-            }
-        }
-    } else {
-        // 亚像素双线性插值（Bilinear）
-        for dy in 0..dst_h {
-            let sy_f = (crop_y + ((dy as f32) + 0.5) * scale_y - 0.5).clamp(0.0, max_sy);
-            let sy0 = sy_f.floor() as u32;
-            let sy1 = (sy0 + 1).min(sh - 1);
-            let fy = sy_f - (sy0 as f32);
-            let inv_fy = 1.0 - fy;
-            let r0 = src.row(sy0);
-            let r1 = src.row(sy1);
-            let dst_row = out.row_mut(dy);
-
-            for dx in 0..dst_w {
-                let sx_f = (crop_x + ((dx as f32) + 0.5) * scale_x - 0.5).clamp(0.0, max_sx);
-                let sx0 = sx_f.floor() as u32;
-                let sx1 = (sx0 + 1).min(sw - 1);
-                let fx = sx_f - (sx0 as f32);
-                let inv_fx = 1.0 - fx;
-
-                let o00 = (sx0 as usize) * bpp;
-                let o10 = (sx1 as usize) * bpp;
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-
-                let b = r0[o00] as f32 * w00
-                    + r0[o10] as f32 * w10
-                    + r1[o00] as f32 * w01
-                    + r1[o10] as f32 * w11;
-                let g = r0[o00 + 1] as f32 * w00
-                    + r0[o10 + 1] as f32 * w10
-                    + r1[o00 + 1] as f32 * w01
-                    + r1[o10 + 1] as f32 * w11;
-                let r = r0[o00 + 2] as f32 * w00
-                    + r0[o10 + 2] as f32 * w10
-                    + r1[o00 + 2] as f32 * w01
-                    + r1[o10 + 2] as f32 * w11;
-
-                let doff = (dx as usize) * 4;
-                dst_row[doff] = b.round().clamp(0.0, 255.0) as u8;
-                dst_row[doff + 1] = g.round().clamp(0.0, 255.0) as u8;
-                dst_row[doff + 2] = r.round().clamp(0.0, 255.0) as u8;
-                dst_row[doff + 3] = 255;
-            }
-        }
-    }
-
-    Some(out)
+    t3k_graphics::ops::resize_crop_region_simd(src, crop_x, crop_y, crop_w, crop_h, dst_w, dst_h)
 }
 
 /// Cover 居中无变形铺满缩放（用于 21 款高清壁纸与自定义背景图）。
@@ -438,7 +340,7 @@ pub(crate) fn build_studio_background_canvas(
 
 // ── 镜头定向运动模糊与 3D 透视单应投影 ────────────────────────────────────────
 
-/// 对内嵌帧施加沿 `(vx, vy)` 方向的电影级定向运动模糊（可选轻度前帧残影融合）。
+/// 对内嵌帧施加沿 `(vx, vy)` 方向的电影级定向运动模糊（统一委派至 `t3k_graphics::ops` 定点条带并行引擎 + 轻度前帧残影融合）。
 fn apply_directional_motion_blur(
     inner: &mut ImageBuf,
     vx_px: f32,
@@ -449,68 +351,22 @@ fn apply_directional_motion_blur(
     if speed < 5.0 {
         return;
     }
-    let w = inner.width() as i32;
-    let h = inner.height() as i32;
-    if w < 4 || h < 4 {
-        return;
-    }
-
-    let snap = inner.clone();
-    let blur_len = (speed * 0.32).clamp(2.0, 20.0);
-    let ux = vx_px / speed;
-    let uy = vy_px / speed;
-    const TAPS: i32 = 7;
-    let inv_taps = 1.0 / (TAPS as f32);
-
-    let trail_alpha = if let Some(prev) = prev_inner
+    t3k_graphics::ops::apply_directional_motion_blur_fast(inner, vx_px, vy_px, 0.85);
+    if let Some(prev) = prev_inner
         && prev.width() == inner.width()
         && prev.height() == inner.height()
     {
-        (speed / 95.0).clamp(0.06, 0.22)
-    } else {
-        0.0
-    };
-
-    for y in 0..h {
-        let dst_row = inner.row_mut(y as u32);
-        let prev_row = if trail_alpha > 0.001 {
-            prev_inner.map(|p| p.row(y as u32))
-        } else {
-            None
-        };
-        for x in 0..w {
-            let mut sb = 0.0_f32;
-            let mut sg = 0.0_f32;
-            let mut sr = 0.0_f32;
-            for k in 0..TAPS {
-                let frac = (k as f32) / ((TAPS - 1) as f32) - 0.5;
-                let sx = ((x as f32) + ux * blur_len * frac)
-                    .round()
-                    .clamp(0.0, (w - 1) as f32) as usize;
-                let sy = ((y as f32) + uy * blur_len * frac)
-                    .round()
-                    .clamp(0.0, (h - 1) as f32) as u32;
-                let srow = snap.row(sy);
-                let so = sx * 4;
-                sb += srow[so] as f32;
-                sg += srow[so + 1] as f32;
-                sr += srow[so + 2] as f32;
+        let trail_q = (((speed / 95.0).clamp(0.06, 0.22)) * 256.0).round() as u32;
+        let inv_q = 256u32.saturating_sub(trail_q);
+        for y in 0..inner.height() {
+            let drow = inner.row_mut(y);
+            let prow = prev.row(y);
+            for (dpx, ppx) in drow.as_chunks_mut::<4>().0.iter_mut().zip(prow.as_chunks::<4>().0) {
+                dpx[0] = ((u32::from(dpx[0]) * inv_q + u32::from(ppx[0]) * trail_q + 128) >> 8) as u8;
+                dpx[1] = ((u32::from(dpx[1]) * inv_q + u32::from(ppx[1]) * trail_q + 128) >> 8) as u8;
+                dpx[2] = ((u32::from(dpx[2]) * inv_q + u32::from(ppx[2]) * trail_q + 128) >> 8) as u8;
+                dpx[3] = 255;
             }
-            let mut b = sb * inv_taps;
-            let mut g = sg * inv_taps;
-            let mut r = sr * inv_taps;
-
-            let doff = (x as usize) * 4;
-            if let Some(pr) = prev_row {
-                let inv_t = 1.0 - trail_alpha;
-                b = b * inv_t + (pr[doff] as f32) * trail_alpha;
-                g = g * inv_t + (pr[doff + 1] as f32) * trail_alpha;
-                r = r * inv_t + (pr[doff + 2] as f32) * trail_alpha;
-            }
-            dst_row[doff] = b.round().clamp(0.0, 255.0) as u8;
-            dst_row[doff + 1] = g.round().clamp(0.0, 255.0) as u8;
-            dst_row[doff + 2] = r.round().clamp(0.0, 255.0) as u8;
-            dst_row[doff + 3] = 255;
         }
     }
 }
@@ -637,69 +493,18 @@ fn composite_inner_3d_perspective(
         .clamp(0.0, ch - 1.0) as u32;
 
     let radius = layout.safe_corner_radius;
-    let max_ux = (inner.width().saturating_sub(1)) as f32;
-    let max_uy = (inner.height().saturating_sub(1)) as f32;
-
-    for cy_u in min_y..=max_y {
-        let fy = (cy_u as f64) + 0.5;
-        let dst_row = canvas.row_mut(cy_u);
-        for cx_u in min_x..=max_x {
-            let fx = (cx_u as f64) + 0.5;
-            let w_denom = h_inv[6] * fx + h_inv[7] * fy + h_inv[8];
-            if w_denom.abs() < 1e-9 {
-                continue;
-            }
-            let ux = ((h_inv[0] * fx + h_inv[1] * fy + h_inv[2]) / w_denom) as f32;
-            let uy = ((h_inv[3] * fx + h_inv[4] * fy + h_inv[5]) / w_denom) as f32;
-            if ux < -0.75 || uy < -0.75 || ux > iw + 0.75 || uy > ih + 0.75 {
-                continue;
-            }
-            let sdf = rounded_rect_sdf(ux, uy, iw, ih, radius);
-            if sdf >= 0.75 {
-                continue;
-            }
-            let cov = (0.75 - sdf).clamp(0.0, 1.0);
-
-            let sx = (ux - 0.5).clamp(0.0, max_ux);
-            let sy = (uy - 0.5).clamp(0.0, max_uy);
-            let sx0 = sx.floor() as u32;
-            let sy0 = sy.floor() as u32;
-            let sx1 = (sx0 + 1).min(inner.width() - 1);
-            let sy1 = (sy0 + 1).min(inner.height() - 1);
-            let tx = sx - sx0 as f32;
-            let ty = sy - sy0 as f32;
-            let r0 = inner.row(sy0);
-            let r1 = inner.row(sy1);
-            let o00 = (sx0 as usize) * 4;
-            let o10 = (sx1 as usize) * 4;
-            let w00 = (1.0 - tx) * (1.0 - ty);
-            let w10 = tx * (1.0 - ty);
-            let w01 = (1.0 - tx) * ty;
-            let w11 = tx * ty;
-
-            let pb = (r0[o00] as f32 * w00
-                + r0[o10] as f32 * w10
-                + r1[o00] as f32 * w01
-                + r1[o10] as f32 * w11)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let pg = (r0[o00 + 1] as f32 * w00
-                + r0[o10 + 1] as f32 * w10
-                + r1[o00 + 1] as f32 * w01
-                + r1[o10 + 1] as f32 * w11)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let pr = (r0[o00 + 2] as f32 * w00
-                + r0[o10 + 2] as f32 * w10
-                + r1[o00 + 2] as f32 * w01
-                + r1[o10 + 2] as f32 * w11)
-                .round()
-                .clamp(0.0, 255.0) as u8;
-
-            let doff = (cx_u as usize) * 4;
-            blend_px_bgra(&mut dst_row[doff..doff + 4], pb, pg, pr, cov);
-        }
-    }
+    t3k_graphics::ops::composite_perspective_quad_bgra(
+        canvas,
+        inner,
+        h_inv,
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+        radius,
+        0.0,
+        [0, 0, 0, 0],
+    );
     true
 }
 
@@ -1127,17 +932,23 @@ pub(crate) fn compose_studio_export_frame_with_motion(
     click_events: &[StudioClickEvent],
     cached_bg: Option<&ImageBuf>,
     progress01: Option<f64>,
-    motion_state: Option<&mut StudioCompositorMotionState>,
+    mut motion_state: Option<&mut StudioCompositorMotionState>,
 ) -> Option<ImageBuf> {
     let layout = resolve_safe_frame_shell_layout(target_w.max(2), target_h.max(2), config);
-    let mut canvas = if let Some(bg) = cached_bg
+    let bg_owned: Option<ImageBuf> = if let Some(bg) = cached_bg
         && bg.width() == layout.canvas_w
         && bg.height() == layout.canvas_h
     {
-        bg.clone()
+        None
     } else {
-        build_studio_background_canvas(layout.canvas_w, layout.canvas_h, config, cached_bg)?
+        Some(build_studio_background_canvas(
+            layout.canvas_w,
+            layout.canvas_h,
+            config,
+            cached_bg,
+        )?)
     };
+    let bg_ref: &ImageBuf = bg_owned.as_ref().or(cached_bg)?;
 
     let iw = layout.inner_w as f32;
     let ih = layout.inner_h as f32;
@@ -1149,47 +960,22 @@ pub(crate) fn compose_studio_export_frame_with_motion(
     };
     let border_bgra = parse_hex_bgra(&config.inset_border_color_hex, [255, 255, 255, 255]);
 
-    // 1. 多层柔和投影（根据浅色/深色背景自适应层次）
     let shadow_alpha = if config.auto_frame_enabled && layout.pad_x > 2 && layout.pad_y > 2 {
         safe_clamp_f32(config.shadow_intensity, 0.0, 1.0)
     } else {
         0.0
     };
-    if shadow_alpha > 0.02 {
-        let is_light = config.custom_background_path.trim().is_empty()
-            && resolve_studio_backdrop_preset(&config.background_preset_key).is_light_theme;
-        let master_scale = if is_light { 0.34 } else { 0.56 } * shadow_alpha;
-        let spread = ((layout.pad_x.min(layout.pad_y) as f32) * 0.85).clamp(5.0, 38.0);
-        let y_off = (spread * 0.30).round() as i32;
-        let sx0 = (layout.pad_x as i32 - spread as i32).max(0) as u32;
-        let sy0 = (layout.pad_y as i32 - spread as i32 + y_off).max(0) as u32;
-        let sx1 = (layout.pad_x + layout.inner_w + spread as u32).min(layout.canvas_w);
-        let sy1 = (layout.pad_y + layout.inner_h + spread as u32 + y_off.max(0) as u32)
-            .min(layout.canvas_h);
-        for cy in sy0..sy1 {
-            let row = canvas.row_mut(cy);
-            let local_y = (cy as f32) - (layout.pad_y as f32) - (y_off as f32) + 0.5;
-            for cx in sx0..sx1 {
-                let local_x = (cx as f32) - (layout.pad_x as f32) + 0.5;
-                let sdf = rounded_rect_sdf(local_x, local_y, iw, ih, radius);
-                if sdf > 0.0 && sdf < spread {
-                    // 接触投影 + 环境深投影叠加
-                    let deep = (1.0 - sdf / spread).powi(2) * 0.65;
-                    let contact = (1.0 - (sdf / (spread * 0.32)).min(1.0)).powi(2) * 0.35;
-                    let falloff = (deep + contact) * master_scale;
-                    let off = (cx as usize) * 4;
-                    blend_px_bgra(&mut row[off..off + 4], 16, 12, 10, falloff);
-                }
-            }
-        }
-    }
+    let is_light_bg = config.custom_background_path.trim().is_empty()
+        && resolve_studio_backdrop_preset(&config.background_preset_key).is_light_theme;
+    let shadow_master_scale = if is_light_bg { 0.34 } else { 0.56 } * shadow_alpha;
+    let shadow_spread = ((layout.pad_x.min(layout.pad_y) as f32) * 0.85).clamp(5.0, 38.0);
+    let shadow_y_off = (shadow_spread * 0.30).round() as i32;
 
-    // 2. 高质量重采样内嵌视频画面（缩小时 Area/Box 平均，放大时 Bilinear）
     let sw = raw_frame.width();
     let sh = raw_frame.height();
     let bpp = raw_frame.format().bytes_per_pixel();
     if sw == 0 || sh == 0 || (bpp != 3 && bpp != 4) {
-        return Some(canvas);
+        return Some(bg_ref.clone());
     }
     let mut safe_cam = resolve_safe_studio_crop_rect(
         sw,
@@ -1213,148 +999,88 @@ pub(crate) fn compose_studio_export_frame_with_motion(
         safe_cam.tilt_pitch_deg = -norm_dy * 4.5;
     }
 
-    let mut inner_img = resample_crop_region_high_quality(
-        raw_frame,
-        safe_cam.crop_x,
-        safe_cam.crop_y,
-        safe_cam.crop_w,
-        safe_cam.crop_h,
-        layout.inner_w,
-        layout.inner_h,
-    )?;
-
-    // 2.1 镜头快速移动时的定向运动模糊与柔和残影混合
-    if let Some(mstate) = motion_state {
-        if config.motion_blur_enabled
-            && let Some(prev_pts) = mstate.prev_pts_ms
-            && (eval.pts_ms - prev_pts).abs() <= 250
-        {
-            let dx_src = safe_cam.center_x - mstate.prev_center_x;
-            let dy_src = safe_cam.center_y - mstate.prev_center_y;
-            let dz = (safe_cam.zoom - mstate.prev_zoom).abs();
-            let vx_px = dx_src * (iw / safe_cam.crop_w.max(1.0));
-            let vy_px = dy_src * (ih / safe_cam.crop_h.max(1.0));
-            let zoom_boost = dz * iw.min(ih) * 0.25;
-            let total_speed = vx_px.hypot(vy_px) + zoom_boost;
-            if total_speed > 5.0 {
-                let eff_vx = if vx_px.hypot(vy_px) > 1.0 { vx_px } else { zoom_boost };
-                let eff_vy = if vx_px.hypot(vy_px) > 1.0 { vy_px } else { 0.0 };
-                apply_directional_motion_blur(
-                    &mut inner_img,
-                    eff_vx,
-                    eff_vy,
-                    mstate.prev_inner.as_ref(),
-                );
-            }
-        }
-        mstate.prev_pts_ms = Some(eval.pts_ms);
-        mstate.prev_center_x = safe_cam.center_x;
-        mstate.prev_center_y = safe_cam.center_y;
-        mstate.prev_zoom = safe_cam.zoom;
-        mstate.prev_inner = Some(inner_img.clone());
-    }
-
-    // 2.2 聚光压暗与内描边应用至内嵌帧
     let spot_dim = safe_clamp_f32(eval.spotlight_alpha, 0.0, 0.65);
-    let focus_u = ((eval.smooth_cursor_x - safe_cam.crop_x) / safe_cam.crop_w.max(1.0)).clamp(0.0, 1.0);
-    let focus_v = ((eval.smooth_cursor_y - safe_cam.crop_y) / safe_cam.crop_h.max(1.0)).clamp(0.0, 1.0);
-    if spot_dim > 0.01 || border_w > 0.4 {
-        for dy in 0..layout.inner_h {
-            let v_norm = ((dy as f32) + 0.5) / ih;
-            let row = inner_img.row_mut(dy);
-            for dx in 0..layout.inner_w {
-                let off = (dx as usize) * 4;
-                if spot_dim > 0.01 {
-                    let u_norm = ((dx as f32) + 0.5) / iw;
-                    let dist = (u_norm - focus_u).hypot(v_norm - focus_v);
-                    if dist > 0.24 {
-                        let dim_t = ((dist - 0.24) / 0.48).clamp(0.0, 1.0) * spot_dim;
-                        let keep = 1.0 - dim_t;
-                        row[off] = ((row[off] as f32) * keep).round() as u8;
-                        row[off + 1] = ((row[off + 1] as f32) * keep).round() as u8;
-                        row[off + 2] = ((row[off + 2] as f32) * keep).round() as u8;
-                    }
-                }
-                if border_w > 0.4 {
-                    let sdf = rounded_rect_sdf((dx as f32) + 0.5, (dy as f32) + 0.5, iw, ih, radius);
-                    if sdf > -border_w && sdf < 0.75 {
-                        let b_cov = ((sdf + border_w).min(1.0)).clamp(0.0, 1.0) * 0.88;
-                        blend_px_bgra(
-                            &mut row[off..off + 4],
-                            border_bgra[0],
-                            border_bgra[1],
-                            border_bgra[2],
-                            b_cov,
-                        );
-                    }
-                }
-            }
-        }
-    }
-
     let dpi_ratio = ((layout.canvas_h as f32) / 900.0).clamp(0.55, 2.2);
     let has_3d = config.zoom_mode == StudioZoomMode::Motion3D
         && (safe_cam.tilt_yaw_deg.abs() > 0.05 || safe_cam.tilt_pitch_deg.abs() > 0.05);
 
-    if has_3d {
-        // 3D 模式：标注与光标先绘在内嵌平面内，再整体执行 3D 透视投影合成
-        let local_layout = StudioFrameShellLayout {
-            canvas_w: layout.inner_w,
-            canvas_h: layout.inner_h,
-            pad_x: 0,
-            pad_y: 0,
-            inner_w: layout.inner_w,
-            inner_h: layout.inner_h,
-            safe_corner_radius: layout.safe_corner_radius,
-        };
-        let mut step_counter = 0usize;
-        for ann in annotations {
-            if ann.enabled && ann.kind == StudioAnnotationKind::StepBadge {
-                step_counter += 1;
+    // 计算当前帧镜头运动矢量（用于 GPU/CPU 统一的定向运动模糊参数）
+    let (eff_vx, eff_vy) = if let Some(mstate) = motion_state.as_deref()
+        && config.motion_blur_enabled
+        && let Some(prev_pts) = mstate.prev_pts_ms
+        && (eval.pts_ms - prev_pts).abs() <= 250
+    {
+        let dx_src = safe_cam.center_x - mstate.prev_center_x;
+        let dy_src = safe_cam.center_y - mstate.prev_center_y;
+        let dz = (safe_cam.zoom - mstate.prev_zoom).abs();
+        let vx_px = dx_src * (iw / safe_cam.crop_w.max(1.0));
+        let vy_px = dy_src * (ih / safe_cam.crop_h.max(1.0));
+        let zoom_boost = dz * iw.min(ih) * 0.25;
+        let total_speed = vx_px.hypot(vy_px) + zoom_boost;
+        if total_speed > 5.0 {
+            if vx_px.hypot(vy_px) > 1.0 {
+                (vx_px, vy_px)
+            } else {
+                (zoom_boost, 0.0)
             }
-            draw_studio_annotation(
-                &mut inner_img,
-                ann,
-                step_counter,
-                eval.pts_ms,
-                &local_layout,
-                &safe_cam,
-                sw,
-                sh,
-            );
-        }
-        render_cursor_and_clicks_onto(
-            &mut inner_img,
-            0.0,
-            0.0,
-            iw,
-            ih,
-            eval,
-            config,
-            &safe_cam,
-            click_events,
-            dpi_ratio,
-        );
-        if !composite_inner_3d_perspective(
-            &mut canvas,
-            &inner_img,
-            &layout,
-            safe_cam.tilt_yaw_deg,
-            safe_cam.tilt_pitch_deg,
-        ) {
-            blit_inner_rounded_2d(&mut canvas, &inner_img, &layout);
+        } else {
+            (0.0, 0.0)
         }
     } else {
-        // 2D 模式：抗锯齿圆角裁切合成到画布，随后在顶层绘制标注与光标避免被边缘裁断
-        blit_inner_rounded_2d(&mut canvas, &inner_img, &layout);
+        (0.0, 0.0)
+    };
 
+    // ── GPU 硬件快路径：常规 2D 模式（无聚光压暗与 3D 透视），单趟显存完成背景+投影+裁剪缩放+圆角+运动模糊+内描边 ──
+    let mut canvas_opt: Option<ImageBuf> = None;
+    if !has_3d
+        && spot_dim <= 0.01
+        && let Some(mstate) = motion_state.as_deref_mut()
+        && let Some(gpu_comp) = mstate.ensure_gpu_compositor()
+    {
+        let req = GpuFrameComposeRequest {
+            canvas_w: layout.canvas_w,
+            canvas_h: layout.canvas_h,
+            inner_x: layout.pad_x as f32,
+            inner_y: layout.pad_y as f32,
+            inner_w: iw,
+            inner_h: ih,
+            crop_x: safe_cam.crop_x,
+            crop_y: safe_cam.crop_y,
+            crop_w: safe_cam.crop_w,
+            crop_h: safe_cam.crop_h,
+            corner_radius: radius,
+            border_width: if border_w > 0.4 { border_w } else { 0.0 },
+            border_bgra: [border_bgra[0], border_bgra[1], border_bgra[2], 224],
+            shadow_spread: if shadow_alpha > 0.02 { shadow_spread } else { 0.0 },
+            shadow_y_off: shadow_y_off as f32,
+            shadow_alpha: if shadow_alpha > 0.02 { shadow_master_scale } else { 0.0 },
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            motion_blur_vx: eff_vx,
+            motion_blur_vy: eff_vy,
+            motion_blur_strength: if eff_vx.hypot(eff_vy) > 5.0 { 1.0 } else { 0.0 },
+        };
+        if let Some(mut gpu_out) =
+            ImageBuf::new_zeroed(layout.canvas_w, layout.canvas_h, PixelFormat::Bgra8Straight)
+            && gpu_comp.compose_to_image(bg_ref, raw_frame, &req, &mut gpu_out)
+        {
+            mstate.prev_pts_ms = Some(eval.pts_ms);
+            mstate.prev_center_x = safe_cam.center_x;
+            mstate.prev_center_y = safe_cam.center_y;
+            mstate.prev_zoom = safe_cam.zoom;
+            mstate.prev_inner = None;
+            canvas_opt = Some(gpu_out);
+        }
+    }
+
+    let mut canvas = if let Some(mut gpu_canvas) = canvas_opt {
         let mut step_counter = 0usize;
         for ann in annotations {
             if ann.enabled && ann.kind == StudioAnnotationKind::StepBadge {
                 step_counter += 1;
             }
             draw_studio_annotation(
-                &mut canvas,
+                &mut gpu_canvas,
                 ann,
                 step_counter,
                 eval.pts_ms,
@@ -1365,7 +1091,7 @@ pub(crate) fn compose_studio_export_frame_with_motion(
             );
         }
         render_cursor_and_clicks_onto(
-            &mut canvas,
+            &mut gpu_canvas,
             layout.pad_x as f32,
             layout.pad_y as f32,
             iw,
@@ -1376,7 +1102,175 @@ pub(crate) fn compose_studio_export_frame_with_motion(
             click_events,
             dpi_ratio,
         );
-    }
+        gpu_canvas
+    } else {
+        // ── SIMD + 条带并行 CPU 路径（覆盖 3D 透视 / 聚光压暗 / WARP / 无独显全场景） ──
+        let mut canvas = bg_ref.clone();
+
+        // 1. 4-薄边带柔和投影（跳过内部 ~90% 被遮盖区域）
+        if shadow_alpha > 0.02 {
+            t3k_graphics::ops::render_rounded_rect_shadow_bgra(
+                &mut canvas,
+                layout.pad_x,
+                layout.pad_y,
+                layout.inner_w,
+                layout.inner_h,
+                radius,
+                shadow_spread,
+                shadow_y_off,
+                shadow_master_scale,
+            );
+        }
+
+        // 2. SIMD 零拷贝裁剪重采样
+        let mut inner_img = resample_crop_region_high_quality(
+            raw_frame,
+            safe_cam.crop_x,
+            safe_cam.crop_y,
+            safe_cam.crop_w,
+            safe_cam.crop_h,
+            layout.inner_w,
+            layout.inner_h,
+        )?;
+
+        // 2.1 镜头快速移动时的定向运动模糊与柔和残影混合
+        if let Some(mstate) = motion_state {
+            if eff_vx.hypot(eff_vy) > 5.0 {
+                apply_directional_motion_blur(
+                    &mut inner_img,
+                    eff_vx,
+                    eff_vy,
+                    mstate.prev_inner.as_ref(),
+                );
+            }
+            mstate.prev_pts_ms = Some(eval.pts_ms);
+            mstate.prev_center_x = safe_cam.center_x;
+            mstate.prev_center_y = safe_cam.center_y;
+            mstate.prev_zoom = safe_cam.zoom;
+            mstate.prev_inner = Some(inner_img.clone());
+        }
+
+        // 2.2 聚光压暗与内描边应用至内嵌帧
+        let focus_u = ((eval.smooth_cursor_x - safe_cam.crop_x) / safe_cam.crop_w.max(1.0)).clamp(0.0, 1.0);
+        let focus_v = ((eval.smooth_cursor_y - safe_cam.crop_y) / safe_cam.crop_h.max(1.0)).clamp(0.0, 1.0);
+        if spot_dim > 0.01 || border_w > 0.4 {
+            for dy in 0..layout.inner_h {
+                let v_norm = ((dy as f32) + 0.5) / ih;
+                let row = inner_img.row_mut(dy);
+                for dx in 0..layout.inner_w {
+                    let off = (dx as usize) * 4;
+                    if spot_dim > 0.01 {
+                        let u_norm = ((dx as f32) + 0.5) / iw;
+                        let dist = (u_norm - focus_u).hypot(v_norm - focus_v);
+                        if dist > 0.24 {
+                            let dim_t = ((dist - 0.24) / 0.48).clamp(0.0, 1.0) * spot_dim;
+                            let keep = 1.0 - dim_t;
+                            row[off] = ((row[off] as f32) * keep).round() as u8;
+                            row[off + 1] = ((row[off + 1] as f32) * keep).round() as u8;
+                            row[off + 2] = ((row[off + 2] as f32) * keep).round() as u8;
+                        }
+                    }
+                    if border_w > 0.4 {
+                        let sdf = rounded_rect_sdf((dx as f32) + 0.5, (dy as f32) + 0.5, iw, ih, radius);
+                        if sdf > -border_w && sdf < 0.75 {
+                            let b_cov = ((sdf + border_w).min(1.0)).clamp(0.0, 1.0) * 0.88;
+                            blend_px_bgra(
+                                &mut row[off..off + 4],
+                                border_bgra[0],
+                                border_bgra[1],
+                                border_bgra[2],
+                                b_cov,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_3d {
+            // 3D 模式：标注与光标先绘在内嵌平面内，再整体执行 3D 透视投影合成
+            let local_layout = StudioFrameShellLayout {
+                canvas_w: layout.inner_w,
+                canvas_h: layout.inner_h,
+                pad_x: 0,
+                pad_y: 0,
+                inner_w: layout.inner_w,
+                inner_h: layout.inner_h,
+                safe_corner_radius: layout.safe_corner_radius,
+            };
+            let mut step_counter = 0usize;
+            for ann in annotations {
+                if ann.enabled && ann.kind == StudioAnnotationKind::StepBadge {
+                    step_counter += 1;
+                }
+                draw_studio_annotation(
+                    &mut inner_img,
+                    ann,
+                    step_counter,
+                    eval.pts_ms,
+                    &local_layout,
+                    &safe_cam,
+                    sw,
+                    sh,
+                );
+            }
+            render_cursor_and_clicks_onto(
+                &mut inner_img,
+                0.0,
+                0.0,
+                iw,
+                ih,
+                eval,
+                config,
+                &safe_cam,
+                click_events,
+                dpi_ratio,
+            );
+            if !composite_inner_3d_perspective(
+                &mut canvas,
+                &inner_img,
+                &layout,
+                safe_cam.tilt_yaw_deg,
+                safe_cam.tilt_pitch_deg,
+            ) {
+                blit_inner_rounded_2d(&mut canvas, &inner_img, &layout);
+            }
+        } else {
+            // 2D 模式：抗锯齿圆角裁切合成到画布，随后在顶层绘制标注与光标避免被边缘裁断
+            blit_inner_rounded_2d(&mut canvas, &inner_img, &layout);
+
+            let mut step_counter = 0usize;
+            for ann in annotations {
+                if ann.enabled && ann.kind == StudioAnnotationKind::StepBadge {
+                    step_counter += 1;
+                }
+                draw_studio_annotation(
+                    &mut canvas,
+                    ann,
+                    step_counter,
+                    eval.pts_ms,
+                    &layout,
+                    &safe_cam,
+                    sw,
+                    sh,
+                );
+            }
+            render_cursor_and_clicks_onto(
+                &mut canvas,
+                layout.pad_x as f32,
+                layout.pad_y as f32,
+                iw,
+                ih,
+                eval,
+                config,
+                &safe_cam,
+                click_events,
+                dpi_ratio,
+            );
+        }
+
+        canvas
+    };
 
     // 5. 水印合成（若启用）
     if config.watermark.enabled {

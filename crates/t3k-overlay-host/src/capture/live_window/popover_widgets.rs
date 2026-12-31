@@ -17,9 +17,9 @@ use t3k_capture_markup::{
 };
 use t3k_graphics::{
     BACKDROP_MAX_LONG_EDGE, BACKDROP_VIBRANCY_BOOST, BackdropPreset, ColorF, FloatingOverlayStyle,
-    GlassBackdropContext, GlassPanelStyle, ImageBuf, PixelFormat, PointF, RectF, RectI, SizeF,
+    GlassBackdropContext, GlassPanelStyle, ImageBuf, PointF, RectF, RectI, SizeF,
     SurfaceMaterial, ThemePalette, VectorIconGeometryCache, VectorIconId, build_frosted_backdrop,
-    d2d_ellipse, draw_glass_panel, remap_pixel_to_luminosity_corridor, upload_backdrop_bitmap,
+    d2d_ellipse, draw_glass_panel, upload_backdrop_bitmap,
 };
 #[allow(unused_imports)]
 pub use t3k_graphics::{
@@ -31,7 +31,8 @@ pub use t3k_graphics::{
     should_show_capture_first_run_guide,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -58,7 +59,7 @@ use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, r
 struct CachedCaptureBackdrop {
     frozen_key: u64,
     is_dark: bool,
-    blurred_img: ImageBuf,
+    blurred_img: Option<ImageBuf>,
     rt_ptr: usize,
     bitmap: Option<ID2D1Bitmap>,
 }
@@ -430,7 +431,17 @@ fn compute_frozen_cache_key(img: &ImageBuf) -> u64 {
         ^ mid
 }
 
-fn ensure_cached_frozen_bitmap(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option<ID2D1Bitmap> {
+/// 优先直连活跃 DXGI GPU 零拷贝冻屏位图（0 字节上传），否则按 `D2D1_ALPHA_MODE_IGNORE` 零转换上传 CPU 底图。
+fn ensure_cached_frozen_bitmap_opt(
+    rt: &ID2D1RenderTarget,
+    img_opt: Option<&ImageBuf>,
+) -> Option<(u64, ID2D1Bitmap)> {
+    if let Some((tok, gpu_bmp)) =
+        crate::capture::live_window::gpu_freeze::acquire_active_gpu_d2d_bitmap(rt)
+    {
+        return Some((tok ^ 0xA5A5_5A5A_0000_0000, gpu_bmp));
+    }
+    let img = img_opt?;
     if img.width() == 0 || img.height() == 0 {
         return None;
     }
@@ -442,19 +453,14 @@ fn ensure_cached_frozen_bitmap(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option
             && cached.frozen_key == key
             && cached.rt_ptr == rt_ptr
         {
-            return Some(cached.bitmap.clone());
+            return Some((key, cached.bitmap.clone()));
         }
-        let converted;
-        let (src_bytes, src_stride) = if img.format() == PixelFormat::Bgra8Premul {
-            (img.as_bytes(), img.stride())
-        } else {
-            converted = img.convert_to(PixelFormat::Bgra8Premul);
-            (converted.as_bytes(), converted.stride())
-        };
+        // 不透明冻屏严格走 D2D1_ALPHA_MODE_IGNORE（1:1 对齐 9eec225:CaptureRenderer.cpp），
+        // 彻底消灭 3.5K/4K 30MB Bgra8Straight -> Bgra8Premul 内存拷贝与 746 万次乘法循环！
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
             },
             dpiX: 96.0,
             dpiY: 96.0,
@@ -465,8 +471,8 @@ fn ensure_cached_frozen_bitmap(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option
                     width: img.width(),
                     height: img.height(),
                 },
-                Some(src_bytes.as_ptr().cast()),
-                src_stride as u32,
+                Some(img.as_bytes().as_ptr().cast()),
+                img.stride() as u32,
                 &props,
             )
             .ok()
@@ -476,19 +482,22 @@ fn ensure_cached_frozen_bitmap(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option
             rt_ptr,
             bitmap: created.clone(),
         });
-        Some(created)
+        Some((key, created))
     })
+}
+
+fn ensure_cached_frozen_bitmap(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option<ID2D1Bitmap> {
+    ensure_cached_frozen_bitmap_opt(rt, Some(img)).map(|(_, b)| b)
 }
 
 /// GPU 离屏预烘焙暗化冻屏位图 (`CAPTURE_DIMMED_BITMAP`)：
 /// 同一冻屏会话仅烘焙 1 次，彻底消除每帧 3.5K 全屏 Alpha 暗幕混合与圆角布尔几何裁剪！
 fn ensure_cached_dimmed_bitmap(
     rt: &ID2D1RenderTarget,
-    img: &ImageBuf,
+    key: u64,
     bright_bmp: &ID2D1Bitmap,
     dim_alpha: f32,
 ) -> Option<ID2D1Bitmap> {
-    let key = compute_frozen_cache_key(img);
     let rt_ptr = rt.as_raw() as usize;
     let alpha_bucket = (dim_alpha.clamp(0.0, 1.0) * 1000.0).round() as u16;
     CAPTURE_DIMMED_BITMAP.with(|cell| {
@@ -500,8 +509,9 @@ fn ensure_cached_dimmed_bitmap(
         {
             return Some(cached.bitmap.clone());
         }
-        let w = img.width();
-        let h = img.height();
+        let sz_u = unsafe { bright_bmp.GetPixelSize() };
+        let w = sz_u.width.max(1);
+        let h = sz_u.height.max(1);
         let pf = D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
             alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -509,10 +519,6 @@ fn ensure_cached_dimmed_bitmap(
         let sz_f = D2D_SIZE_F {
             width: w as f32,
             height: h as f32,
-        };
-        let sz_u = D2D_SIZE_U {
-            width: w,
-            height: h,
         };
         let compat = unsafe {
             rt.CreateCompatibleRenderTarget(
@@ -630,10 +636,10 @@ fn draw_bitmap_subrect_clipped(
     }
 }
 
-/// 复用已上传的 GPU `CAPTURE_FROZEN_BITMAP` 直接绘制任意子区域（供美壳预览与亮区贴图 0 CPU 拷贝复用）。
-pub fn draw_cached_frozen_subrect_d2d(
+/// 复用已上传或活跃 GPU 零拷贝 `CAPTURE_FROZEN_BITMAP` 直接绘制任意子区域（0 CPU 拷贝）。
+pub fn draw_cached_frozen_subrect_opt_d2d(
     rt: &ID2D1RenderTarget,
-    img: &ImageBuf,
+    img_opt: Option<&ImageBuf>,
     src: RectF,
     dst: RectF,
     nearest: bool,
@@ -641,7 +647,7 @@ pub fn draw_cached_frozen_subrect_d2d(
     if !src.is_valid() || !dst.is_valid() {
         return;
     }
-    if let Some(bmp) = ensure_cached_frozen_bitmap(rt, img) {
+    if let Some((_, bmp)) = ensure_cached_frozen_bitmap_opt(rt, img_opt) {
         let src_d2d = rect_f_to_d2d(src);
         let dst_d2d = rect_f_to_d2d(dst);
         let mode = if nearest {
@@ -655,20 +661,32 @@ pub fn draw_cached_frozen_subrect_d2d(
     }
 }
 
-/// 同一截图会话内将整屏冻屏底图仅上传 GPU 显存 1 次 (`ID2D1Bitmap`)，后续 1000Hz 交互帧
-/// 全走 0 CPU 拷贝、0 像素预乘、0 显存重传硬件直绘 (`< 0.15ms`)，彻底根治截图卡顿。
-pub fn draw_cached_frozen_canvas_d2d(
+/// 复用已上传的 GPU `CAPTURE_FROZEN_BITMAP` 直接绘制任意子区域（供美壳预览与亮区贴图 0 CPU 拷贝复用）。
+pub fn draw_cached_frozen_subrect_d2d(
     rt: &ID2D1RenderTarget,
     img: &ImageBuf,
+    src: RectF,
+    dst: RectF,
+    nearest: bool,
+) {
+    draw_cached_frozen_subrect_opt_d2d(rt, Some(img), src, dst, nearest);
+}
+
+/// 同一截图会话内将整屏冻屏底图仅上传 GPU 显存 1 次 (`ID2D1Bitmap`)，后续 1000Hz 交互帧
+/// 全走 0 CPU 拷贝、0 像素预乘、0 显存重传硬件直绘 (`< 0.15ms`)，彻底根治截图卡顿。
+pub fn draw_cached_frozen_canvas_opt_d2d(
+    rt: &ID2D1RenderTarget,
+    img_opt: Option<&ImageBuf>,
     dst: RectF,
 ) {
-    if img.width() == 0 || img.height() == 0 || dst.width() <= 0.0 || dst.height() <= 0.0 {
+    if dst.width() <= 0.0 || dst.height() <= 0.0 {
         return;
     }
-    if let Some(bmp) = ensure_cached_frozen_bitmap(rt, img) {
+    if let Some((_, bmp)) = ensure_cached_frozen_bitmap_opt(rt, img_opt) {
+        let sz = unsafe { bmp.GetPixelSize() };
         let dst_d2d = rect_f_to_d2d(dst);
-        let mode = if (dst.width() - img.width() as f32).abs() < 0.5
-            && (dst.height() - img.height() as f32).abs() < 0.5
+        let mode = if (dst.width() - sz.width as f32).abs() < 0.5
+            && (dst.height() - sz.height as f32).abs() < 0.5
         {
             D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
         } else {
@@ -680,14 +698,20 @@ pub fn draw_cached_frozen_canvas_d2d(
     }
 }
 
-/// GPU 预烘焙暗化背景 + 精确亮图选区开孔绘制（0 每帧 3.5K 全屏 Alpha 混合、0 每帧圆角布尔几何重建）：
-/// - 返回 `true` 表示已由预烘焙 `CAPTURE_DIMMED_BITMAP` + `CAPTURE_FROZEN_BITMAP` 完整绘制；
-/// - 若设备不支持离屏兼容目标则返回 `false`，供调用方无缝回退传统绘制。
-#[allow(clippy::too_many_arguments)]
-pub fn draw_cached_dimmed_backdrop_with_hole_d2d(
-    gfx: &SharedGraphics,
+pub fn draw_cached_frozen_canvas_d2d(
     rt: &ID2D1RenderTarget,
     img: &ImageBuf,
+    dst: RectF,
+) {
+    draw_cached_frozen_canvas_opt_d2d(rt, Some(img), dst);
+}
+
+/// GPU 预烘焙暗化背景 + 精确亮图选区开孔绘制（支持纯 GPU 零拷贝 `frozen == None` 与常规 `ImageBuf` 双轨）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cached_dimmed_backdrop_with_hole_opt_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    img_opt: Option<&ImageBuf>,
     full_w: f32,
     full_h: f32,
     hole_rect: Option<RectF>,
@@ -695,10 +719,10 @@ pub fn draw_cached_dimmed_backdrop_with_hole_d2d(
     dim_alpha: f32,
     clip_local: Option<RectF>,
 ) -> bool {
-    let Some(bright_bmp) = ensure_cached_frozen_bitmap(rt, img) else {
+    let Some((key, bright_bmp)) = ensure_cached_frozen_bitmap_opt(rt, img_opt) else {
         return false;
     };
-    let Some(dimmed_bmp) = ensure_cached_dimmed_bitmap(rt, img, &bright_bmp, dim_alpha) else {
+    let Some(dimmed_bmp) = ensure_cached_dimmed_bitmap(rt, key, &bright_bmp, dim_alpha) else {
         return false;
     };
     let interp = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
@@ -765,15 +789,37 @@ pub fn draw_cached_dimmed_backdrop_with_hole_d2d(
     true
 }
 
+/// 兼容旧签名入口：接受 `&ImageBuf` 直接委托至 `draw_cached_dimmed_backdrop_with_hole_opt_d2d`。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cached_dimmed_backdrop_with_hole_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    full_w: f32,
+    full_h: f32,
+    hole_rect: Option<RectF>,
+    hole_rad: f32,
+    dim_alpha: f32,
+    clip_local: Option<RectF>,
+) -> bool {
+    draw_cached_dimmed_backdrop_with_hole_opt_d2d(
+        gfx,
+        rt,
+        Some(img),
+        full_w,
+        full_h,
+        hole_rect,
+        hole_rad,
+        dim_alpha,
+        clip_local,
+    )
+}
+
 const CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_HW: u32 = 512;
 const CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_SW: u32 = 384;
 const CAPTURE_BACKDROP_MAX_LONG_EDGE_HD_SW: u32 = 640;
-const CAPTURE_BACKDROP_BOX_RADIUS: usize = 2;
 
-/// 极速构建截图覆层微晶毛玻璃透光背板（单趟 2x2 整数下采样 + 3-Pass 拟高斯滑动模糊 + Luminosity 走廊）。
-///
-/// 保持 `512x320` / `384x240` 与 Debug `< 200ms` 快速契约（兼容 `input_handler` 性能门禁），
-/// 同时由 2-Pass 升级为 3-Pass 滑动盒式收敛至平滑高斯核，显著消除块状残影。
+/// 极速构建截图覆层微晶毛玻璃透光背板（统一收口至 `t3k_graphics::ops` SIMD 降采样 + 3-Pass 拟高斯 + 单趟融合色彩走廊）。
 pub fn build_capture_frosted_backdrop_fast(
     img: &ImageBuf,
     is_dark: bool,
@@ -781,7 +827,7 @@ pub fn build_capture_frosted_backdrop_fast(
 ) -> Option<ImageBuf> {
     let sw = img.width();
     let sh = img.height();
-    if sw < 2 || sh < 2 {
+    if sw < 2 || sh < 2 || img.format().bytes_per_pixel() < 3 {
         return None;
     }
     let max_edge = if fast_software {
@@ -800,143 +846,14 @@ pub fn build_capture_frosted_backdrop_fast(
         (sw, sh)
     };
 
-    let bpp = img.format().bytes_per_pixel();
-    if bpp < 3 {
-        return None;
-    }
-    let is_premul = img.format() == PixelFormat::Bgra8Premul;
-    let has_alpha = img.format().has_alpha();
-    let mut down = ImageBuf::new_zeroed(dw, dh, PixelFormat::Bgra8Straight)?;
-
-    let sw_usize = sw as usize;
-    let sh_usize = sh as usize;
-    let dw_usize = dw as usize;
-    let dh_usize = dh as usize;
-    let sample_px = |x: usize, y: usize| -> [u32; 3] {
-        let row = img.row(y as u32);
-        let off = x * bpp;
-        let b = row[off] as u32;
-        let g = row[off + 1] as u32;
-        let r = row[off + 2] as u32;
-        if is_premul && has_alpha {
-            let a = row[off + 3] as u32;
-            if a == 255 {
-                [b, g, r]
-            } else {
-                let half = a / 2;
-                [
-                    (b * 255 + half).checked_div(a).unwrap_or(0).min(255),
-                    (g * 255 + half).checked_div(a).unwrap_or(0).min(255),
-                    (r * 255 + half).checked_div(a).unwrap_or(0).min(255),
-                ]
-            }
-        } else {
-            [b, g, r]
-        }
-    };
-
-    for dy in 0..dh_usize {
-        let sy0 = ((dy * sh_usize) / dh_usize).min(sh_usize - 1);
-        let sy1 = (((dy + 1) * sh_usize).saturating_sub(1) / dh_usize).min(sh_usize - 1);
-        let sy_a = sy0 + (sy1 - sy0) / 4;
-        let sy_b = sy0 + ((sy1 - sy0) * 3) / 4;
-        let drow = down.row_mut(dy as u32);
-        for dx in 0..dw_usize {
-            let sx0 = ((dx * sw_usize) / dw_usize).min(sw_usize - 1);
-            let sx1 = (((dx + 1) * sw_usize).saturating_sub(1) / dw_usize).min(sw_usize - 1);
-            let sx_a = sx0 + (sx1 - sx0) / 4;
-            let sx_b = sx0 + ((sx1 - sx0) * 3) / 4;
-            let p00 = sample_px(sx_a, sy_a);
-            let p10 = sample_px(sx_b, sy_a);
-            let p01 = sample_px(sx_a, sy_b);
-            let p11 = sample_px(sx_b, sy_b);
-            let out = &mut drow[dx * 4..dx * 4 + 4];
-            out[0] = ((p00[0] + p10[0] + p01[0] + p11[0] + 2) >> 2) as u8;
-            out[1] = ((p00[1] + p10[1] + p01[1] + p11[1] + 2) >> 2) as u8;
-            out[2] = ((p00[2] + p10[2] + p01[2] + p11[2] + 2) >> 2) as u8;
-            out[3] = 255;
-        }
-    }
-
-    // 3-Pass O(1) 滑动窗口盒式模糊收敛至高斯核（中心极限定理，零浮点卷积开销）
-    let radius = CAPTURE_BACKDROP_BOX_RADIUS;
-    let span = (radius * 2 + 1) as u32;
-    let half_span = span / 2;
-    let mut temp = vec![0u8; dw_usize * dh_usize * 4];
-    for _pass in 0..3 {
-        for y in 0..dh_usize {
-            let srow = down.row(y as u32);
-            let trow = &mut temp[y * dw_usize * 4..(y + 1) * dw_usize * 4];
-            let (mut sb, mut sg, mut sr) = (0u32, 0u32, 0u32);
-            for d in -(radius as isize)..=(radius as isize) {
-                let ix = d.clamp(0, (dw_usize - 1) as isize) as usize * 4;
-                sb += srow[ix] as u32;
-                sg += srow[ix + 1] as u32;
-                sr += srow[ix + 2] as u32;
-            }
-            for x in 0..dw_usize {
-                let dst = x * 4;
-                trow[dst] = ((sb + half_span) / span) as u8;
-                trow[dst + 1] = ((sg + half_span) / span) as u8;
-                trow[dst + 2] = ((sr + half_span) / span) as u8;
-                trow[dst + 3] = 255;
-                let out_x =
-                    (x as isize - radius as isize).clamp(0, (dw_usize - 1) as isize) as usize * 4;
-                let in_x = (x as isize + radius as isize + 1)
-                    .clamp(0, (dw_usize - 1) as isize) as usize
-                    * 4;
-                sb = sb + srow[in_x] as u32 - srow[out_x] as u32;
-                sg = sg + srow[in_x + 1] as u32 - srow[out_x + 1] as u32;
-                sr = sr + srow[in_x + 2] as u32 - srow[out_x + 2] as u32;
-            }
-        }
-        let row_bytes = dw_usize * 4;
-        for x in 0..dw_usize {
-            let x_off = x * 4;
-            let (mut sb, mut sg, mut sr) = (0u32, 0u32, 0u32);
-            for d in -(radius as isize)..=(radius as isize) {
-                let iy = d.clamp(0, (dh_usize - 1) as isize) as usize;
-                let idx = iy * row_bytes + x_off;
-                sb += temp[idx] as u32;
-                sg += temp[idx + 1] as u32;
-                sr += temp[idx + 2] as u32;
-            }
-            for y in 0..dh_usize {
-                let drow = down.row_mut(y as u32);
-                drow[x_off] = ((sb + half_span) / span) as u8;
-                drow[x_off + 1] = ((sg + half_span) / span) as u8;
-                drow[x_off + 2] = ((sr + half_span) / span) as u8;
-                drow[x_off + 3] = 255;
-                let out_y =
-                    (y as isize - radius as isize).clamp(0, (dh_usize - 1) as isize) as usize;
-                let in_y = (y as isize + radius as isize + 1)
-                    .clamp(0, (dh_usize - 1) as isize) as usize;
-                let out_idx = out_y * row_bytes + x_off;
-                let in_idx = in_y * row_bytes + x_off;
-                sb = sb + temp[in_idx] as u32 - temp[out_idx] as u32;
-                sg = sg + temp[in_idx + 1] as u32 - temp[out_idx + 1] as u32;
-                sr = sr + temp[in_idx + 2] as u32 - temp[out_idx + 2] as u32;
-            }
-        }
-    }
-
-    let vib = BACKDROP_VIBRANCY_BOOST;
-    for y in 0..dh {
-        for px in down.row_mut(y).as_chunks_mut::<4>().0 {
-            let b = px[0] as f32;
-            let g = px[1] as f32;
-            let r = px[2] as f32;
-            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let boosted = [
-                (luma + (b - luma) * vib).round().clamp(0.0, 255.0) as u8,
-                (luma + (g - luma) * vib).round().clamp(0.0, 255.0) as u8,
-                (luma + (r - luma) * vib).round().clamp(0.0, 255.0) as u8,
-                255,
-            ];
-            *px = remap_pixel_to_luminosity_corridor(boosted, is_dark);
-        }
-    }
-    Some(down)
+    let down = t3k_graphics::ops::downsample_4tap_fast(img, dw, dh)?;
+    let mut blurred = t3k_graphics::ops::box_blur_3pass_fast(&down, 2.2);
+    t3k_graphics::ops::boost_saturation_and_corridor_bgra_fast(
+        &mut blurred,
+        BACKDROP_VIBRANCY_BOOST,
+        is_dark,
+    );
+    Some(blurred)
 }
 
 /// 高定 1280px 高斯金字塔背板构建（[3.13] 1:1 对齐 `main` 光学配方，供硬件加速路径缓存复用）。
@@ -956,7 +873,7 @@ pub fn build_capture_frosted_backdrop_hd(
     build_frosted_backdrop(img, is_dark, BackdropPreset::LightFrosted, max_edge)
 }
 
-/// 为当前冻屏画面按需构建并缓存实时高斯模糊微晶背板（同一冻屏会话内 O(1) 零重复模糊）。
+/// 为当前冻屏画面按需构建并缓存实时高斯模糊微晶背板（优先统一通用层 `t3k_graphics::gpu_ops` GPU 硬件管线 ~1ms，失败走 SIMD 512px 快速回退）。
 pub fn acquire_capture_frosted_backdrop(
     rt: &ID2D1RenderTarget,
     frozen: Option<&ImageBuf>,
@@ -964,32 +881,81 @@ pub fn acquire_capture_frosted_backdrop(
     is_dark: bool,
     fast_software: bool,
 ) -> Option<GlassBackdropContext> {
-    let img = frozen?;
-    if img.width() < 2 || img.height() < 2 {
-        return None;
-    }
-    let key = compute_frozen_cache_key(img);
     let rt_ptr = rt.as_raw() as usize;
     let canvas_size = SizeF::new(
         bounds.width().max(1) as f32,
         bounds.height().max(1) as f32,
     );
 
+    let gpu_bright = if !fast_software {
+        ensure_cached_frozen_bitmap_opt(rt, frozen)
+    } else {
+        None
+    };
+
+    let key = if let Some((k, _)) = &gpu_bright {
+        *k
+    } else {
+        let img = frozen?;
+        if img.width() < 2 || img.height() < 2 {
+            return None;
+        }
+        compute_frozen_cache_key(img)
+    };
+
     CAPTURE_FROSTED_BACKDROP.with(|cell| {
         let mut slot = cell.borrow_mut();
-        let need_rebuild_img = slot
-            .as_ref()
-            .is_none_or(|c| c.frozen_key != key || c.is_dark != is_dark);
-        if need_rebuild_img {
-            let blurred = if fast_software {
-                build_capture_frosted_backdrop_fast(img, is_dark, true)?
-            } else {
-                build_capture_frosted_backdrop_hd(img, is_dark, false)?
-            };
+        if let Some(entry) = slot.as_ref()
+            && entry.frozen_key == key
+            && entry.is_dark == is_dark
+            && entry.rt_ptr == rt_ptr
+            && let Some(ref bmp) = entry.bitmap
+        {
+            return Some(GlassBackdropContext {
+                blurred_bitmap: bmp.clone(),
+                canvas_origin: PointF::new(0.0, 0.0),
+                canvas_size,
+            });
+        }
+
+        // 1. 硬件加速快路径：统一通用层 Direct2D GPU 高斯模糊 + 5x4 精确亮度走廊矩阵（< 1ms，0 CPU 像素拷贝）
+        if let Some((_, ref bright_bmp)) = gpu_bright
+            && let Some(gpu_blurred) = t3k_graphics::gpu_ops::build_frosted_backdrop_from_bitmap_gpu(
+                rt,
+                bright_bmp,
+                is_dark,
+                BackdropPreset::DeepVibrancy,
+                CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_HW,
+            )
+        {
             *slot = Some(CachedCaptureBackdrop {
                 frozen_key: key,
                 is_dark,
-                blurred_img: blurred,
+                blurred_img: None,
+                rt_ptr,
+                bitmap: Some(gpu_blurred.clone()),
+            });
+            return Some(GlassBackdropContext {
+                blurred_bitmap: gpu_blurred,
+                canvas_origin: PointF::new(0.0, 0.0),
+                canvas_size,
+            });
+        }
+
+        // 2. 兼容降级路径：512px/384px 3-Pass 滑动窗口拟高斯（~3ms，杜绝 1280px 标量 80ms 阻塞）
+        let img = frozen?;
+        if img.width() < 2 || img.height() < 2 {
+            return None;
+        }
+        let need_rebuild_img = slot.as_ref().is_none_or(|c| {
+            c.frozen_key != key || c.is_dark != is_dark || c.blurred_img.is_none()
+        });
+        if need_rebuild_img {
+            let blurred = build_capture_frosted_backdrop_fast(img, is_dark, fast_software)?;
+            *slot = Some(CachedCaptureBackdrop {
+                frozen_key: key,
+                is_dark,
+                blurred_img: Some(blurred),
                 rt_ptr: 0,
                 bitmap: None,
             });
@@ -997,7 +963,8 @@ pub fn acquire_capture_frosted_backdrop(
 
         let entry = slot.as_mut()?;
         if entry.rt_ptr != rt_ptr || entry.bitmap.is_none() {
-            entry.bitmap = upload_backdrop_bitmap(rt, &entry.blurred_img).ok();
+            let bimg = entry.blurred_img.as_ref()?;
+            entry.bitmap = upload_backdrop_bitmap(rt, bimg).ok();
             entry.rt_ptr = rt_ptr;
         }
         entry.bitmap.as_ref().map(|bmp| GlassBackdropContext {
@@ -1008,8 +975,9 @@ pub fn acquire_capture_frosted_backdrop(
     })
 }
 
-/// 隐藏或关闭截图浮层时立即释放微晶模糊背板、预烘焙暗化位图、圆角缓存与整屏冻屏 GPU `ID2D1Bitmap`，确保冷态 0 显存残留。
+/// 隐藏或关闭截图浮层时立即释放微晶模糊背板、预烘焙暗化位图、圆角缓存、GPU 零拷贝冻屏纹理与整屏冻屏 GPU `ID2D1Bitmap`，确保冷态 0 显存残留。
 pub fn clear_capture_frosted_backdrop() {
+    crate::capture::live_window::gpu_freeze::clear_active_gpu_frozen();
     CAPTURE_FROSTED_BACKDROP.with(|cell| {
         *cell.borrow_mut() = None;
     });

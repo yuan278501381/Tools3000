@@ -39,8 +39,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, compute_effective_ui_scale_for_point,
-    draw_themed_text_with_options_d2d, ensure_layered_popup_window, make_backdrop_query,
-    present_layered_d2d_window, present_layered_glass_d2d_window, query_primary_work_area,
+    draw_themed_text_with_options_d2d, make_backdrop_query, query_primary_work_area,
     render_vector_icon_d2d, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
@@ -141,11 +140,9 @@ fn should_hide_indicator_in_capture(completed: bool) -> bool {
     if completed {
         return false;
     }
-    let cfg = crate::native_win::load_sandbox_config();
-    cfg.get("recording")
-        .and_then(|r| r.get("hideIndicatorInCapture"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
+    crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::RecordingIndicator,
+    )
 }
 
 /// 渲染穿透录制边框窗 (`Tools3000_RecordingIndicatorBorder`)：
@@ -162,22 +159,27 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
     let is_rec = matches!(guard.state, RecordState::Recording);
     let is_paused = matches!(guard.state, RecordState::Paused);
     let corner_r = guard.border_corner_radius.max(0.0);
+    // 单一事实源：与 apply_category_display_affinity 保持完全一致，杜绝每帧 WDA_EXCLUDEFROMCAPTURE <-> WDA_NONE 乒乓闪烁
     let hide_from_rec = should_hide_indicator_in_capture(false);
 
-    let Ok(b_hwnd) = ensure_layered_popup_window(
+    let Ok(b_hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut guard.border_hwnd_raw,
         CLASS_RECORDING_BORDER,
         "Tools3000 Recording Border",
         Some(border_wnd_proc),
         IDC_ARROW,
         outer_rect,
-        true,          // WS_EX_TRANSPARENT 物理点击穿透
+        true,          // WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT 物理点击穿透
         true,          // WS_EX_NOACTIVATE
-        hide_from_rec, // 1:1 对齐 main:refreshCaptureAffinity 读取 /recording/hideIndicatorInCapture
+        hide_from_rec, // 读取 /recording/hideIndicatorInCapture
         0,
     ) else {
         return;
     };
+    crate::capture_visibility::apply_category_display_affinity(
+        b_hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::RecordingIndicator,
+    );
 
     // 1.2 秒呼吸周期
     let phase = ((now_ms % 1200) as f32) / 1200.0;
@@ -190,7 +192,8 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
         0.82
     };
 
-    let _ = present_layered_d2d_window(
+    let _ = crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "recording_indicator_border",
         b_hwnd,
         outer_rect,
@@ -417,7 +420,7 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
     );
 
     let hide_from_rec = should_hide_indicator_in_capture(guard.completed);
-    let Ok(bar_hwnd) = ensure_layered_popup_window(
+    let Ok(bar_hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut guard.bar_hwnd_raw,
         CLASS_RECORDING_INDICATOR,
         "Tools3000 Recording Indicator",
@@ -431,6 +434,12 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
     ) else {
         return;
     };
+    if !guard.completed {
+        crate::capture_visibility::apply_category_display_affinity(
+            bar_hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::RecordingIndicator,
+        );
+    }
 
     let snap = OverlayThemeHub::global().snapshot();
     let mut bq = make_backdrop_query(win_rect, &snap);
@@ -465,13 +474,15 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
         pulse_origin_ms: guard.pulse_origin_ms,
     };
 
-    let _ = present_layered_glass_d2d_window(
+    let _ = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "recording_indicator_bar",
         bar_hwnd,
         win_rect,
         INDICATOR_CORNER_RADIUS as i32,
         255,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             let adj_bg_ctx = bg_ctx.map(|ctx| GlassBackdropContext {
@@ -604,7 +615,12 @@ pub fn draw_recording_bar_scene_d2d(
     i18n: &OverlayI18n,
 ) {
     let ui_scale = params.ui_scale.max(0.85);
-    let base_xf = Matrix3x2 {
+    // 严格保留 DComp StaticSurface::BeginDraw 预设的图集偏移矩阵 origin_xf，严禁裸覆盖抹零！
+    let mut origin_xf = Matrix3x2::identity();
+    unsafe {
+        rt.GetTransform(&mut origin_xf);
+    }
+    let scale_xf = Matrix3x2 {
         m11: ui_scale,
         m12: 0.0,
         m21: 0.0,
@@ -612,6 +628,7 @@ pub fn draw_recording_bar_scene_d2d(
         m31: 0.0,
         m32: 0.0,
     };
+    let base_xf = scale_xf * origin_xf;
     unsafe {
         rt.SetTransform(&base_xf);
         let clear = D2D1_COLOR_F {
@@ -645,7 +662,7 @@ pub fn draw_recording_bar_scene_d2d(
     // 将坐标原点平移至面板逻辑左上角 `(pad_x, pad_t)`，同时应用 `m11 = m22 = ui_scale` 逻辑缩放矩阵；
     // 1:1 对齐 `main:RecordingIndicator.cpp`：后续所有坐标、矢量图标及 `draw_themed_text_with_options_d2d`
     // 均位于 DIP 逻辑坐标系下，严禁二次乘以 `ui_scale`（否则高 DPI 会触发二次放大爆框）。
-    let panel_xf = Matrix3x2 {
+    let panel_local_xf = Matrix3x2 {
         m11: ui_scale,
         m12: 0.0,
         m21: 0.0,
@@ -653,6 +670,7 @@ pub fn draw_recording_bar_scene_d2d(
         m31: pad_x * ui_scale,
         m32: pad_t * ui_scale,
     };
+    let panel_xf = panel_local_xf * origin_xf;
     unsafe {
         rt.SetTransform(&panel_xf);
     }
@@ -729,7 +747,7 @@ pub fn draw_recording_bar_scene_d2d(
             TextParaAlign::Center,
             &text_opts,
         );
-        unsafe { rt.SetTransform(&base_xf); }
+        unsafe { rt.SetTransform(&origin_xf); }
         return;
     }
 
@@ -828,7 +846,7 @@ pub fn draw_recording_bar_scene_d2d(
             false,
         );
 
-        unsafe { rt.SetTransform(&base_xf); }
+        unsafe { rt.SetTransform(&origin_xf); }
         return;
     }
 
@@ -875,7 +893,7 @@ pub fn draw_recording_bar_scene_d2d(
             params.pressed_button == IndicatorButton::MiniToggle,
             false,
         );
-        unsafe { rt.SetTransform(&base_xf); }
+        unsafe { rt.SetTransform(&origin_xf); }
         return;
     }
 
@@ -1137,7 +1155,7 @@ pub fn draw_recording_bar_scene_d2d(
     }
 
     unsafe {
-        rt.SetTransform(&base_xf);
+        rt.SetTransform(&origin_xf);
     }
 }
 

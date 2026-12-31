@@ -13,8 +13,8 @@ use t3k_window_manager::core::constants::{
     ACTION_OPEN_WORKSPACE_HUB, ACTION_PREVIEW_BORDER_STYLE, ACTION_QUERY_MONITORS,
     ACTION_QUERY_RUNTIME_STATS, ACTION_RESCUE_OFFSCREEN_WINDOWS, ACTION_RESTORE_ALL_TRAY,
     ACTION_RESTORE_FROM_ZONE, ACTION_SHOW_ZONES_PREVIEW, ACTION_START_WORKSPACE_CAPTURE,
-    ACTION_TOGGLE_ALWAYS_ON_TOP, BORDER_STYLE_PREVIEW_MS, TIMER_BORDER_PREVIEW_HIDE,
-    TIMER_ZONES_PREVIEW_HIDE,
+    ACTION_TOGGLE_ALWAYS_ON_TOP, BORDER_STYLE_PREVIEW_MS, MUTED_FLAG_FULLSCREEN,
+    MUTED_FLAG_REMOTE, TIMER_BORDER_PREVIEW_HIDE, TIMER_ZONES_PREVIEW_HIDE,
 };
 use t3k_window_manager::core::logger::{LogLevel, flush_logger, log_event, next_trace_id};
 use t3k_window_manager::core::win_utils::enumerate_monitors;
@@ -65,23 +65,43 @@ pub(crate) fn resolve_exec_action_code(code: usize, action: &str) -> usize {
     }
 }
 
-/// 解析焦点/置顶边框预览参数：优先读取 payload 覆盖值，缺失字段一律回退至用户配置 `cfg.focus_border`。
+/// 解析焦点/置顶边框预览参数：按 `kind` 精准回退至 `cfg.always_on_top` 或 `cfg.focus_border`。
 pub(crate) fn resolve_border_preview_params(
     payload: Option<&Value>,
     cfg: &WindowKitConfig,
 ) -> (String, i32, i32, f32) {
+    let kind = payload
+        .and_then(|v| v.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_aot = kind.eq_ignore_ascii_case("alwaysOnTop") || kind.eq_ignore_ascii_case("pin");
+    let default_color = if is_aot {
+        &cfg.always_on_top.border_color
+    } else {
+        &cfg.focus_border.border_color
+    };
+    let default_width = if is_aot {
+        cfg.always_on_top.border_width
+    } else {
+        cfg.focus_border.border_width
+    };
     let color = payload
         .and_then(|v| v.get("borderColor").or_else(|| v.get("color")))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| cfg.focus_border.border_color.clone());
+        .unwrap_or_else(|| default_color.clone());
     let width = payload
-        .and_then(|v| v.get("borderWidth").or_else(|| v.get("width")))
+        .and_then(|v| {
+            v.get("borderWidth")
+                .or_else(|| v.get("borderThickness"))
+                .or_else(|| v.get("thickness"))
+                .or_else(|| v.get("width"))
+        })
         .and_then(Value::as_i64)
         .map(|n| n as i32)
-        .unwrap_or(cfg.focus_border.border_width);
+        .unwrap_or(default_width);
     let radius = payload
         .and_then(|v| v.get("cornerRadius").or_else(|| v.get("radius")))
         .and_then(Value::as_i64)
@@ -262,6 +282,7 @@ impl WindowKitRuntime {
                 let _ = self.multi_monitor.restore_all_tray(trace_id);
             }
             ACTION_OPEN_QUICK_SWITCH => {
+                self.cancel_idle_purge_timer();
                 let tray_wins = self.multi_monitor.list_tray_windows();
                 self.quick_switch.toggle_programmatic(
                     &tray_wins,
@@ -336,6 +357,7 @@ impl WindowKitRuntime {
     }
 
     fn open_layout_hub_from_payload(&mut self, payload: Option<&Value>, trace_id: &str) {
+        self.cancel_idle_purge_timer();
         let req = OpenHubRequest {
             monitor_id: payload
                 .and_then(|v| v.get("monitorId"))
@@ -362,6 +384,7 @@ impl WindowKitRuntime {
     }
 
     fn open_layout_editor_from_payload(&mut self, payload: Option<&Value>, trace_id: &str) {
+        self.cancel_idle_purge_timer();
         let req = OpenEditorRequest {
             monitor_id: payload
                 .and_then(|v| v.get("monitorId"))
@@ -405,6 +428,7 @@ impl WindowKitRuntime {
     }
 
     fn open_workspace_hub_from_payload(&mut self, payload: Option<&Value>, trace_id: &str) {
+        self.cancel_idle_purge_timer();
         let req = OpenWorkspaceHubRequest {
             prev_hwnd: payload
                 .and_then(|v| v.get("prevHwnd"))
@@ -431,6 +455,7 @@ impl WindowKitRuntime {
     }
 
     fn start_workspace_capture_from_payload(&mut self, payload: Option<&Value>, trace_id: &str) {
+        self.cancel_idle_purge_timer();
         let req = StartCaptureRequest {
             workspace_id: payload
                 .and_then(|v| v.get("workspaceId"))
@@ -647,6 +672,7 @@ impl WindowKitRuntime {
         }
         match method {
             "toggleQuickSwitch" | "Quick Switch" => {
+                self.cancel_idle_purge_timer();
                 let tray_wins = self.multi_monitor.list_tray_windows();
                 self.quick_switch.toggle_programmatic(
                     &tray_wins,
@@ -772,6 +798,43 @@ impl WindowKitRuntime {
                 let step = payload.get("step").and_then(Value::as_i64).unwrap_or(0) as i32;
                 self.handle_wm_internal_snap_cycle_layout(step);
             }
+            "setMutedFlags" => {
+                let next_flags = if let Some(raw) = payload.get("flags").and_then(Value::as_u64) {
+                    raw as u32
+                } else {
+                    let mut bits = 0u32;
+                    if payload
+                        .get("fullscreen")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        bits |= MUTED_FLAG_FULLSCREEN as u32;
+                    }
+                    if payload
+                        .get("remote")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        bits |= MUTED_FLAG_REMOTE as u32;
+                    }
+                    bits
+                };
+                self.muted_flags = next_flags;
+                let muted = self.is_muted();
+                if muted {
+                    self.snap_zones.cancel_and_cleanup();
+                }
+                let overlay_open = self.any_modal_overlay_open();
+                let _ = self
+                    .always_on_top
+                    .sync_borders(&self.cfg, &mut self.shared_gfx, muted);
+                let _ = self.focus_border.refresh(
+                    &self.cfg,
+                    &mut self.shared_gfx,
+                    muted,
+                    overlay_open,
+                );
+            }
             _ => {}
         }
     }
@@ -787,16 +850,25 @@ impl WindowKitRuntime {
             let profile = profile.clone();
             if single_item {
                 let item_idx = payload
-                    .and_then(|v| v.get("itemIndex").or_else(|| v.get("appIndex")))
+                    .and_then(|v| {
+                        v.get("itemIndex")
+                            .or_else(|| v.get("appIndex"))
+                            .or_else(|| v.get("index"))
+                    })
                     .and_then(|v| v.as_u64())
                     .map(|u| u as usize)
                     .unwrap_or_else(|| lp.max(0) as usize);
+                let launch_mode = payload
+                    .and_then(|v| v.get("mode"))
+                    .and_then(Value::as_str)
+                    .map(SingleLaunchMode::from_str_value)
+                    .unwrap_or(SingleLaunchMode::Default);
                 if let Some(entry) = profile.apps.get(item_idx).cloned() {
                     launch_single_workspace_item_async(
                         entry,
                         self.cfg.clone(),
                         self.control_hwnd,
-                        SingleLaunchMode::Default,
+                        launch_mode,
                         trace_id.to_string(),
                     );
                     return;

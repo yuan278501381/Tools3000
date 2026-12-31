@@ -991,21 +991,17 @@ impl MarkupElement {
         (15.0 * eff_scale).round().max(1.0) as i32
     }
 
-    /// 计算序号徽章有效综合缩放系数（`size_scale * dpi_scale`）。
+    /// 计算不含 DPI 的纯序号尺寸倍率（`0.20..=3.00`，与 `number_size_scale` 同单位）。
+    #[inline]
+    pub fn effective_number_size_scale(&self) -> f32 {
+        crate::number_badge::resolve_number_size_scale(self.thickness, self.number_size_scale)
+    }
+
+    /// 计算序号徽章有效综合缩放系数（`size_scale * dpi_scale`，已含单次 DPI）。
     #[inline]
     pub fn effective_number_scale(&self) -> f32 {
         let dpi = self.dpi_scale.clamp(1.0, 4.0);
-        let size_scale = if self.number_size_scale > 0.0 {
-            self.number_size_scale.clamp(0.20, 3.00)
-        } else {
-            let thick = if self.thickness > 0.0 {
-                self.thickness
-            } else {
-                2.0
-            };
-            (0.76 + thick * 0.08).clamp(0.80, 3.00)
-        };
-        size_scale * dpi
+        self.effective_number_size_scale() * dpi
     }
 
     /// 整体平移图元全部坐标点（用于外扩画布原点重映射）。

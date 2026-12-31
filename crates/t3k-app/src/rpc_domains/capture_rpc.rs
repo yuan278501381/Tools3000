@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Value, json};
+use t3k_capture_grab::history::REGION_HISTORY_ITEMS_CONFIG_KEY;
 use t3k_extension_sdk::{RpcError, RpcRequest};
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_ocr::{OcrImage, OcrPixelFormat, detect_barcodes};
@@ -515,8 +516,29 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_crh = root.config();
     let sync_crh = root.domain_sync();
     let comp_crh = root.compliance();
-    root.register_host_fn("capture.clearRegionHistory", move |_req| {
-        check_and_set_pointer(&comp_crh, &cfg_crh, &sync_crh, "capture.clearRegionHistory", "/capture/regionHistory", json!([]))?;
+    root.register_host_fn("capture.clearRegionHistory", move |req| {
+        let include_pinned = req
+            .payload
+            .get("includePinned")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let kept: Vec<Value> = if include_pinned {
+            Vec::new()
+        } else {
+            read_region_history_items_with_legacy(&cfg_crh)
+                .into_iter()
+                .filter(|item| item.get("pinned").and_then(Value::as_bool).unwrap_or(false))
+                .collect()
+        };
+        check_and_set_pointer(
+            &comp_crh,
+            &cfg_crh,
+            &sync_crh,
+            "capture.clearRegionHistory",
+            REGION_HISTORY_ITEMS_CONFIG_KEY,
+            Value::Array(kept),
+        )?;
+        let _ = cfg_crh.remove(LEGACY_REGION_HISTORY_KEY);
         Ok(json!({ "success": true }))
     })?;
 
@@ -611,15 +633,14 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let sync_dr = root.domain_sync();
     root.register_host_fn("capture.deleteRegion", move |req| {
         let id = req.payload.get("id").and_then(Value::as_str).unwrap_or("");
-        let mut arr = cfg_dr
-            .get_value("/capture/regionHistory")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let mut arr = read_region_history_items_with_legacy(&cfg_dr);
         let before = arr.len();
         arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
-        let _ = cfg_dr.set_value("/capture/regionHistory", Value::Array(arr));
-        sync_dr.on_config_key_changed("/capture/regionHistory");
-        Ok(json!({ "success": true, "removed": before != cfg_dr.get_value("/capture/regionHistory").and_then(|v| v.as_array().map(Vec::len)).unwrap_or(before) }))
+        let removed = before != arr.len();
+        let _ = cfg_dr.set_value(REGION_HISTORY_ITEMS_CONFIG_KEY, Value::Array(arr));
+        let _ = cfg_dr.remove(LEGACY_REGION_HISTORY_KEY);
+        sync_dr.on_config_key_changed(REGION_HISTORY_ITEMS_CONFIG_KEY);
+        Ok(json!({ "success": true, "removed": removed }))
     })?;
 
     // 8. capture.downloadInpaintModel（受 airgap 拦截，内置 China hf-mirror + Global huggingface 双镜像异步韧性下载 + ONNX 完整性校验）
@@ -959,10 +980,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     root.register_host_fn("capture.setRegionPinned", move |req| {
         let id = req.payload.get("id").and_then(Value::as_str).unwrap_or("");
         let pinned = req.payload.get("pinned").and_then(Value::as_bool).unwrap_or(true);
-        let mut arr = cfg_srp
-            .get_value("/capture/regionHistory")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let mut arr = read_region_history_items_with_legacy(&cfg_srp);
         for item in &mut arr {
             if item.get("id").and_then(Value::as_str) == Some(id)
                 && let Some(obj) = item.as_object_mut()
@@ -970,8 +988,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 obj.insert("pinned".to_string(), json!(pinned));
             }
         }
-        let _ = cfg_srp.set_value("/capture/regionHistory", Value::Array(arr));
-        sync_srp.on_config_key_changed("/capture/regionHistory");
+        let _ = cfg_srp.set_value(REGION_HISTORY_ITEMS_CONFIG_KEY, Value::Array(arr));
+        let _ = cfg_srp.remove(LEGACY_REGION_HISTORY_KEY);
+        sync_srp.on_config_key_changed(REGION_HISTORY_ITEMS_CONFIG_KEY);
         Ok(json!({ "success": true, "id": id, "pinned": pinned }))
     })?;
 
@@ -1117,4 +1136,84 @@ pub(crate) fn normalize_edit_image_with_sidecar_payload(
     }
 
     out
+}
+
+const LEGACY_REGION_HISTORY_KEY: &str = "/capture/regionHistory";
+
+fn read_region_history_items_with_legacy(cfg: &t3k_config::ConfigStore) -> Vec<Value> {
+    if let Some(arr) = cfg
+        .get_value(REGION_HISTORY_ITEMS_CONFIG_KEY)
+        .and_then(|v| v.as_array().cloned())
+    {
+        return arr;
+    }
+    cfg.get_value(LEGACY_REGION_HISTORY_KEY)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use t3k_capture_grab::history::REGION_HISTORY_ITEMS_CONFIG_KEY;
+    use t3k_extension_sdk::RpcRequest;
+
+    use crate::settings_compat_rpc::tests::make_test_root;
+
+    #[test]
+    fn hist_063_region_history_rpcs_use_ssot_items_key_and_migrate_legacy() {
+        let root = make_test_root("RegionHistorySsot");
+        let cfg = root.config();
+
+        // 预置旧键 `/capture/regionHistory` 数据，验证读取回退 + 迁回 SSOT `/capture/regionHistoryItems`
+        let _ = cfg.set_value(
+            "/capture/regionHistory",
+            json!([
+                { "id": "reg-1", "l": 10, "t": 20, "r": 210, "b": 120, "name": "A", "pinned": false },
+                { "id": "reg-2", "l": 30, "t": 40, "r": 330, "b": 240, "name": "B", "pinned": false }
+            ]),
+        );
+
+        let r_pin = root.dispatch_rpc(RpcRequest {
+            method: "capture.setRegionPinned".to_string(),
+            trace_id: "rh-1".to_string(),
+            payload: json!({ "id": "reg-1", "pinned": true }),
+        });
+        assert!(r_pin.ok);
+        assert!(cfg.get_value("/capture/regionHistory").is_none());
+        let items = cfg
+            .get_value(REGION_HISTORY_ITEMS_CONFIG_KEY)
+            .and_then(|v| v.as_array().cloned())
+            .expect("migrated to /capture/regionHistoryItems");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["pinned"], json!(true));
+
+        // clearRegionHistory(includePinned: false) 仅清除未置顶项，保留已置顶项
+        let r_clear_unpinned = root.dispatch_rpc(RpcRequest {
+            method: "capture.clearRegionHistory".to_string(),
+            trace_id: "rh-2".to_string(),
+            payload: json!({ "includePinned": false }),
+        });
+        assert!(r_clear_unpinned.ok);
+        let after_clear = cfg
+            .get_value(REGION_HISTORY_ITEMS_CONFIG_KEY)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap();
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(after_clear[0]["id"], json!("reg-1"));
+
+        // deleteRegion 删除剩余项
+        let r_del = root.dispatch_rpc(RpcRequest {
+            method: "capture.deleteRegion".to_string(),
+            trace_id: "rh-3".to_string(),
+            payload: json!({ "id": "reg-1" }),
+        });
+        assert!(r_del.ok);
+        assert_eq!(r_del.data.unwrap()["removed"], json!(true));
+        let empty = cfg
+            .get_value(REGION_HISTORY_ITEMS_CONFIG_KEY)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_else(|| vec![Value::Null]);
+        assert!(empty.is_empty());
+    }
 }

@@ -942,23 +942,24 @@ mod win_impl {
             ipc_payload.insert("result", root);
         }
 
-        let _ = crate::pal::emit_host_event("editorResult", &ipc_payload.to_string_compact());
-    
-        let cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
-        if let Ok(host_hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }
-            && !host_hwnd.0.is_null() {
-                let msg_id = hub_host_result_msg_id();
-                if msg_id != 0 {
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(host_hwnd),
-                            msg_id,
-                            WPARAM(if saved { 1 } else { 0 }),
-                            LPARAM(if restore_settings { 1 } else { 0 }),
-                        );
+        let ipc_ok = crate::pal::emit_host_event("editorResult", &ipc_payload.to_string_compact());
+        if !ipc_ok {
+            let cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
+            if let Ok(host_hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }
+                && !host_hwnd.0.is_null() {
+                    let msg_id = hub_host_result_msg_id();
+                    if msg_id != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(host_hwnd),
+                                msg_id,
+                                WPARAM(if saved { 1 } else { 0 }),
+                                LPARAM(if restore_settings { 1 } else { 0 }),
+                            );
+                        }
                     }
                 }
-            }
+        }
     }
     
     // ─────────────────────────────────────────────────────────────────────────────

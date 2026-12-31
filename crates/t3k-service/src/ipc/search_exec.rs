@@ -574,25 +574,47 @@ pub(crate) fn handle_default_search(
         }
     } else if search_mode == "both" {
         let mut seen = HashSet::new();
-        let name_hits = run_name_search(
-            &active_vols,
-            &expr,
-            parse_opts,
-            &exclude_opts,
-            &hist_snap,
-            requested_limit,
-            auth,
-            &is_cancelled,
-        );
-        for r in &name_hits {
-            if seen.insert(normalize_path_key(&r.full_path)) {
-                out_results.push(serialize_single_item(r, &hist_snap));
+        let is_first_slice = request_cursor == 0;
+        let first_slice_name_cap = if is_first_slice && requested_limit > 1 {
+            ((requested_limit * 3) / 4).max(1)
+        } else {
+            0
+        };
+
+        let mut extra_name_hits: Vec<crate::index::store::SearchResultItem> = Vec::new();
+        if is_first_slice {
+            let probe_name_cap = requested_limit.saturating_add(1);
+            let name_hits = run_name_search(
+                &active_vols,
+                &expr,
+                parse_opts,
+                &exclude_opts,
+                &hist_snap,
+                probe_name_cap,
+                auth,
+                &is_cancelled,
+            );
+            for r in name_hits {
+                let key = normalize_path_key(&r.full_path);
+                if out_results.len() < first_slice_name_cap {
+                    if seen.insert(key) {
+                        out_results.push(serialize_single_item(&r, &hist_snap));
+                    }
+                } else {
+                    extra_name_hits.push(r);
+                }
             }
         }
-        let remain = requested_limit.saturating_sub(out_results.len());
-        if remain > 0 {
+
+        let content_budget = requested_limit.saturating_sub(out_results.len());
+        let mut content_has_more = false;
+        let mut next_cursor = request_cursor;
+        let mut plan_id = requested_plan_id;
+        let mut total_cands = 0usize;
+
+        if content_budget > 0 {
             let plan = SearchExpression::build_content_plan(&query_str, true, parse_opts);
-            let (content_items, has_more, next_cursor, plan_id, total_cands) =
+            let (content_items, c_has_more, c_next_cursor, c_plan_id, c_total_cands) =
                 run_content_search_batch(
                     state,
                     &active_vols,
@@ -602,7 +624,7 @@ pub(crate) fn handle_default_search(
                     parse_opts,
                     &exclude_opts,
                     format_filter.as_ref(),
-                    remain,
+                    content_budget,
                     progressive,
                     request_cursor,
                     requested_plan_id,
@@ -610,6 +632,10 @@ pub(crate) fn handle_default_search(
                     auth,
                     &is_cancelled,
                 );
+            content_has_more = c_has_more;
+            next_cursor = c_next_cursor;
+            plan_id = c_plan_id;
+            total_cands = c_total_cands;
             for item in content_items {
                 if let Some(p) = item.get("path").and_then(Value::as_str)
                     && seen.insert(normalize_path_key(p))
@@ -617,9 +643,27 @@ pub(crate) fn handle_default_search(
                     out_results.push(item);
                 }
             }
-            if progressive {
-                prog_meta = Some((has_more, next_cursor, plan_id, total_cands));
+        }
+
+        // 若正文扫描已结束且首片未填满 limit，用剩余文件名命中补齐；其余保留以计算 file_name_has_more
+        let mut file_name_has_more = false;
+        for r in extra_name_hits {
+            let key = normalize_path_key(&r.full_path);
+            if seen.contains(&key) {
+                continue;
             }
+            if !content_has_more && out_results.len() < requested_limit {
+                seen.insert(key);
+                out_results.push(serialize_single_item(&r, &hist_snap));
+            } else {
+                file_name_has_more = true;
+                break;
+            }
+        }
+
+        if progressive {
+            let overall_has_more = file_name_has_more || content_has_more;
+            prog_meta = Some((overall_has_more, next_cursor, plan_id, total_cands));
         }
     } else {
         let name_hits = run_name_search(
@@ -857,4 +901,103 @@ fn serialize_result_items(
         })
         .map(|r| serialize_single_item(r, hist_snap))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::store::FileRecordInit;
+    use crate::index::volume_mount::VolumeDescriptor;
+
+    #[test]
+    fn both_mode_reserves_25_percent_content_quota_and_emits_has_more() {
+        let dir = std::env::temp_dir().join(format!("t3k_both_mode_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mount_root = format!("{}\\", dir.to_string_lossy().trim_end_matches('\\'));
+        let vol = Arc::new(VolumeIndex::new_local(VolumeDescriptor {
+            volume_key: "T".to_string(),
+            drive_letter: Some('T'),
+            host_drive_letter: Some('T'),
+            mount_root,
+            drive_type: 3,
+            ..Default::default()
+        }));
+
+        // 1) 创建 10 个文件名包含 "needle" 的空内容文件（远超 limit=4）
+        for i in 0..10 {
+            let fname = format!("needle_name_{i:02}.txt");
+            std::fs::write(dir.join(&fname), b"no match in body").unwrap();
+            vol.with_store_write(|s| {
+                s.upsert(
+                    &FileRecordInit {
+                        frn: 100 + i as u64,
+                        parent_frn: 5,
+                        file_name: fname,
+                        is_directory: false,
+                        file_attributes: 0x20,
+                        file_size: 16,
+                        ..Default::default()
+                    },
+                    true,
+                    false,
+                );
+            });
+        }
+        // 2) 创建 3 个文件名不含 "needle" 但正文包含 "needle" 的文件
+        for i in 0..3 {
+            let fname = format!("body_only_{i:02}.txt");
+            std::fs::write(dir.join(&fname), b"this file mentions needle inside").unwrap();
+            vol.with_store_write(|s| {
+                s.upsert(
+                    &FileRecordInit {
+                        frn: 200 + i as u64,
+                        parent_frn: 5,
+                        file_name: fname,
+                        is_directory: false,
+                        file_attributes: 0x20,
+                        file_size: 32,
+                        ..Default::default()
+                    },
+                    true,
+                    false,
+                );
+            });
+        }
+        vol.set_ready_for_query(true);
+
+        let state = Arc::new(ServiceRuntimeState::new_ready_for_test(dir.clone()));
+        state.add_volume(vol);
+        let auth = PipeClientAuthSession::synthetic_for_test(
+            "S-1-5-21-1000-2000-3000-1001",
+            true,
+            r"c:\users\",
+            r"c:\users\tester\",
+        );
+
+        let req = json!({
+            "action": "search",
+            "query": "needle",
+            "searchMode": "both",
+            "limit": 4,
+            "progressive": true,
+            "cursor": 0
+        });
+        let resp = handle_default_search(&state, Some(&req), "", &auth, false);
+        let results = resp["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 4);
+
+        let content_hits = results
+            .iter()
+            .filter(|r| r.get("snippets").and_then(Value::as_array).is_some_and(|a| !a.is_empty()))
+            .count();
+        assert!(
+            content_hits >= 1,
+            "both mode must reserve >=25% slots for content search even when name hits exceed limit, got: {resp}"
+        );
+        assert_eq!(resp.get("hasMore").and_then(Value::as_bool), Some(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

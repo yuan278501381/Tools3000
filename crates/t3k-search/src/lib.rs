@@ -28,8 +28,8 @@ pub use catalog::{
     BUILTIN_SYSTEM_COMMANDS, BookmarkEntry, BookmarkFilterConfig, DefaultSearchSafePathProber,
     EVERYTHING_FLAG_MATCH_CASE, EVERYTHING_FLAG_MATCH_PATH, EVERYTHING_FLAG_MATCH_WHOLE_WORD,
     EVERYTHING_FLAG_REGEX, FrecencyRecord, FusionOptions, InstalledAppEntry, InstantCalcResult,
-    RankingProfile, SearchCatalog, SearchSafePathProber, SystemCommandSpec,
-    TranslatedEverythingQuery, annotate_pinned_items_missing_status_safe,
+    RankingProfile, SearchCatalog, SearchSafePathProber, SearchableWorkspaceEntry,
+    SystemCommandSpec, TranslatedEverythingQuery, annotate_pinned_items_missing_status_safe,
     default_frecency_storage_path, evaluate_instant_math_or_unit, extract_command_id_from_uri,
     extract_url_host_lower, find_system_command_by_id, fuse_search_results, is_bookmark_excluded,
     is_safe_http_url, match_pinned_items_for_exact_keyword,
@@ -38,7 +38,7 @@ pub use catalog::{
     normalize_single_excluded_file_pattern, parse_chromium_bookmark_json,
     prepend_pinned_keyword_matches, sanitize_pinned_categories_json, sanitize_pinned_items_json,
     search_bookmarks, search_bookmarks_with_options, search_installed_apps, search_system_commands,
-    should_mix_launcher_in_general_query, should_yield_to_native_everything,
+    search_workspaces, should_mix_launcher_in_general_query, should_yield_to_native_everything,
     translate_external_everything_query,
 };
 pub use everything_ipc::{

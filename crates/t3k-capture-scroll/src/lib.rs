@@ -17,6 +17,7 @@ pub mod module;
 pub mod scroll_1d;
 pub mod scroll_pan_2d;
 pub mod sidebar;
+pub mod spill_store;
 pub mod stitch_guards;
 pub mod zncc_match;
 
@@ -53,6 +54,10 @@ pub use sidebar::{
     SIDEBAR_BLEND_ROWS, STATIC_LEFT_MIN_COLS, STATIC_RIGHT_MIN_COLS,
     ScrollStaticHorizontalMargins, SidebarSuppressionConfig, detect_static_horizontal_margins,
     detect_vertical_divider_cols, sample_dominant_region_color, suppress_sidebars_in_patch,
+};
+pub use spill_store::{
+    SCROLL_SPILL_THRESHOLD_BYTES, ScrollDiskSpillStore, ScrollSpillChunkHandle,
+    ScrollSpillImageHandle,
 };
 pub use zncc_match::{
     IntegralImage, SelfRepetitionReport, ZnccPeakAnalysis, ZnccResponseMap, detect_self_repetition,

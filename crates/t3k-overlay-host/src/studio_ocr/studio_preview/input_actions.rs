@@ -226,6 +226,7 @@ impl StudioPreviewWindow {
 
         if self.inline_edit.target != InlineEditTarget::None {
             let ctrl = is_ctrl_down();
+            let shift = is_shift_down();
             match vk {
                 VK_BACK => {
                     self.inline_edit.backspace();
@@ -236,25 +237,48 @@ impl StudioPreviewWindow {
                     self.commit_inline_buffer(false);
                 }
                 VK_LEFT => {
-                    self.inline_edit.cursor_chars = self.inline_edit.cursor_chars.saturating_sub(1);
+                    let next = self.inline_edit.cursor_chars.saturating_sub(1);
+                    self.inline_edit.move_cursor(next, shift);
                 }
                 VK_RIGHT => {
-                    let max_c = self.inline_edit.buffer.chars().count();
-                    self.inline_edit.cursor_chars = (self.inline_edit.cursor_chars + 1).min(max_c);
+                    let max_c = self.inline_edit.char_len();
+                    let next = (self.inline_edit.cursor_chars + 1).min(max_c);
+                    self.inline_edit.move_cursor(next, shift);
                 }
-                VK_HOME => self.inline_edit.cursor_chars = 0,
-                VK_END => self.inline_edit.cursor_chars = self.inline_edit.buffer.chars().count(),
+                VK_HOME => self.inline_edit.move_cursor(0, shift),
+                VK_END => {
+                    let end_c = self.inline_edit.char_len();
+                    self.inline_edit.move_cursor(end_c, shift);
+                }
+                0x41 if ctrl => {
+                    self.inline_edit.select_all();
+                }
                 0x43 if ctrl => {
+                    let sel = self.inline_edit.selected_text();
+                    let text_to_copy = if sel.is_empty() {
+                        &self.inline_edit.buffer
+                    } else {
+                        sel
+                    };
                     let _ = crate::capture::pin_window_native::write_unicode_text_to_clipboard(
-                        &self.inline_edit.buffer,
+                        text_to_copy,
                     );
                 }
                 0x58 if ctrl => {
-                    let _ = crate::capture::pin_window_native::write_unicode_text_to_clipboard(
-                        &self.inline_edit.buffer,
-                    );
-                    self.inline_edit.buffer.clear();
-                    self.inline_edit.cursor_chars = 0;
+                    let sel = self.inline_edit.selected_text().to_string();
+                    if sel.is_empty() {
+                        let _ = crate::capture::pin_window_native::write_unicode_text_to_clipboard(
+                            &self.inline_edit.buffer,
+                        );
+                        self.inline_edit.buffer.clear();
+                        self.inline_edit.cursor_chars = 0;
+                        self.inline_edit.sel_anchor = 0;
+                    } else {
+                        let _ = crate::capture::pin_window_native::write_unicode_text_to_clipboard(
+                            &sel,
+                        );
+                        let _ = self.inline_edit.delete_selection();
+                    }
                     self.commit_inline_buffer(false);
                 }
                 0x56 if ctrl => {

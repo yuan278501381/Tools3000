@@ -13,20 +13,21 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 use t3k_isolation::RuntimeNamespace;
 use t3k_system::memory::trim_working_set_guarded;
 use t3k_system::resolve_app_data_directory;
-use t3k_window_manager::core::config::WindowKitConfig;
+use t3k_window_manager::core::config::{WindowKitConfig, ZoneLayoutType};
 use t3k_window_manager::core::constants::{
     CONTROL_WINDOW_CLASS, FILE_ACTION_PAYLOAD, MUTED_FLAG_FULLSCREEN, MUTED_FLAG_REMOTE,
-    QS_REVEAL_DELAY_MS, SNAP_DRAG_POLL_INTERVAL_MS, TIMER_BORDER_PREVIEW_HIDE, TIMER_QS_REVEAL,
-    TIMER_SLINT_IDLE_PURGE, TIMER_SNAP_DRAG_POLL, TIMER_WORKSPACE_PROGRESS_HIDE,
-    TIMER_ZONES_PREVIEW_HIDE, WM_WK_EXECUTE_ACTION, WM_WK_GRACEFUL_SHUTDOWN,
-    WM_WK_INTERNAL_ALT_DRAG_EVENT, WM_WK_INTERNAL_ALT_RELEASED, WM_WK_INTERNAL_ALT_TAB,
-    WM_WK_INTERNAL_EDITOR_EVENT, WM_WK_INTERNAL_OPACITY_WHEEL, WM_WK_INTERNAL_QS_KEY,
-    WM_WK_INTERNAL_QS_OUTSIDE_CLICK, WM_WK_INTERNAL_SLINT_EVENT,
+    QS_REVEAL_DELAY_MS, SLINT_IDLE_PURGE_DELAY_MS, SNAP_DRAG_POLL_INTERVAL_MS,
+    TIMER_BORDER_PREVIEW_HIDE, TIMER_QS_REVEAL, TIMER_SLINT_IDLE_PURGE, TIMER_SNAP_DRAG_POLL,
+    TIMER_WORKSPACE_PROGRESS_HIDE, TIMER_ZONES_PREVIEW_HIDE, WM_WK_EXECUTE_ACTION,
+    WM_WK_GRACEFUL_SHUTDOWN, WM_WK_INTERNAL_ALT_DRAG_EVENT, WM_WK_INTERNAL_ALT_RELEASED,
+    WM_WK_INTERNAL_ALT_TAB, WM_WK_INTERNAL_EDITOR_EVENT, WM_WK_INTERNAL_OPACITY_WHEEL,
+    WM_WK_INTERNAL_QS_KEY, WM_WK_INTERNAL_QS_OUTSIDE_CLICK, WM_WK_INTERNAL_SLINT_EVENT,
     WM_WK_INTERNAL_SNAP_CYCLE_LAYOUT, WM_WK_INTERNAL_SNAP_RIGHT_CLICK,
     WM_WK_INTERNAL_TRAY_CALLBACK, WM_WK_INTERNAL_WORKSPACE_DONE,
     WM_WK_INTERNAL_WORKSPACE_PROGRESS, WM_WK_RELOAD_CONFIG, WM_WK_SET_MUTED_FLAGS,
@@ -34,7 +35,7 @@ use t3k_window_manager::core::constants::{
 use t3k_window_manager::core::logger::{
     LogLevel, configure_logger, flush_logger, log_event, next_trace_id,
 };
-use t3k_window_manager::core::win_utils::is_top_level_window;
+use t3k_window_manager::core::win_utils::{is_top_level_window, set_hook_runtime_state};
 use t3k_window_manager::features::alt_drag::AltDragManager;
 use t3k_window_manager::features::always_on_top::AlwaysOnTopManager;
 use t3k_window_manager::features::focus_border::FocusBorderManager;
@@ -43,9 +44,10 @@ use t3k_window_manager::features::layout_hub::{LayoutHubManager, notify_host_hub
 use t3k_window_manager::features::multi_monitor::MultiMonitorManager;
 use t3k_window_manager::features::opacity::OpacityManager;
 use t3k_window_manager::features::quick_switch::{
+    QUICK_SWITCH_HAS_QUERY, QUICK_SWITCH_IS_OPEN, QUICK_SWITCH_SEARCH_LOCKED,
     QuickSwitchDelegatedAction, QuickSwitchManager,
 };
-use t3k_window_manager::features::snap_zones::SnapZonesManager;
+use t3k_window_manager::features::snap_zones::{HOOK_SNAP_OVERLAY_VISIBLE, SnapZonesManager};
 use t3k_window_manager::features::workspace_capture::WorkspaceCaptureManager;
 use t3k_window_manager::features::workspace_hub::WorkspaceHubManager;
 use t3k_window_manager::features::workspaces::{
@@ -79,6 +81,18 @@ pub(super) const ALT_DRAG_EVT_BEGIN_RESIZE: usize = 2;
 pub(super) const ALT_DRAG_EVT_MOVE_TICK: usize = 3;
 pub(super) const ALT_DRAG_EVT_END: usize = 4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ReportedLiveState {
+    qs_open: bool,
+    qs_search_locked: bool,
+    qs_has_query: bool,
+    snap_overlay_visible: bool,
+    snap_dragging: bool,
+    has_multiple_snap_layouts: bool,
+    pinned_count: usize,
+    tray_minimized_count: usize,
+}
+
 /// 统一运行期 WindowKit 5 窗控制器（严格驻留主消息循环线程，确保 Win32 HWND 0 跨线程越界）。
 pub struct WindowKitRuntime {
     pub active: bool,
@@ -110,6 +124,7 @@ pub struct WindowKitRuntime {
     winevent_cloaked: Option<HWINEVENTHOOK>,
     winevent_show: Option<HWINEVENTHOOK>,
     winevent_destroy: Option<HWINEVENTHOOK>,
+    last_reported_live_state: ReportedLiveState,
 }
 
 impl Default for WindowKitRuntime {
@@ -144,6 +159,7 @@ impl Default for WindowKitRuntime {
             winevent_cloaked: None,
             winevent_show: None,
             winevent_destroy: None,
+            last_reported_live_state: ReportedLiveState::default(),
         }
     }
 }
@@ -178,6 +194,57 @@ pub fn shutdown_runtime_on_main_thread() {
     WM_RUNTIME.with(|cell| {
         cell.borrow_mut().shutdown();
     });
+}
+
+/// OverlayHost L2 深度冷路径退场时调用：仅在全部 WM 面板关闭时立刻清理闲置热窗与 WM 独立图形资源。
+pub fn purge_idle_window_manager_surfaces_for_l2() {
+    WM_RUNTIME.with(|cell| {
+        if let Ok(rt) = cell.try_borrow()
+            && rt.active
+            && rt.all_native_panels_closed()
+        {
+            rt.cancel_idle_purge_timer();
+            ui_native::purge_idle_windows();
+            if !rt.cfg.features.focus_border
+                && rt.always_on_top.pinned_count() == 0
+                && !rt.snap_zones.is_dragging()
+            {
+                release_wm_shared_graphics_cold_path();
+            }
+        }
+    });
+}
+
+/// 判断窗口管理模块是否要求 P3 保持常驻（仅执行 L1/L2 内存修剪而不退出进程）。
+pub fn should_stay_resident_on_main_thread() -> bool {
+    WM_RUNTIME.with(|cell| {
+        cell.try_borrow()
+            .map(|rt| {
+                rt.active
+                    && (rt.cfg.should_stay_resident()
+                        || rt.always_on_top.pinned_count() > 0
+                        || !rt.multi_monitor.list_tray_windows().is_empty()
+                        || rt.any_modal_overlay_open()
+                        || rt.workspace_capture.is_open()
+                        || rt.workspace_progress.is_visible())
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 判断窗口管理模块当前是否有正在交互的可见原生浮窗/编辑器/红框捕获会话。
+pub fn has_active_window_manager_ui_on_main_thread() -> bool {
+    WM_RUNTIME.with(|cell| {
+        cell.try_borrow()
+            .map(|rt| {
+                rt.active
+                    && (rt.any_modal_overlay_open()
+                        || rt.workspace_capture.is_open()
+                        || rt.workspace_progress.is_visible()
+                        || rt.snap_zones.is_dragging())
+            })
+            .unwrap_or(false)
+    })
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -493,21 +560,38 @@ impl WindowKitRuntime {
             && !self.layout_editor.is_open()
     }
 
+    pub(super) fn cancel_idle_purge_timer(&self) {
+        if !self.control_hwnd.0.is_null() {
+            unsafe {
+                let _ = KillTimer(Some(self.control_hwnd), TIMER_SLINT_IDLE_PURGE);
+            }
+        }
+    }
+
     pub(super) fn on_panel_closed_refresh_and_trim(&mut self) {
+        if !self.quick_switch.is_open() {
+            set_hook_runtime_state(false, false, 0);
+        }
         let muted = self.is_muted();
         let overlay_open = self.any_modal_overlay_open();
         let _ = self
             .focus_border
             .refresh(&self.cfg, &mut self.shared_gfx, muted, overlay_open);
         if self.all_native_panels_closed() {
-            ui_native::purge_idle_windows();
-            if !cfg!(test)
-                && !self.cfg.features.focus_border
-                && self.always_on_top.pinned_count() == 0
-                && !self.snap_zones.is_dragging()
-            {
-                release_wm_shared_graphics_cold_path();
-                let _ = trim_working_set_guarded(false, false);
+            if !self.control_hwnd.0.is_null() {
+                // 25s 热窗复用策略（对标 v1.7.25 与世界级原生切窗器）：
+                // 面板关闭后保留隐藏热 HWND + D2D RenderTarget 25 秒，二次 Alt+Tab 0ms 瞬开零闪烁；
+                // 25 秒闲置到期后由 TIMER_SLINT_IDLE_PURGE 统一冷回收显存与物理工作集。
+                unsafe {
+                    let _ = SetTimer(
+                        Some(self.control_hwnd),
+                        TIMER_SLINT_IDLE_PURGE,
+                        SLINT_IDLE_PURGE_DELAY_MS,
+                        None,
+                    );
+                }
+            } else {
+                ui_native::purge_idle_windows();
             }
         }
     }
@@ -913,6 +997,8 @@ impl WindowKitRuntime {
             }
             return;
         }
+        self.cancel_idle_purge_timer();
+        set_hook_runtime_state(false, true, 0);
         let trace = next_trace_id("qs");
         if same_app {
             let fg = self.resolve_target_hwnd(self.read_action_payload_json().as_ref());
@@ -955,6 +1041,7 @@ impl WindowKitRuntime {
                 let _ = KillTimer(Some(self.control_hwnd), TIMER_QS_REVEAL);
             }
         }
+        set_hook_runtime_state(false, false, 0);
         let trace = next_trace_id("qs");
         let action = self.quick_switch.on_alt_released(&trace);
         self.handle_quick_switch_delegated(action, &trace);
@@ -1230,6 +1317,14 @@ impl WindowKitRuntime {
                 }
                 if self.all_native_panels_closed() {
                     ui_native::purge_idle_windows();
+                    if !cfg!(test)
+                        && !self.cfg.features.focus_border
+                        && self.always_on_top.pinned_count() == 0
+                        && !self.snap_zones.is_dragging()
+                    {
+                        release_wm_shared_graphics_cold_path();
+                        let _ = trim_working_set_guarded(false, false);
+                    }
                 }
             }
             _ => {}
@@ -1286,6 +1381,39 @@ impl WindowKitRuntime {
             muted,
             overlay_open,
         );
+
+        // 4. 变更时回传轻量运行态快照至 P1（驱动 P1 QuickSwitch/SnapZones 低级钩子仲裁位与真实置顶/托盘计数）
+        let non_empty_layouts = self
+            .cfg
+            .snap_zones
+            .layouts
+            .iter()
+            .filter(|l| l.layout_type != ZoneLayoutType::None)
+            .count();
+        let cur_state = ReportedLiveState {
+            qs_open: self.quick_switch.is_open() || QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire),
+            qs_search_locked: QUICK_SWITCH_SEARCH_LOCKED.load(Ordering::Acquire),
+            qs_has_query: QUICK_SWITCH_HAS_QUERY.load(Ordering::Acquire),
+            snap_overlay_visible: HOOK_SNAP_OVERLAY_VISIBLE.load(Ordering::Acquire),
+            snap_dragging: self.snap_zones.is_dragging(),
+            has_multiple_snap_layouts: non_empty_layouts > 1,
+            pinned_count: self.always_on_top.pinned_count(),
+            tray_minimized_count: self.multi_monitor.list_tray_windows().len(),
+        };
+        if cur_state != self.last_reported_live_state {
+            self.last_reported_live_state = cur_state;
+            let ev = serde_json::json!({
+                "qsOpen": cur_state.qs_open,
+                "qsSearchLocked": cur_state.qs_search_locked,
+                "qsHasQuery": cur_state.qs_has_query,
+                "snapOverlayVisible": cur_state.snap_overlay_visible,
+                "snapDragging": cur_state.snap_dragging,
+                "hasMultipleSnapLayouts": cur_state.has_multiple_snap_layouts,
+                "pinnedCount": cur_state.pinned_count,
+                "trayMinimizedCount": cur_state.tray_minimized_count,
+            });
+            let _ = t3k_window_manager::pal::emit_host_event("runtimeState", &ev.to_string());
+        }
     }
 
     pub fn shutdown(&mut self) {

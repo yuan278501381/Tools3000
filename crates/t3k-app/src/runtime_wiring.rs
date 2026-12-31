@@ -1,9 +1,10 @@
 //! P1 主核运行期真实接线中枢 (`runtime_wiring.rs` — `P1RuntimeCoordinator`)。
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 
 use serde_json::json;
@@ -130,6 +131,7 @@ pub struct P1RuntimeCoordinator {
     last_visual_rev: AtomicU64,
     overlay_watcher_gen: AtomicU64,
     shutting_down: AtomicBool,
+    probe_clip_dir: Mutex<Option<PathBuf>>,
 }
 
 impl P1RuntimeCoordinator {
@@ -244,15 +246,26 @@ impl P1RuntimeCoordinator {
 
         // 5. 系统托盘 & 剪贴板管理器 & 输入功能控制器
         let tray = Arc::new(TrayIconController::with_win32_backend());
-        let clip_dir = if probe_mode {
-            std::env::temp_dir().join(format!(
-                "t3k_wire_clip_{}_{}",
+        let probe_clip_dir = if probe_mode {
+            static PROBE_CLIP_SEQ: AtomicU64 = AtomicU64::new(1);
+            let seq = PROBE_CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            Some(std::env::temp_dir().join(format!(
+                "t3k_wire_clip_{}_{}_{}_{}",
                 namespace.prefix,
-                std::process::id()
-            ))
+                std::process::id(),
+                nanos,
+                seq
+            )))
         } else {
-            data_dir.join("clipboard")
+            None
         };
+        let clip_dir = probe_clip_dir
+            .clone()
+            .unwrap_or_else(|| data_dir.join("clipboard"));
         let clipboard_mgr = Arc::new(ClipboardManager::open(clip_dir, event_bus));
         // 启动时立即从 config_store (/clipboard 及 /plugins/clipboard/enabled) 回灌剪贴板设置，杜绝默认值覆盖
         if let Some(clip_cfg) = config_store.get_value("/clipboard") {
@@ -429,6 +442,7 @@ impl P1RuntimeCoordinator {
             last_visual_rev: AtomicU64::new(0),
             overlay_watcher_gen: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
+            probe_clip_dir: Mutex::new(probe_clip_dir),
         });
 
         let c_hk_cb = Arc::clone(&coord);
@@ -471,6 +485,7 @@ impl P1RuntimeCoordinator {
             }));
 
         coord.wire_input_arbitrator_slots();
+        runtime_inbound::input_bridges::wire_native_capture_and_remote_hooks(&coord);
         runtime_inbound::wire_hot_corner_interceptor(&coord);
         coord.publish_visual_snapshot_and_broadcast();
 
@@ -505,8 +520,11 @@ impl P1RuntimeCoordinator {
             {
                 h.notify_config_changed();
             }
-            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/spotlight") || key == "/plugins/spotlight/enabled" || key.starts_with("/screenAnnotator") || key.starts_with("/windowManager") {
+            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/spotlight") || key == "/plugins/spotlight/enabled" || key.starts_with("/screenAnnotator") || key.starts_with("/windowManager") || key == "/plugins/window_manager/enabled" {
                 c_watch.sync_overlay_tool_settings_from_config();
+                if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/windowManager") || key == "/plugins/window_manager/enabled" {
+                    crate::window_manager_ctrl::sync_window_manager_hotkeys(&c_watch);
+                }
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/keyboardRemapper") || key == "/plugins/keyboard_remapper/enabled" {
                 let mut patch = c_watch.config_store.get_value("/keyboardRemapper").unwrap_or_else(|| json!({}));
@@ -546,6 +564,9 @@ impl P1RuntimeCoordinator {
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/keycast") || key == "/plugins/keycast/enabled" {
                 crate::keycast_bridge::sync_keycast_settings_from_config(&c_watch, key);
+            }
+            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/remote_boost") || key.starts_with("/plugins/remote") || key == "/remote/targetClasses" {
+                runtime_inbound::input_bridges::sync_remote_master_from_config(&c_watch);
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/clipboard") || key == "/plugins/clipboard/enabled" {
                 c_watch.sync_clipboard_settings_from_config(key);
@@ -677,6 +698,7 @@ impl P1RuntimeCoordinator {
         self.hotkeys.sync_policies_from_config(&self.config_store);
         runtime_inbound::sync_workflow_hotkeys_from_config(self);
         runtime_inbound::sync_gesture_and_hotcorner_from_config(self);
+        crate::window_manager_ctrl::reconcile_window_manager_runtime(self);
         for snap in self.hotkeys.snapshot_all() {
             if snap.registered
                 || !snap.def.is_empty()
@@ -737,6 +759,14 @@ impl P1RuntimeCoordinator {
             }
         }
 
+        // 5b. 后台非阻塞恢复持久化贴图会话（受 /capture/restorePinsOnStartup 控制）
+        if !self.shutting_down.load(Ordering::Acquire) {
+            let coord_pin_restore = Arc::clone(self);
+            let _ = thread::Builder::new().name("t3k-pin-startup-restore".into()).spawn(move || {
+                let _ = crate::pin_ledger_bridge::restore_pins_on_startup_if_enabled(&coord_pin_restore, monotonic_ms());
+            });
+        }
+
         // 6. 后台延迟非阻塞触发更新检测（遵循 airgap_mode / TOOLS3000_DISABLE_UPDATE_CHECK / checkUpdates）
         if let Some(upd) = self.update_service.read().ok().and_then(|g| g.clone()) {
             let coord_upd = Arc::clone(self);
@@ -773,6 +803,12 @@ impl P1RuntimeCoordinator {
         if let Some((m, sid, portable)) = self.search_module.read().ok().and_then(|g| g.clone()) {
             let tok = self.config_store.get_value("/search/pipeToken").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
             m.configure_pipe_identity(sid, tok, portable);
+        }
+    }
+
+    pub(crate) fn sync_searchable_workspaces(&self, workspaces: Vec<t3k_search::SearchableWorkspaceEntry>) {
+        if let Some((m, _, _)) = self.search_module.read().ok().and_then(|g| g.clone()) {
+            m.set_searchable_workspaces(workspaces);
         }
     }
 
@@ -1100,6 +1136,10 @@ impl P1RuntimeCoordinator {
 
     pub fn clipboard_mgr(&self) -> &Arc<ClipboardManager> {
         &self.clipboard_mgr
+    }
+
+    pub fn stats(&self) -> &Arc<AtomicInputStats> {
+        &self.stats
     }
 
     pub fn kbd_remapper(&self) -> &Arc<KeyboardRemapperController> {
@@ -1478,6 +1518,8 @@ impl P1RuntimeCoordinator {
         runtime_inbound::wire_triple_space_translate_slot(self);
         // 剪贴板无焦点键盘导航 (#560) + 粘贴队列 Ctrl+V/Esc 低级接管 + 无焦点悬停滚轮转发
         crate::clipboard_ui_bridge::overlay_nav::wire_clipboard_overlay_interceptors(self);
+        // 窗口管理 (WindowKit) P1 零阻塞键鼠仲裁桥接（Alt+Tab / 同应用速切 / Alt+拖拽 / 透明度滚轮 / 分屏右键与滚轮切布局）
+        crate::window_manager_ctrl::wire_window_manager_input_slots(self);
     }
 
     /// 注册全部 **33 个具名全局热键** 与扩展具名热键（`"Toggle Screen Annotator"` / `"QuickTranslateZhConvert"`），并绑定实时域调度回调。
@@ -1618,39 +1660,19 @@ impl P1RuntimeCoordinator {
     /// 同步 `/general/{trayLeftClickAction,trayLeftClickFeature,trayIconTheme,language}` 与通道标识至运行态 `TrayIconController`。
     pub fn sync_tray_settings_from_config(&self) {
         let mut settings = t3k_tray::TraySettings::default();
-        if let Some(act) = self
-            .config_store
-            .get_value("/general/trayLeftClickAction")
-            .and_then(|v| v.as_str().map(str::to_string))
-        {
+        if let Some(act) = self.config_store.get_value("/general/trayLeftClickAction").and_then(|v| v.as_str().map(str::to_string)) {
             settings.left_click_action = t3k_tray::TrayLeftClickAction::parse_or_default(&act);
         }
-        if let Some(feat) = self
-            .config_store
-            .get_value("/general/trayLeftClickFeature")
-            .and_then(|v| v.as_str().map(str::to_string))
-        {
+        if let Some(feat) = self.config_store.get_value("/general/trayLeftClickFeature").and_then(|v| v.as_str().map(str::to_string)) {
             settings.left_click_feature = t3k_tray::TrayLeftClickFeature::parse_or_default(&feat);
         }
-        let theme = self
-            .config_store
-            .get_value("/general/trayIconTheme")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "system".to_string());
+        let theme = self.config_store.get_value("/general/trayIconTheme").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "system".to_string());
         settings.icon_theme = theme.clone();
         self.tray.update_settings(settings);
 
-        let lang = self
-            .config_store
-            .get_value("/general/language")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "zh-CN".to_string());
+        let lang = self.config_store.get_value("/general/language").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "zh-CN".to_string());
         self.tray.set_language_tag(&lang);
-        let is_beta = self
-            .config_store
-            .get_value("/update/channel")
-            .and_then(|v| v.as_str().map(|s| s.eq_ignore_ascii_case("beta")))
-            .unwrap_or_else(|| crate::constants::APP_VERSION.contains('-'));
+        let is_beta = self.config_store.get_value("/update/channel").and_then(|v| v.as_str().map(|s| s.eq_ignore_ascii_case("beta"))).unwrap_or_else(|| crate::constants::APP_VERSION.contains('-'));
         self.tray.set_beta_channel(is_beta);
         if self.tray.is_created() {
             self.tray.refresh_theme_icon(&theme);
@@ -1693,7 +1715,7 @@ impl P1RuntimeCoordinator {
         runtime_inbound::sync_overlay_tool_settings_from_config(self);
     }
 
-    /// 轮询前景敏感密码区（更新 Bit 13）、全屏/远控热键让位、自动日夜主题巡检与客户端 QuickSwitch 状态位（约 240ms 节流）；
+    /// 轮询前景敏感密码区（更新 Bit 13）、全屏/远控热键让位、自动日夜主题巡检与客户端 QuickSwitch 状态位（100ms 节流）；
     /// 同时每 80ms 驱动一次 `poll_hot_corner_hover_tick` 以保证 `SetCursorPos` 触发角 `< 100ms` 响应。
     pub fn poll_foreground_input_guards(self: &Arc<Self>) {
         static LAST_FG_GUARD_MS: AtomicU64 = AtomicU64::new(0);
@@ -1701,7 +1723,7 @@ impl P1RuntimeCoordinator {
         static LAST_ACTIVITY_PKTS: AtomicU64 = AtomicU64::new(0);
         let now = monotonic_ms();
         let prev = LAST_FG_GUARD_MS.load(Ordering::Relaxed);
-        if prev == 0 || now.saturating_sub(prev) >= 240 {
+        if prev == 0 || now.saturating_sub(prev) >= 100 {
             LAST_FG_GUARD_MS.store(now, Ordering::Relaxed);
             let _ = self
                 .compliance
@@ -1738,14 +1760,13 @@ impl P1RuntimeCoordinator {
             runtime_inbound::input_bridges::aux_runtime()
                 .fullscreen_suspended
                 .store(fs_suspended, Ordering::Relaxed);
-            let remote_client_fg = !exe.is_empty()
-                && t3k_hooks::is_raw_input_remote_client(&exe, &cls)
-                && self
-                    .config_store
-                    .get_value("/remote_boost/enabled")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-            let _ = self.hotkeys.set_remote_suspended(remote_client_fg);
+            runtime_inbound::input_bridges::poll_remote_master_and_sync_muted(
+                self,
+                hwnd as usize,
+                &exe,
+                &cls,
+                fs_suspended,
+            );
             if !exe.is_empty() {
                 self.kbd_remapper.update_foreground_process(&exe);
                 self.mouse_remapper.update_foreground_process(&exe);
@@ -1881,6 +1902,7 @@ impl P1RuntimeCoordinator {
             | input_context_bits::QUICK_SWITCH_ACTIVE
             | input_context_bits::QUICK_SWITCH_SEARCH_LOCKED;
         self.arbitrator.set_context_bit(TRANSIENT_OVERLAY_BITS, false);
+        crate::window_manager_ctrl::WindowManagerLiveState::global().reset_transient_overlay_state();
         super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(self, false);
 
         let action = self.registry.on_resident_unexpected_exit(
@@ -1958,6 +1980,21 @@ impl P1RuntimeCoordinator {
         }
     }
 
+    #[inline]
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn pin_startup_restore_done(&self) -> Arc<AtomicBool> {
+        let map = pin_startup_restore_done_map();
+        let mut g = map.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(g.entry(self as *const Self as usize).or_insert_with(|| Arc::new(AtomicBool::new(false))))
+    }
+
+    pub(crate) fn input_hook_thread_mutex(&self) -> &Mutex<Option<DedicatedInputHookThread>> {
+        &self.input_hook_thread
+    }
+
     fn install_win32_hooks(&self) {
         let mut slot = self.input_hook_thread.lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_some() { return; }
@@ -2024,6 +2061,7 @@ impl P1RuntimeCoordinator {
 
         let _ = self.ledger.restore_all_tray_minimized_hwnds();
         self.ledger.force_flush_mirror(monotonic_ms());
+        let _ = crate::pin_ledger_bridge::persist_pin_session_on_shutdown(self);
 
         if let Some(ref cfg) = self.persisted_config {
             cfg.shutdown();
@@ -2064,6 +2102,23 @@ impl P1RuntimeCoordinator {
         }
         crate::settings_compat_rpc::flush_stats_ledger_to_disk(&self.data_dir, &self.stats);
     }
+
+    pub(crate) fn cleanup_probe_temp_dir(&self) {
+        runtime_inbound::input_bridges::cleanup_coordinator_aux_state(self);
+        if let Ok(mut g) = pin_startup_restore_done_map().lock() {
+            g.remove(&(self as *const Self as usize));
+        }
+        if let Ok(mut g) = self.probe_clip_dir.lock()
+            && let Some(dir) = g.take()
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+fn pin_startup_restore_done_map() -> &'static Mutex<HashMap<usize, Arc<AtomicBool>>> {
+    static MAP: OnceLock<Mutex<HashMap<usize, Arc<AtomicBool>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn sync_atomic_stats_from_config_store(config_store: &ConfigStore, stats: &AtomicInputStats) {
@@ -2092,6 +2147,7 @@ impl Drop for P1RuntimeCoordinator {
             rt.stop(false);
         }
         self.arbitrator.clear_stream_sink();
+        self.cleanup_probe_temp_dir();
     }
 }
 

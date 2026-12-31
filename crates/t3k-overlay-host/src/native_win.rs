@@ -37,16 +37,17 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible,
-    LoadCursorW, PostMessageW, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXSCREEN,
-    SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_REMOTESESSION, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetSystemMetrics,
+    GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
+    RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+    SM_CYVIRTUALSCREEN, SM_REMOTESESSION, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
+    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ShowWindowAsync,
+    SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{Interface, PCWSTR};
 use windows_numerics::Vector2;
@@ -263,6 +264,7 @@ pub fn render_vector_icon_d2d(
 
 /// 进程/冷路径释放共享 D2D 工厂、呈现器与矢量图标缓存，保证 0 残留显存。
 pub fn release_native_shared_gfx_cold_path() {
+    crate::dcomp_surface::release_all_dcomp_presenters_cold_path();
     NATIVE_PRESENTERS.with(|cell| {
         for pres in cell.borrow_mut().values_mut() {
             pres.release_cold_resources();
@@ -360,12 +362,19 @@ pub fn apply_display_affinity(hwnd: HWND, exclude_from_capture: bool) {
     let is_remote = caps.is_remote_session || unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
     let desired = resolve_safe_display_affinity(exclude_from_capture, is_remote, caps.os_build);
     unsafe {
+        // 相等短路：严禁高频重复写入相同亲和性触发 DWM 合成重定向闪烁
+        let mut current = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut current).is_ok() && current == desired.0 {
+            return;
+        }
         if desired == WDA_EXCLUDEFROMCAPTURE
             && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
         {
             return;
         }
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+        if current != WDA_NONE.0 {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+        }
     }
 }
 
@@ -581,19 +590,31 @@ pub fn ensure_layered_popup_window_ex(
         *existing = created.0 as usize;
         created
     } else {
-        // 严禁在 UpdateLayeredWindow 提交有效像素缓冲前提前携带 SWP_SHOWWINDOW，彻底消灭黑框闪现
-        let flags = if cfg!(test) || !topmost {
-            SWP_NOACTIVATE | SWP_NOZORDER
-        } else {
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER
-        };
-        let insert_after = if cfg!(test) || !topmost {
-            None
-        } else {
-            Some(HWND_TOPMOST)
-        };
-        unsafe {
-            let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+        // 几何与置顶状态均未变更时跳过冗余 SetWindowPos，杜绝高频重绘引发 DWM 合成抖动
+        let mut cur_rc = RECT::default();
+        let geom_same = unsafe { GetWindowRect(hwnd, &mut cur_rc).is_ok() }
+            && cur_rc.left == rect.left
+            && cur_rc.top == rect.top
+            && (cur_rc.right - cur_rc.left) == w
+            && (cur_rc.bottom - cur_rc.top) == h;
+        let is_top =
+            (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0) != 0;
+        let z_ok = cfg!(test) || !topmost || is_top;
+        if !geom_same || !z_ok {
+            // 严禁在 UpdateLayeredWindow 提交有效像素缓冲前提前携带 SWP_SHOWWINDOW，彻底消灭黑框闪现
+            let flags = if cfg!(test) || !topmost {
+                SWP_NOACTIVATE | SWP_NOZORDER
+            } else {
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            };
+            let insert_after = if cfg!(test) || !topmost {
+                None
+            } else {
+                Some(HWND_TOPMOST)
+            };
+            unsafe {
+                let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+            }
         }
         hwnd
     };
@@ -699,31 +720,45 @@ where
         if cfg!(test) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         } else {
-            let (insert_after, z_flag) = match topmost {
-                Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
-                Some(false) => {
-                    if is_vis {
-                        (None, SWP_NOZORDER)
-                    } else {
-                        (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+            let mut cur_rc = RECT::default();
+            let geom_same = GetWindowRect(hwnd, &mut cur_rc).is_ok()
+                && cur_rc.left == rect.left
+                && cur_rc.top == rect.top
+                && (cur_rc.right - cur_rc.left) == rect.width().max(1)
+                && (cur_rc.bottom - cur_rc.top) == rect.height().max(1);
+            let is_top = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+            let z_satisfied = match topmost {
+                Some(true) => is_top,
+                Some(false) => is_vis || !is_top,
+                None => true,
+            };
+            if !(is_vis && geom_same && z_satisfied) {
+                let (insert_after, z_flag) = match topmost {
+                    Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
+                    Some(false) => {
+                        if is_vis {
+                            (None, SWP_NOZORDER)
+                        } else {
+                            (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+                        }
                     }
-                }
-                None => (None, SWP_NOZORDER),
-            };
-            let show_flags = if no_activate || is_vis {
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
-            } else {
-                SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
-            };
-            let _ = SetWindowPos(
-                hwnd,
-                insert_after,
-                rect.left,
-                rect.top,
-                rect.width().max(1),
-                rect.height().max(1),
-                show_flags,
-            );
+                    None => (None, SWP_NOZORDER),
+                };
+                let show_flags = if no_activate || is_vis {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
+                } else {
+                    SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    insert_after,
+                    rect.left,
+                    rect.top,
+                    rect.width().max(1),
+                    rect.height().max(1),
+                    show_flags,
+                );
+            }
         }
     }
     mark_window_visible(
@@ -799,35 +834,22 @@ pub(crate) fn premul_channel_u8(c: u8, a: u8) -> u8 {
     ((t + (t >> 8)) >> 8) as u8
 }
 
-/// 高速批量直通 BGRA8 -> 预乘 BGRA8（零硬件除法、零边界检查，`a == 255` 直接 4B 拷贝，`a == 0` 直接清零）。
-///
-/// # Safety
-/// 调用方必须保证 `src` 至少可读 `pixel_count * 4` 字节且 `dst` 至少可写 `pixel_count * 4` 字节。
+/// 高速批量直通 BGRA8 -> 预乘 BGRA8（安全切片、零硬件除法、`a == 255` 原样拷贝、`a == 0` 归零）。
 #[inline(always)]
-unsafe fn premul_bgra_pixels_ptr(src: *const u8, dst: *mut u8, pixel_count: usize) {
-    let mut s = src as *const u32;
-    let mut d = dst as *mut u32;
-    let end = unsafe { s.add(pixel_count) };
-    while s < end {
-        let px = unsafe { s.read_unaligned() };
-        let a = px >> 24;
-        let out = if a == 255 {
-            px
+fn premul_bgra_pixels(src: &[u8], dst: &mut [u8]) {
+    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0.iter_mut()) {
+        let a = s[3];
+        if a == 255 {
+            *d = *s;
         } else if a == 0 {
-            0
+            *d = [0, 0, 0, 0];
         } else {
-            let tb = (px & 0xFF) * a + 128;
-            let tg = ((px >> 8) & 0xFF) * a + 128;
-            let tr = ((px >> 16) & 0xFF) * a + 128;
-            let pb = (tb + (tb >> 8)) >> 8;
-            let pg = (tg + (tg >> 8)) >> 8;
-            let pr = (tr + (tr >> 8)) >> 8;
-            pb | (pg << 8) | (pr << 16) | (a << 24)
-        };
-        unsafe { d.write_unaligned(out) };
-        unsafe {
-            s = s.add(1);
-            d = d.add(1);
+            *d = [
+                premul_channel_u8(s[0], a),
+                premul_channel_u8(s[1], a),
+                premul_channel_u8(s[2], a),
+                a,
+            ];
         }
     }
 }
@@ -871,33 +893,35 @@ fn present_bgra_layered_fast_inner(
                 } else {
                     0
                 };
+                let Some(dst_nn) = std::ptr::NonNull::new(bits.cast::<u8>()) else {
+                    return Err("layered_scratch_null_bits".to_string());
+                };
+                let dst_slice = std::slice::from_raw_parts_mut(dst_nn.as_ptr(), total_bytes);
                 if same_dim && src_bytes.len() >= min_src_bytes {
-                    let dst_ptr = bits as *mut u8;
                     if is_premul {
                         if src_stride == dst_row_bytes {
-                            std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), dst_ptr, total_bytes);
+                            dst_slice.copy_from_slice(&src_bytes[..total_bytes]);
                         } else {
                             for y in 0..dst_h {
-                                std::ptr::copy_nonoverlapping(
-                                    src_bytes.as_ptr().add(y * src_stride),
-                                    dst_ptr.add(y * dst_row_bytes),
-                                    dst_row_bytes,
-                                );
+                                let s0 = y * src_stride;
+                                let d0 = y * dst_row_bytes;
+                                dst_slice[d0..d0 + dst_row_bytes]
+                                    .copy_from_slice(&src_bytes[s0..s0 + dst_row_bytes]);
                             }
                         }
                     } else if src_stride == dst_row_bytes {
-                        premul_bgra_pixels_ptr(src_bytes.as_ptr(), dst_ptr, dst_w * dst_h);
+                        premul_bgra_pixels(&src_bytes[..total_bytes], dst_slice);
                     } else {
                         for y in 0..dst_h {
-                            premul_bgra_pixels_ptr(
-                                src_bytes.as_ptr().add(y * src_stride),
-                                dst_ptr.add(y * dst_row_bytes),
-                                dst_w,
+                            let s0 = y * src_stride;
+                            let d0 = y * dst_row_bytes;
+                            premul_bgra_pixels(
+                                &src_bytes[s0..s0 + dst_row_bytes],
+                                &mut dst_slice[d0..d0 + dst_row_bytes],
                             );
                         }
                     }
                 } else if src_bytes.len() >= min_src_bytes {
-                    let dst_slice = std::slice::from_raw_parts_mut(bits as *mut u8, total_bytes);
                     for y in 0..dst_h {
                         let sy = (y * sh) / dst_h;
                         let srow = &src_bytes[sy * src_stride..];
@@ -970,6 +994,7 @@ pub fn hide_native_window(tag: &str, hwnd_raw: usize) {
         return;
     }
     let h = HWND(hwnd_raw as *mut c_void);
+    crate::dcomp_surface::release_dcomp_surface_for_hwnd(hwnd_raw);
     NATIVE_PRESENTERS.with(|cell| {
         if let Some(pres) = cell.borrow_mut().get_mut(&(hwnd_raw as isize)) {
             pres.release_cold_resources();
@@ -993,6 +1018,8 @@ pub fn destroy_native_window(tag: &str, hwnd_raw: &mut usize) {
     if raw == 0 {
         return;
     }
+    crate::capture_visibility::unregister_window(raw);
+    crate::dcomp_surface::destroy_dcomp_presenter_for_hwnd(raw);
     NATIVE_PRESENTERS.with(|cell| {
         if let Some(mut pres) = cell.borrow_mut().remove(&(raw as isize)) {
             pres.release_cold_resources();
@@ -1719,65 +1746,123 @@ pub fn write_image_png_to_dir(
     Ok(path)
 }
 
-/// 将 `ImageBuf` 作为标准 32-bit `CF_DIB` 写入 Windows 系统剪贴板。
-pub fn write_image_to_clipboard_dib(img: &ImageBuf) -> bool {
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
+fn alloc_clipboard_hglobal(bytes: &[u8]) -> Option<windows::Win32::Foundation::HGLOBAL> {
+    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::CF_DIB;
 
-    let bgra = img.convert_to(PixelFormat::Bgra8Straight);
-    let w = bgra.width() as usize;
-    let h = bgra.height() as usize;
-    if w == 0 || h == 0 {
-        return false;
+    if bytes.is_empty() {
+        return None;
     }
-    let hdr_size = size_of::<BITMAPINFOHEADER>();
-    let px_bytes = w * h * 4;
-    let total_bytes = hdr_size + px_bytes;
     unsafe {
-        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total_bytes) else {
-            return false;
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+            return None;
         };
         let ptr = GlobalLock(hmem) as *mut u8;
         if ptr.is_null() {
             let _ = GlobalFree(Some(hmem));
-            return false;
+            return None;
         }
-        let bih = BITMAPINFOHEADER {
-            biSize: hdr_size as u32,
-            biWidth: w as i32,
-            biHeight: -(h as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            biSizeImage: px_bytes as u32,
-            ..Default::default()
-        };
-        std::ptr::copy_nonoverlapping(&bih as *const BITMAPINFOHEADER as *const u8, ptr, hdr_size);
-        let dst = std::slice::from_raw_parts_mut(ptr.add(hdr_size), px_bytes);
-        let stride = bgra.stride();
-        let row_bytes = w * 4;
-        for y in 0..h {
-            let srow = &bgra.as_bytes()[y * stride..y * stride + row_bytes];
-            dst[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(srow);
-        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
         let _ = GlobalUnlock(hmem);
-
-        if OpenClipboard(None).is_err() {
-            let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
-            return false;
-        }
-        let _ = EmptyClipboard();
-        let ok = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(hmem.0))).is_ok();
-        let _ = CloseClipboard();
-        if !ok {
-            let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
-        }
-        ok
+        Some(hmem)
     }
+}
+
+/// 锁外单遍构造 `PNG` / `CF_DIBV5` / `CF_DIB` / 可选 `CF_HDROP` (`/capture/copyAsDropFile`) 并亚毫秒级持锁写入剪贴板。
+pub fn write_image_to_clipboard_with_options(
+    img: &ImageBuf,
+    pre_encoded_png: Option<&[u8]>,
+    preferred_file_path: Option<&std::path::Path>,
+    copy_as_drop_file: Option<bool>,
+) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Ole::CF_DIB;
+    use windows::core::w;
+
+    const CF_DIBV5_FMT: u32 = 17;
+    const CF_HDROP_FMT: u32 = 15;
+
+    let want_drop = copy_as_drop_file.unwrap_or_else(|| {
+        crate::capture::live_window::clipboard_pack::resolve_copy_as_drop_file_from_cfg(
+            &load_sandbox_config(),
+        )
+    });
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let temp_dir = t3k_system::resolve_app_data_directory(&ns)
+        .path
+        .join("temp");
+    let Some(pack) = crate::capture::live_window::clipboard_pack::prepare_clipboard_image_pack(
+        img,
+        pre_encoded_png,
+        preferred_file_path,
+        want_drop,
+        &temp_dir,
+    ) else {
+        return false;
+    };
+
+    let fmt_png = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    let h_png = if fmt_png != 0 {
+        alloc_clipboard_hglobal(&pack.png_bytes)
+    } else {
+        None
+    };
+    let h_dib = pack.dib_bytes.as_deref().and_then(alloc_clipboard_hglobal);
+    let h_dib5 = pack
+        .dibv5_bytes
+        .as_deref()
+        .and_then(alloc_clipboard_hglobal);
+    let h_drop = pack
+        .hdrop_bytes
+        .as_deref()
+        .and_then(alloc_clipboard_hglobal);
+
+    let mut opened = false;
+    for retry in 0..8 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(6 + retry * 4));
+    }
+    if !opened {
+        for h in [h_png, h_dib, h_dib5, h_drop].into_iter().flatten() {
+            let _ = unsafe { GlobalFree(Some(h)) };
+        }
+        return false;
+    }
+
+    unsafe {
+        let _ = EmptyClipboard();
+        let mut any_ok = false;
+        let mut put = |fmt: u32, h_opt: Option<windows::Win32::Foundation::HGLOBAL>| {
+            if let Some(h) = h_opt {
+                if SetClipboardData(fmt, Some(HANDLE(h.0))).is_ok() {
+                    any_ok = true;
+                } else {
+                    let _ = GlobalFree(Some(h));
+                }
+            }
+        };
+        if fmt_png != 0 {
+            put(fmt_png, h_png);
+        } else if let Some(h) = h_png {
+            let _ = GlobalFree(Some(h));
+        }
+        put(CF_DIBV5_FMT, h_dib5);
+        put(CF_DIB.0 as u32, h_dib);
+        put(CF_HDROP_FMT, h_drop);
+        let _ = CloseClipboard();
+        any_ok
+    }
+}
+
+/// 将 `ImageBuf` 多格式写入 Windows 系统剪贴板（兼容既有单参调用端，自动读取 `/capture/copyAsDropFile`）。
+pub fn write_image_to_clipboard_dib(img: &ImageBuf) -> bool {
+    write_image_to_clipboard_with_options(img, None, None, None)
 }
 
 /// 模态覆盖层强健夺取系统前台键盘焦点（Tier 1 常规解锁 + Tier 2 `AttachThreadInput` 跨线程抢锁 + Tier 3 无副作用掩码 Alt 破锁）。
@@ -2023,9 +2108,7 @@ mod tests {
             100, 150, 200, 128, // intermediate alpha
         ];
         let mut dst = [0u8; 12];
-        unsafe {
-            premul_bgra_pixels_ptr(src.as_ptr(), dst.as_mut_ptr(), 3);
-        }
+        premul_bgra_pixels(&src, &mut dst);
         assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
         assert_eq!(&dst[4..8], &[100, 150, 200, 255]);
         assert_eq!(

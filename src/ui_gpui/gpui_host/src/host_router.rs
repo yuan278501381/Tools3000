@@ -161,6 +161,19 @@ fn handle_envelope(env: HostEnvelope) {
                 .map(|s| s.to_string());
             push_host_command(HostUiCommand::ShowSettings { page, sub_tab });
         }
+        ("settings", "setHiddenForCapture") => {
+            let hidden = env
+                .payload
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !hidden {
+                push_host_command(HostUiCommand::ShowSettings {
+                    page: None,
+                    sub_tab: None,
+                });
+            }
+        }
         ("search", "show") | ("search", "toggle") => {
             let q = env
                 .payload

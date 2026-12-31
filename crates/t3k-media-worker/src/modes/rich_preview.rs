@@ -34,6 +34,9 @@ pub enum RichPreviewAction {
     Inspect,
     #[serde(alias = "extractArchive")]
     ExtractArchive,
+    /// P4 隔离提取 Windows Shell `IPropertyStore` 扩展属性（避免主进程加载第三方属性扩展/CLR）。
+    #[serde(alias = "shellProps", alias = "shell_props")]
+    ShellProps,
 }
 
 /// 无状态富格式预览请求契约。
@@ -42,7 +45,12 @@ pub enum RichPreviewAction {
 pub struct RichPreviewRequest {
     #[serde(default)]
     pub action: RichPreviewAction,
+    #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub requested_props: Vec<String>,
     #[serde(default, alias = "targetDir")]
     pub output_dir: Option<String>,
     #[serde(default)]
@@ -98,6 +106,8 @@ pub struct RichPreviewResponse {
     pub lnk_info: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract_result: Option<ArchiveExtractResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_props: Option<Value>,
     pub error: String,
 }
 
@@ -134,6 +144,7 @@ impl Default for RichPreviewResponse {
             font_data: None,
             lnk_info: None,
             extract_result: None,
+            shell_props: None,
             error: String::new(),
         }
     }
@@ -166,6 +177,10 @@ pub struct RichPreviewHandler;
 impl RichPreviewHandler {
     /// 执行无状态预览或安全压缩包提取，直接产出扁平 GPUI `QuickLookPayload` 兼容结构。
     pub fn execute_request(req: &RichPreviewRequest) -> RichPreviewResponse {
+        if req.action == RichPreviewAction::ShellProps {
+            return Self::execute_shell_props(req);
+        }
+
         let trimmed = req.path.trim();
         let path_obj = Path::new(trimmed);
         let name = path_obj
@@ -416,6 +431,288 @@ impl RichPreviewHandler {
 
         resp
     }
+
+    /// 在 P4 隔离进程内批量提取 Windows Shell `IPropertyStore` 属性（音视频/EXIF/Office/`System.*`）。
+    fn execute_shell_props(req: &RichPreviewRequest) -> RichPreviewResponse {
+        let mut target_paths: Vec<String> = req
+            .paths
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if target_paths.is_empty() && !req.path.trim().is_empty() {
+            target_paths.push(req.path.trim().to_string());
+        }
+
+        let mut resp = RichPreviewResponse {
+            ok: true,
+            path: target_paths.first().cloned().unwrap_or_default(),
+            file_type: "shell_props".to_string(),
+            ..Default::default()
+        };
+
+        let mut result_map = serde_json::Map::new();
+        for raw in target_paths.into_iter().take(64) {
+            let p = Path::new(&raw);
+            let probe = probe_path_safe(p, &SafeProbeOptions::default());
+            if !probe.is_ok() || probe.is_directory {
+                continue;
+            }
+            let eff = Path::new(&probe.resolved_path);
+            let props = extract_shell_property_store_in_worker(eff, &req.requested_props);
+            if !props.is_empty() {
+                result_map.insert(raw, Value::Object(props));
+            }
+        }
+        resp.shell_props = Some(Value::Object(result_map));
+        resp
+    }
+}
+
+fn builtin_propstore_canonical_name(p: &str) -> Option<&'static str> {
+    match p {
+        "duration" => Some("System.Media.Duration"),
+        "frameRate" => Some("System.Video.FrameRate"),
+        "audioBitRate" => Some("System.Audio.EncodingBitrate"),
+        "audioSampleRate" => Some("System.Audio.SampleRate"),
+        "audioChannels" => Some("System.Audio.ChannelCount"),
+        "artist" => Some("System.Music.Artist"),
+        "album" => Some("System.Music.AlbumTitle"),
+        "albumArtist" => Some("System.Music.AlbumArtist"),
+        "genre" => Some("System.Music.Genre"),
+        "title" => Some("System.Title"),
+        "authors" => Some("System.Author"),
+        "subject" => Some("System.Subject"),
+        "pageCount" => Some("System.Document.PageCount"),
+        "wordCount" => Some("System.Document.WordCount"),
+        "comment" => Some("System.Comment"),
+        "dateTaken" => Some("System.Photo.DateTaken"),
+        "cameraMaker" => Some("System.Photo.CameraManufacturer"),
+        "cameraModel" => Some("System.Photo.CameraModel"),
+        "focalLength" => Some("System.Photo.FocalLength"),
+        "isoSpeed" => Some("System.Photo.ISOSpeed"),
+        "rating" => Some("System.Rating"),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn extract_shell_property_store_in_worker(
+    path: &Path,
+    requested: &[String],
+) -> serde_json::Map<String, Value> {
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::{S_FALSE, S_OK};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
+    };
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows::core::{GUID, PCSTR, PCWSTR};
+
+    let mut out = serde_json::Map::new();
+    if requested.is_empty() {
+        return out;
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct PropertyKeyRaw {
+        fmtid: GUID,
+        pid: u32,
+    }
+
+    #[repr(C)]
+    struct PropVariantRaw {
+        vt: u16,
+        res1: u16,
+        res2: u16,
+        res3: u16,
+        data: [u64; 2],
+    }
+
+    #[repr(C)]
+    struct IPropertyStoreVtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32,
+        get_at: unsafe extern "system" fn(*mut c_void, u32, *mut PropertyKeyRaw) -> i32,
+        get_value: unsafe extern "system" fn(*mut c_void, *const PropertyKeyRaw, *mut PropVariantRaw) -> i32,
+    }
+
+    #[repr(C)]
+    struct IPropertyStoreRaw {
+        vtbl: *const IPropertyStoreVtbl,
+    }
+
+    type ShGetPropStoreFn = unsafe extern "system" fn(
+        *const u16,
+        *mut c_void,
+        u32,
+        *const GUID,
+        *mut *mut c_void,
+    ) -> i32;
+    type PsGetKeyFromNameFn = unsafe extern "system" fn(*const u16, *mut PropertyKeyRaw) -> i32;
+    type PsFormatForDisplayAllocFn = unsafe extern "system" fn(
+        *const PropertyKeyRaw,
+        *const PropVariantRaw,
+        u32,
+        *mut *mut u16,
+    ) -> i32;
+    type PropVariantClearFn = unsafe extern "system" fn(*mut PropVariantRaw) -> i32;
+
+    struct PropSysApi {
+        sh_get_store: ShGetPropStoreFn,
+        ps_get_key: PsGetKeyFromNameFn,
+        ps_format: PsFormatForDisplayAllocFn,
+        pv_clear: PropVariantClearFn,
+    }
+    unsafe impl Send for PropSysApi {}
+    unsafe impl Sync for PropSysApi {}
+
+    static API: OnceLock<Option<PropSysApi>> = OnceLock::new();
+    let Some(api) = API
+        .get_or_init(|| unsafe {
+            let load = |name: &str| {
+                let w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                LoadLibraryExW(PCWSTR(w.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()
+            };
+            let h_shell = load("shell32.dll")?;
+            let h_prop = load("propsys.dll")?;
+            let h_ole = load("ole32.dll")?;
+            let sh = GetProcAddress(h_shell, PCSTR(c"SHGetPropertyStoreFromParsingName".as_ptr().cast()))?;
+            let gk = GetProcAddress(h_prop, PCSTR(c"PSGetPropertyKeyFromName".as_ptr().cast()))?;
+            let fmt = GetProcAddress(h_prop, PCSTR(c"PSFormatForDisplayAlloc".as_ptr().cast()))?;
+            let clr = GetProcAddress(h_ole, PCSTR(c"PropVariantClear".as_ptr().cast()))?;
+            Some(PropSysApi {
+                sh_get_store: std::mem::transmute_copy(&sh),
+                ps_get_key: std::mem::transmute_copy(&gk),
+                ps_format: std::mem::transmute_copy(&fmt),
+                pv_clear: std::mem::transmute_copy(&clr),
+            })
+        })
+        .as_ref()
+    else {
+        return out;
+    };
+
+    const IID_IPROPERTYSTORE: GUID = GUID::from_u128(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
+    const GPS_BESTEFFORT: u32 = 0x40;
+    const GPS_FASTPROPERTIESONLY: u32 = 0x08;
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let need_uninit = com_hr == S_OK || com_hr == S_FALSE;
+
+    let wide_path: Vec<u16> = OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut store_raw: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe {
+        (api.sh_get_store)(
+            wide_path.as_ptr(),
+            std::ptr::null_mut(),
+            GPS_BESTEFFORT | GPS_FASTPROPERTIESONLY,
+            &IID_IPROPERTYSTORE,
+            &mut store_raw,
+        )
+    };
+    if hr < 0 || store_raw.is_null() {
+        if need_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+        return out;
+    }
+
+    let store = store_raw as *mut IPropertyStoreRaw;
+    let query_prop_display = |canonical: &str| -> Option<String> {
+        let cname_w: Vec<u16> = canonical.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut pk = PropertyKeyRaw::default();
+        if unsafe { (api.ps_get_key)(cname_w.as_ptr(), &mut pk) } < 0 {
+            return None;
+        }
+        let mut pv = PropVariantRaw {
+            vt: 0,
+            res1: 0,
+            res2: 0,
+            res3: 0,
+            data: [0; 2],
+        };
+        let get_hr = unsafe { ((*(*store).vtbl).get_value)(store_raw, &pk, &mut pv) };
+        if get_hr < 0 || pv.vt == 0 {
+            unsafe {
+                let _ = (api.pv_clear)(&mut pv);
+            }
+            return None;
+        }
+        let mut out_w: *mut u16 = std::ptr::null_mut();
+        let fmt_hr = unsafe { (api.ps_format)(&pk, &pv, 0, &mut out_w) };
+        unsafe {
+            let _ = (api.pv_clear)(&mut pv);
+        }
+        if fmt_hr < 0 || out_w.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        unsafe {
+            while len < 4096 && *out_w.add(len) != 0 {
+                len += 1;
+            }
+        }
+        let s = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(out_w, len)) }
+            .trim()
+            .to_string();
+        unsafe {
+            CoTaskMemFree(Some(out_w.cast()));
+        }
+        if s.is_empty() { None } else { Some(s) }
+    };
+
+    for p in requested {
+        if out.contains_key(p) {
+            continue;
+        }
+        if p == "videoDimensions" {
+            if let (Some(w), Some(h)) = (
+                query_prop_display("System.Video.FrameWidth"),
+                query_prop_display("System.Video.FrameHeight"),
+            ) {
+                out.insert(p.clone(), json!({ "d": format!("{w} x {h}") }));
+            }
+            continue;
+        }
+        let canonical = builtin_propstore_canonical_name(p).unwrap_or(p.as_str());
+        if !canonical.starts_with("System.") {
+            continue;
+        }
+        if let Some(disp) = query_prop_display(canonical) {
+            out.insert(p.clone(), json!({ "d": disp }));
+        }
+    }
+
+    unsafe {
+        let _ = ((*(*store).vtbl).release)(store_raw);
+        if need_uninit {
+            CoUninitialize();
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn extract_shell_property_store_in_worker(
+    _path: &Path,
+    _requested: &[String],
+) -> serde_json::Map<String, Value> {
+    serde_json::Map::new()
 }
 
 #[cfg(test)]
@@ -568,6 +865,19 @@ mod tests {
             std::fs::read_to_string(out_ext.join("hello.txt")).unwrap(),
             "hello archive"
         );
+
+        // 5. ShellProps 隔离属性提取（Worker 承载 IPropertyStore，不污染主进程）
+        let txt_p = dir.join("sample.txt");
+        std::fs::write(&txt_p, "hello world").unwrap();
+        let props_resp = RichPreviewHandler::execute_request(&RichPreviewRequest {
+            action: RichPreviewAction::ShellProps,
+            paths: vec![txt_p.to_string_lossy().into_owned()],
+            requested_props: vec!["System.ItemNameDisplay".to_string(), "title".to_string()],
+            ..Default::default()
+        });
+        assert!(props_resp.ok);
+        assert_eq!(props_resp.file_type, "shell_props");
+        assert!(props_resp.shell_props.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

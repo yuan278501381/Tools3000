@@ -11,17 +11,19 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use t3k_capture_markup::decode_png_bytes_to_bgra;
 use t3k_logging::{t3k_info, t3k_warn};
+use t3k_ocr::policy::compute::normalize_compute_backend;
 use t3k_ocr::{
-    DeepOcrRunStats, DeepOcrSession, DynamicOrtRuntime, ORT_API_VERSION_MIN, OcrImage,
-    OcrPixelFormat, OcrResult, SetConfigPayload, WorkerCommand, build_synthetic_ocr_canary_image,
-    correct_line_ascii_homoglyphs, detect_barcodes, has_strong_text_like_edge_contrast,
-    read_recognize_meta, read_request_header, read_set_config, recognize_with_windows_ocr,
-    reconstruct_table, smart_merge_paragraphs_with_layout, write_ocr_results,
+    DeepOcrBackendKind, DeepOcrRunStats, DeepOcrSession, DynamicOrtRuntime, ORT_API_VERSION_MIN,
+    OcrImage, OcrPixelFormat, OcrResult, SafeCpuCooldownLatch, SetConfigPayload, WorkerCommand,
+    build_synthetic_ocr_canary_image, correct_line_ascii_homoglyphs, detect_barcodes,
+    has_strong_text_like_edge_contrast, normalize_script_language, read_recognize_meta,
+    read_request_header, read_set_config, recognize_with_windows_ocr, reconstruct_table,
+    smart_merge_paragraphs_with_layout, write_ocr_results,
 };
 use t3k_system::atomic_write_str;
 
@@ -35,9 +37,94 @@ const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const FALLBACK_TIER_WINRT: &str = "winrt_ocr+rxing";
 
 static SHARED_DEEP_OCR_SESSION: OnceLock<Mutex<Option<DeepOcrSession>>> = OnceLock::new();
+static SHARED_SAFE_CPU_LATCH: OnceLock<Mutex<SafeCpuCooldownLatch>> = OnceLock::new();
 
 fn shared_session_mutex() -> &'static Mutex<Option<DeepOcrSession>> {
     SHARED_DEEP_OCR_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn shared_safe_cpu_latch() -> &'static Mutex<SafeCpuCooldownLatch> {
+    SHARED_SAFE_CPU_LATCH.get_or_init(|| Mutex::new(SafeCpuCooldownLatch::new()))
+}
+
+fn unix_now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedOcrExecutionOptions {
+    compute_backend: &'static str,
+    safe_cpu_mode: bool,
+    prefer_dml: bool,
+    allow_server_refine: bool,
+    deep_language: Option<String>,
+    winrt_language: Option<String>,
+    model_tier: String,
+}
+
+fn resolve_ocr_execution_options(
+    language: Option<&str>,
+    model_tier: Option<&str>,
+    script_mode: Option<&str>,
+    compute_backend: Option<&str>,
+    safe_cpu_mode: bool,
+    latch_latched: bool,
+) -> ResolvedOcrExecutionOptions {
+    let norm_backend = normalize_compute_backend(compute_backend.unwrap_or("auto"));
+    let prefer_dml = !safe_cpu_mode
+        && norm_backend != "cpu"
+        && !(norm_backend == "auto" && latch_latched);
+
+    let tier_norm = model_tier
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "mobile".to_string());
+    let allow_server_refine = matches!(tier_norm.as_str(), "server" | "medium");
+
+    let explicit_lang = language
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        .map(ToOwned::to_owned);
+    let explicit_script = script_mode
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        .map(ToOwned::to_owned);
+
+    let deep_language = if explicit_script
+        .as_deref()
+        .and_then(|s| normalize_script_language(Some(s)))
+        .is_some()
+    {
+        explicit_script.clone()
+    } else {
+        explicit_lang.clone()
+    };
+
+    let winrt_language = explicit_lang.or_else(|| {
+        explicit_script.as_deref().and_then(|s| {
+            match s.to_ascii_lowercase().as_str() {
+                "korean" | "ko" => Some("ko".to_string()),
+                "cyrillic" | "ru" => Some("ru".to_string()),
+                "arabic" | "ar" => Some("ar".to_string()),
+                "thai" | "th" => Some("th".to_string()),
+                _ => None,
+            }
+        })
+    });
+
+    ResolvedOcrExecutionOptions {
+        compute_backend: norm_backend,
+        safe_cpu_mode,
+        prefer_dml,
+        allow_server_refine,
+        deep_language,
+        winrt_language,
+        model_tier: tier_norm,
+    }
 }
 
 /// 解析默认 OCR 模型目录（`explicit` -> `TOOLS3000_DATA_ROOT/models/ocr` -> `<exe_dir>/models/ocr`）。
@@ -64,10 +151,11 @@ impl OcrWorkerHandler {
         matches!((cached_dir, requested_dir), (Some(cached), Some(req)) if cached == req)
     }
 
-    fn probe_active_tier(model_dir: Option<&Path>) -> String {
+    fn probe_active_tier(model_dir: Option<&Path>, prefer_dml: bool) -> String {
         if let Ok(mut guard) = shared_session_mutex().lock() {
             if Self::cached_session_matches_dir(guard.as_ref().map(|s| s.model_dir()), model_dir)
                 && let Some(sess) = guard.as_ref()
+                && (prefer_dml || sess.backend_kind() != DeepOcrBackendKind::OrtDirectMl)
             {
                 return sess.active_tier().to_string();
             }
@@ -75,8 +163,12 @@ impl OcrWorkerHandler {
         }
         if let Some(dir) = model_dir
             && dir.is_dir()
-            && DynamicOrtRuntime::load_from_application_dir(ORT_API_VERSION_MIN).is_ok()
-            && let Ok(sess) = DeepOcrSession::try_open(dir, None, true)
+            && DynamicOrtRuntime::load_from_application_or_model_dir(
+                Some(dir),
+                ORT_API_VERSION_MIN,
+            )
+            .is_ok()
+            && let Ok(sess) = DeepOcrSession::try_open(dir, None, prefer_dml)
         {
             let tier = sess.active_tier().to_string();
             if let Ok(mut guard) = shared_session_mutex().lock() {
@@ -149,12 +241,13 @@ impl OcrWorkerHandler {
 
     fn execute_recognize_with_config(
         image: &OcrImage,
-        preferred_lang: Option<&str>,
         model_dir: Option<&Path>,
+        opts: &ResolvedOcrExecutionOptions,
     ) -> (Vec<OcrResult>, DeepOcrRunStats, String) {
         let start = Instant::now();
+        let now_sec = unix_now_seconds();
 
-        // 1. 优先尝试 DeepOcrSession (PP-OCRv4/v5/v6 + DML/CPU EP)
+        // 1. 优先尝试 DeepOcrSession (PP-OCRv4/v5/v6 + 依据 computeBackend/safeCpuMode/SafeCpuCooldownLatch 路由 DML/CPU EP)
         if let Some(dir) = model_dir
             && dir.is_dir()
         {
@@ -162,19 +255,38 @@ impl OcrWorkerHandler {
                 let mut guard = shared_session_mutex()
                     .lock()
                     .map_err(|_| "session mutex poisoned".to_string())?;
-                let needs_open = guard
-                    .as_ref()
-                    .is_none_or(|sess| sess.model_dir() != dir);
+                let needs_open = guard.as_ref().is_none_or(|sess| {
+                    sess.model_dir() != dir
+                        || (!opts.prefer_dml
+                            && sess.backend_kind() == DeepOcrBackendKind::OrtDirectMl)
+                        || (opts.prefer_dml
+                            && opts.compute_backend == "gpu"
+                            && sess.backend_kind() == DeepOcrBackendKind::OrtCpu)
+                });
                 if needs_open {
                     *guard = None;
-                    let sess = DeepOcrSession::try_open(dir, preferred_lang, true)
-                        .map_err(|e| e.to_string())?;
+                    let sess = DeepOcrSession::try_open(
+                        dir,
+                        opts.deep_language.as_deref(),
+                        opts.prefer_dml,
+                    )
+                    .map_err(|e| e.to_string())?;
                     *guard = Some(sess);
                 }
                 let sess = guard.as_mut().expect("session populated");
+                sess.set_model_tier(Some(&opts.model_tier));
                 let page = sess
-                    .recognize(image, preferred_lang)
+                    .recognize_with_options(
+                        image,
+                        opts.deep_language.as_deref(),
+                        opts.allow_server_refine,
+                    )
                     .map_err(|e| e.to_string())?;
+                if sess.is_safe_cpu_latched(now_sec)
+                    && let Ok(mut latch) = shared_safe_cpu_latch().lock()
+                {
+                    latch.engage(now_sec, "deep_ocr_session_safe_cpu_latched");
+                }
                 Ok((page.lines, page.stats, page.tier))
             })();
 
@@ -189,6 +301,12 @@ impl OcrWorkerHandler {
                     return (lines, stats, tier);
                 }
                 Err(reason) => {
+                    if opts.prefer_dml
+                        && reason.contains("DirectML")
+                        && let Ok(mut latch) = shared_safe_cpu_latch().lock()
+                    {
+                        latch.engage(now_sec, reason.clone());
+                    }
                     t3k_warn!(
                         "OcrWorkerHandler DeepOcrSession 不可用或自检未通过，优雅降级至 WinRT OCR: {}",
                         reason
@@ -198,7 +316,8 @@ impl OcrWorkerHandler {
         }
 
         // 2. 优雅降级路径：纯 Rust WinRT OCR + rxing 条码/二维码 + 同形字纠偏
-        let mut lines = recognize_with_windows_ocr(image, preferred_lang).unwrap_or_default();
+        let mut lines =
+            recognize_with_windows_ocr(image, opts.winrt_language.as_deref()).unwrap_or_default();
         for line in &mut lines {
             let _ = correct_line_ascii_homoglyphs(line, Some(image));
         }
@@ -312,15 +431,22 @@ impl OcrWorkerHandler {
             .map_err(|e| WorkerError::Io(format!("read OCR imagePath failed: {e}")))?;
         let image = Self::decode_image_bytes_to_ocr_image(&bytes)?;
 
-        let preferred_lang = job
-            .language
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
         let model_dir = resolve_default_ocr_model_dir(job.model_dir.as_deref());
+        let latch_latched = shared_safe_cpu_latch()
+            .lock()
+            .map(|l| l.is_latched(unix_now_seconds()))
+            .unwrap_or(false);
+        let exec_opts = resolve_ocr_execution_options(
+            job.language.as_deref(),
+            job.model_tier.as_deref(),
+            job.script_mode.as_deref(),
+            job.compute_backend.as_deref(),
+            job.safe_cpu_mode.unwrap_or(false),
+            latch_latched,
+        );
 
         let (lines, stats, active_tier) =
-            Self::execute_recognize_with_config(&image, preferred_lang, model_dir.as_deref());
+            Self::execute_recognize_with_config(&image, model_dir.as_deref(), &exec_opts);
 
         let text = lines
             .iter()
@@ -391,7 +517,7 @@ impl OcrWorkerHandler {
             .map_err(WorkerError::Io)?;
         let mut current_lang: Option<String> = None;
         let mut current_model_dir: Option<PathBuf> = resolve_default_ocr_model_dir(None);
-        let mut active_tier = Self::probe_active_tier(current_model_dir.as_deref());
+        let mut active_tier = Self::probe_active_tier(current_model_dir.as_deref(), true);
         t3k_info!(
             "OcrWorkerHandler 已连接隔离管道: pipe={} tier={}",
             pipe_name,
@@ -435,7 +561,7 @@ impl OcrWorkerHandler {
                     {
                         current_model_dir = Some(PathBuf::from(dir));
                     }
-                    active_tier = Self::probe_active_tier(current_model_dir.as_deref());
+                    active_tier = Self::probe_active_tier(current_model_dir.as_deref(), true);
                     let stats = DeepOcrRunStats {
                         active_tier: active_tier.clone(),
                         active_backend: active_tier.clone(),
@@ -468,10 +594,22 @@ impl OcrWorkerHandler {
                         meta.step_bytes,
                         &raw,
                     )?;
+                    let latch_latched = shared_safe_cpu_latch()
+                        .lock()
+                        .map(|l| l.is_latched(unix_now_seconds()))
+                        .unwrap_or(false);
+                    let exec_opts = resolve_ocr_execution_options(
+                        current_lang.as_deref(),
+                        None,
+                        None,
+                        None,
+                        false,
+                        latch_latched,
+                    );
                     let (lines, stats, used_tier) = Self::execute_recognize_with_config(
                         &img,
-                        current_lang.as_deref(),
                         current_model_dir.as_deref(),
+                        &exec_opts,
                     );
                     active_tier = used_tier;
                     write_ocr_results(&mut stream, &lines, &stats, &active_tier)
@@ -521,7 +659,13 @@ impl OcrWorkerHandler {
         let canary = build_synthetic_ocr_canary_image();
         let contrast_ok = has_strong_text_like_edge_contrast(&canary);
         let default_dir = resolve_default_ocr_model_dir(None);
-        let active_tier = Self::probe_active_tier(default_dir.as_deref());
+        let latch_latched = shared_safe_cpu_latch()
+            .lock()
+            .map(|l| l.is_latched(unix_now_seconds()))
+            .unwrap_or(false);
+        let prefer_dml = !normalize_compute_backend(&contract.compute_backend).eq("cpu")
+            && !latch_latched;
+        let active_tier = Self::probe_active_tier(default_dir.as_deref(), prefer_dml);
         t3k_info!(
             "OcrWorkerHandler Canary 自检完成: backend={} contrast_ok={} tier={}",
             contract.compute_backend,
@@ -552,6 +696,14 @@ pub struct OcrImageFileJob {
     pub language: Option<String>,
     #[serde(default, rename = "modelDir")]
     pub model_dir: Option<String>,
+    #[serde(default)]
+    pub model_tier: Option<String>,
+    #[serde(default)]
+    pub script_mode: Option<String>,
+    #[serde(default)]
+    pub compute_backend: Option<String>,
+    #[serde(default)]
+    pub safe_cpu_mode: Option<bool>,
 }
 
 impl OcrImageFileJob {
@@ -1015,7 +1167,7 @@ mod tests {
         server.flush().unwrap();
         let (cfg_ack_b, _) = read_ocr_results_with_stages(&mut server, |_| {}).unwrap();
         assert_eq!(cfg_ack_b.active_tier, FALLBACK_TIER_WINRT);
-        assert_eq!(OcrWorkerHandler::probe_active_tier(None), FALLBACK_TIER_WINRT);
+        assert_eq!(OcrWorkerHandler::probe_active_tier(None, true), FALLBACK_TIER_WINRT);
 
         // 2. Recognize 二维码图片
         let qr = generate_qr_code_image("https://tools3000.local/set-config-ok", 200).unwrap();
@@ -1070,5 +1222,107 @@ mod tests {
             Some(dir_a)
         ));
         assert!(!OcrWorkerHandler::cached_session_matches_dir(None, None));
+    }
+
+    #[test]
+    fn ocr_image_file_job_preserves_tier_script_backend_and_safe_cpu_mode() {
+        let raw = serde_json::json!({
+            "imagePath": r"C:\tmp\test.png",
+            "language": "auto",
+            "modelDir": r"C:\models\ocr",
+            "modelTier": "medium",
+            "scriptMode": "korean",
+            "computeBackend": "cpu",
+            "safeCpuMode": true
+        });
+        let job: OcrImageFileJob = serde_json::from_value(raw).unwrap();
+        assert_eq!(job.model_tier.as_deref(), Some("medium"));
+        assert_eq!(job.script_mode.as_deref(), Some("korean"));
+        assert_eq!(job.compute_backend.as_deref(), Some("cpu"));
+        assert_eq!(job.safe_cpu_mode, Some(true));
+
+        let cpu_opts = resolve_ocr_execution_options(
+            job.language.as_deref(),
+            job.model_tier.as_deref(),
+            job.script_mode.as_deref(),
+            job.compute_backend.as_deref(),
+            job.safe_cpu_mode.unwrap_or(false),
+            false,
+        );
+        assert!(!cpu_opts.prefer_dml);
+        assert!(cpu_opts.allow_server_refine);
+        assert_eq!(cpu_opts.deep_language.as_deref(), Some("korean"));
+        assert_eq!(cpu_opts.winrt_language.as_deref(), Some("ko"));
+
+        // SafeCpuCooldownLatch 锁存期间 auto 模式绝不尝试 DML
+        let latched_opts =
+            resolve_ocr_execution_options(Some("auto"), Some("mobile"), None, Some("auto"), false, true);
+        assert!(!latched_opts.prefer_dml);
+        assert!(!latched_opts.allow_server_refine);
+    }
+
+    #[test]
+    fn ocr_worker_handles_sap_form_table_fixture_without_panic() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tests")
+            .join("fixtures")
+            .join("ocr")
+            .join("sap_form_table.jpg");
+        if !fixture.is_file() {
+            return;
+        }
+        let dir = temp_dir("sap_fixture");
+        let out_path = dir.join("sap_out.json");
+        let job = OcrImageFileJob {
+            image_path: Some(fixture.to_string_lossy().into_owned()),
+            output_path: Some(out_path.to_string_lossy().into_owned()),
+            language: Some("auto".to_string()),
+            model_dir: Some(dir.join("absent_models").to_string_lossy().into_owned()),
+            model_tier: Some("mobile".to_string()),
+            script_mode: Some("auto".to_string()),
+            compute_backend: Some("cpu".to_string()),
+            safe_cpu_mode: Some(true),
+            ..Default::default()
+        };
+        let res = OcrWorkerHandler::execute_image_file_job(&job)
+            .expect("sap_form_table.jpg must finish cleanly without panic");
+        assert!(res.ok && res.success);
+        assert!(out_path.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_worker_preprocess_enhances_dark_markdown_codebadges_fixture() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("tests")
+            .join("fixtures")
+            .join("ocr")
+            .join("dark_markdown_codebadges.png");
+        if !fixture.is_file() {
+            return;
+        }
+        let bytes = fs::read(&fixture).unwrap();
+        let img = OcrWorkerHandler::decode_image_bytes_to_ocr_image(&bytes).unwrap();
+        let (preprocessed, report) = t3k_ocr::preprocess_image_for_ocr(&img);
+        assert_eq!(preprocessed.width, img.width);
+        assert_eq!(preprocessed.height, img.height);
+        assert!(
+            report.local_dark_bands_enhanced || t3k_ocr::is_dark_background_image(&img),
+            "dark_markdown_codebadges.png should trigger local dark band or dark background detection"
+        );
+        if report.any_applied() {
+            assert_ne!(
+                preprocessed.data, img.data,
+                "preprocessing must alter pixels when enhancement triggers"
+            );
+        }
     }
 }

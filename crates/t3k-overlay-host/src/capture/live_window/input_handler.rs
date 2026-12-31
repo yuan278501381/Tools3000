@@ -16,8 +16,8 @@ use t3k_capture_markup::hit_test::{
 use t3k_capture_markup::{
     ActiveCapturePopup, AspectRatioPopupState, FREEHAND_DEFAULT_MIN_STEP_SQ,
     MAGNIFIER_MAX_RADIUS, MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_RADIUS, MAGNIFIER_MIN_SCALE,
-    MAGNIFIER_WHEEL_STEP, MarkupElement, MarkupTool, PointI, PopupRect, SizeMenuPopupState,
-    TextMarkupMode, world_to_local_2d,
+    MAGNIFIER_WHEEL_STEP, MarkupColor, MarkupElement, MarkupTool, PointI, PopupRect,
+    SizeMenuPopupState, TextMarkupMode, world_to_local_2d,
 };
 use t3k_graphics::first_run_guide::{
     FirstRunGuideHit, apply_first_run_guide_click, hit_test_first_run_guide,
@@ -315,7 +315,15 @@ fn ensure_highlight_ocr_lines_for_selection(
     if !crate::ipc_client::OverlayIpcClient::global().has_pipe_session() {
         return;
     }
-    let Some(ref frozen) = ov.frozen_canvas else {
+    let fallback_owned;
+    let frozen = if let Some(ref f) = ov.frozen_canvas {
+        f.as_ref()
+    } else if let Some(img) =
+        crate::capture::live_window::gpu_freeze::materialize_active_gpu_to_image_buf()
+    {
+        fallback_owned = img;
+        &fallback_owned
+    } else {
         return;
     };
     let rel = RectI::new(
@@ -1864,7 +1872,7 @@ pub fn handle_mouse_wheel_with_mods(
         _ => {}
     }
 
-    // 3. 悬停在工具栏色板按钮上：Shift/Ctrl 调不透明度，普通滚轮循环预设色
+    // 3. 悬停在工具栏色板按钮上：Ctrl+滚轮调 HSV 亮度，Shift+滚轮调不透明度，普通滚轮循环预设色（1:1 对齐 v1.7.25）
     if let Some((_, btn)) = hit_test_toolbar_button(&st.last_toolbar_layout, pt)
         && (btn.is_palette_indicator
             || matches!(
@@ -1873,7 +1881,26 @@ pub fn handle_mouse_wheel_with_mods(
             ))
     {
         let ui_p = ov.effective_preferences_for_ui().into_owned();
-        if ctrl || shift {
+        if ctrl {
+            let (next_col, next_v) = adjust_color_hsv_brightness(ui_p.current_color, step);
+            apply_user_pref_edit(ov, true, |p| {
+                p.current_color = next_col;
+                if p.current_tool == MarkupTool::Magnifier {
+                    p.current_magnifier_color = next_col;
+                }
+            });
+            ov.loupe_toast_text = format!(
+                "{}: {}% (#{:02X}{:02X}{:02X})",
+                i18n.tr("亮度", "Brightness"),
+                (next_v * 100.0).round() as i32,
+                next_col.r,
+                next_col.g,
+                next_col.b
+            );
+            ov.loupe_toast_until_ms = now_epoch_ms() + 950;
+            return;
+        }
+        if shift {
             let mut cur = ui_p.current_color;
             let next_a = ((cur.a as i32) + step * 16).clamp(32, 255) as u8;
             cur.a = next_a;
@@ -1970,12 +1997,13 @@ pub fn handle_mouse_wheel_with_mods(
                     ov.document.set_next_number_for(fmt, next);
                     format!("{}: {}", i18n.tr("当前序号", "Step"), fmt.format_value(next))
                 } else {
-                    let s = ((ui_p.current_number_size_scale + step as f32 * 0.1) * 10.0)
-                        .round()
-                        / 10.0;
-                    let s = s.clamp(0.20, 3.00);
+                    let base = t3k_capture_markup::resolve_number_size_scale(
+                        ui_p.current_stroke_width as f32,
+                        ui_p.current_number_size_scale,
+                    );
+                    let s = t3k_capture_markup::step_number_size_scale(base, step);
                     apply_user_pref_edit(ov, true, |p| p.current_number_size_scale = s);
-                    format!("{}: {:.1}x", i18n.tr("序号比例", "Badge Scale"), s)
+                    format!("{}: {:.2}x", i18n.tr("序号比例", "Badge Scale"), s)
                 }
             }
             MarkupTool::Magnifier => {
@@ -2066,6 +2094,58 @@ pub fn handle_mouse_wheel_with_mods(
         ov.mark_prefs_dirty(now_epoch_ms());
         ov.loupe_toast_until_ms = now_epoch_ms() + 950;
     }
+}
+
+/// 1:1 对齐 `v1.7.25` (`adjustPaletteColorByWheel`): 按 HSV 明度通道 `0.06` 步进调节颜色亮度（高明度继续上调时温和减饱和向纯白过渡），完整保留 Alpha。
+fn adjust_color_hsv_brightness(mut col: MarkupColor, step: i32) -> (MarkupColor, f32) {
+    let step_sign = step.signum();
+    let rf = col.r as f32 / 255.0;
+    let gf = col.g as f32 / 255.0;
+    let bf = col.b as f32 / 255.0;
+    let cmax = rf.max(gf).max(bf);
+    let cmin = rf.min(gf).min(bf);
+    let diff = cmax - cmin;
+    let mut h = 0.0f32;
+    if diff > 1e-5 {
+        if (cmax - rf).abs() < 1e-6 {
+            h = ((gf - bf) / diff).rem_euclid(6.0);
+        } else if (cmax - gf).abs() < 1e-6 {
+            h = (bf - rf) / diff + 2.0;
+        } else {
+            h = (rf - gf) / diff + 4.0;
+        }
+        h *= 60.0;
+    }
+    let mut s = if cmax > 1e-5 { diff / cmax } else { 0.0 };
+    let mut v = cmax;
+    if step_sign != 0 {
+        let delta = (step_sign as f32) * 0.06;
+        if step_sign > 0 && v >= 0.999 && s > 0.0 {
+            s = (s - 0.06).clamp(0.0, 1.0);
+        } else {
+            v = (v + delta).clamp(0.0, 1.0);
+        }
+    }
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    col.r = ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    col.g = ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    col.b = ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    (col, v)
 }
 
 /// 兼容旧签名滚轮入口。

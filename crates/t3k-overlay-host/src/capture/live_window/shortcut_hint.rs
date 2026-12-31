@@ -31,8 +31,8 @@ use windows_numerics::Vector2;
 
 use crate::capture::live_window::hud_size::measure_hud_text_width;
 use crate::native_win::{
-    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, now_epoch_ms, present_layered_d2d_window, rect_f_to_d2d, with_overlay_gfx,
+    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, hide_native_window,
+    now_epoch_ms, rect_f_to_d2d, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{
@@ -1820,7 +1820,10 @@ fn present_hint_window(
     alpha: u8,
 ) -> Result<(), String> {
     let mut raw = HINT_HWND.load(Ordering::Acquire) as usize;
-    let hwnd = ensure_layered_popup_window(
+    let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
+    let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut raw,
         CLASS_SHORTCUT_HINT_OVERLAY,
         "Tools3000 Shortcut Hint",
@@ -1829,14 +1832,19 @@ fn present_hint_window(
         rect,
         false,
         true,
-        false, // WDA_NONE: 1:1 对齐 ShortcutHintOverlay.cpp:549-550 零隐私防截策略，杜绝黑框
+        hide_assist,
         0,
     )?;
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     HINT_HWND.store(hwnd.0 as isize, Ordering::Release);
 
-    // 1:1 走纯净分层提交（不抓桌面白毛玻璃，保留纯正 Obsidian Ink 透黑与柔和外投影）
+    // 经通用 DComp B 档硬件表面呈递（不抓桌面白毛玻璃，保留纯正 Obsidian Ink 透黑与柔和外投影）
     let mut computed_toggle_rc = RectF::default();
-    present_layered_d2d_window(
+    crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         "shortcut_hint_overlay",
         hwnd,
         rect,

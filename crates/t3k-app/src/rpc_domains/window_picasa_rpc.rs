@@ -3,20 +3,15 @@
 //! `superpanel.showQuickTranslate` / `workflow.setHotkey` 及 R3 新增
 //! `clipboard.startOleDrag` / `workflow.{approveDraft,rejectDraft,approvalStatus}` 路由。
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
 use t3k_hooks::build_emergency_flush_plan;
-use t3k_ipc::resolve_action_code;
 
 use crate::composition::HostCompositionRoot;
 use crate::managed_registry::{ResidentRole, WorkerMode};
-use crate::settings_compat_rpc::{
-    enumerate_open_windows, enumerate_system_monitors, query_virtual_desktops,
-};
 
 use super::{
     check_and_set_pointer, dispatch_p4_worker_job, l3_approval_queue, monotonic_now_ms,
@@ -110,42 +105,17 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(dispatch_p4_worker_job(&reg_bf, &dir_bf, WorkerMode::ShellDialog, job))
     })?;
 
-    let cfg_cw = root.config();
-    let sync_cw = root.domain_sync();
     let coord_cw = root.coordinator();
     root.register_host_fn("windowManager.captureWorkspace", move |req| {
         let name = req
             .payload
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or("Workspace")
-            .trim()
-            .to_string();
-        let monitors = enumerate_system_monitors();
-        let windows = enumerate_open_windows();
-        let id = format!("ws_{}", monotonic_now_ms());
-        let workspace = json!({
-            "version": 2,
-            "id": id,
-            "name": name,
-            "capturedAtMs": monotonic_now_ms(),
-            "monitorSignature": monitors.iter().filter_map(|m| m.get("id").and_then(Value::as_str)).collect::<Vec<_>>().join("+"),
-            "monitors": monitors,
-            "apps": windows,
-        });
-        let mut items = cfg_cw
-            .get_value("/windowManager/workspaces/items")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        items.push(workspace.clone());
-        let _ = cfg_cw.set_value("/windowManager/workspaces/items", Value::Array(items));
-        sync_cw.on_config_key_changed("/windowManager/workspaces/items");
-        crate::runtime_inbound::push_window_manager_config_to_overlay(&coord_cw);
-        Ok(json!({ "success": true, "workspace": workspace }))
+            .unwrap_or("")
+            .trim();
+        crate::window_manager_ctrl::capture_workspace_snapshot(&coord_cw, name)
     })?;
 
-    let cfg_csb = root.config();
-    let sync_csb = root.domain_sync();
     let coord_csb = root.coordinator();
     root.register_host_fn("windowManager.cleanStaleBindings", move |req| {
         let clean_mon = req
@@ -158,66 +128,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .get("cleanRemovedDesktops")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-
-        let active_mons: BTreeSet<String> = enumerate_system_monitors()
-            .into_iter()
-            .filter_map(|m| m.get("id").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()))
-            .collect();
-        let active_vds: BTreeSet<String> = query_virtual_desktops()
-            .get("desktops")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|d| d.get("id").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut removed_mons = 0usize;
-        if clean_mon
-            && let Some(Value::Object(mut map)) = cfg_csb.get_value("/windowManager/snapZones/monitorBindings")
-        {
-            let before = map.len();
-            map.retain(|k, _| active_mons.contains(&k.to_ascii_lowercase()));
-            removed_mons = before.saturating_sub(map.len());
-            let _ = cfg_csb.set_value("/windowManager/snapZones/monitorBindings", Value::Object(map));
-            sync_csb.on_config_key_changed("/windowManager/snapZones/monitorBindings");
-        }
-
-        let mut removed_vds = 0usize;
-        if clean_vd
-            && let Some(Value::Object(mut map)) = cfg_csb.get_value("/windowManager/snapZones/desktopBindings")
-        {
-            let before = map.len();
-            // 严格按 "monitorId|desktopId" 双段拆分核验，避免把有效 monitorId|activeDesktopId 误判清理
-            map.retain(|k, _| {
-                if let Some((mon_part, vd_part)) = k.split_once('|') {
-                    let mon_ok = !clean_mon
-                        || mon_part.is_empty()
-                        || active_mons.contains(&mon_part.to_ascii_lowercase());
-                    let vd_ok = vd_part.is_empty()
-                        || active_vds.is_empty()
-                        || active_vds.contains(&vd_part.to_ascii_lowercase());
-                    mon_ok && vd_ok
-                } else {
-                    active_vds.is_empty() || active_vds.contains(&k.to_ascii_lowercase())
-                }
-            });
-            removed_vds = before.saturating_sub(map.len());
-            let _ = cfg_csb.set_value("/windowManager/snapZones/desktopBindings", Value::Object(map));
-            sync_csb.on_config_key_changed("/windowManager/snapZones/desktopBindings");
-        }
-
-        let removed_total = removed_mons + removed_vds;
-        if removed_total > 0 {
-            crate::runtime_inbound::push_window_manager_config_to_overlay(&coord_csb);
-        }
-        Ok(json!({
-            "success": true,
-            "removedMonitors": removed_mons,
-            "removedDesktops": removed_vds,
-            "removedCount": removed_total,
-        }))
+        Ok(crate::window_manager_ctrl::clean_stale_window_manager_bindings(
+            &coord_csb,
+            clean_mon,
+            clean_vd,
+        ))
     })?;
 
     let dir_cws = data_dir.clone();
@@ -267,34 +182,39 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
-    let reg_wm_act = root.registry();
-    let br_wm_act = root.bridge();
+    let coord_wm_act = root.coordinator();
     root.register_host_fn("windowManager.execAction", move |req| {
         let action = req
             .payload
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'action'"))?;
-        let code = resolve_action_code(action).unwrap_or(0);
-        let mut forward_payload = req.payload.clone();
-        if let Some(obj) = forward_payload.as_object_mut() {
-            obj.insert("actionCode".to_string(), json!(code));
-        }
-        let ov = notify_resident(
-            &reg_wm_act,
-            &br_wm_act,
-            ResidentRole::OverlayHost,
-            "windowManager",
-            "execAction",
-            forward_payload,
+        crate::window_manager_ctrl::exec_window_manager_action(
+            &coord_wm_act,
+            action,
+            req.payload.clone(),
             true,
-            true,
-        );
-        Ok(json!({ "success": true, "action": action, "actionCode": code, "overlay": ov }))
+        )
     })?;
 
-    let cfg_pt = root.config();
-    let sync_pt = root.domain_sync();
+    let coord_lws = root.coordinator();
+    root.register_host_fn("windowManager.launchWorkspace", move |req| {
+        let ws_id = req
+            .payload
+            .get("workspaceId")
+            .or_else(|| req.payload.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'workspaceId'"))?;
+        crate::window_manager_ctrl::exec_window_manager_action(
+            &coord_lws,
+            "launch_workspace",
+            json!({ "workspaceId": ws_id }),
+            true,
+        )
+    })?;
+
     let coord_pt = root.coordinator();
     root.register_host_fn("windowManager.importPowerToysLayouts", move |req| {
         let src = req
@@ -306,7 +226,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 let local_app = std::env::var_os("LOCALAPPDATA")
                     .map(PathBuf::from)
                     .unwrap_or_default();
-                local_app.join("Microsoft").join("PowerToys").join("FancyZones").join("custom-layouts.json")
+                local_app
+                    .join("Microsoft")
+                    .join("PowerToys")
+                    .join("FancyZones")
+                    .join("custom-layouts.json")
             });
         if !src.is_file() {
             return Ok(json!({ "success": false, "importedCount": 0, "path": src.display().to_string() }));
@@ -315,52 +239,31 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .map_err(|e| RpcError::new("POWERTOYS_READ_FAILED", e.to_string()))?;
         let converted = convert_powertoys_fancyzones_layouts(&raw)
             .map_err(|e| RpcError::new("POWERTOYS_INVALID_JSON", e))?;
-        let count = converted.len();
-        let mut existing = cfg_pt
-            .get_value("/windowManager/snapZones/layouts")
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        for lay in converted {
-            let new_id = lay.get("id").and_then(Value::as_str).unwrap_or("");
-            if !new_id.is_empty() {
-                existing.retain(|e| e.get("id").and_then(Value::as_str) != Some(new_id));
-            }
-            existing.push(lay);
-        }
-        let _ = cfg_pt.set_value("/windowManager/snapZones/layouts", Value::Array(existing));
-        sync_pt.on_config_key_changed("/windowManager/snapZones/layouts");
-        crate::runtime_inbound::push_window_manager_config_to_overlay(&coord_pt);
+        let count = crate::window_manager_ctrl::import_powertoys_layouts_into_state(
+            &coord_pt,
+            converted,
+        )?;
         Ok(json!({ "success": true, "importedCount": count }))
     })?;
 
-    let reg_pbs = root.registry();
-    let br_pbs = root.bridge();
+    let coord_pbs = root.coordinator();
     root.register_host_fn("windowManager.previewBorderStyle", move |req| {
-        Ok(notify_resident(
-            &reg_pbs,
-            &br_pbs,
-            ResidentRole::OverlayHost,
-            "windowManager",
-            "previewBorderStyle",
+        crate::window_manager_ctrl::exec_window_manager_action(
+            &coord_pbs,
+            "preview_border_style",
             req.payload.clone(),
             true,
-            true,
-        ))
+        )
     })?;
 
-    let reg_swc = root.registry();
-    let br_swc = root.bridge();
+    let coord_swc = root.coordinator();
     root.register_host_fn("windowManager.startWorkspaceCapture", move |req| {
-        Ok(notify_resident(
-            &reg_swc,
-            &br_swc,
-            ResidentRole::OverlayHost,
-            "windowManager",
-            "startWorkspaceCapture",
+        crate::window_manager_ctrl::exec_window_manager_action(
+            &coord_swc,
+            "start_workspace_capture",
             req.payload.clone(),
-            false,
             true,
-        ))
+        )
     })?;
 
     // ── 3. picasaViewer.* (5 条) ─────────────────────────────────────────────

@@ -23,19 +23,15 @@ use super::actions::{
     show_pin_toast,
 };
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
-use super::{
-    PinHideBatch, compute_smart_spawn_rect, create_pin_from_image, pin_registry,
-    render_clipboard_text_or_color_pin_card,
-};
-use crate::capture::collage_editor::CollageEditorWindow;
+use super::{PinHideBatch, pin_registry};
 use crate::capture::inplace_translate_flow::{
     InPlaceTranslateMode, OcrLineBox, TranslateSessionState, run_inplace_translate_with_boxes,
     run_ocr_line_boxes, run_text_replace_apply,
 };
 use crate::capture::pin_window_native::{
     activate_pin_text_replace_edit_popup, prepare_pin_text_replace_edit_popup,
-    read_clipboard_dib_as_image_buf, read_clipboard_unicode_text, sync_pin_floating_bar,
-    sync_pin_main_window, sync_pin_translate_bar_window, write_unicode_text_to_clipboard,
+    sync_pin_floating_bar, sync_pin_main_window, sync_pin_translate_bar_window,
+    write_unicode_text_to_clipboard,
 };
 use crate::ipc_client::OverlayIpcClient;
 use crate::overlay_i18n::OverlayI18n;
@@ -175,7 +171,11 @@ pub fn ensure_pin_live_ocr_async(pin_id: u64, force_interactive: bool) {
         let Some(inst) = reg.instances.get_mut(&pin_id) else {
             return;
         };
-        if inst.collapsed || inst.ocr_loading || !inst.ocr_lines.is_empty() {
+        if inst.collapsed
+            || inst.is_text_card
+            || inst.ocr_loading
+            || !inst.ocr_lines.is_empty()
+        {
             return;
         }
         if !force_interactive {
@@ -619,7 +619,7 @@ pub fn start_pin_text_replace(pin_id: u64) {
         let Some(inst) = reg.instances.get_mut(&pin_id) else {
             return;
         };
-        if inst.collapsed {
+        if inst.collapsed || inst.is_text_card {
             return;
         }
         inst.ensure_hot_image_materialized();
@@ -1041,7 +1041,7 @@ pub fn redo_pin_markup(pin_id: u64) {
     }
 }
 
-/// 本地闭环 `Ctrl+V`：优先读取剪贴板图像或剪贴板文本创建新贴图（智能避让落点），兜底通知 P1。
+/// 本地闭环 `Ctrl+V`：统一复用世界级多格式剪贴板（文本 / 色卡 / PNG / DIBV5 / DIB / 多图与动图 GIF）与历史回溯协调器。
 pub fn paste_pin_history_or_clipboard(pin_id: u64) {
     let anchor_hint = {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
@@ -1050,30 +1050,7 @@ pub fn paste_pin_history_or_clipboard(pin_id: u64) {
             .map(|inst| (inst.rect.left + 28, inst.rect.top + 28))
     };
 
-    if let Some(img) = read_clipboard_dib_as_image_buf() {
-        let rect = compute_smart_spawn_rect(
-            img.width().max(64) as i32,
-            img.height().max(64) as i32,
-            anchor_hint,
-            None,
-            None,
-        );
-        let _ = create_pin_from_image(None, img, rect, String::new(), String::new(), true);
-        return;
-    }
-
-    if let Some(txt) = read_clipboard_unicode_text()
-        && !txt.trim().is_empty()
-        && let Some(card) = render_clipboard_text_or_color_pin_card("text", &txt, None, "")
-    {
-        let rect = compute_smart_spawn_rect(
-            card.width().max(64) as i32,
-            card.height().max(64) as i32,
-            anchor_hint,
-            None,
-            None,
-        );
-        let _ = create_pin_from_image(None, card, rect, String::new(), String::new(), true);
+    if super::paste_coordinator::paste_next_history_or_clipboard_live(false, anchor_hint).is_ok() {
         return;
     }
 
@@ -1161,8 +1138,6 @@ pub fn merge_all_pins_to_collage() -> Result<usize, String> {
     } else {
         CollageLayoutMode::Vertical
     };
-    if let Ok(mut editor) = CollageEditorWindow::global().lock() {
-        editor.open_with_tiles(images, mode);
-    }
+    crate::capture::collage_editor::open_collage_editor_unlocked(images, mode);
     Ok(count)
 }

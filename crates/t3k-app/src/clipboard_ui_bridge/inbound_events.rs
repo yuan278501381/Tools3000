@@ -266,16 +266,8 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
         }
         "openImageViewer" => {
-            if let Some(id) = p.get("id").and_then(Value::as_u64)
-                && let Some(item) = coord.clipboard_mgr().get_item_json(id)
-                && let Some(rel) = item
-                    .get("imageFile")
-                    .or_else(|| item.get("imagePath"))
-                    .or_else(|| item.get("blobFile"))
-                    .and_then(Value::as_str)
-            {
-                let full = resolve_blob_path(&coord.clipboard_mgr().blobs_dir(), rel);
-                let _ = open_image_in_viewer(&full);
+            if let Some(id) = p.get("id").and_then(Value::as_u64) {
+                open_clipboard_image_item_async(coord, id);
             }
         }
         "saveImageAs" => {
@@ -1048,6 +1040,146 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
     }
 }
 
+/// 动态延迟查询 `shlwapi.dll::AssocQueryStringW`（零冷启动静态 DLL 导入），获取扩展名系统默认打开程序。
+#[cfg(windows)]
+fn query_system_associated_exe_for_path(image_path: &std::path::Path) -> Option<String> {
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows::core::{PCSTR, PCWSTR};
+
+    type PfnAssocQueryStringW = unsafe extern "system" fn(
+        flags: u32,
+        str_kind: i32,
+        psz_assoc: *const u16,
+        psz_extra: *const u16,
+        psz_out: *mut u16,
+        pcch_out: *mut u32,
+    ) -> i32;
+    const ASSOCSTR_EXECUTABLE: i32 = 2;
+
+    let ext = image_path.extension()?.to_str()?.trim();
+    if ext.is_empty() {
+        return None;
+    }
+    let dot_ext: Vec<u16> = format!(".{ext}\0").encode_utf16().collect();
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let dll_name: Vec<u16> = "shlwapi.dll\0".encode_utf16().collect();
+    let hmod = unsafe {
+        LoadLibraryExW(
+            PCWSTR(dll_name.as_ptr()),
+            None,
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }
+    .ok()?;
+    let result = (|| -> Option<String> {
+        let proc = unsafe { GetProcAddress(hmod, PCSTR(c"AssocQueryStringW".as_ptr().cast())) }?;
+        let assoc_query: PfnAssocQueryStringW = unsafe { std::mem::transmute(proc) };
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let hr = unsafe {
+            assoc_query(
+                0,
+                ASSOCSTR_EXECUTABLE,
+                dot_ext.as_ptr(),
+                verb.as_ptr(),
+                buf.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if hr < 0 || len == 0 {
+            return None;
+        }
+        let actual = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..actual]).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    })();
+    unsafe {
+        let _ = FreeLibrary(hmod);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn query_system_associated_exe_for_path(_image_path: &std::path::Path) -> Option<String> {
+    None
+}
+
+/// 异步在独立后台线程打开剪贴板图片条目（1:1 对齐 `v1.7.25`：动态查询系统关联，
+/// 关联为内置看图器或未关联时走 Medium-IL 降权 `spawn_viewer_demoted` + `use_pv` 统计，
+/// 第三方系统关联走降权 Shell 并在失败时平滑兜底内置看图器，绝不阻塞 IPC 读循环）。
+pub(crate) fn open_clipboard_image_item_async(coord: &Arc<P1RuntimeCoordinator>, id: u64) {
+    let Some(item) = coord.clipboard_mgr().get_item_json(id) else {
+        return;
+    };
+    let Some(rel) = item
+        .get("imageFile")
+        .or_else(|| item.get("imagePath"))
+        .or_else(|| item.get("blobFile"))
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let full = resolve_blob_path(&coord.clipboard_mgr().blobs_dir(), rel);
+    if !full.is_file() {
+        t3k_warn!("openImageViewer skipped: blob file missing: {}", full.display());
+        return;
+    }
+    let c = Arc::clone(coord);
+    let _ = thread::Builder::new()
+        .name("t3k-clip-open-viewer".to_string())
+        .spawn(move || {
+            let full_str = full.to_string_lossy().to_string();
+            let assoc = query_system_associated_exe_for_path(&full);
+            let strategy = resolve_image_open_strategy(
+                assoc.as_deref(),
+                crate::managed_registry::EXE_VIEWER,
+            );
+            match strategy {
+                ImageOpenStrategy::BuiltinPicasaViewer => {
+                    match c.registry().spawn_viewer_demoted(std::slice::from_ref(&full_str)) {
+                        Ok(_) => {
+                            let _ = c.stats().record_feature_usage_lock_free("use_pv");
+                        }
+                        Err(err) => {
+                            t3k_warn!(
+                                "openImageViewer spawn_viewer_demoted failed ({err}), falling back to system shell"
+                            );
+                            unsafe {
+                                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                            }
+                            let _ = crate::rpc_domains::search_shell::open_path_via_system_shell_demoted(
+                                &full_str,
+                            );
+                        }
+                    }
+                }
+                ImageOpenStrategy::SystemDefaultAssociation => {
+                    unsafe {
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    }
+                    if let Err(err) =
+                        crate::rpc_domains::search_shell::open_path_via_system_shell_demoted(
+                            &full_str,
+                        )
+                    {
+                        t3k_warn!(
+                            "openImageViewer system association failed ({err}), falling back to builtin viewer"
+                        );
+                        if c.registry()
+                            .spawn_viewer_demoted(std::slice::from_ref(&full_str))
+                            .is_ok()
+                        {
+                            let _ = c.stats().record_feature_usage_lock_free("use_pv");
+                        }
+                    }
+                }
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,5 +1827,60 @@ mod tests {
         assert_eq!(found_files["text"].as_str(), Some(expected_joined.as_str()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_open_strategy_and_contextual_f3_pin_paste_align_with_v1725() {
+        let exe = crate::managed_registry::EXE_VIEWER;
+        assert_eq!(
+            resolve_image_open_strategy(None, exe),
+            ImageOpenStrategy::BuiltinPicasaViewer
+        );
+        assert_eq!(
+            resolve_image_open_strategy(Some("  "), exe),
+            ImageOpenStrategy::BuiltinPicasaViewer
+        );
+        assert_eq!(
+            resolve_image_open_strategy(
+                Some(r#""C:\Program Files\Tools3000\Tools3000_Picasa_Viewer.exe""#),
+                exe
+            ),
+            ImageOpenStrategy::BuiltinPicasaViewer
+        );
+        assert_eq!(
+            resolve_image_open_strategy(
+                Some(r"C:\Program Files\Tools3000\tools3000_picasa_viewer.exe"),
+                exe
+            ),
+            ImageOpenStrategy::BuiltinPicasaViewer
+        );
+        assert_eq!(
+            resolve_image_open_strategy(Some(r"C:\Program Files\Honeyview\Honeyview.exe"), exe),
+            ImageOpenStrategy::SystemDefaultAssociation
+        );
+
+        // 上下文 F3 贴图：剪贴板可见且有选中图片，非置顶或已获焦 -> 消费并贴出该图
+        assert_eq!(
+            should_consume_contextual_clipboard_pin_paste(true, false, false, 42),
+            Some(42)
+        );
+        assert_eq!(
+            should_consume_contextual_clipboard_pin_paste(true, true, true, 42),
+            Some(42)
+        );
+        // 置顶但未获焦（用户在后台其他软件按 F3）-> 不抢截，走系统剪贴板通用贴图
+        assert_eq!(
+            should_consume_contextual_clipboard_pin_paste(true, true, false, 42),
+            None
+        );
+        // 隐藏或当前选中非图片 -> 不消费
+        assert_eq!(
+            should_consume_contextual_clipboard_pin_paste(false, false, true, 42),
+            None
+        );
+        assert_eq!(
+            should_consume_contextual_clipboard_pin_paste(true, false, true, 0),
+            None
+        );
     }
 }

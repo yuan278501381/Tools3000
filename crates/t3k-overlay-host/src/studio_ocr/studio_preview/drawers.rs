@@ -596,6 +596,7 @@ pub(crate) fn draw_drawers(
     selected_annot_idx: Option<usize>,
     inline_target: InlineEditTarget,
     inline_buf: &str,
+    inline_sel: Option<(usize, usize)>,
 ) {
     let i18n = OverlayI18n::global();
 
@@ -915,7 +916,17 @@ pub(crate) fn draw_drawers(
                 } else {
                     i18n.tr("点击画布放置标注", "Click stage to place annotation")
                 };
-                draw_text_field_box(gfx, rt, brush, pal, r, &txt, editing, is_hov);
+                draw_text_field_box_with_sel(
+                    gfx,
+                    rt,
+                    brush,
+                    pal,
+                    r,
+                    &txt,
+                    editing,
+                    is_hov,
+                    if editing { inline_sel } else { None },
+                );
             }
             DrawerAction::ToggleAudioMute => {
                 draw_toggle_row(gfx, rt, brush, pal, r, &i18n.tr("预览音频静音", "Mute Preview Audio"), snap.preview_muted, is_hov);
@@ -947,7 +958,17 @@ pub(crate) fn draw_drawers(
                 } else {
                     rc.watermark.text_template.clone()
                 };
-                draw_text_field_box(gfx, rt, brush, pal, r, &txt, editing, is_hov);
+                draw_text_field_box_with_sel(
+                    gfx,
+                    rt,
+                    brush,
+                    pal,
+                    r,
+                    &txt,
+                    editing,
+                    is_hov,
+                    if editing { inline_sel } else { None },
+                );
             }
             DrawerAction::PickWatermarkLogo => {
                 let lbl = if rc.watermark.image_path_utf8.is_empty() {
@@ -1180,6 +1201,21 @@ pub(crate) fn draw_text_field_box(
     focused: bool,
     hovered: bool,
 ) {
+    draw_text_field_box_with_sel(gfx, rt, brush, pal, r, text, focused, hovered, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_field_box_with_sel(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    pal: &StudioUiPalette,
+    r: D2D_RECT_F,
+    text: &str,
+    focused: bool,
+    hovered: bool,
+    sel_range: Option<(usize, usize)>,
+) {
     fill_stroke_pill(
         rt,
         brush,
@@ -1195,6 +1231,21 @@ pub(crate) fn draw_text_field_box(
         },
         if focused { 1.6 } else { 1.0 },
     );
+    if focused
+        && let Some((lo, hi)) = sel_range
+        && hi > lo
+    {
+        let (x0, x1) = super::inline_edit::selection_pixel_span(text, r, lo, hi);
+        if x1 > x0 + 1.0 {
+            fill_pill(
+                rt,
+                brush,
+                rect_xywh(x0, r.top + 4.0, x1 - x0, (r.bottom - r.top - 8.0).max(8.0)),
+                3.0,
+                pal.accent_soft,
+            );
+        }
+    }
     draw_studio_text(
         gfx,
         rt,

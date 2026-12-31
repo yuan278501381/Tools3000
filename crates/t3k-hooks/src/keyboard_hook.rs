@@ -10,13 +10,19 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows::core::PWSTR;
 
 use crate::arbitrator::{
     InputArbitrator, KeyboardSlotDispatchResult, KeyboardSlotKind, input_context_bits,
@@ -24,17 +30,21 @@ use crate::arbitrator::{
 use crate::coherence::SharedInputCoherence;
 use crate::constants::{
     APP_MOD_MASK_ALL, APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN,
-    CONSUMED_CONTEXT_VK_TTL_MS, CONSUMED_TEXT_EXPANDER_VK_TTL_MS,
+    AUTO_REINSTALL_COOLDOWN_MS, CONSUMED_CONTEXT_VK_TTL_MS, CONSUMED_TEXT_EXPANDER_VK_TTL_MS,
     DEFAULT_EXTERNAL_STALE_THRESHOLD_MS, HOOK_DOWNSTREAM_SLOW_DEBUG_MS, HOOK_SLOW_CALLBACK_WARN_MS,
     MOD_SIDE_BIT_LALT, MOD_SIDE_BIT_LCTRL, MOD_SIDE_BIT_LSHIFT, MOD_SIDE_BIT_LWIN,
     MOD_SIDE_BIT_RALT, MOD_SIDE_BIT_RCTRL, MOD_SIDE_BIT_RSHIFT, MOD_SIDE_BIT_RWIN,
-    PHYSICAL_MOD_STALE_HEAL_MS, SOFT_RELEASE_WINDOW_MS, STALE_INJECTED_HOOK_VK_HEAL_MS,
-    TAG_INTERNAL_KB, TAG_INTERNAL_PASTE_QUEUE, TAG_INTERNAL_REMAPPER, TAG_INTERNAL_TEXT_EXPANDER,
-    TAG_INTERNAL_WINDOWKIT_FG, TAG_REMAPPER_OUTPUT, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    NATIVE_CAPTURE_CONSUMED_KEYUP_TTL_MS, PHYSICAL_MOD_STALE_HEAL_MS, SOFT_RELEASE_WINDOW_MS,
+    STALE_INJECTED_HOOK_VK_HEAL_MS, TAG_INTERNAL_KB, TAG_INTERNAL_PASTE_QUEUE,
+    TAG_INTERNAL_REMAPPER, TAG_INTERNAL_TEXT_EXPANDER, TAG_INTERNAL_WINDOWKIT_FG,
+    TAG_REMAPPER_OUTPUT, TAG_TEST_SYNTHETIC_CAPTURE, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
     VK_LWIN, VK_MENU, VK_NONAME, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     VK_START_MENU_MASK,
 };
-use crate::policy::{HotkeyDef, ModKey, is_reserved_or_unassigned_virtual_key};
+use crate::policy::{
+    HotkeyDef, ModKey, is_reserved_or_unassigned_virtual_key, is_valid_hotkey_main_virtual_key,
+    should_native_capture_hotkey_down,
+};
 
 /// 底层键盘合成事件分层分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -604,6 +614,8 @@ pub struct KeyboardHookEvent {
     pub now_tick_ms: u64,
     /// 可选实时系统逻辑修饰键位图（4 位：`APP_MOD_MASK_*`）；离线单测直接注入，不依赖宿主机物理按键。
     pub live_logical_mod_mask: u8,
+    /// 原始 Win32 `KBDLLHOOKSTRUCT.flags`（含 `LLKHF_EXTENDED=0x01` / `LLKHF_INJECTED=0x10` / `LLKHF_ALTDOWN=0x20`）。
+    pub ll_flags: u32,
 }
 
 /// 底层键盘钩子事件裁决结果。
@@ -615,6 +627,10 @@ pub enum KeyboardDispatchOutcome {
     ShortCircuitedInternal,
     /// 键鼠映射重入守卫拦截防死循环，放行不二次重入。
     ReentryGuardedPassThrough,
+    /// 被原生录键通道 (`nativeCapture` 或残余 `KEYUP` 2000ms 护栏) 拦截消费。
+    ConsumedByNativeCapture,
+    /// 被远程协助增强拦截器（右 Ctrl 急救 / 急救热键 / 非全屏隧道 `PostMessageW`）拦截消费。
+    ConsumedByRemoteMaster,
     /// 被键鼠映射器拦截消费。
     ConsumedByRemapper,
     /// 被无锁输入仲裁器固定优先级槽位拦截消费。
@@ -625,6 +641,221 @@ pub enum KeyboardDispatchOutcome {
 
 pub type HookHotkeyCallback = Arc<dyn Fn() + Send + Sync + 'static>;
 pub type RemapperInterceptor = Arc<dyn Fn(&KeyboardHookEvent) -> bool + Send + Sync + 'static>;
+pub type RemoteMasterInterceptor = Arc<dyn Fn(&KeyboardHookEvent) -> bool + Send + Sync + 'static>;
+pub type NativeCaptureCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
+
+/// `hotkey.setPaused` 多调用方合并后的有效静默控制状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HotkeyPauseState {
+    pub paused: bool,
+    pub native_capture: bool,
+    pub allow_system_combos: bool,
+    pub pause_mouse_hooks: bool,
+}
+
+/// 跨宿主多调用方 (`settings` / `capture_binding_popup` 等) 引用计数录键静默聚合器。
+///
+/// 防止一方关闭时早解另一方的全局热键与鼠标钩子静音锁。
+#[derive(Debug, Default)]
+pub struct HotkeyPauseAggregator {
+    sources: Mutex<HashMap<String, HotkeyPauseState>>,
+}
+
+impl HotkeyPauseAggregator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 更新指定来源的暂停意图并返回全源归并后的有效控制状态及活跃调用方计数。
+    pub fn update_source(&self, source_id: &str, req: HotkeyPauseState) -> (HotkeyPauseState, usize) {
+        let key = if source_id.trim().is_empty() {
+            "default".to_string()
+        } else {
+            source_id.trim().to_string()
+        };
+        let mut map = match self.sources.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if !req.paused && !req.pause_mouse_hooks {
+            map.remove(&key);
+        } else {
+            map.insert(
+                key,
+                HotkeyPauseState {
+                    paused: req.paused,
+                    native_capture: req.paused && req.native_capture,
+                    allow_system_combos: req.paused && req.native_capture && req.allow_system_combos,
+                    pause_mouse_hooks: req.pause_mouse_hooks,
+                },
+            );
+        }
+        let mut merged = HotkeyPauseState::default();
+        for entry in map.values() {
+            merged.paused |= entry.paused;
+            merged.native_capture |= entry.paused && entry.native_capture;
+            merged.allow_system_combos |=
+                entry.paused && entry.native_capture && entry.allow_system_combos;
+            merged.pause_mouse_hooks |= entry.pause_mouse_hooks;
+        }
+        merged.native_capture &= merged.paused;
+        merged.allow_system_combos &= merged.native_capture;
+        (merged, map.len())
+    }
+
+    pub fn active_source_count(&self) -> usize {
+        match self.sources.lock() {
+            Ok(g) => g.len(),
+            Err(p) => p.into_inner().len(),
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut map = match self.sources.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        map.clear();
+    }
+}
+
+/// 底层键鼠钩子健康监测与 5 秒冷却防抖状态机（与 `DedicatedInputHookThread` 共享）。
+#[derive(Debug, Default)]
+pub struct HookHealthTracker {
+    pub desired_installed: AtomicBool,
+    pub last_event_tick_ms: AtomicU64,
+    pub last_install_tick_ms: AtomicU64,
+    pub last_auto_reinstall_tick_ms: AtomicU64,
+    pub reinstall_count: AtomicU64,
+    pub reinstalling: AtomicBool,
+}
+
+impl HookHealthTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn record_event(&self, now_ms: u64) {
+        if now_ms != 0 {
+            self.last_event_tick_ms.store(now_ms, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn record_install(&self, now_ms: u64) {
+        self.desired_installed.store(true, Ordering::Release);
+        self.last_install_tick_ms.store(now_ms, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn try_acquire_auto_reinstall_cooldown(&self, now_ms: u64) -> bool {
+        let prev = self.last_auto_reinstall_tick_ms.load(Ordering::Acquire);
+        if prev != 0 && now_ms >= prev && now_ms.saturating_sub(prev) < AUTO_REINSTALL_COOLDOWN_MS {
+            return false;
+        }
+        self.last_auto_reinstall_tick_ms
+            .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    #[inline]
+    pub fn reinstall_count(&self) -> u64 {
+        self.reinstall_count.load(Ordering::Acquire)
+    }
+
+    pub fn set_last_hook_event_tick_ms_for_testing(&self, tick_ms: u64) {
+        self.last_event_tick_ms.store(tick_ms, Ordering::Release);
+        self.last_install_tick_ms.store(tick_ms, Ordering::Release);
+    }
+
+    pub fn reset_for_testing(&self) {
+        self.last_auto_reinstall_tick_ms.store(0, Ordering::Release);
+        self.reinstall_count.store(0, Ordering::Release);
+        self.reinstalling.store(false, Ordering::Release);
+    }
+
+    /// 评估外部触发（`WM_HOTKEY`）下的钩子健康并在超时失活时按 5 秒冷却执行重装。
+    pub fn ensure_healthy_on_external_trigger_with<F>(
+        &self,
+        installed: bool,
+        now_ms: u64,
+        stale_threshold_ms: u64,
+        reinstall_fn: F,
+    ) -> (HookHealthStatus, bool)
+    where
+        F: FnOnce() -> bool,
+    {
+        let last_event = self.last_event_tick_ms.load(Ordering::Acquire);
+        let last_install = self.last_install_tick_ms.load(Ordering::Acquire);
+        let status = evaluate_external_trigger_health(
+            installed,
+            now_ms,
+            last_event,
+            last_install,
+            stale_threshold_ms,
+        );
+        if status == HookHealthStatus::NotInstalled {
+            return (status, false);
+        }
+        if status == HookHealthStatus::Healthy {
+            return (status, true);
+        }
+        if !self.try_acquire_auto_reinstall_cooldown(now_ms) {
+            return (status, false);
+        }
+        let ok = reinstall_fn();
+        if ok {
+            self.reinstall_count.fetch_add(1, Ordering::AcqRel);
+        }
+        (status, ok)
+    }
+
+    /// 评估焦点恢复下的钩子健康并在失活/无响应时按 5 秒冷却执行重装。
+    pub fn ensure_healthy_on_focus_restore_with<F>(
+        &self,
+        now_ms: u64,
+        probe: FocusRestoreHealthProbe,
+        reinstall_fn: F,
+    ) -> (HookHealthStatus, bool)
+    where
+        F: FnOnce() -> bool,
+    {
+        let desired = self.desired_installed.load(Ordering::Acquire);
+        let status = evaluate_focus_restore_health(
+            desired,
+            probe.has_hook_handle,
+            probe.has_thread_id,
+            probe.thread_alive,
+            probe.probe_responded,
+            probe.callback_active_or_recent_event,
+        );
+        if status == HookHealthStatus::Healthy {
+            return (status, true);
+        }
+        if status == HookHealthStatus::NotInstalled {
+            return (status, false);
+        }
+        if !self.try_acquire_auto_reinstall_cooldown(now_ms) {
+            return (status, false);
+        }
+        let ok = reinstall_fn();
+        if ok {
+            self.reinstall_count.fetch_add(1, Ordering::AcqRel);
+        }
+        (status, ok)
+    }
+}
+
+/// 焦点恢复健康检测所需的探测状态快照明细。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FocusRestoreHealthProbe {
+    pub has_hook_handle: bool,
+    pub has_thread_id: bool,
+    pub thread_alive: bool,
+    pub probe_responded: bool,
+    pub callback_active_or_recent_event: bool,
+}
 
 #[derive(Clone)]
 struct HookHotkeyEntry {
@@ -689,10 +920,20 @@ pub struct KeyboardHookEngine {
     soft_released_tick_ms: AtomicU64,
     last_physical_mod_down_tick_ms: AtomicU64,
     double_tap_mask: AtomicU8,
+    native_capture_active: AtomicBool,
+    native_capture_system_combos: AtomicBool,
+    native_capture_pending_solo_win_vk: AtomicU32,
+    native_capture_saw_other_key_during_win: AtomicBool,
+    has_native_capture_consumed_vks: AtomicBool,
+    native_capture_allow_external_fg_for_test: AtomicBool,
+    native_capture_consumed_vks: Mutex<HashMap<u32, u64>>,
+    native_capture_callback: Mutex<Option<NativeCaptureCallback>>,
+    remote_master: Mutex<Option<RemoteMasterInterceptor>>,
     remapper: Mutex<Option<RemapperInterceptor>>,
     table: Mutex<HotkeyTableState>,
     coherence: Option<Arc<SharedInputCoherence>>,
     arbitrator: Arc<InputArbitrator>,
+    health_tracker: Arc<HookHealthTracker>,
 }
 
 impl Default for KeyboardHookEngine {
@@ -723,10 +964,20 @@ impl KeyboardHookEngine {
             soft_released_tick_ms: AtomicU64::new(0),
             last_physical_mod_down_tick_ms: AtomicU64::new(0),
             double_tap_mask: AtomicU8::new(0),
+            native_capture_active: AtomicBool::new(false),
+            native_capture_system_combos: AtomicBool::new(false),
+            native_capture_pending_solo_win_vk: AtomicU32::new(0),
+            native_capture_saw_other_key_during_win: AtomicBool::new(false),
+            has_native_capture_consumed_vks: AtomicBool::new(false),
+            native_capture_allow_external_fg_for_test: AtomicBool::new(false),
+            native_capture_consumed_vks: Mutex::new(HashMap::new()),
+            native_capture_callback: Mutex::new(None),
+            remote_master: Mutex::new(None),
             remapper: Mutex::new(None),
             table: Mutex::new(HotkeyTableState::default()),
             coherence,
             arbitrator,
+            health_tracker: Arc::new(HookHealthTracker::new()),
         }
     }
 
@@ -735,12 +986,80 @@ impl KeyboardHookEngine {
         &self.arbitrator
     }
 
+    #[inline]
+    pub fn health_tracker(&self) -> &Arc<HookHealthTracker> {
+        &self.health_tracker
+    }
+
     pub fn set_remapper_interceptor(&self, interceptor: Option<RemapperInterceptor>) {
         let mut slot = match self.remapper.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         *slot = interceptor;
+    }
+
+    pub fn set_remote_master_interceptor(&self, interceptor: Option<RemoteMasterInterceptor>) {
+        let mut slot = match self.remote_master.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *slot = interceptor;
+    }
+
+    pub fn set_native_capture_callback(&self, cb: Option<NativeCaptureCallback>) {
+        let mut slot = match self.native_capture_callback.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *slot = cb;
+    }
+
+    pub fn set_native_capture_active(
+        &self,
+        active: bool,
+        allow_system_combos: bool,
+        now_tick_ms: u64,
+    ) {
+        self.native_capture_system_combos
+            .store(active && allow_system_combos, Ordering::Release);
+        self.native_capture_active.store(active, Ordering::Release);
+        if !active || !allow_system_combos {
+            self.native_capture_pending_solo_win_vk
+                .store(0, Ordering::Release);
+            self.native_capture_saw_other_key_during_win
+                .store(false, Ordering::Release);
+        }
+        // 退出录制态时不立即清空 consumed_vks，保留 2000ms TTL 以拦截用户随后松手产生的配对 KEYUP，
+        // 彻底杜绝录完 PrintScreen 后前端立刻退出录制态导致松手 KEYUP 唤醒 Win11 截图工具。
+        if !active && self.has_native_capture_consumed_vks.load(Ordering::Acquire) {
+            let mut map = match self.native_capture_consumed_vks.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            map.retain(|_, ts| {
+                now_tick_ms >= *ts
+                    && (now_tick_ms - *ts) <= NATIVE_CAPTURE_CONSUMED_KEYUP_TTL_MS
+            });
+            self.has_native_capture_consumed_vks
+                .store(!map.is_empty(), Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn is_native_capture_active(&self) -> bool {
+        self.native_capture_active.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn is_native_capture_system_combos_active(&self) -> bool {
+        self.native_capture_active.load(Ordering::Acquire)
+            && self.native_capture_system_combos.load(Ordering::Acquire)
+    }
+
+    pub fn set_native_capture_allow_external_fg_for_test(&self, allow: bool) {
+        self.native_capture_allow_external_fg_for_test
+            .store(allow, Ordering::Release);
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -914,6 +1233,7 @@ impl KeyboardHookEngine {
     /// 3. 物理修饰键 8-bit 跟踪 + `1500ms` 软释放窗 + `150ms` 陈旧自愈；
     /// 4. 钩子热键高优优先匹配（支持左右侧别、全屏放行标记与双击修饰键）。
     pub fn dispatch_event(&self, event: KeyboardHookEvent) -> KeyboardDispatchOutcome {
+        self.health_tracker.record_event(event.now_tick_ms);
         let synth_class = classify_keyboard_extra_info(event.extra_info);
         if synth_class == KeyboardSyntheticClass::InternalShortCircuit {
             return KeyboardDispatchOutcome::ShortCircuitedInternal;
@@ -928,6 +1248,22 @@ impl KeyboardHookEngine {
         // 保留/未分配虚键（如外部无标签 0xE8 / 0xFC）直接放行，绝不污染物理修饰键或热键匹配
         if is_reserved_or_unassigned_virtual_key(event.vk_code) {
             return KeyboardDispatchOutcome::PassThrough;
+        }
+
+        // 0a. 残余配对 KeyUp 零漏拦截（即便录制态已在 KeyDown 后立即结束，2000ms TTL 内仍吞掉松手 KeyUp 防止唤醒 Win11 截图工具）
+        if event.is_key_up
+            && self.has_native_capture_consumed_vks.load(Ordering::Acquire)
+            && !self.native_capture_active.load(Ordering::Acquire)
+            && self.consume_native_capture_keyup_if_alive(event.vk_code, event.now_tick_ms)
+        {
+            return KeyboardDispatchOutcome::ConsumedByNativeCapture;
+        }
+
+        // 0b. 原生钩子辅助录键通道（在 paused 期间主动工作，捕获 PrintScreen / Win+V / 系统单功能键）
+        if self.native_capture_active.load(Ordering::Acquire)
+            && self.try_handle_native_capture(&event)
+        {
+            return KeyboardDispatchOutcome::ConsumedByNativeCapture;
         }
 
         // 1. 更新 8-bit 物理修饰键位图（T3RO 逻辑修饰键同步参与状态跟踪）
@@ -959,11 +1295,29 @@ impl KeyboardHookEngine {
             }
         }
 
-        // 1ns InputArbitrator 原子位运算静默判定（密码框 Bit 13 / 暂停 / 远控 / 锁屏 / 休眠 / UI 录键）
+        // 1ns InputArbitrator 非远控静默位判定（密码框 Bit 13 / 暂停 / 锁屏 / 休眠 / UI 录键）
+        const NON_REMOTE_SILENCE_MASK: u64 = input_context_bits::DEFAULT_KEYBOARD_BYPASS_MASK
+            & !input_context_bits::REMOTE_SESSION;
+        if self.arbitrator.is_silenced(NON_REMOTE_SILENCE_MASK)
+            || self.paused.load(Ordering::Acquire)
+        {
+            return KeyboardDispatchOutcome::PassThrough;
+        }
+
+        // 1b. 远程协助增强钩子管线（必须在 REMOTE_SESSION 让位之前运行：处理右 Ctrl 急救 / 急救热键 / 非全屏隧道）
+        if !is_remapper_output {
+            let remote_opt = self.remote_master.lock().ok().and_then(|g| g.clone());
+            if let Some(remote) = remote_opt
+                && remote(&event)
+            {
+                return KeyboardDispatchOutcome::ConsumedByRemoteMaster;
+            }
+        }
+
+        // 远控会话期间让出本地所有热键/映射/文本扩展器
         if self
             .arbitrator
-            .is_silenced(input_context_bits::DEFAULT_KEYBOARD_BYPASS_MASK)
-            || self.paused.load(Ordering::Acquire)
+            .is_silenced(input_context_bits::REMOTE_SESSION)
             || self.remote_suspended.load(Ordering::Acquire)
         {
             return KeyboardDispatchOutcome::PassThrough;
@@ -1134,6 +1488,242 @@ impl KeyboardHookEngine {
 
         KeyboardDispatchOutcome::PassThrough
     }
+
+    fn consume_native_capture_keyup_if_alive(&self, vk: u32, now_ms: u64) -> bool {
+        let mut map = match self.native_capture_consumed_vks.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let consumed = map
+            .remove(&vk)
+            .is_some_and(|ts| now_ms >= ts && (now_ms - ts) <= NATIVE_CAPTURE_CONSUMED_KEYUP_TTL_MS);
+        map.retain(|_, ts| now_ms >= *ts && (now_ms - *ts) <= NATIVE_CAPTURE_CONSUMED_KEYUP_TTL_MS);
+        self.has_native_capture_consumed_vks
+            .store(!map.is_empty(), Ordering::Release);
+        consumed
+    }
+
+    fn try_handle_native_capture(&self, event: &KeyboardHookEvent) -> bool {
+        let is_unit_test_synthetic = event.extra_info == TAG_TEST_SYNTHETIC_CAPTURE
+            || self
+                .native_capture_allow_external_fg_for_test
+                .load(Ordering::Acquire);
+        if !is_unit_test_synthetic && !is_foreground_tools3000_process() {
+            self.native_capture_pending_solo_win_vk
+                .store(0, Ordering::Release);
+            self.native_capture_saw_other_key_during_win
+                .store(false, Ordering::Release);
+            return false;
+        }
+
+        let vk = event.vk_code;
+        let is_down = !event.is_key_up;
+        let is_up = event.is_key_up;
+        let allow_system_combos = self.native_capture_system_combos.load(Ordering::Acquire);
+
+        let eff_mods = event.live_logical_mod_mask
+            | collapse_physical_mod_bits(self.physical_mod_bits.load(Ordering::Acquire));
+        let has_ctrl = (eff_mods & APP_MOD_MASK_CTRL) != 0;
+        let has_alt = (eff_mods & APP_MOD_MASK_ALT) != 0;
+        let has_shift = (eff_mods & APP_MOD_MASK_SHIFT) != 0;
+
+        let emit_combo = |combo_str: String| {
+            if combo_str.is_empty() {
+                return;
+            }
+            if let Some(cb) = self
+                .native_capture_callback
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+            {
+                cb(combo_str);
+            }
+        };
+
+        // 系统动作快捷键录制模式：支持单按 Win 键与 Win+* 无弹窗直录
+        if allow_system_combos && (vk == VK_LWIN || vk == VK_RWIN) {
+            if is_down {
+                if self
+                    .native_capture_pending_solo_win_vk
+                    .load(Ordering::Acquire)
+                    == 0
+                {
+                    self.native_capture_pending_solo_win_vk
+                        .store(vk, Ordering::Release);
+                    self.native_capture_saw_other_key_during_win
+                        .store(has_ctrl || has_alt || has_shift, Ordering::Release);
+                }
+                if let Ok(mut map) = self.native_capture_consumed_vks.lock() {
+                    map.insert(vk, event.now_tick_ms);
+                    self.has_native_capture_consumed_vks
+                        .store(true, Ordering::Release);
+                }
+                return true;
+            }
+            if is_up {
+                let pending_win = self
+                    .native_capture_pending_solo_win_vk
+                    .swap(0, Ordering::AcqRel);
+                let saw_other = self
+                    .native_capture_saw_other_key_during_win
+                    .swap(false, Ordering::AcqRel);
+                let was_consumed = if let Ok(mut map) = self.native_capture_consumed_vks.lock() {
+                    let removed = map.remove(&vk).is_some();
+                    self.has_native_capture_consumed_vks
+                        .store(!map.is_empty(), Ordering::Release);
+                    removed
+                } else {
+                    false
+                };
+                if pending_win != 0 && !saw_other {
+                    emit_combo("Win".to_string());
+                    return true;
+                }
+                if was_consumed {
+                    return true;
+                }
+            }
+        }
+
+        if allow_system_combos
+            && is_down
+            && vk != VK_LWIN
+            && vk != VK_RWIN
+            && self
+                .native_capture_pending_solo_win_vk
+                .load(Ordering::Acquire)
+                != 0
+        {
+            self.native_capture_saw_other_key_during_win
+                .store(true, Ordering::Release);
+        }
+
+        if is_up {
+            if let Ok(mut map) = self.native_capture_consumed_vks.lock() {
+                let was_consumed = map.remove(&vk).is_some();
+                self.has_native_capture_consumed_vks
+                    .store(!map.is_empty(), Ordering::Release);
+                return was_consumed;
+            }
+            return false;
+        }
+
+        if is_down && physical_bit_for_vk(vk) == 0 && !matches!(vk, VK_CONTROL | VK_MENU | VK_SHIFT)
+            && is_valid_hotkey_main_virtual_key(vk)
+        {
+            // 录制态长按连击去重：2000ms 内已消费主键直接吞噬 Auto-Repeat
+            if self.has_native_capture_consumed_vks.load(Ordering::Acquire)
+                && let Ok(mut map) = self.native_capture_consumed_vks.lock()
+            {
+                let already_consumed = map.get(&vk).copied().is_some_and(|ts| {
+                    event.now_tick_ms >= ts
+                        && (event.now_tick_ms - ts) <= NATIVE_CAPTURE_CONSUMED_KEYUP_TTL_MS
+                });
+                if !already_consumed {
+                    map.remove(&vk);
+                    self.has_native_capture_consumed_vks
+                        .store(!map.is_empty(), Ordering::Release);
+                } else {
+                    return true;
+                }
+            }
+
+            let pending_solo_win = self
+                .native_capture_pending_solo_win_vk
+                .load(Ordering::Acquire)
+                != 0;
+            let has_win = (eff_mods & APP_MOD_MASK_WIN) != 0 || pending_solo_win;
+            let solo_safe_without_mods = HotkeyDef::new(ModKey::NONE, vk).is_safe(false);
+
+            if should_native_capture_hotkey_down(
+                vk,
+                has_ctrl,
+                has_alt,
+                has_shift,
+                has_win,
+                allow_system_combos,
+                solo_safe_without_mods,
+            ) {
+                let mut mods = ModKey::NONE;
+                if has_ctrl {
+                    mods |= ModKey::CTRL;
+                }
+                if has_alt {
+                    mods |= ModKey::ALT;
+                }
+                if has_shift {
+                    mods |= ModKey::SHIFT;
+                }
+                if has_win {
+                    mods |= ModKey::WIN;
+                }
+                let captured = HotkeyDef::new(mods, vk);
+                let acceptable = if allow_system_combos {
+                    !captured.is_empty()
+                } else {
+                    !captured.is_empty() && captured.is_safe(true)
+                };
+                let captured_str = if acceptable {
+                    captured.to_display_string()
+                } else {
+                    String::new()
+                };
+                if !captured_str.is_empty() {
+                    if let Ok(mut map) = self.native_capture_consumed_vks.lock() {
+                        map.insert(vk, event.now_tick_ms);
+                        self.has_native_capture_consumed_vks
+                            .store(true, Ordering::Release);
+                    }
+                    if has_win && !is_unit_test_synthetic && !pending_solo_win {
+                        suppress_win_start_menu();
+                    }
+                    if has_alt && !has_win && !is_unit_test_synthetic {
+                        suppress_alt_menu_activation();
+                    }
+                    emit_combo(captured_str);
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+}
+
+/// 探测当前前台窗口是否归属 Tools3000 自身进程体系（`Tools3000.exe` / `Tools3000_GpuiHost.exe`）。
+fn is_foreground_tools3000_process() -> bool {
+    let hwnd: HWND = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut buf = [0u16; 512];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(proc_h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(proc_h);
+    }
+    if !ok || len == 0 {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    is_tools3000_capture_process_name(&path)
 }
 
 /// 当逻辑修饰键位存在但物理位未记录（如未观测到初始修饰 KeyDown 的合成场景）时，用左键位补齐无侧别判定。
@@ -1347,5 +1937,172 @@ mod tests {
         unsafe {
             coh.bind_external_block_for_testing(std::ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn hotkey_pause_aggregator_tracks_multi_caller_refcount_cleanly() {
+        let agg = HotkeyPauseAggregator::new();
+        // 1. 设置页开启录制静音（含 nativeCapture + pauseMouseHooks）
+        let (st1, cnt1) = agg.update_source(
+            "settings",
+            HotkeyPauseState {
+                paused: true,
+                native_capture: true,
+                allow_system_combos: false,
+                pause_mouse_hooks: true,
+            },
+        );
+        assert_eq!(cnt1, 1);
+        assert!(st1.paused && st1.native_capture && !st1.allow_system_combos && st1.pause_mouse_hooks);
+
+        // 2. P3 绑定弹窗同时请求暂停
+        let (st2, cnt2) = agg.update_source(
+            "capture_binding_popup",
+            HotkeyPauseState {
+                paused: true,
+                native_capture: false,
+                allow_system_combos: false,
+                pause_mouse_hooks: true,
+            },
+        );
+        assert_eq!(cnt2, 2);
+        assert!(st2.paused && st2.native_capture && st2.pause_mouse_hooks);
+
+        // 3. 绑定弹窗先释放暂停 -> 设置页仍在录制，绝不早解全局静音锁
+        let (st3, cnt3) = agg.update_source(
+            "capture_binding_popup",
+            HotkeyPauseState::default(),
+        );
+        assert_eq!(cnt3, 1);
+        assert!(st3.paused && st3.native_capture && st3.pause_mouse_hooks);
+
+        // 4. 设置页退出录制 -> 全部归零解锁
+        let (st4, cnt4) = agg.update_source("settings", HotkeyPauseState::default());
+        assert_eq!(cnt4, 0);
+        assert_eq!(st4, HotkeyPauseState::default());
+    }
+
+    #[test]
+    fn native_capture_intercepts_printscreen_2000ms_keyup_and_win_v() {
+        use crate::constants::VK_SNAPSHOT;
+        let engine = KeyboardHookEngine::new(None);
+        engine.set_native_capture_allow_external_fg_for_test(true);
+
+        let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cap_cb = Arc::clone(&captured);
+        engine.set_native_capture_callback(Some(Arc::new(move |combo| {
+            cap_cb.lock().unwrap().push(combo);
+        })));
+
+        // 1. 启用暂停 + 原生录键通道，按下 PrintScreen
+        engine.set_paused(true);
+        engine.set_native_capture_active(true, false, 1000);
+        let d1 = engine.dispatch_event(KeyboardHookEvent {
+            vk_code: VK_SNAPSHOT,
+            extra_info: TAG_TEST_SYNTHETIC_CAPTURE,
+            now_tick_ms: 1000,
+            ..Default::default()
+        });
+        assert_eq!(d1, KeyboardDispatchOutcome::ConsumedByNativeCapture);
+        assert_eq!(*captured.lock().unwrap(), vec!["PrintScreen".to_string()]);
+
+        // 2. 前端收到事件后立即退出录制态，但 2000ms TTL 内的配对 KEYUP 仍必须被吞掉防唤 Win11 截图工具
+        engine.set_native_capture_active(false, false, 1050);
+        engine.set_paused(false);
+        let u1 = engine.dispatch_event(KeyboardHookEvent {
+            vk_code: VK_SNAPSHOT,
+            is_key_up: true,
+            extra_info: TAG_TEST_SYNTHETIC_CAPTURE,
+            now_tick_ms: 1500,
+            ..Default::default()
+        });
+        assert_eq!(u1, KeyboardDispatchOutcome::ConsumedByNativeCapture);
+
+        // 3. 再次开启原生录键通道，捕获 Win+V 仅发射一次
+        captured.lock().unwrap().clear();
+        engine.set_paused(true);
+        engine.set_native_capture_active(true, false, 2000);
+        let d2 = engine.dispatch_event(KeyboardHookEvent {
+            vk_code: b'V' as u32,
+            live_logical_mod_mask: APP_MOD_MASK_WIN,
+            extra_info: TAG_TEST_SYNTHETIC_CAPTURE,
+            now_tick_ms: 2010,
+            ..Default::default()
+        });
+        assert_eq!(d2, KeyboardDispatchOutcome::ConsumedByNativeCapture);
+        // Auto-Repeat 期间不重复发射
+        let d2_rep = engine.dispatch_event(KeyboardHookEvent {
+            vk_code: b'V' as u32,
+            live_logical_mod_mask: APP_MOD_MASK_WIN,
+            extra_info: TAG_TEST_SYNTHETIC_CAPTURE,
+            now_tick_ms: 2060,
+            ..Default::default()
+        });
+        assert_eq!(d2_rep, KeyboardDispatchOutcome::ConsumedByNativeCapture);
+        assert_eq!(*captured.lock().unwrap(), vec!["Win+V".to_string()]);
+    }
+
+    #[test]
+    fn hook_health_tracker_enforces_5s_cooldown_and_reinstall_preserves_hotkeys() {
+        let engine = KeyboardHookEngine::new(None);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        engine.register_hook_hotkey(
+            42,
+            HotkeyDef::from_str_def("Ctrl+Alt+F9").unwrap(),
+            "TestHealthHk",
+            Arc::new(move || {
+                hits_cb.fetch_add(1, Ordering::AcqRel);
+            }),
+            true,
+            false,
+        );
+
+        let tracker = engine.health_tracker();
+        tracker.record_install(1000);
+        tracker.record_event(1000);
+
+        // 1. 3000ms 内处于健康态，不触发重装
+        let (st1, ok1) = tracker.ensure_healthy_on_external_trigger_with(
+            true,
+            3500,
+            DEFAULT_EXTERNAL_STALE_THRESHOLD_MS,
+            || true,
+        );
+        assert_eq!(st1, HookHealthStatus::Healthy);
+        assert!(ok1);
+        assert_eq!(tracker.reinstall_count(), 0);
+
+        // 2. 超过 3000ms 判定为 StaleOnExternalKeyTrigger，触发无损重装
+        let (st2, ok2) = tracker.ensure_healthy_on_external_trigger_with(
+            true,
+            5000,
+            DEFAULT_EXTERNAL_STALE_THRESHOLD_MS,
+            || true,
+        );
+        assert_eq!(st2, HookHealthStatus::StaleOnExternalKeyTrigger);
+        assert!(ok2);
+        assert_eq!(tracker.reinstall_count(), 1);
+
+        // 3. 5 秒冷却期内再次探测不重复重装
+        let (_, ok3) = tracker.ensure_healthy_on_external_trigger_with(
+            true,
+            7000,
+            DEFAULT_EXTERNAL_STALE_THRESHOLD_MS,
+            || true,
+        );
+        assert!(!ok3);
+        assert_eq!(tracker.reinstall_count(), 1);
+
+        // 4. 冷却期满 (5000ms+) 允许再次自愈重装，且 KeyboardHookEngine 内热键表完整保留
+        let (_, ok4) = tracker.ensure_healthy_on_external_trigger_with(
+            true,
+            10_500,
+            DEFAULT_EXTERNAL_STALE_THRESHOLD_MS,
+            || true,
+        );
+        assert!(ok4);
+        assert_eq!(tracker.reinstall_count(), 2);
+        assert!(engine.has_hook_hotkeys());
     }
 }

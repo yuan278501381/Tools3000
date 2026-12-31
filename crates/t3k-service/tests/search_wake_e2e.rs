@@ -37,14 +37,14 @@ impl Drop for ChildKillGuard {
     }
 }
 
-fn unique_hex_token(salt: u64) -> String {
+fn unique_hex_token(case_id: u64) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let pid = std::process::id() as u128;
-    let hi = (nanos ^ (pid << 64) ^ (salt as u128 * 0x9E37_79B9_7F4A_7C15)) as u64;
-    let lo = ((nanos >> 32) ^ (pid * 0xBF58_476D_1CE4_E5B9) ^ (salt as u128)) as u64;
+    let hi = (nanos ^ (pid << 64) ^ (case_id as u128 * 0x9E37_79B9_7F4A_7C15)) as u64;
+    let lo = ((nanos >> 32) ^ (pid * 0xBF58_476D_1CE4_E5B9) ^ (case_id as u128)) as u64;
     format!("{hi:016x}{lo:016x}")
 }
 

@@ -4,8 +4,15 @@
 //! 当启用 `ui` 特性时，提供与 `t3k_graphics::{ImageBuf, RectF, RectI, PointF}` 的零摩擦互转。
 
 use core::fmt;
+use std::cell::RefCell;
 
+use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use serde::{Deserialize, Serialize};
+
+thread_local! {
+    static OCR_THREAD_RESIZER: RefCell<Resizer> = RefCell::new(Resizer::new());
+}
 
 /// OCR 图像维度安全上限（防止畸形载荷触发 OOM）。
 pub const MAX_OCR_IMAGE_DIM: u32 = 32_768;
@@ -422,7 +429,7 @@ impl OcrImage {
         }
     }
 
-    /// 区域平均降采样（放大时自动转双线性插值）。
+    /// 区域平均降采样（放大时自动转双线性插值；AVX2/NEON SIMD 零拷贝加速，0 GPU 依赖）。
     pub fn resize_area(&self, dst_w: u32, dst_h: u32) -> Option<Self> {
         if dst_w == 0 || dst_h == 0 || dst_w > MAX_OCR_IMAGE_DIM || dst_h > MAX_OCR_IMAGE_DIM {
             return None;
@@ -433,53 +440,10 @@ impl OcrImage {
         if dst_w > self.width || dst_h > self.height {
             return self.resize_bilinear(dst_w, dst_h);
         }
-
-        let mut dst = Self::new_zeroed(dst_w, dst_h, self.format)?;
-        let ch = self.channels();
-        let sw = self.width as f32;
-        let sh = self.height as f32;
-        let sx_scale = sw / (dst_w as f32);
-        let sy_scale = sh / (dst_h as f32);
-
-        for dy in 0..dst_h {
-            let sy0 = (dy as f32) * sy_scale;
-            let sy1 = ((dy + 1) as f32 * sy_scale).min(sh);
-            let iy0 = sy0.floor() as u32;
-            let iy1 = (sy1.ceil() as u32).min(self.height);
-            let drow = dst.row_mut(dy);
-
-            for dx in 0..dst_w {
-                let sx0 = (dx as f32) * sx_scale;
-                let sx1 = ((dx + 1) as f32 * sx_scale).min(sw);
-                let ix0 = sx0.floor() as u32;
-                let ix1 = (sx1.ceil() as u32).min(self.width);
-
-                let mut acc = [0.0f32; 4];
-                let mut wsum = 0.0f32;
-                for sy in iy0..iy1 {
-                    let wy = ((sy as f32 + 1.0).min(sy1) - (sy as f32).max(sy0)).max(0.0);
-                    let srow = self.row(sy);
-                    for sx in ix0..ix1 {
-                        let wx = ((sx as f32 + 1.0).min(sx1) - (sx as f32).max(sx0)).max(0.0);
-                        let w = wx * wy;
-                        wsum += w;
-                        let sp = &srow[(sx as usize) * ch..(sx as usize + 1) * ch];
-                        for c in 0..ch {
-                            acc[c] += (sp[c] as f32) * w;
-                        }
-                    }
-                }
-                let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
-                let dp = &mut drow[(dx as usize) * ch..(dx as usize + 1) * ch];
-                for c in 0..ch {
-                    dp[c] = (acc[c] * inv).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-        Some(dst)
+        self.resize_with_fir(dst_w, dst_h, FilterType::Box)
     }
 
-    /// 双线性插值缩放。
+    /// 双线性插值缩放（AVX2/NEON SIMD 零拷贝加速，0 GPU 依赖）。
     pub fn resize_bilinear(&self, dst_w: u32, dst_h: u32) -> Option<Self> {
         if dst_w == 0 || dst_h == 0 || dst_w > MAX_OCR_IMAGE_DIM || dst_h > MAX_OCR_IMAGE_DIM {
             return None;
@@ -487,41 +451,24 @@ impl OcrImage {
         if dst_w == self.width && dst_h == self.height {
             return Some(self.clone());
         }
-        let mut dst = Self::new_zeroed(dst_w, dst_h, self.format)?;
-        let ch = self.channels();
-        let sw = self.width as f32;
-        let sh = self.height as f32;
-        let max_x = (self.width - 1) as usize;
-        let max_y = self.height - 1;
+        self.resize_with_fir(dst_w, dst_h, FilterType::Bilinear)
+    }
 
-        for dy in 0..dst_h {
-            let fy = ((dy as f32 + 0.5) * sh / (dst_h as f32) - 0.5).clamp(0.0, max_y as f32);
-            let y0 = fy.floor() as u32;
-            let y1 = (y0 + 1).min(max_y);
-            let ty = fy - (y0 as f32);
-            let r0 = self.row(y0);
-            let r1 = self.row(y1);
-            let drow = dst.row_mut(dy);
-
-            for dx in 0..dst_w {
-                let fx = ((dx as f32 + 0.5) * sw / (dst_w as f32) - 0.5).clamp(0.0, max_x as f32);
-                let x0 = fx.floor() as usize;
-                let x1 = (x0 + 1).min(max_x);
-                let tx = fx - (x0 as f32);
-
-                let p00 = &r0[x0 * ch..(x0 + 1) * ch];
-                let p10 = &r0[x1 * ch..(x1 + 1) * ch];
-                let p01 = &r1[x0 * ch..(x0 + 1) * ch];
-                let p11 = &r1[x1 * ch..(x1 + 1) * ch];
-                let dp = &mut drow[(dx as usize) * ch..(dx as usize + 1) * ch];
-                for c in 0..ch {
-                    let top = (p00[c] as f32) * (1.0 - tx) + (p10[c] as f32) * tx;
-                    let bot = (p01[c] as f32) * (1.0 - tx) + (p11[c] as f32) * tx;
-                    dp[c] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
-                }
-            }
+    fn resize_with_fir(&self, dst_w: u32, dst_h: u32, filter: FilterType) -> Option<Self> {
+        let pixel_type = match self.format {
+            OcrPixelFormat::Gray8 => PixelType::U8,
+            OcrPixelFormat::Bgr8 => PixelType::U8x3,
+            OcrPixelFormat::Bgra8 => PixelType::U8x4,
+        };
+        let src_view = FirImageRef::new(self.width, self.height, &self.data, pixel_type).ok()?;
+        let mut dst_img = FirImage::new(dst_w, dst_h, pixel_type);
+        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
+        let ok = OCR_THREAD_RESIZER
+            .with(|cell| cell.borrow_mut().resize(&src_view, &mut dst_img, Some(&options)).is_ok());
+        if !ok {
+            return None;
         }
-        Some(dst)
+        Self::from_vec(dst_w, dst_h, self.format, dst_img.into_vec())
     }
 
     /// 常数色四周留白（等价 `cv::copyMakeBorder(..., BORDER_CONSTANT)`）。

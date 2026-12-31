@@ -604,6 +604,8 @@ pub struct QuickLookPreviewPayload {
     pub size: u64,
     pub formatted_size: String,
     pub modified: String,
+    pub encoding: String,
+    pub truncated: bool,
     pub content: String,
     pub should_read_file_content: bool,
     pub error: String,
@@ -935,6 +937,198 @@ fn parse_basic_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// QuickLook 文本预览最大字节数上限（256 KB，超长文本截断读取前 256 KB 并置 `truncated = true`）。
+pub const QUICKLOOK_MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+
+fn read_bounded_prefix_bytes(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
+    // 多预读至多 4 字节用于跨 256KB 边界的多字节编码判定（UTF-8 vs GBK），同时保留真实截断判断
+    let read_limit = (max_bytes as u64).saturating_add(4);
+    file.take(read_limit).read_to_end(&mut buf)?;
+    let exceeded = buf.len() > max_bytes;
+    Ok((buf, exceeded))
+}
+
+#[cfg(windows)]
+fn try_decode_multibyte_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            dw_flags: u32,
+            lp_multi_byte_str: *const u8,
+            cb_multi_byte: i32,
+            lp_wide_char_str: *mut u16,
+            cch_wide_char: i32,
+        ) -> i32;
+    }
+    const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
+    // CP_GB18030 (54936) 与部分代码页在 Win32 中允许 MB_ERR_INVALID_CHARS；若返回 0 再尝试不截尾字节一次
+    let try_slice = |sub: &[u8]| -> Option<String> {
+        if sub.is_empty() {
+            return Some(String::new());
+        }
+        let len_i32 = i32::try_from(sub.len()).ok()?;
+        let wide_len = unsafe {
+            MultiByteToWideChar(
+                codepage,
+                MB_ERR_INVALID_CHARS,
+                sub.as_ptr(),
+                len_i32,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if wide_len <= 0 {
+            return None;
+        }
+        let mut wide = vec![0u16; wide_len as usize];
+        let written = unsafe {
+            MultiByteToWideChar(
+                codepage,
+                MB_ERR_INVALID_CHARS,
+                sub.as_ptr(),
+                len_i32,
+                wide.as_mut_ptr(),
+                wide_len,
+            )
+        };
+        if written <= 0 {
+            return None;
+        }
+        wide.truncate(written as usize);
+        Some(String::from_utf16_lossy(&wide))
+    };
+
+    if let Some(s) = try_slice(bytes) {
+        return Some(s);
+    }
+    // 截断恰好落在双字节 GBK/多字节边界时，退回至多 3 字节重试
+    for trim in 1..=3usize {
+        if bytes.len() > trim
+            && let Some(s) = try_slice(&bytes[..bytes.len() - trim])
+        {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// 安全解码 QuickLook 文本预览载荷（支持 `>256KB` 截断、UTF-8 多字节字符边界、BOM 及无 BOM GBK/CP936）。
+///
+/// 返回 `(content, encoding, truncated, is_binary)`。
+pub fn decode_text_preview_bounded(
+    raw: &[u8],
+    total_file_size: u64,
+) -> (String, String, bool, bool) {
+    let truncated = raw.len() > QUICKLOOK_MAX_TEXT_PREVIEW_BYTES
+        || total_file_size > QUICKLOOK_MAX_TEXT_PREVIEW_BYTES as u64;
+    let slice = if raw.len() > QUICKLOOK_MAX_TEXT_PREVIEW_BYTES {
+        &raw[..QUICKLOOK_MAX_TEXT_PREVIEW_BYTES]
+    } else {
+        raw
+    };
+    // 允许使用截断边界后最多 3 字节辅助区分 UTF-8 多字节被截断与 GBK 双字节首字节
+    let probe_slice = if raw.len() > QUICKLOOK_MAX_TEXT_PREVIEW_BYTES {
+        &raw[..raw.len().min(QUICKLOOK_MAX_TEXT_PREVIEW_BYTES + 3)]
+    } else {
+        raw
+    };
+
+    // 1. UTF-8 BOM
+    if let Some(rest) = slice.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let valid_end = match std::str::from_utf8(rest) {
+            Ok(s) => return (s.to_string(), "UTF-8".to_string(), truncated, false),
+            Err(e) => e.valid_up_to(),
+        };
+        if valid_end == rest.len() || std::str::from_utf8(&rest[..valid_end]).is_ok() {
+            let s = unsafe { std::str::from_utf8_unchecked(&rest[..valid_end]) };
+            if valid_end > 0 || rest.len() <= 3 {
+                return (s.to_string(), "UTF-8".to_string(), truncated, false);
+            }
+        }
+    }
+
+    // 2. UTF-16 LE BOM
+    if let Some(rest) = slice.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        return (
+            String::from_utf16_lossy(&units),
+            "UTF-16LE".to_string(),
+            truncated,
+            false,
+        );
+    }
+
+    // 3. UTF-16 BE BOM
+    if let Some(rest) = slice.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes)
+            .collect();
+        return (
+            String::from_utf16_lossy(&units),
+            "UTF-16BE".to_string(),
+            truncated,
+            false,
+        );
+    }
+
+    // 4. 含 NUL 字节且非 UTF-16 BOM -> 二进制文件保护
+    if slice.contains(&0u8) {
+        return (String::new(), String::new(), truncated, true);
+    }
+
+    // 5. 无 BOM UTF-8（结合 probe_slice 准确判定 256KB 处多字节字符是 UTF-8 还是 GBK）
+    let probe_is_valid_utf8_prefix = match std::str::from_utf8(probe_slice) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none(),
+    };
+    if probe_is_valid_utf8_prefix {
+        match std::str::from_utf8(slice) {
+            Ok(s) => return (s.to_string(), "UTF-8".to_string(), truncated, false),
+            Err(e) if e.error_len().is_none() => {
+                let valid = &slice[..e.valid_up_to()];
+                let s = String::from_utf8_lossy(valid).into_owned();
+                return (s, "UTF-8".to_string(), truncated, false);
+            }
+            Err(_) => {}
+        }
+    }
+
+    // 6. 无 BOM 非 UTF-8 中文文本（GBK/CP936 -> GB18030 -> 系统 ACP）
+    #[cfg(windows)]
+    {
+        for (cp, label) in [(936u32, "GBK"), (54936u32, "GB18030"), (0u32, "ANSI")] {
+            if let Some(decoded) = try_decode_multibyte_codepage(slice, cp) {
+                return (decoded, label.to_string(), truncated, false);
+            }
+        }
+    }
+
+    // 7. 兜底容错：非二进制文本按 UTF-8 lossy 解码（不误判普通日志为 binary）
+    (
+        String::from_utf8_lossy(slice).into_owned(),
+        "UTF-8".to_string(),
+        truncated,
+        false,
+    )
+}
+
 /// 经 `t3k_system::safe_path::probe_path_safe` 执行真实安全探测并生成 QuickLook 预览载荷。
 pub fn probe_and_build_preview_payload(
     raw_file_path: &str,
@@ -1000,10 +1194,26 @@ pub fn probe_and_build_preview_payload(
         if matches!(
             payload.file_type.as_str(),
             "code" | "markdown" | "csv" | "html"
-        ) && payload.size <= 256 * 1024
-            && let Ok(bytes) = std::fs::read(eff)
+        ) && let Ok((bytes, exceeded)) =
+            read_bounded_prefix_bytes(eff, QUICKLOOK_MAX_TEXT_PREVIEW_BYTES)
         {
-            payload.content = String::from_utf8_lossy(&bytes).into_owned();
+            let total_size = payload.size.max(if exceeded {
+                (QUICKLOOK_MAX_TEXT_PREVIEW_BYTES as u64) + 1
+            } else {
+                bytes.len() as u64
+            });
+            let (content, encoding, truncated, is_binary) =
+                decode_text_preview_bounded(&bytes, total_size);
+            if is_binary {
+                payload.file_type = "binary".to_string();
+                payload.content.clear();
+                payload.encoding.clear();
+                payload.truncated = truncated;
+            } else {
+                payload.content = content;
+                payload.encoding = encoding;
+                payload.truncated = truncated;
+            }
         } else if payload.file_type == "image"
             && payload.extension != "svg"
             && payload.size > 0
@@ -1169,5 +1379,64 @@ mod tests {
         assert!(is_native_video_playable_extension("mkv"));
         assert!(is_native_video_playable_extension("webm"));
         assert!(!is_native_video_playable_extension("mp3"));
+    }
+
+    #[test]
+    fn large_text_over_256kb_truncates_on_utf8_boundary_and_decodes_gbk() {
+        let dir = std::env::temp_dir().join(format!("t3k_ql_large_txt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1) 构造 >256KB 的 UTF-8 日志，且第 262144 字节刚好切在 3 字节中文字符 '中' (E4 B8 AD) 第 1 字节处
+        let mut utf8_bytes = vec![b'A'; QUICKLOOK_MAX_TEXT_PREVIEW_BYTES - 1];
+        utf8_bytes.extend_from_slice("中文日志尾行".as_bytes());
+        utf8_bytes.extend_from_slice(&vec![b'B'; 4096]);
+        let large_utf8 = dir.join("big_utf8.log");
+        std::fs::write(&large_utf8, &utf8_bytes).unwrap();
+
+        let p1 = probe_and_build_preview_payload(
+            &large_utf8.display().to_string(),
+            &SafeProbeOptions::default(),
+            true,
+        );
+        assert!(p1.exists);
+        assert_eq!(p1.file_type, "code");
+        assert!(p1.truncated);
+        assert_eq!(p1.encoding, "UTF-8");
+        assert!(!p1.content.is_empty());
+        assert!(!p1.content.contains('\u{FFFD}'));
+        assert_eq!(p1.content.len(), QUICKLOOK_MAX_TEXT_PREVIEW_BYTES - 1);
+
+        // 2) 无 BOM GBK 中文文本（含 >256KB 在双字节 GBK 汉字中间截断场景）
+        // GBK "中文测试" = D6 D0 CE C4 B2 E2 CA D4
+        let gbk_small = dir.join("gbk_small.txt");
+        let gbk_phrase = [0xD6u8, 0xD0, 0xCE, 0xC4, 0xB2, 0xE2, 0xCA, 0xD4];
+        std::fs::write(&gbk_small, gbk_phrase).unwrap();
+        let p2 = probe_and_build_preview_payload(
+            &gbk_small.display().to_string(),
+            &SafeProbeOptions::default(),
+            true,
+        );
+        assert_eq!(p2.file_type, "code");
+        assert!(!p2.truncated);
+        assert_eq!(p2.encoding, "GBK");
+        assert_eq!(p2.content, "中文测试");
+
+        // >256KB 切在 GBK 汉字半字边界：256KB - 1 字节填充 + "中文" (4B)
+        let mut gbk_big = vec![b'X'; QUICKLOOK_MAX_TEXT_PREVIEW_BYTES - 1];
+        gbk_big.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4, b'Y', b'Z']);
+        let (decoded_big, enc_big, trunc_big, bin_big) =
+            decode_text_preview_bounded(&gbk_big, gbk_big.len() as u64);
+        assert!(trunc_big);
+        assert!(!bin_big);
+        assert_eq!(enc_big, "GBK");
+        assert!(!decoded_big.contains('\u{FFFD}'));
+        assert_eq!(decoded_big.len(), QUICKLOOK_MAX_TEXT_PREVIEW_BYTES - 1);
+
+        // 3) 真实含 NUL 的二进制字节不被误收为文本
+        let (_, _, _, is_bin) = decode_text_preview_bounded(&[0x4D, 0x5A, 0x00, 0x00, 0x03], 5);
+        assert!(is_bin);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

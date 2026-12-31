@@ -463,27 +463,132 @@ fn approx_char_width_em(ch: char) -> f32 {
     }
 }
 
+#[inline]
+fn is_cjk_or_fullwidth_wrap(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x3400..=0x4DBF).contains(&cp)
+        || (0x4E00..=0x9FFF).contains(&cp)
+        || (0x3000..=0x30FF).contains(&cp)
+        || (0xAC00..=0xD7AF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFF00..=0xFFEF).contains(&cp)
+}
+
+#[inline]
+fn measure_text_approx_px(s: &str, font_px: f32) -> f32 {
+    s.chars()
+        .map(|ch| approx_char_width_em(ch) * font_px)
+        .sum()
+}
+
+fn push_char_wrapped_token(
+    token: &str,
+    font_px: f32,
+    max_w: f32,
+    cur: &mut String,
+    cur_w: &mut f32,
+    lines: &mut Vec<String>,
+) {
+    for ch in token.chars() {
+        let cw = approx_char_width_em(ch) * font_px;
+        if !cur.is_empty() && *cur_w + cw > max_w {
+            lines.push(cur.trim_end().to_string());
+            cur.clear();
+            *cur_w = 0.0;
+        }
+        cur.push(ch);
+        *cur_w += cw;
+    }
+}
+
 fn wrap_text_lines(text: &str, font_px: f32, max_width_px: f32) -> Vec<String> {
     let max_w = max_width_px.max(font_px);
     let mut lines = Vec::new();
     for para in text.split('\n') {
         let mut cur = String::new();
         let mut cur_w = 0.0f32;
-        for ch in para.chars() {
-            let cw = approx_char_width_em(ch) * font_px;
-            if !cur.is_empty() && cur_w + cw > max_w {
-                lines.push(cur.trim_end().to_string());
-                cur = String::new();
-                cur_w = 0.0;
-                if ch.is_whitespace() {
+        let mut just_wrapped = false;
+
+        // 按空白、单字 CJK/全角字符、拉丁单词切分原子换行单元，防止英文单词被腰斩
+        let mut segments: Vec<(&str, bool)> = Vec::new();
+        let mut idx = 0usize;
+        let mut chars = para.char_indices().peekable();
+        while let Some((start, ch)) = chars.next() {
+            if ch.is_whitespace() {
+                let mut end = start + ch.len_utf8();
+                while let Some(&(next_i, next_ch)) = chars.peek() {
+                    if !next_ch.is_whitespace() {
+                        break;
+                    }
+                    end = next_i + next_ch.len_utf8();
+                    chars.next();
+                }
+                segments.push((&para[start..end], true));
+                idx = end;
+            } else if is_cjk_or_fullwidth_wrap(ch) {
+                let end = start + ch.len_utf8();
+                segments.push((&para[start..end], false));
+                idx = end;
+            } else {
+                let mut end = start + ch.len_utf8();
+                while let Some(&(next_i, next_ch)) = chars.peek() {
+                    if next_ch.is_whitespace() || is_cjk_or_fullwidth_wrap(next_ch) {
+                        break;
+                    }
+                    end = next_i + next_ch.len_utf8();
+                    chars.next();
+                    // 允许在连字符/斜杠后自然断开，但不切断普通字母数字单词内部
+                    if matches!(next_ch, '-' | '/') {
+                        break;
+                    }
+                }
+                segments.push((&para[start..end], false));
+                idx = end;
+            }
+        }
+        let _ = idx;
+
+        for (seg, is_ws) in segments {
+            let sw = measure_text_approx_px(seg, font_px);
+            if is_ws {
+                if just_wrapped {
                     continue;
                 }
+                if !cur.is_empty() && cur_w + sw > max_w {
+                    let trimmed = cur.trim_end();
+                    if !trimmed.is_empty() {
+                        lines.push(trimmed.to_string());
+                    }
+                    cur.clear();
+                    cur_w = 0.0;
+                    just_wrapped = true;
+                    continue;
+                }
+                cur.push_str(seg);
+                cur_w += sw;
+                continue;
             }
-            cur.push(ch);
-            cur_w += cw;
+
+            just_wrapped = false;
+            if !cur.is_empty() && cur_w + sw > max_w {
+                let trimmed = cur.trim_end();
+                if !trimmed.is_empty() {
+                    lines.push(trimmed.to_string());
+                }
+                cur.clear();
+                cur_w = 0.0;
+            }
+
+            if cur.is_empty() && sw > max_w {
+                push_char_wrapped_token(seg, font_px, max_w, &mut cur, &mut cur_w, &mut lines);
+            } else {
+                cur.push_str(seg);
+                cur_w += sw;
+            }
         }
-        if !cur.is_empty() || lines.is_empty() {
-            lines.push(cur);
+
+        if !cur.trim_end().is_empty() || lines.is_empty() {
+            lines.push(cur.trim_end().to_string());
         }
     }
     lines
@@ -544,5 +649,27 @@ pub fn solve_in_place_translate_layout(
             final_h,
         ),
         overflowed: !fits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_text_lines_preserves_latin_word_boundaries_and_wraps_cjk_cleanly() {
+        // 宽度 60px、字号 10px 时，"Hello" (29px) + " " (3.4px) + "world" (28px) = 60.4px > 60px，
+        // 必须整体把 "world" 折到下一行，绝不能腰斩成 "Hello wor" / "ld test"
+        let wrapped = wrap_text_lines("Hello world test", 10.0, 60.0);
+        assert_eq!(wrapped, vec!["Hello", "world test"]);
+
+        // 单个超长无空格词超过整行宽度时，退化为字级换行避免溢出
+        let long_word = wrap_text_lines("abcdefghij", 10.0, 28.0);
+        assert!(long_word.len() >= 2);
+        assert_eq!(long_word.concat(), "abcdefghij");
+
+        // CJK 字符按单字宽度自然换行
+        let cjk = wrap_text_lines("你好世界测试", 10.0, 25.0);
+        assert_eq!(cjk, vec!["你好", "世界", "测试"]);
     }
 }

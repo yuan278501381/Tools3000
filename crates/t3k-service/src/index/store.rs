@@ -1599,11 +1599,45 @@ impl FileIndexStore {
         }
     }
 
-    /// 插入或更新记录（支持 CoW 自动掩蔽旧基线记录）。
+    /// 插入或更新记录（支持 CoW 自动掩蔽旧基线记录；USN 零元数据增量事件严禁覆写清零已有大小与时间戳）。
     pub fn upsert(&mut self, init: &FileRecordInit, metadata_hydrated: bool, bulk_import: bool) {
         if init.frn == 0 || init.file_name.is_empty() {
             return;
         }
+        // 在掩蔽基线/覆写 Delta 前捕获旧记录的非零大小、修改时间、创建时间与已水合标志
+        let existing_delta = self.find_delta_slot(init.frn);
+        let prev_meta = if let Some(delta_idx) = existing_delta {
+            let old = &self.records[delta_idx];
+            if !old.is_deleted() {
+                let sz = if old.is_directory() {
+                    0
+                } else {
+                    self.file_size_of(old, false)
+                };
+                let mt = old.last_write_sec;
+                let ct = self.creation_times.get(&init.frn).copied().unwrap_or(0);
+                Some((sz, mt, ct, old.is_metadata_hydrated()))
+            } else {
+                None
+            }
+        } else if let Some(ref base) = self.baseline
+            && let Some(base_idx) = base.find_base_index(init.frn)
+            && !self.is_base_masked(base_idx as usize)
+            && let Some(b_rec) = base.records().get(base_idx as usize)
+            && !b_rec.is_deleted()
+        {
+            let sz = if b_rec.is_directory() {
+                0
+            } else {
+                self.file_size_of(b_rec, true)
+            };
+            let mt = b_rec.last_write_sec;
+            let ct = self.creation_times.get(&init.frn).copied().unwrap_or(0);
+            Some((sz, mt, ct, b_rec.is_metadata_hydrated()))
+        } else {
+            None
+        };
+
         // 若存在于基线层，先打掩蔽位
         if let Some(ref base) = self.baseline
             && let Some(base_idx) = base.find_base_index(init.frn)
@@ -1611,6 +1645,22 @@ impl FileIndexStore {
         {
             self.mask_base_index(base_idx as usize);
         }
+
+        let preserve_prev = !metadata_hydrated
+            && init.file_size == 0
+            && init.creation_time == 0
+            && init.last_write_time == 0;
+        let (eff_size, eff_last_write_sec, eff_c_sec, eff_hydrated) =
+            if preserve_prev && let Some((old_sz, old_mt, old_ct, old_hyd)) = prev_meta {
+                (old_sz, old_mt, old_ct, old_hyd)
+            } else {
+                (
+                    init.file_size,
+                    filetime_to_unix_sec(init.last_write_time),
+                    filetime_to_unix_sec(init.creation_time),
+                    metadata_hydrated,
+                )
+            };
 
         let (name_offset, name_len, is_ascii) = self.pool.intern(&init.file_name);
         let pinyin_slot = if !is_ascii {
@@ -1640,7 +1690,7 @@ impl FileIndexStore {
             name_offset,
             pinyin_slot,
             file_size32: 0,
-            last_write_sec: filetime_to_unix_sec(init.last_write_time),
+            last_write_sec: eff_last_write_sec,
             attributes16: StoredFileRecord::pack_attributes16(init.file_attributes),
             name_len_and_flags: 0,
             prio_and_tier: ((PATH_TIER_PRIMARY_USER as u16) << StoredFileRecord::TIER_SHIFT) | 200u16,
@@ -1652,7 +1702,7 @@ impl FileIndexStore {
         if init.is_directory {
             flags |= StoredFileRecord::FLAG_DIRECTORY;
         }
-        if metadata_hydrated {
+        if eff_hydrated {
             flags |= StoredFileRecord::FLAG_METADATA_HYDRATED;
         }
         if is_ascii {
@@ -1660,21 +1710,20 @@ impl FileIndexStore {
         }
         rec.set_flags(flags);
 
-        if init.file_size >= StoredFileRecord::LARGE_SIZE_SENTINEL as u64 {
+        if eff_size >= StoredFileRecord::LARGE_SIZE_SENTINEL as u64 {
             rec.file_size32 = StoredFileRecord::LARGE_SIZE_SENTINEL;
-            self.large_sizes.insert(init.frn, init.file_size);
+            self.large_sizes.insert(init.frn, eff_size);
         } else {
-            rec.file_size32 = init.file_size as u32;
+            rec.file_size32 = eff_size as u32;
             self.large_sizes.remove(&init.frn);
         }
 
-        let c_sec = filetime_to_unix_sec(init.creation_time);
-        if c_sec > 0 && self.creation_times.len() < MAX_CREATION_TIME_CACHE_ENTRIES {
-            self.creation_times.insert(init.frn, c_sec);
+        if eff_c_sec > 0 && self.creation_times.len() < MAX_CREATION_TIME_CACHE_ENTRIES {
+            self.creation_times.insert(init.frn, eff_c_sec);
             rec.add_flags(StoredFileRecord::FLAG_HAS_CREATION_TIME);
         }
 
-        if let Some(existing_delta) = self.find_delta_slot(init.frn) {
+        if let Some(existing_delta) = existing_delta {
             self.records[existing_delta] = rec;
         } else {
             let slot_idx = self.records.len() as u32;
@@ -2006,6 +2055,7 @@ pub fn classify_path_tier_and_priority(lower_leaf: &str, lower_full_path: &str) 
         || lower_full_path.contains(r"\.git\")
         || lower_full_path.contains(r"\temp\")
         || lower_full_path.contains(r"\cache\")
+        || lower_full_path.contains(r"\recent\")
         || lower_leaf.starts_with("~$")
         || lower_leaf.ends_with(".tmp")
     {
@@ -2051,4 +2101,71 @@ pub fn classify_path_tier_and_priority(lower_leaf: &str, lower_full_path: &str) 
     }
 
     (PATH_TIER_PRIMARY_USER, 250)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win_utils::unix_sec_to_filetime;
+
+    #[test]
+    fn usn_zero_metadata_upsert_preserves_existing_size_and_timestamps() {
+        let mut store = FileIndexStore::new(Some('C'), r"C:\".to_string());
+        let orig_ctime = unix_sec_to_filetime(1_700_000_000);
+        let orig_mtime = unix_sec_to_filetime(1_710_000_000);
+        store.upsert(
+            &FileRecordInit {
+                frn: 200,
+                parent_frn: 5,
+                file_name: "report.pdf".to_string(),
+                is_directory: false,
+                file_attributes: 0x20,
+                file_size: 5 * 1024 * 1024 * 1024 + 123, // >4GiB 测试 large_sizes 保留
+                creation_time: orig_ctime,
+                last_write_time: orig_mtime,
+            },
+            true,
+            false,
+        );
+
+        // 模拟 USN 重命名/属性变更事件（size=0, ctime=0, mtime=0, metadata_hydrated=false）
+        store.upsert(
+            &FileRecordInit {
+                frn: 200,
+                parent_frn: 5,
+                file_name: "report_renamed.pdf".to_string(),
+                is_directory: false,
+                file_attributes: 0x20,
+                file_size: 0,
+                creation_time: 0,
+                last_write_time: 0,
+            },
+            false,
+            true,
+        );
+
+        let slot = store.find_delta_slot(200).unwrap();
+        let rec = &store.records[slot];
+        assert!(rec.is_metadata_hydrated());
+        assert_eq!(store.file_size_of(rec, false), 5 * 1024 * 1024 * 1024 + 123);
+        assert_eq!(store.last_write_time_of(rec), orig_mtime);
+        assert_eq!(store.creation_time_of(rec), orig_ctime);
+    }
+
+    #[test]
+    fn recent_shortcuts_are_demoted_to_temp_noise_tier() {
+        let (tier, prio) = classify_path_tier_and_priority(
+            "chrome.exe.lnk",
+            r"c:\users\alice\appdata\roaming\microsoft\windows\recent\chrome.exe.lnk",
+        );
+        assert_eq!(tier, PATH_TIER_TEMP_NOISE);
+        assert_eq!(prio, 10);
+
+        let (start_tier, start_prio) = classify_path_tier_and_priority(
+            "google chrome.lnk",
+            r"c:\programdata\microsoft\windows\start menu\programs\google chrome.lnk",
+        );
+        assert_eq!(start_tier, PATH_TIER_APP_LAUNCHER);
+        assert!(start_prio > prio);
+    }
 }

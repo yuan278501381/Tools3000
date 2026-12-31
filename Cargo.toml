@@ -53,7 +53,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.7.25"
+version = "1.7.26"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
@@ -61,6 +61,7 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+fast_image_resize = "6"
 # 微软官方 2026 最新 windows-rs 0.101.0 模块化生态（全仓 24 个 crate 统一收口）
 windows = "0.101.0"
 windows-core = "0.101.0"
@@ -97,3 +98,39 @@ opt-level = 3
 
 [profile.release.package.tools3000_content_rs]
 opt-level = 3
+
+# 视觉/像素计算热点 crate 与核心 SIMD/FFT/矢量光栅底座显式启用 opt-level = 3，
+# 解锁 LLVM 自动循环向量化与展开（保持 UI 壳为 opt-level = "s" 兼顾安装包体量）
+[profile.release.package.t3k-graphics]
+opt-level = 3
+
+[profile.release.package.t3k-capture-scroll]
+opt-level = 3
+
+[profile.release.package.t3k-capture-markup]
+opt-level = 3
+
+[profile.release.package.t3k-capture-pin]
+opt-level = 3
+
+[profile.release.package.t3k-capture-record]
+opt-level = 3
+
+[profile.release.package.t3k-ocr]
+opt-level = 3
+
+[profile.release.package.t3k-media-worker]
+opt-level = 3
+
+[profile.release.package.fast_image_resize]
+opt-level = 3
+
+[profile.release.package.rustfft]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tools3000_cli]
+opt-level = "z"
+codegen-units = 1

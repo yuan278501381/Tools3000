@@ -343,25 +343,57 @@ pub fn build_element_from_drag(
             elem.has_leader_arrow = dist >= 18.0;
         }
         MarkupTool::Magnifier => {
-            // Shift+拖拽切原位同心模式（1:1 对齐 main:CaptureInteractionPolicy.h）
-            let effective_callout = p.magnifier_callout_mode && !shift_constrain;
-            elem.magnifier_callout_mode = effective_callout;
+            // Shift+拖拽切原位同心模式（1:1 对齐 9eec225:CaptureRendererMarkup.cpp:2595）
+            let dpi = ov.scene.dpi_scale.clamp(1.0, 4.0);
+            let drag_dist = ((end.x - start.x) as f32).hypot((end.y - start.y) as f32);
+            let offset_threshold = 10.0 * dpi;
+            let want_callout = p.magnifier_callout_mode && !shift_constrain;
             elem.magnifier_callout_style = p.current_magnifier_callout_style;
             elem.magnifier_show_badge = p.magnifier_show_badge;
             elem.magnifier_scale = p
                 .dynamic_magnifier_scale
                 .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
             elem.number_shape = p.current_magnifier_shape;
-            let drag_dist = ((end.x - start.x) as f32).hypot((end.y - start.y) as f32);
-            if effective_callout {
+
+            if want_callout {
                 elem.magnifier_radius = p
                     .dynamic_magnifier_radius
                     .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS);
-                if drag_dist < 18.0 {
-                    // 接入 8 向净空智能引出计算（告别边缘单击越界，[1.6]）
-                    let sel_b = crate::capture::live_window::input_handler::current_selection_rect(ov)
-                        .unwrap_or(ov.virtual_bounds);
-                    let dpi = ov.scene.dpi_scale.clamp(1.0, 4.0);
+                if drag_dist >= offset_threshold {
+                    elem.magnifier_callout_mode = true;
+                    // 引出态将大镜面中心安全钳制在选区内部，避免拉出选区半截截断
+                    if let Some(sel_b) =
+                        crate::capture::live_window::input_handler::current_selection_rect(ov)
+                    {
+                        let r_px = (elem.magnifier_radius as f32 * dpi).round() as i32;
+                        let pad = (4.0 * dpi).round() as i32;
+                        let min_x = sel_b.left + r_px + pad;
+                        let max_x = sel_b.right - r_px - pad;
+                        let min_y = sel_b.top + r_px + pad;
+                        let max_y = sel_b.bottom - r_px - pad;
+                        elem.end_pt = PointI::new(
+                            if min_x <= max_x {
+                                end.x.clamp(min_x, max_x)
+                            } else {
+                                (sel_b.left + sel_b.right) / 2
+                            },
+                            if min_y <= max_y {
+                                end.y.clamp(min_y, max_y)
+                            } else {
+                                (sel_b.top + sel_b.bottom) / 2
+                            },
+                        );
+                    }
+                } else if is_preview {
+                    // 拖拽预览刚起手 (<10*dpi) 保持原位同心，绝不提前瞬移甩出源框
+                    elem.magnifier_callout_mode = false;
+                    elem.end_pt = start;
+                } else {
+                    // 仅原地单击松手落盘时触发 8 向净空智能引出
+                    elem.magnifier_callout_mode = true;
+                    let sel_b =
+                        crate::capture::live_window::input_handler::current_selection_rect(ov)
+                            .unwrap_or(ov.virtual_bounds);
                     let local_src = PointI::new(start.x - sel_b.left, start.y - sel_b.top);
                     let local_center = t3k_capture_markup::compute_smart_magnifier_callout_center(
                         local_src,
@@ -377,7 +409,7 @@ pub fn build_element_from_drag(
                     );
                 }
             } else {
-                let dpi = ov.scene.dpi_scale.clamp(1.0, 4.0);
+                elem.magnifier_callout_mode = false;
                 let rad = if drag_dist >= 16.0 {
                     ((drag_dist / dpi).round() as i32)
                         .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS)
@@ -458,4 +490,70 @@ pub fn build_live_preview_element(
         elem.pen_points.clear();
     }
     Some(elem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnifier_drag_preview_stays_concentric_before_threshold_and_only_callouts_on_commit() {
+        let mut ov = CaptureOverlayMultiMonitor {
+            virtual_bounds: t3k_graphics::RectI::new(0, 0, 1920, 1080),
+            ..Default::default()
+        };
+        ov.scene.dpi_scale = 1.0;
+        crate::capture::live_window::input_handler::set_selection_rect(
+            &mut ov,
+            t3k_graphics::RectI::new(100, 100, 1200, 800),
+        );
+        ov.preferences.magnifier_callout_mode = true;
+        ov.preferences.dynamic_magnifier_radius = 60;
+        ov.preferences.dynamic_magnifier_scale = 2.5;
+
+        // 起手刚拖拽 4px（< 10px 阈值）：预览必须原位同心，不得提前触发 8 向甩飞
+        let preview = build_element_from_drag(
+            &ov,
+            MarkupTool::Magnifier,
+            (500, 400),
+            (504, 401),
+            &[],
+            false,
+            true,
+        )
+        .expect("preview magnifier");
+        assert!(!preview.magnifier_callout_mode);
+        assert_eq!(preview.start_pt, PointI::new(500, 400));
+        assert_eq!(preview.end_pt, PointI::new(500, 400));
+
+        // 拖远 120px 后：预览严格跟手引出
+        let dragged = build_element_from_drag(
+            &ov,
+            MarkupTool::Magnifier,
+            (500, 400),
+            (620, 400),
+            &[],
+            false,
+            true,
+        )
+        .expect("dragged magnifier");
+        assert!(dragged.magnifier_callout_mode);
+        assert_eq!(dragged.start_pt, PointI::new(500, 400));
+        assert_eq!(dragged.end_pt, PointI::new(620, 400));
+
+        // 仅在原地单击松手落盘 (is_preview = false) 时才触发 8 向智能净空引出
+        let clicked = build_element_from_drag(
+            &ov,
+            MarkupTool::Magnifier,
+            (500, 400),
+            (501, 400),
+            &[],
+            false,
+            false,
+        )
+        .expect("clicked commit magnifier");
+        assert!(clicked.magnifier_callout_mode);
+        assert_eq!(clicked.start_pt, PointI::new(500, 400));
+        assert_ne!(clicked.end_pt, PointI::new(500, 400));
+    }
 }

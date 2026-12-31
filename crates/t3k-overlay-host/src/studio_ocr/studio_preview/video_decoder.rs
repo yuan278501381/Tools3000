@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use t3k_capture_record::constants::STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX;
 use t3k_capture_record::{
     PcmStreamBuffer, StudioPreviewCanvasDimensions, compute_safe_preview_canvas_size,
     safe_clamp_f32, safe_clamp_f64,
@@ -170,38 +171,51 @@ impl RawPropVariantI64 {
     }
 }
 
-/// 轻量化 COM 指针 RAII 封装，脱离 `windows` feature 对 `Win32_Media_MediaFoundation` 的编译依赖。
-struct ComRawPtr(*mut c_void);
+/// 轻量化非空 COM 指针 RAII 封装，脱离 `windows` feature 对 `Win32_Media_MediaFoundation` 的编译依赖。
+///
+/// 内部使用 `NonNull<c_void>` 从类型系统根除空指针解引用风险。
+struct ComRawPtr(std::ptr::NonNull<c_void>);
 
 unsafe impl Send for ComRawPtr {}
 
 impl ComRawPtr {
-    unsafe fn vtbl(&self) -> *const *const c_void {
-        unsafe { *(self.0 as *const *const *const c_void) }
+    #[inline]
+    fn from_raw(ptr: *mut c_void) -> Option<Self> {
+        std::ptr::NonNull::new(ptr).map(Self)
     }
 
-    unsafe fn release_raw(ptr: *mut c_void) {
-        if !ptr.is_null() {
-            unsafe {
-                let vtbl = *(ptr as *const *const *const c_void);
+    #[inline]
+    fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
+    unsafe fn vtbl(&self) -> *const *const c_void {
+        unsafe { *(self.0.as_ptr() as *const *const *const c_void) }
+    }
+
+    unsafe fn release_raw(ptr: std::ptr::NonNull<c_void>) {
+        unsafe {
+            let raw = ptr.as_ptr();
+            let vtbl = *(raw as *const *const *const c_void);
+            if !vtbl.is_null() {
                 let f: unsafe extern "system" fn(*mut c_void) -> u32 =
                     std::mem::transmute(*vtbl.add(2));
-                let _ = f(ptr);
+                let _ = f(raw);
             }
         }
     }
 
     unsafe fn query_interface(&self, iid: &GUID) -> Option<ComRawPtr> {
-        if self.0.is_null() {
-            return None;
-        }
         unsafe {
             let vtbl = self.vtbl();
+            if vtbl.is_null() {
+                return None;
+            }
             let f: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT =
                 std::mem::transmute(*vtbl.add(0));
             let mut out: *mut c_void = null_mut();
-            if f(self.0, iid, &mut out).is_ok() && !out.is_null() {
-                Some(ComRawPtr(out))
+            if f(self.as_ptr(), iid, &mut out).is_ok() {
+                ComRawPtr::from_raw(out)
             } else {
                 None
             }
@@ -218,7 +232,6 @@ impl std::fmt::Debug for ComRawPtr {
 impl Drop for ComRawPtr {
     fn drop(&mut self) {
         unsafe { Self::release_raw(self.0) };
-        self.0 = null_mut();
     }
 }
 
@@ -324,7 +337,7 @@ unsafe fn attr_set_uint32(obj: &ComRawPtr, key: &GUID, val: u32) -> bool {
         let vtbl = obj.vtbl();
         let f: unsafe extern "system" fn(*mut c_void, *const GUID, u32) -> HRESULT =
             std::mem::transmute(*vtbl.add(21));
-        f(obj.0, key, val).is_ok()
+        f(obj.as_ptr(), key, val).is_ok()
     }
 }
 
@@ -333,7 +346,7 @@ unsafe fn attr_set_guid(obj: &ComRawPtr, key: &GUID, val: &GUID) -> bool {
         let vtbl = obj.vtbl();
         let f: unsafe extern "system" fn(*mut c_void, *const GUID, *const GUID) -> HRESULT =
             std::mem::transmute(*vtbl.add(24));
-        f(obj.0, key, val).is_ok()
+        f(obj.as_ptr(), key, val).is_ok()
     }
 }
 
@@ -343,7 +356,7 @@ unsafe fn attr_get_uint32(obj: &ComRawPtr, key: &GUID) -> Option<u32> {
         let f: unsafe extern "system" fn(*mut c_void, *const GUID, *mut u32) -> HRESULT =
             std::mem::transmute(*vtbl.add(7));
         let mut out = 0u32;
-        f(obj.0, key, &mut out).is_ok().then_some(out)
+        f(obj.as_ptr(), key, &mut out).is_ok().then_some(out)
     }
 }
 
@@ -353,7 +366,7 @@ unsafe fn attr_get_uint64(obj: &ComRawPtr, key: &GUID) -> Option<u64> {
         let f: unsafe extern "system" fn(*mut c_void, *const GUID, *mut u64) -> HRESULT =
             std::mem::transmute(*vtbl.add(8));
         let mut out = 0u64;
-        f(obj.0, key, &mut out).is_ok().then_some(out)
+        f(obj.as_ptr(), key, &mut out).is_ok().then_some(out)
     }
 }
 
@@ -362,7 +375,7 @@ unsafe fn reader_set_stream_selection(reader: &ComRawPtr, stream: u32, selected:
         let vtbl = reader.vtbl();
         let f: unsafe extern "system" fn(*mut c_void, u32, i32) -> HRESULT =
             std::mem::transmute(*vtbl.add(4));
-        f(reader.0, stream, if selected { 1 } else { 0 }).is_ok()
+        f(reader.as_ptr(), stream, if selected { 1 } else { 0 }).is_ok()
     }
 }
 
@@ -372,8 +385,8 @@ unsafe fn reader_get_current_media_type(reader: &ComRawPtr, stream: u32) -> Opti
         let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
             std::mem::transmute(*vtbl.add(6));
         let mut out = null_mut();
-        if f(reader.0, stream, &mut out).is_ok() && !out.is_null() {
-            Some(ComRawPtr(out))
+        if f(reader.as_ptr(), stream, &mut out).is_ok() {
+            ComRawPtr::from_raw(out)
         } else {
             None
         }
@@ -389,7 +402,7 @@ unsafe fn reader_set_current_media_type(
         let vtbl = reader.vtbl();
         let f: unsafe extern "system" fn(*mut c_void, u32, *mut u32, *mut c_void) -> HRESULT =
             std::mem::transmute(*vtbl.add(7));
-        f(reader.0, stream, null_mut(), media_type.0).is_ok()
+        f(reader.as_ptr(), stream, null_mut(), media_type.as_ptr()).is_ok()
     }
 }
 
@@ -402,7 +415,7 @@ unsafe fn reader_set_current_position(reader: &ComRawPtr, pos_100ns: i64) -> boo
             *const RawPropVariantI64,
         ) -> HRESULT = std::mem::transmute(*vtbl.add(8));
         let pv = RawPropVariantI64::from_i64(pos_100ns.max(0));
-        f(reader.0, &GUID_NULL, &pv).is_ok()
+        f(reader.as_ptr(), &GUID_NULL, &pv).is_ok()
     }
 }
 
@@ -426,7 +439,7 @@ unsafe fn reader_read_sample(
         let mut ts = 0i64;
         let mut sample: *mut c_void = null_mut();
         if f(
-            reader.0,
+            reader.as_ptr(),
             stream,
             0,
             &mut actual_idx,
@@ -438,7 +451,7 @@ unsafe fn reader_read_sample(
         {
             return None;
         }
-        let sample_opt = (!sample.is_null()).then_some(ComRawPtr(sample));
+        let sample_opt = ComRawPtr::from_raw(sample);
         Some((flags, ts, sample_opt))
     }
 }
@@ -457,7 +470,7 @@ unsafe fn reader_get_presentation_attribute(
             *mut RawPropVariantI64,
         ) -> HRESULT = std::mem::transmute(*vtbl.add(12));
         let mut pv = RawPropVariantI64::empty();
-        if f(reader.0, stream, key, &mut pv).is_ok() {
+        if f(reader.as_ptr(), stream, key, &mut pv).is_ok() {
             Some(pv)
         } else {
             None
@@ -471,8 +484,8 @@ unsafe fn sample_convert_to_contiguous_buffer(sample: &ComRawPtr) -> Option<ComR
         let f: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
             std::mem::transmute(*vtbl.add(41));
         let mut buf: *mut c_void = null_mut();
-        if f(sample.0, &mut buf).is_ok() && !buf.is_null() {
-            Some(ComRawPtr(buf))
+        if f(sample.as_ptr(), &mut buf).is_ok() {
+            ComRawPtr::from_raw(buf)
         } else {
             None
         }
@@ -485,8 +498,8 @@ unsafe fn sample_get_buffer_by_index(sample: &ComRawPtr, idx: u32) -> Option<Com
         let f: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT =
             std::mem::transmute(*vtbl.add(40));
         let mut buf: *mut c_void = null_mut();
-        if f(sample.0, idx, &mut buf).is_ok() && !buf.is_null() {
-            Some(ComRawPtr(buf))
+        if f(sample.as_ptr(), idx, &mut buf).is_ok() {
+            ComRawPtr::from_raw(buf)
         } else {
             None
         }
@@ -501,7 +514,7 @@ unsafe fn buffer_lock(buf: &ComRawPtr) -> Option<(*const u8, usize)> {
         let mut data: *mut u8 = null_mut();
         let mut max_len = 0u32;
         let mut cur_len = 0u32;
-        if f(buf.0, &mut data, &mut max_len, &mut cur_len).is_ok() && !data.is_null() {
+        if f(buf.as_ptr(), &mut data, &mut max_len, &mut cur_len).is_ok() && !data.is_null() {
             Some((data as *const u8, cur_len as usize))
         } else {
             None
@@ -514,7 +527,7 @@ unsafe fn buffer_unlock(buf: &ComRawPtr) {
         let vtbl = buf.vtbl();
         let f: unsafe extern "system" fn(*mut c_void) -> HRESULT =
             std::mem::transmute(*vtbl.add(4));
-        let _ = f(buf.0);
+        let _ = f(buf.as_ptr());
     }
 }
 
@@ -525,7 +538,7 @@ unsafe fn buffer2d_lock(buf2d: &ComRawPtr) -> Option<(*const u8, i32)> {
             std::mem::transmute(*vtbl.add(3));
         let mut scanline0: *mut u8 = null_mut();
         let mut pitch = 0i32;
-        if f(buf2d.0, &mut scanline0, &mut pitch).is_ok() && !scanline0.is_null() {
+        if f(buf2d.as_ptr(), &mut scanline0, &mut pitch).is_ok() && !scanline0.is_null() {
             Some((scanline0 as *const u8, pitch))
         } else {
             None
@@ -538,7 +551,7 @@ unsafe fn buffer2d_unlock(buf2d: &ComRawPtr) {
         let vtbl = buf2d.vtbl();
         let f: unsafe extern "system" fn(*mut c_void) -> HRESULT =
             std::mem::transmute(*vtbl.add(4));
-        let _ = f(buf2d.0);
+        let _ = f(buf2d.as_ptr());
     }
 }
 
@@ -550,6 +563,7 @@ pub(crate) struct DecodedBgraFrame {
     pub height: u32,
     pub timestamp_sec: f64,
     pub bgra: Vec<u8>,
+    pub is_proxy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -630,6 +644,7 @@ impl StudioVideoDecoder {
                 height: h,
                 timestamp_sec: 0.0,
                 bgra,
+                is_proxy: false,
             });
             return dec;
         }
@@ -663,10 +678,12 @@ impl StudioVideoDecoder {
 
             // 配置视频输出为 MFVideoFormat_RGB32
             let mut mt_ptr: *mut c_void = null_mut();
-            if (rt.mf_create_media_type)(&mut mt_ptr).is_err() || mt_ptr.is_null() {
+            if (rt.mf_create_media_type)(&mut mt_ptr).is_err() {
                 return Err("MFCreateMediaType failed".to_string());
             }
-            let mt = ComRawPtr(mt_ptr);
+            let Some(mt) = ComRawPtr::from_raw(mt_ptr) else {
+                return Err("MFCreateMediaType returned null".to_string());
+            };
             let _ = attr_set_guid(&mt, &MF_MT_MAJOR_TYPE, &MF_MEDIA_TYPE_VIDEO);
             let _ = attr_set_guid(&mt, &MF_MT_SUBTYPE, &MF_VIDEO_FORMAT_RGB32);
             if !reader_set_current_media_type(&reader, MF_SOURCE_READER_FIRST_VIDEO_STREAM, &mt) {
@@ -701,12 +718,23 @@ impl StudioVideoDecoder {
     }
 
     pub fn decode_frame_at_sec(&mut self, target_sec: f64) -> Option<DecodedBgraFrame> {
+        self.decode_frame_at_sec_tiered(target_sec, false)
+    }
+
+    /// 分层解码：快速拖动/播放期 (`prefer_proxy = true`) 允许按 `STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX (1360px)`
+    /// 降采样加速预览，停手/停播满 `65ms` 后由 `StudioFramePrefetcher` 自动升采样回原生全清帧 (`prefer_proxy = false`)。
+    pub fn decode_frame_at_sec_tiered(
+        &mut self,
+        target_sec: f64,
+        prefer_proxy: bool,
+    ) -> Option<DecodedBgraFrame> {
         let clamped_sec = safe_clamp_f64(target_sec, 0.0, self.duration_sec.max(0.2));
         if self.last_decoded_sec >= 0.0
             && (clamped_sec - self.last_decoded_sec).abs() < 0.015
-            && self.cached_frame.is_some()
+            && let Some(ref cached) = self.cached_frame
+            && (prefer_proxy || !cached.is_proxy)
         {
-            return self.cached_frame.clone();
+            return Some(cached.clone());
         }
         let Some(ref reader) = self.reader else {
             return self.cached_frame.clone();
@@ -756,11 +784,29 @@ impl StudioVideoDecoder {
                 if let Some(bgra) =
                     extract_bgra_from_sample(&sample, self.source_width, self.source_height, self.stride_hint)
                 {
+                    let long_edge = self.source_width.max(self.source_height);
+                    if prefer_proxy && long_edge > STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX {
+                        let scale = (STUDIO_PREVIEW_FAST_MAX_LONG_EDGE_PX as f64) / (long_edge as f64);
+                        let pw = (((self.source_width as f64) * scale).round() as u32).max(16);
+                        let ph = (((self.source_height as f64) * scale).round() as u32).max(16);
+                        let proxy_bgra = downsample_bgra(self.source_width, self.source_height, &bgra, pw, ph);
+                        if !proxy_bgra.is_empty() {
+                            decoded = Some(DecodedBgraFrame {
+                                width: pw,
+                                height: ph,
+                                timestamp_sec: sample_sec,
+                                bgra: proxy_bgra,
+                                is_proxy: true,
+                            });
+                            break;
+                        }
+                    }
                     decoded = Some(DecodedBgraFrame {
                         width: self.source_width,
                         height: self.source_height,
                         timestamp_sec: sample_sec,
                         bgra,
+                        is_proxy: false,
                     });
                     break;
                 }
@@ -781,23 +827,26 @@ impl StudioVideoDecoder {
 fn open_mf_reader(rt: &MfRuntime, path: &str) -> Result<ComRawPtr, String> {
     let mut attrs_ptr: *mut c_void = null_mut();
     unsafe {
-        if (rt.mf_create_attributes)(&mut attrs_ptr, 1).is_err() || attrs_ptr.is_null() {
+        if (rt.mf_create_attributes)(&mut attrs_ptr, 1).is_err() {
             return Err("MFCreateAttributes failed".to_string());
         }
-        let attrs = ComRawPtr(attrs_ptr);
+        let Some(attrs) = ComRawPtr::from_raw(attrs_ptr) else {
+            return Err("MFCreateAttributes returned null".to_string());
+        };
         let _ = attr_set_uint32(&attrs, &MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
         let mut wide: Vec<u16> = path.encode_utf16().collect();
         wide.push(0);
         let mut reader_ptr: *mut c_void = null_mut();
         let hr = (rt.mf_create_source_reader_from_url)(
             PCWSTR(wide.as_ptr()),
-            attrs.0,
+            attrs.as_ptr(),
             &mut reader_ptr,
         );
-        if hr.is_err() || reader_ptr.is_null() {
+        if hr.is_err() {
             return Err(format!("MFCreateSourceReaderFromURL failed: 0x{:08X}", hr.0 as u32));
         }
-        Ok(ComRawPtr(reader_ptr))
+        ComRawPtr::from_raw(reader_ptr)
+            .ok_or_else(|| "MFCreateSourceReaderFromURL returned null".to_string())
     }
 }
 
@@ -895,10 +944,12 @@ pub(crate) fn extract_audio_pcm_and_peaks(
         }
 
         let mut mt_ptr: *mut c_void = null_mut();
-        if (rt.mf_create_media_type)(&mut mt_ptr).is_err() || mt_ptr.is_null() {
+        if (rt.mf_create_media_type)(&mut mt_ptr).is_err() {
             return (None, Vec::new());
         }
-        let mt = ComRawPtr(mt_ptr);
+        let Some(mt) = ComRawPtr::from_raw(mt_ptr) else {
+            return (None, Vec::new());
+        };
         let _ = attr_set_guid(&mt, &MF_MT_MAJOR_TYPE, &MF_MEDIA_TYPE_AUDIO);
         let _ = attr_set_guid(&mt, &MF_MT_SUBTYPE, &MF_AUDIO_FORMAT_FLOAT);
         let mut is_float =
@@ -1118,6 +1169,7 @@ pub(crate) fn build_synthetic_preview_frame(w: u32, h: u32, phase_sec: f64) -> D
         height: rh,
         timestamp_sec: phase_sec,
         bgra,
+        is_proxy: false,
     }
 }
 

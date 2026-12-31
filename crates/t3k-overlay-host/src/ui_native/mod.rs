@@ -23,7 +23,6 @@ pub mod workspace_overlays;
 
 use crate::render::d2d::SharedGraphics;
 use crate::render::svg_path::IconCache;
-use crate::surface_host::on_all_windows_closed_cold_path;
 use crate::ui_native::chrome::{ensure_window_class_registered, release_cached_cursors};
 use crate::ui_native::layout_hub_win::{HUB_SLOT, LayoutHubNativeWindow};
 use crate::ui_native::quick_switch_win::{QS_SLOT, QuickSwitchNativeWindow};
@@ -36,8 +35,9 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use t3k_logging::{LogLevel, log_message};
 use t3k_window_manager::core::constants::WM_WK_INTERNAL_SLINT_EVENT;
 use t3k_window_manager::core::win_utils::{
@@ -126,6 +126,7 @@ enum UiCommand {
     KeepWorkspaceHubOnTop(bool),
     HideWorkspaceHubAndRestore(isize),
     PurgeIdleWindows,
+    PurgeIdleWindowsSync(Arc<(Mutex<bool>, Condvar)>),
 }
 
 fn event_queue() -> &'static Mutex<VecDeque<SlintUiEvent>> {
@@ -563,6 +564,13 @@ fn execute_ui_command(cmd: UiCommand) {
         UiCommand::PurgeIdleWindows => {
             purge_idle_windows_on_ui_thread();
         }
+        UiCommand::PurgeIdleWindowsSync(done) => {
+            purge_idle_windows_on_ui_thread();
+            let (lock, cv) = &*done;
+            let mut g = lock.lock().unwrap_or_else(|p| p.into_inner());
+            *g = true;
+            cv.notify_all();
+        }
     }
 }
 
@@ -666,7 +674,9 @@ fn purge_idle_windows_on_ui_thread() {
             LogLevel::Info,
             &format!("[ui_native] 已清理 {purged} 个闲置 D2D 窗体并归还显存 (any_alive={any_alive})"),
         );
-        on_all_windows_closed_cold_path();
+        // 严禁在 ui_native 后台线程直接调用主线程 TLS 相关的 on_all_windows_closed_cold_path()，
+        // 仅执行线程安全的 DXGI 缓存轻修剪，深度 GPU 设备归零统一由主 UI 线程 L2 协调完成。
+        t3k_graphics::SharedGpuContext::global().trim_cold_path();
     }
 }
 
@@ -834,6 +844,26 @@ pub fn purge_idle_windows() {
         return;
     }
     let _ = post_ui_command(UiCommand::PurgeIdleWindows);
+}
+
+/// 供主 UI 线程 L2 深度释放前同步等待 `ui_native` 线程销毁全部隐藏 D2D 窗体并释放 `UI_SHARED_GFX`（有界超时防死锁）。
+pub fn purge_idle_windows_sync(timeout_ms: u64) -> bool {
+    if !UI_STARTED.load(Ordering::Acquire) || UI_SHUTTING_DOWN.load(Ordering::Acquire) {
+        return true;
+    }
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    if !post_ui_command(UiCommand::PurgeIdleWindowsSync(Arc::clone(&done))) {
+        return false;
+    }
+    let (lock, cv) = &*done;
+    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if *guard {
+        return true;
+    }
+    let (g2, _) = cv
+        .wait_timeout_while(guard, Duration::from_millis(timeout_ms), |v| !*v)
+        .unwrap_or_else(|p| p.into_inner());
+    *g2
 }
 
 #[cfg(test)]

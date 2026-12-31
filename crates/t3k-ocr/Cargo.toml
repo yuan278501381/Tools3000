@@ -27,6 +27,7 @@ t3k-logging = { path = "../t3k-logging" }
 t3k-system = { path = "../t3k-system" }
 t3k-config = { path = "../t3k-config" }
 t3k-graphics = { path = "../t3k-graphics", optional = true }
+fast_image_resize.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex = { version = "1", optional = true }

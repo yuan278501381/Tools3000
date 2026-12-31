@@ -36,12 +36,21 @@ fn unix_now_seconds() -> i64 {
 }
 
 fn next_nonce_string() -> String {
+    let mut rnd = [0u8; 16];
+    if t3k_backup::crypto::generate_random_bytes(&mut rnd).is_ok() {
+        let mut hex = String::with_capacity(32);
+        for b in rnd {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        return hex;
+    }
     let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let ts = SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    format!("{ts}_{seq}")
+        .map(|d| d.as_nanos())
+        .unwrap_or_else(|e| e.duration().as_nanos());
+    format!("{nanos:x}_{seq}")
 }
 
 fn tr_err(

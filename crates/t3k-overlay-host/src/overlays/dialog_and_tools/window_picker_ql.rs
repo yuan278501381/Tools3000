@@ -52,7 +52,7 @@ use super::{global_quicklook_host, global_screen_window_picker};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     ensure_layered_popup_window, hide_native_window, make_backdrop_query,
-    present_layered_d2d_window, present_layered_glass_d2d_window,
+    present_layered_glass_d2d_window,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
@@ -169,7 +169,7 @@ impl ScreenWindowPicker {
 
     pub(crate) fn render_picker(&mut self) -> Result<(), String> {
         let rect = self.virtual_rect;
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_WINDOW_PICKER,
             "Tools3000 Window Picker",
@@ -178,14 +178,15 @@ impl ScreenWindowPicker {
             rect,
             false,
             false,
-            false, // WDA_NONE：对齐 main:ScreenWindowPicker.cpp，取窗高亮框无需隐身隔离
+            false,
             0,
         )?;
         let hov = self.hovered_rect;
         let info = self.picked_info.clone();
         let cursor_pt = self.cursor_pt;
         let i18n = OverlayI18n::global();
-        present_layered_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "screen_window_picker",
             hwnd,
             rect,

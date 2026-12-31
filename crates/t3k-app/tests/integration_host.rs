@@ -17,8 +17,15 @@ use t3k_extension_sdk::RpcRequest;
 use t3k_isolation::RuntimeNamespace;
 
 fn isolated_ns(tag: &str) -> RuntimeNamespace {
+    use std::sync::atomic::AtomicU64;
+    static INT_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = INT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let mut ns = RuntimeNamespace::from_lookup(|_| None);
-    ns.prefix = format!("T3kAppInt_{tag}_{}", std::process::id());
+    ns.prefix = format!("T3kAppInt_{tag}_{}_{}_{}", std::process::id(), nanos, seq);
     ns.allow_scm_service = false;
     ns
 }
@@ -147,4 +154,63 @@ fn end_to_end_rpc_dispatch_and_probe_startup_report_contract() {
     assert!(!missing_resp.ok);
     assert_eq!(missing_resp.trace_id, "e2e-404");
     assert_eq!(missing_resp.error.unwrap().code, "METHOD_NOT_FOUND");
+}
+
+#[test]
+fn probe_mode_clipboard_dir_is_unique_across_repeated_roots_and_cleans_on_drop() {
+    let mut ns = RuntimeNamespace::from_lookup(|_| None);
+    ns.prefix = format!("T3kAppInt_RepeatPin_{}", std::process::id());
+    ns.allow_scm_service = false;
+    let data_dir = std::env::temp_dir().join(&ns.prefix);
+
+    // 刻意复用同一 ns.prefix + data_dir 连续启动两次 probe root，模拟 Windows PID 复用场景
+    let clip_dir_1 = {
+        let root1 = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(
+            ns.clone(),
+            data_dir.clone(),
+        ))
+        .expect("bootstrap root1");
+        let coord1 = root1.coordinator();
+        let dir1 = coord1.clipboard_mgr().data_dir().to_path_buf();
+        let id1 = coord1
+            .clipboard_mgr()
+            .ingest_text("shared-clip-item", "", None, None);
+        assert!(id1 > 0);
+        let resp = root1.dispatch_rpc(RpcRequest {
+            method: "clipboard.togglePin".to_string(),
+            trace_id: "rp-1".to_string(),
+            payload: json!({ "id": id1 }),
+        });
+        assert!(resp.ok);
+        assert_eq!(
+            coord1.clipboard_mgr().get_item_json(id1).unwrap()["pinned"],
+            json!(true)
+        );
+        dir1
+    };
+
+    let root2 = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, data_dir))
+        .expect("bootstrap root2");
+    let coord2 = root2.coordinator();
+    let clip_dir_2 = coord2.clipboard_mgr().data_dir().to_path_buf();
+    assert_ne!(clip_dir_1, clip_dir_2);
+    let id2 = coord2
+        .clipboard_mgr()
+        .ingest_text("shared-clip-item", "", None, None);
+    assert!(id2 > 0);
+    let resp2 = root2.dispatch_rpc(RpcRequest {
+        method: "clipboard.togglePin".to_string(),
+        trace_id: "rp-2".to_string(),
+        payload: json!({ "id": id2 }),
+    });
+    assert!(resp2.ok);
+    assert_eq!(
+        coord2.clipboard_mgr().get_item_json(id2).unwrap()["pinned"],
+        json!(true)
+    );
+    assert!(
+        !clip_dir_1.exists(),
+        "probe 临时剪贴板目录未随 Coordinator 释放清理: {}",
+        clip_dir_1.display()
+    );
 }

@@ -16,6 +16,7 @@ pub(crate) mod win32_probe;
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -33,7 +34,11 @@ use t3k_gesture::{
     resolve_special_target_bypass,
 };
 use t3k_hooks::MouseHookEvent;
-use t3k_ipc::{HostEnvelope, MessageBridge, OutboundPriority};
+use t3k_ipc::{
+    DEFAULT_GESTURE_TRAIL_CAPACITY, GestureTrailRingView, GestureTrailShmSlot, HostEnvelope,
+    MessageBridge, NamedWakeEvent, OutboundPriority, SharedMemoryMapping, gesture_trail_shm_name,
+    gesture_trail_shm_total_bytes, gesture_trail_wake_event_name,
+};
 use t3k_logging::t3k_info;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::System::Threading::{
@@ -156,6 +161,59 @@ impl ColdWakeTrailBarrier {
     }
 }
 
+/// P1 -> P3 手势高频轨迹点无锁 32KB SHM 直通生产端（彻底消灭高频 `trailPoint` JSON 序列化与管道排队）。
+struct GestureTrailShmProducer {
+    _mapping: SharedMemoryMapping,
+    ring: GestureTrailRingView,
+    wake_event: NamedWakeEvent,
+}
+
+impl GestureTrailShmProducer {
+    fn create_for_namespace(ns_prefix: &str) -> Option<Self> {
+        let pid = std::process::id();
+        let shm_name = gesture_trail_shm_name(ns_prefix, pid);
+        let ev_name = gesture_trail_wake_event_name(ns_prefix, pid);
+        let total = gesture_trail_shm_total_bytes(DEFAULT_GESTURE_TRAIL_CAPACITY);
+        let mut mapping = SharedMemoryMapping::create_named_rw(&shm_name, total).ok()?;
+        let base = NonNull::new(mapping.as_mut_ptr()?)?;
+        let ring = unsafe {
+            GestureTrailRingView::init_in_buffer(base, DEFAULT_GESTURE_TRAIL_CAPACITY as u32).ok()?
+        };
+        let wake_event = NamedWakeEvent::create_named(&ev_name).ok()?;
+        Some(Self {
+            _mapping: mapping,
+            ring,
+            wake_event,
+        })
+    }
+
+    #[inline]
+    fn push_points(&self, epoch: u64, points: &[TrackPoint], timestamp_ms: u32) {
+        if points.is_empty() {
+            return;
+        }
+        for &pt in points {
+            self.ring.push_overwrite(GestureTrailShmSlot {
+                epoch,
+                x: pt.x,
+                y: pt.y,
+                flags: 0,
+                timestamp_ms,
+                _reserved: [0; 2],
+            });
+        }
+        self.wake_event.signal();
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct LastSentTrailMeta {
+    epoch: u64,
+    hud_label: String,
+    recognized: bool,
+    cancelled: bool,
+}
+
 /// 四线程无锁手势运行时控制器。
 pub struct GestureRuntime {
     shared: Arc<GestureSharedState>,
@@ -172,6 +230,8 @@ pub struct GestureRuntime {
     watchdog_cv: Arc<(Mutex<()>, Condvar)>,
     bypass_cache: Arc<Mutex<BypassEvalCache>>,
     cold_wake_barrier: Arc<Mutex<ColdWakeTrailBarrier>>,
+    trail_shm: Option<GestureTrailShmProducer>,
+    last_trail_meta: Mutex<LastSentTrailMeta>,
     keep_warm_enabled: Arc<AtomicBool>,
     packet_counter: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
@@ -216,6 +276,11 @@ impl GestureRuntime {
             Arc::clone(&shared),
             Arc::clone(&hook_filter),
         )));
+        let trail_shm = if cfg!(test) {
+            None
+        } else {
+            GestureTrailShmProducer::create_for_namespace(&registry.namespace_prefix())
+        };
         let rt = Arc::new(Self {
             shared,
             hook_filter,
@@ -231,6 +296,8 @@ impl GestureRuntime {
             watchdog_cv: Arc::new((Mutex::new(()), Condvar::new())),
             bypass_cache: Arc::new(Mutex::new(BypassEvalCache::default())),
             cold_wake_barrier: Arc::new(Mutex::new(ColdWakeTrailBarrier::default())),
+            trail_shm,
+            last_trail_meta: Mutex::new(LastSentTrailMeta::default()),
             keep_warm_enabled: Arc::new(AtomicBool::new(true)),
             packet_counter,
             running: Arc::new(AtomicBool::new(false)),
@@ -917,6 +984,14 @@ impl GestureRuntime {
                     trail_width,
                     trail_outline_width,
                 } => {
+                    if let Ok(mut meta) = self.last_trail_meta.lock() {
+                        *meta = LastSentTrailMeta {
+                            epoch,
+                            hud_label: hud_label.clone(),
+                            recognized,
+                            cancelled: false,
+                        };
+                    }
                     let pts_json: Vec<serde_json::Value> =
                         points.iter().map(|p| json!([p.x, p.y])).collect();
                     let env = HostEnvelope::cmd(
@@ -1042,6 +1117,34 @@ impl GestureRuntime {
                     recognized,
                     cancelled,
                 } => {
+                    let is_waking = self
+                        .cold_wake_barrier
+                        .lock()
+                        .ok()
+                        .is_some_and(|b| b.waking_epoch == epoch && epoch != 0);
+                    let meta_unchanged = self.last_trail_meta.lock().ok().is_some_and(|mut m| {
+                        let same = m.epoch == epoch
+                            && m.hud_label == hud_label
+                            && m.recognized == recognized
+                            && m.cancelled == cancelled;
+                        if !same {
+                            m.epoch = epoch;
+                            m.hud_label = hud_label.clone();
+                            m.recognized = recognized;
+                            m.cancelled = cancelled;
+                        }
+                        same
+                    });
+                    if !is_waking
+                        && let Some(ref shm) = self.trail_shm
+                    {
+                        shm.push_points(epoch, &points, monotonic_ms() as u32);
+                        if meta_unchanged {
+                            // 纯坐标增量走无锁 32KB SHM + NamedWakeEvent 直通 P3 高优 MMCSS 线程，
+                            // 彻底消灭高频点 JSON 序列化与命名管道排队（CPU 100% 满载跟手对标 WGestures 2）！
+                            continue;
+                        }
+                    }
                     let pts_json: Vec<serde_json::Value> =
                         points.iter().map(|p| json!([p.x, p.y])).collect();
                     let env = HostEnvelope::cmd(
@@ -1077,6 +1180,9 @@ impl GestureRuntime {
                     cancelled,
                     fade_enabled,
                 } => {
+                    if let Ok(mut meta) = self.last_trail_meta.lock() {
+                        *meta = LastSentTrailMeta::default();
+                    }
                     let env = HostEnvelope::cmd(
                         "gesture",
                         "trailEnd",

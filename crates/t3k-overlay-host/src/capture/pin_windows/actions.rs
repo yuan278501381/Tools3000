@@ -393,26 +393,62 @@ pub fn handle_pin_opacity_wheel_fine(pin_id: u64, delta: i16, fine: bool) {
     }
 }
 
-fn resync_pin_after_transform(inst: &mut PinHostInstance) {
+fn resync_pin_after_transform(
+    inst: &mut PinHostInstance,
+    geometry_changed: bool,
+    hide_batch: &mut PinHideBatch,
+) {
+    let was_collapsed = inst.collapsed;
+    let anchor_rect = if geometry_changed && was_collapsed && !inst.fold_capsule_moved {
+        inst.unfolded_rect.unwrap_or(inst.rect)
+    } else {
+        inst.rect
+    };
+    if geometry_changed {
+        if was_collapsed {
+            inst.collapsed = false;
+            inst.fold_hover_since_ms = 0;
+            inst.fold_peek.visible = false;
+            inst.unfolded_rect = None;
+            inst.fold_crop_plan = None;
+            inst.border_chrome.visible =
+                inst.border_chrome.show_border || inst.border_chrome.show_shadow;
+            hide_batch.push(
+                format!("pin_fold_{}", inst.pin_id),
+                inst.fold_peek.hwnd_raw,
+            );
+        }
+        // 旋转/翻转会改变像素坐标系，立即清空过期 OCR 行与划选框状态
+        inst.ocr_lines.clear();
+        inst.ocr_selected_rects.clear();
+        inst.ocr_selected_text.clear();
+        inst.ocr_drag_start = None;
+        inst.ocr_drag_end = None;
+        inst.ocr_selection_mode = false;
+        inst.live_ocr_auto_triggered = false;
+    }
+
     inst.ensure_hot_image_materialized();
     inst.rebuild_transformed_cache();
-    let new_w = ((inst.base_width as f32) * inst.zoom_scale)
-        .round()
-        .max(40.0) as i32;
-    let new_h = ((inst.base_height as f32) * inst.zoom_scale)
-        .round()
-        .max(40.0) as i32;
-    let cx = inst.rect.left + inst.rect.width() / 2;
-    let cy = inst.rect.top + inst.rect.height() / 2;
-    inst.rect = RectI::from_xywh(cx - new_w / 2, cy - new_h / 2, new_w, new_h);
+    if !inst.collapsed {
+        let new_w = ((inst.base_width as f32) * inst.zoom_scale)
+            .round()
+            .max(40.0) as i32;
+        let new_h = ((inst.base_height as f32) * inst.zoom_scale)
+            .round()
+            .max(40.0) as i32;
+        let cx = anchor_rect.left + anchor_rect.width() / 2;
+        let cy = anchor_rect.top + anchor_rect.height() / 2;
+        inst.rect = RectI::from_xywh(cx - new_w / 2, cy - new_h / 2, new_w, new_h);
+    }
     let _ = sync_pin_main_window(inst, false);
-    if inst.border_chrome.visible {
+    if inst.border_chrome.visible && !inst.collapsed {
         let _ = sync_pin_border_chrome(inst);
     }
-    if inst.floating_bar.visible && !inst.note_popup.open {
+    if inst.floating_bar.visible && !inst.note_popup.open && !inst.collapsed {
         let _ = sync_pin_floating_bar(inst);
     }
-    if inst.translate_bar.visible {
+    if inst.translate_bar.visible && !inst.collapsed {
         let _ = sync_pin_translate_bar_window(inst);
     }
     sync_pin_metadata_throttled(inst, true);
@@ -420,56 +456,80 @@ fn resync_pin_after_transform(inst: &mut PinHostInstance) {
 
 pub fn rotate_pin_cw(pin_id: u64) {
     stop_pin_zoom_session(pin_id, false, false);
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.rotation_deg = (inst.rotation_deg + 90).rem_euclid(360);
-        resync_pin_after_transform(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.rotation_deg = (inst.rotation_deg + 90).rem_euclid(360);
+            resync_pin_after_transform(inst, true, &mut hide_batch);
+        }
     }
+    hide_batch.execute_unlocked();
 }
 
 pub fn rotate_pin_ccw(pin_id: u64) {
     stop_pin_zoom_session(pin_id, false, false);
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.rotation_deg = (inst.rotation_deg + 270).rem_euclid(360);
-        resync_pin_after_transform(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.rotation_deg = (inst.rotation_deg + 270).rem_euclid(360);
+            resync_pin_after_transform(inst, true, &mut hide_batch);
+        }
     }
+    hide_batch.execute_unlocked();
 }
 
 pub fn flip_pin_horizontal(pin_id: u64) {
     stop_pin_zoom_session(pin_id, false, false);
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.flip_h = !inst.flip_h;
-        resync_pin_after_transform(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.flip_h = !inst.flip_h;
+            resync_pin_after_transform(inst, true, &mut hide_batch);
+        }
     }
+    hide_batch.execute_unlocked();
 }
 
 pub fn flip_pin_vertical(pin_id: u64) {
     stop_pin_zoom_session(pin_id, false, false);
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.flip_v = !inst.flip_v;
-        resync_pin_after_transform(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.flip_v = !inst.flip_v;
+            resync_pin_after_transform(inst, true, &mut hide_batch);
+        }
     }
+    hide_batch.execute_unlocked();
 }
 
 pub fn toggle_pin_grayscale(pin_id: u64) {
     stop_pin_zoom_session(pin_id, false, false);
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.grayscale = !inst.grayscale;
-        resync_pin_after_transform(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.grayscale = !inst.grayscale;
+            resync_pin_after_transform(inst, false, &mut hide_batch);
+        }
     }
+    hide_batch.execute_unlocked();
 }
 
 pub fn toggle_pin_invert(pin_id: u64) {
     stop_pin_zoom_session(pin_id, false, false);
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.inverted = !inst.inverted;
-        resync_pin_after_transform(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.inverted = !inst.inverted;
+            resync_pin_after_transform(inst, false, &mut hide_batch);
+        }
     }
+    hide_batch.execute_unlocked();
 }
 
 /// 暂停或继续动图贴图播放 (`Space` 键与右键菜单入口)。
@@ -1566,18 +1626,63 @@ pub fn copy_pin_image_to_clipboard(pin_id: u64) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PinCopyStrategy {
+    SelectedOcrText,
+    CardSourceText,
+    RenderedImage,
+}
+
+pub(crate) fn resolve_pin_copy_strategy(inst: &PinHostInstance) -> PinCopyStrategy {
+    let in_markup_or_preview =
+        !inst.markup_elements.is_empty() || inst.text_replace_mode || inst.crop_mode;
+    if !in_markup_or_preview && !inst.ocr_selected_text.is_empty() {
+        PinCopyStrategy::SelectedOcrText
+    } else if inst.is_text_card
+        && !inst.pinned_source_text.is_empty()
+        && !in_markup_or_preview
+        && !inst.translate_bar.showing_translation
+    {
+        PinCopyStrategy::CardSourceText
+    } else {
+        PinCopyStrategy::RenderedImage
+    }
+}
+
 pub fn copy_pin_ocr_or_image(pin_id: u64) -> bool {
-    let sel_text = {
+    let (strategy, sel_text, source_text_fallback) = {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances
             .get(&pin_id)
-            .map(|inst| inst.ocr_selected_text.clone())
-            .unwrap_or_default()
+            .map(|inst| {
+                let strat = resolve_pin_copy_strategy(inst);
+                (
+                    strat,
+                    if strat == PinCopyStrategy::SelectedOcrText {
+                        inst.ocr_selected_text.clone()
+                    } else {
+                        String::new()
+                    },
+                    if strat == PinCopyStrategy::CardSourceText {
+                        inst.pinned_source_text.clone()
+                    } else {
+                        String::new()
+                    },
+                )
+            })
+            .unwrap_or((PinCopyStrategy::RenderedImage, String::new(), String::new()))
     };
-    if !sel_text.is_empty() {
-        write_unicode_text_to_clipboard(&sel_text)
-    } else {
-        copy_pin_image_to_clipboard(pin_id)
+    match strategy {
+        PinCopyStrategy::SelectedOcrText => write_unicode_text_to_clipboard(&sel_text),
+        PinCopyStrategy::CardSourceText => {
+            let ok = write_unicode_text_to_clipboard(&source_text_fallback);
+            if ok {
+                let msg = OverlayI18n::global().tr("已复制原文", "Copied original text");
+                show_pin_toast(&msg);
+            }
+            ok
+        }
+        PinCopyStrategy::RenderedImage => copy_pin_image_to_clipboard(pin_id),
     }
 }
 

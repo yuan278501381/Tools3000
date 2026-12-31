@@ -59,10 +59,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    color_to_d2d, draw_themed_text_d2d, ensure_layered_popup_window, hide_native_window,
-    make_backdrop_query, now_epoch_ms, present_layered_d2d_window,
-    present_layered_glass_d2d_window, rect_f_to_d2d, release_native_presenter_for_hwnd,
-    with_overlay_gfx,
+    color_to_d2d, draw_themed_text_d2d, hide_native_window, make_backdrop_query, now_epoch_ms,
+    rect_f_to_d2d, release_native_presenter_for_hwnd, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
@@ -305,7 +303,10 @@ impl ToastHostOverlay {
 
     fn render_toast(&mut self) -> Result<(), String> {
         let rect = self.rect;
-        let hwnd = ensure_layered_popup_window(
+        let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_TOAST_OVERLAY,
             "Tools3000 Toast",
@@ -314,9 +315,13 @@ impl ToastHostOverlay {
             rect,
             true,
             true,
-            false,
+            hide_assist,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let snap = OverlayThemeHub::global().snapshot();
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale(Some(hwnd));
@@ -325,13 +330,23 @@ impl ToastHostOverlay {
         let anim_scale = self.inner.anim_scale().clamp(0.85, 1.05);
         let scale_q = (anim_scale * 1000.0).round() as u16;
         let corner = (12.0 * scale).round() as i32;
-        let res = present_layered_glass_d2d_window(
+        // DComp B 档硬件 0 重绘淡出快车道：尺寸缩放已稳态且已渲染过首帧时仅改 EffectGroup 透明度
+        if self.last_rendered_scale_q == scale_q
+            && self.last_rendered_alpha > 0
+            && crate::dcomp_surface::set_dcomp_window_opacity_fast(self.hwnd_raw, alpha_byte.max(1))
+        {
+            self.last_rendered_alpha = alpha_byte;
+            return Ok(());
+        }
+        let res = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "toast_overlay",
             hwnd,
             rect,
             corner.max(10),
             alpha_byte.max(1),
             true,
+            Some(true),
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
                 let w = rect.width().max(1) as f32;
@@ -424,6 +439,11 @@ fn render_toast_scene_with_anim_d2d(
         16.0 * s
     };
 
+    // 严格保留 DComp StaticSurface::BeginDraw 预设的图集偏移矩阵 origin_xf，严禁裸覆盖抹零！
+    let mut origin_xf = Matrix3x2::identity();
+    unsafe {
+        rt.GetTransform(&mut origin_xf);
+    }
     let cx = rect_w * 0.5;
     let cy = rect_h * 0.5;
     let sc = anim_scale.clamp(0.85, 1.05);
@@ -435,8 +455,9 @@ fn render_toast_scene_with_anim_d2d(
         m31: cx * (1.0 - sc),
         m32: cy * (1.0 - sc),
     };
+    let combined_xf = scaled_xf * origin_xf;
     unsafe {
-        rt.SetTransform(&scaled_xf);
+        rt.SetTransform(&combined_xf);
     }
 
     let caps = OverlayThemeHub::global().capabilities();
@@ -617,7 +638,7 @@ fn render_toast_scene_with_anim_d2d(
     }
     unsafe {
         rt.PopAxisAlignedClip();
-        rt.SetTransform(&Matrix3x2::identity());
+        rt.SetTransform(&origin_xf);
     }
 }
 
@@ -919,7 +940,10 @@ impl PasteQueueHostOverlay {
 
     fn render_queue(&mut self) -> Result<(), String> {
         let rect = self.rect;
-        let hwnd = ensure_layered_popup_window(
+        let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_PASTE_QUEUE_OVERLAY,
             "Tools3000 Paste Queue",
@@ -928,9 +952,13 @@ impl PasteQueueHostOverlay {
             rect,
             false,
             true,
-            false,
+            hide_assist,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+        );
         let snap = OverlayThemeHub::global().snapshot();
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale(Some(hwnd));
@@ -942,13 +970,15 @@ impl PasteQueueHostOverlay {
             display_config: self.display_config.clone(),
         };
         let corner = model.layout.corner_radius.round() as i32;
-        present_layered_glass_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "paste_queue_overlay",
             hwnd,
             rect,
             corner.max(10),
             248,
             true,
+            Some(true),
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
                 let w = rect.width().max(1) as f32;
@@ -1071,7 +1101,7 @@ impl QuickRegionMarqueeHostOverlay {
 
     fn render_marquee(&mut self) -> Result<(), String> {
         let rect = self.outer_bounds;
-        let hwnd = ensure_layered_popup_window(
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_MARQUEE_OVERLAY,
             "Tools3000 Quick Marquee",
@@ -1080,7 +1110,7 @@ impl QuickRegionMarqueeHostOverlay {
             rect,
             true,
             true,
-            true,
+            false,
             0,
         )?;
         let sel = self.marquee_rect;
@@ -1091,7 +1121,8 @@ impl QuickRegionMarqueeHostOverlay {
         ))
         .clamp(0.75, 4.0);
         let font_px = overlay_dpi_scaled_font_px(12.0, scale);
-        present_layered_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "quick_region_marquee",
             hwnd,
             rect,
@@ -1890,5 +1921,93 @@ mod tests {
         assert_eq!(pq_aff, WDA_NONE.0);
         pq.hide();
         crate::native_win::destroy_native_window("paste_queue_overlay", &mut pq.hwnd_raw);
+    }
+
+    #[test]
+    fn toast_d2d_preserves_nonzero_dcomp_atlas_offset() {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_ANTIALIAS_MODE_ALIASED, D2D1_RENDER_TARGET_PROPERTIES,
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnDemand,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        use windows::core::Interface;
+
+        let gfx = SharedGraphics::new().expect("SharedGraphics::new");
+        let palette = OverlayThemeHub::global().current_palette();
+        let style = OverlayThemeHub::global().current_floating_style();
+        let (cw, ch) = (520u32, 260u32);
+        let (ox, oy) = (96u32, 72u32);
+        let atlas_xf = Matrix3x2::translation(ox as f32, oy as f32);
+        let model = ToastSceneModel {
+            message: "[OK] DComp Atlas Offset Check".to_string(),
+            tone: ToastTone::Info,
+            opacity: 1.0,
+            scale: 1.0,
+        };
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("IWICImagingFactory");
+            let bmp = wic
+                .CreateBitmap(cw, ch, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand)
+                .expect("CreateBitmap");
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: Default::default(),
+            };
+            let wic_rt = gfx
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&bmp, &rt_props)
+                .expect("CreateWicBitmapRenderTarget");
+            let rt: ID2D1RenderTarget = wic_rt.cast().expect("cast RT");
+            rt.BeginDraw();
+            rt.SetTransform(&atlas_xf);
+            rt.PushAxisAlignedClip(
+                &crate::render::d2d::rect_f(0.0, 0.0, 320.0, 76.0),
+                D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+            render_toast_scene_with_anim_d2d(
+                &gfx, &rt, 320.0, 76.0, &model, 0.98, &palette, style, None,
+            );
+            let mut after = Matrix3x2::default();
+            rt.GetTransform(&mut after);
+            rt.PopAxisAlignedClip();
+            rt.EndDraw(None, None).expect("EndDraw");
+            assert!((after.m31 - ox as f32).abs() < 0.01);
+            assert!((after.m32 - oy as f32).abs() < 0.01);
+
+            let mut buf = vec![0u8; (cw * ch * 4) as usize];
+            bmp.CopyPixels(std::ptr::null(), cw * 4, &mut buf)
+                .expect("CopyPixels");
+            let slot_px: usize = (oy..oy + 76)
+                .flat_map(|y| (ox..ox + 320).map(move |x| (x, y)))
+                .filter(|&(x, y)| buf[((y * cw + x) * 4 + 3) as usize] > 8)
+                .count();
+            let orig_px: usize = (0..64)
+                .flat_map(|y| (0..88).map(move |x| (x, y)))
+                .filter(|&(x, y)| buf[((y * cw + x) * 4 + 3) as usize] > 8)
+                .count();
+            assert!(slot_px > 2000, "Toast 必须在非零 DComp 图集槽位内渲染, actual={slot_px}");
+            assert_eq!(orig_px, 0, "Toast 严禁抹除图集偏移向 (0,0) 泄漏绘制");
+        }
     }
 }

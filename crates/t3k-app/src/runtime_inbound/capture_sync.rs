@@ -157,7 +157,11 @@ fn parse_string_array(val: Option<&Value>) -> Vec<String> {
 
 /// 判断变更的配置键是否需要触发向活跃 P3 `OverlayHost` 广播 `capture.toolbarConfigChanged`。
 pub fn is_capture_toolbar_sync_config_key(key: &str) -> bool {
-    if key == WILDCARD_NOTIFICATION_KEY || key == "/capture" {
+    if key == WILDCARD_NOTIFICATION_KEY
+        || key == "/capture"
+        || key == "/recording"
+        || key == "/recording/hideIndicatorInCapture"
+    {
         return true;
     }
     let Some(sub) = key.strip_prefix("/capture/") else {
@@ -190,6 +194,9 @@ pub fn is_capture_toolbar_sync_config_key(key: &str) -> bool {
                 | "quality"
                 | "filenameTemplate"
                 | "floatingOverlayStyle"
+                | "hideAnnotatorToolbarInCapture"
+                | "hideGestureTrailInCapture"
+                | "hideCaptureAndAssistOverlaysInCapture"
         )
         || sub.starts_with("watermark")
         || sub.starts_with("pin")
@@ -278,6 +285,22 @@ pub fn build_capture_toolbar_config_payload(
         .get("keepEditableLayers")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let hide_rec_indicator = cfg
+        .get_value("/recording/hideIndicatorInCapture")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let hide_annotator_tb = capture_obj
+        .get("hideAnnotatorToolbarInCapture")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hide_gesture_trail = capture_obj
+        .get("hideGestureTrailInCapture")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hide_capture_assist = capture_obj
+        .get("hideCaptureAndAssistOverlaysInCapture")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let mut payload = json!({
         "toolbarOrder": norm_order,
@@ -290,6 +313,12 @@ pub fn build_capture_toolbar_config_payload(
         "keys": keys,
         "reannotateClipboardPolicy": reannotate_policy,
         "keepEditableLayers": keep_editable_layers,
+        "overlayCaptureVisibility": {
+            "hideIndicatorInCapture": hide_rec_indicator,
+            "hideAnnotatorToolbarInCapture": hide_annotator_tb,
+            "hideGestureTrailInCapture": hide_gesture_trail,
+            "hideCaptureAndAssistOverlaysInCapture": hide_capture_assist,
+        },
         "capture": capture_obj,
     });
     if let Some(k) = changed_key {

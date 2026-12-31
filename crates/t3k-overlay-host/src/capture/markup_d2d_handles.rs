@@ -652,8 +652,13 @@ pub fn draw_number_ghost_cursor_d2d(
     ghost.end_pt = ghost.start_pt;
     ghost.dpi_scale = dpi_scale.clamp(1.0, 4.0);
     let base_c = prefs.current_color;
-    // 半透明幽灵透明度（约 46%），确保落笔前清晰预览位置/字号/当前数字又不刺眼
-    ghost.color = MarkupColor::rgba(base_c.r, base_c.g, base_c.b, ((base_c.a as f32) * 0.46).round() as u8);
+    // 对齐 C++ `kNumberGhostCursorOpacity (0.72)`，清晰呈现落笔前内环/纯点/位置/数字
+    ghost.color = MarkupColor::rgba(
+        base_c.r,
+        base_c.g,
+        base_c.b,
+        ((base_c.a as f32) * t3k_capture_markup::NUMBER_GHOST_CURSOR_OPACITY).round() as u8,
+    );
     ghost.thickness = prefs.current_stroke_width.clamp(1, 32) as f32;
     ghost.fill = prefs.current_fill_mode;
     ghost.number_shape = prefs.current_number_shape;
@@ -1285,6 +1290,28 @@ pub(crate) fn draw_magnifier_d2d(
                     1.4 * sqrt_s,
                     rs.as_ref(),
                 );
+            }
+        }
+    }
+
+    // 正在拖拽拉放大镜实时预览 (`id == u64::MAX`)：仅在镜面中心叠加极克制双层细十字准星（松手落盘后消失，不污染导出）
+    if elem.id == u64::MAX {
+        let arm = (7.0 * sqrt_s).min(rx.min(ry) * 0.28).max(4.5 * sqrt_s);
+        let gap = 1.8 * sqrt_s;
+        let segs = [
+            (pt2f(dst_cx - arm, dst_cy), pt2f(dst_cx - gap, dst_cy)),
+            (pt2f(dst_cx + gap, dst_cy), pt2f(dst_cx + arm, dst_cy)),
+            (pt2f(dst_cx, dst_cy - arm), pt2f(dst_cx, dst_cy - gap)),
+            (pt2f(dst_cx, dst_cy + gap), pt2f(dst_cx, dst_cy + arm)),
+        ];
+        unsafe {
+            brush.SetColor(&dark_halo);
+            for &(a, b) in &segs {
+                rt.DrawLine(a, b, brush, 2.2 * sqrt_s, rs.as_ref());
+            }
+            brush.SetColor(&rgba(1.0, 1.0, 1.0, 0.88));
+            for &(a, b) in &segs {
+                rt.DrawLine(a, b, brush, 1.1 * sqrt_s, rs.as_ref());
             }
         }
     }

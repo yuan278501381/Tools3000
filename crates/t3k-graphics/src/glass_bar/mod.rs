@@ -35,9 +35,9 @@ use windows::core::Interface;
 use windows_numerics::Matrix3x2;
 
 use crate::image_buf::{
-    ImageBuf, PixelFormat, boost_saturation_bgra, gaussian_blur_separable, resize_area,
-    resize_bilinear,
+    ImageBuf, PixelFormat, gaussian_blur_separable, resize_area, resize_bilinear,
 };
+use crate::ops::boost_saturation_and_corridor_bgra_fast;
 use crate::palette::{FloatingOverlayStyle, SurfaceMaterial, should_use_frosted_backdrop};
 use crate::types::{GraphicsError, PointF, RectF, RectI, SizeF};
 
@@ -139,7 +139,7 @@ pub fn build_frosted_backdrop(
     let dst_w = ((src_bgra.width() as f32 * ratio).round() as u32).max(2);
     let dst_h = ((src_bgra.height() as f32 * ratio).round() as u32).max(2);
 
-    let mut out = match preset {
+    let out = match preset {
         BackdropPreset::LightFrosted => {
             let down = if dst_w != src_bgra.width() || dst_h != src_bgra.height() {
                 resize_area(&src_bgra, dst_w, dst_h)?
@@ -148,13 +148,8 @@ pub fn build_frosted_backdrop(
             };
             let sigma = compute_light_frosted_sigma(dst_w.max(dst_h));
             let mut blurred = gaussian_blur_separable(&down, sigma, sigma);
-            boost_saturation_bgra(&mut blurred, BACKDROP_VIBRANCY_BOOST);
-            for y in 0..blurred.height() {
-                for px in blurred.row_mut(y).as_chunks_mut::<4>().0 {
-                    let mapped = remap_pixel_to_luminosity_corridor(*px, is_dark);
-                    *px = mapped;
-                }
-            }
+            // 单趟融合矩阵：饱和度提振 1.22x + Luminosity 走廊 + Alpha=255
+            boost_saturation_and_corridor_bgra_fast(&mut blurred, BACKDROP_VIBRANCY_BOOST, is_dark);
             blurred
         }
         BackdropPreset::DeepVibrancy => {
@@ -175,12 +170,7 @@ pub fn build_frosted_backdrop(
                 src_bgra
             };
             let mut blurred = gaussian_blur_separable(&working, sigma_x, sigma_y);
-            for y in 0..blurred.height() {
-                for px in blurred.row_mut(y).as_chunks_mut::<4>().0 {
-                    let mapped = remap_pixel_to_luminosity_corridor(*px, is_dark);
-                    *px = mapped;
-                }
-            }
+            boost_saturation_and_corridor_bgra_fast(&mut blurred, 1.0, is_dark);
             if blur_w != dst_w || blur_h != dst_h {
                 resize_bilinear(&blurred, dst_w, dst_h)?
             } else {
@@ -189,11 +179,6 @@ pub fn build_frosted_backdrop(
         }
     };
 
-    for y in 0..out.height() {
-        for px in out.row_mut(y).as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-    }
     Some(out)
 }
 
@@ -351,6 +336,20 @@ impl GlassBackdropCache {
                     self.release_gpu_memory();
                     return false;
                 };
+                // 优先走 Direct2D 1.1 GPU 硬件毛玻璃管线（< 1ms），WARP/兼容失败时自动无缝回退 SIMD CPU 路径
+                if let Some(bmp) = crate::gpu_ops::build_frosted_backdrop_from_image_gpu(
+                    rt,
+                    &captured,
+                    query.is_dark,
+                    preset,
+                    max_long_edge,
+                ) {
+                    self.bitmap = Some(bmp);
+                    self.owner_target_raw = rt_raw;
+                    self.captured_screen_rect = query.target_screen_rect;
+                    self.captured_is_dark = query.is_dark;
+                    return true;
+                }
                 let Some(blurred) =
                     build_frosted_backdrop(&captured, query.is_dark, preset, max_long_edge)
                 else {

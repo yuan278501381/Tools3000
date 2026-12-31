@@ -20,7 +20,7 @@ use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
 use tools3000_ipc_client::HostEnvelope;
 
-use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
+use crate::capture::collage_editor::decode_image_file_wic;
 use crate::capture::live_window::screen_grab::enumerate_monitor_topology;
 use crate::capture::live_window::{
     handle_ipc_edit_image_with_sidecar, handle_ipc_toolbar_config_changed,
@@ -438,6 +438,12 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         }
         ("capture", "editImageWithSidecar") | (_, "capture.editImageWithSidecar") => {
             push_ui_command(OverlayUiCommand::EditPinWithSidecar {
+                payload: payload.clone(),
+            });
+        }
+        ("capture", "pinImageFile" | "pinGifFile" | "pasteAsPin")
+        | (_, "capture.pinImageFile" | "capture.pinGifFile" | "capture.pasteAsPin") => {
+            push_ui_command(OverlayUiCommand::PinCreateOrPaste {
                 payload: payload.clone(),
             });
         }
@@ -1478,28 +1484,19 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             }
         }
         OverlayUiCommand::CollageOpen { mode, paths } => {
-            if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                let mut tiles: Vec<ImageBuf> = paths
-                    .iter()
-                    .filter_map(|p| decode_image_file_wic(p))
-                    .collect();
-                if tiles.is_empty()
-                    && let Some(sample) = ImageBuf::new_zeroed(320, 240, PixelFormat::Bgra8Straight)
-                {
-                    tiles.push(sample);
-                }
-                g.open_with_tiles(tiles, mode);
+            let mut tiles: Vec<ImageBuf> = paths.iter().filter_map(|p| decode_image_file_wic(p)).collect();
+            if tiles.is_empty()
+                && let Some(sample) = ImageBuf::new_zeroed(320, 240, PixelFormat::Bgra8Straight)
+            {
+                tiles.push(sample);
             }
+            crate::capture::collage_editor::open_collage_editor_unlocked(tiles, mode);
         }
         OverlayUiCommand::CollageSetMode { mode } => {
-            if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                g.set_mode(mode);
-            }
+            crate::capture::collage_editor::set_collage_editor_mode_unlocked(mode);
         }
         OverlayUiCommand::CollageClose => {
-            if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                g.close();
-            }
+            crate::capture::collage_editor::close_collage_editor_unlocked();
         }
         OverlayUiCommand::StudioOpenPreview {
             path,
@@ -2159,5 +2156,26 @@ mod tests {
             "D:\\Media"
         ])));
         assert_eq!(folders, vec!["C:\\Work".to_string(), "D:\\Media".to_string()]);
+    }
+
+    #[test]
+    fn capture_pin_image_file_dispatches_to_pin_create_or_paste() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let rx = init_ui_command_channel();
+        dispatch_host_command(&HostEnvelope {
+            kind: "cmd".to_string(),
+            id: 0,
+            target: "capture".to_string(),
+            method: "pinImageFile".to_string(),
+            payload: json!({ "path": "C:\\demo\\shot.png" }),
+            trace_id: None,
+        });
+        let cmd = rx.try_recv().expect("PinCreateOrPaste command");
+        match cmd {
+            OverlayUiCommand::PinCreateOrPaste { payload } => {
+                assert_eq!(payload["path"], json!("C:\\demo\\shot.png"));
+            }
+            _ => panic!("unexpected command variant for capture.pinImageFile"),
+        }
     }
 }

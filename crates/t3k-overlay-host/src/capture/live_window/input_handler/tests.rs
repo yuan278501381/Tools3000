@@ -1022,3 +1022,100 @@ fn right_click_reset_uses_reset_hard_and_eraser_coalesces_single_stroke_undo() {
     assert!(!ov.document.can_undo());
     assert!(!ov.document.can_redo());
 }
+
+#[test]
+fn hist_063_palette_hover_ctrl_wheel_adjusts_hsv_brightness_and_shift_wheel_adjusts_opacity() {
+    use crate::capture::live_window::toolbar_layout::{
+        DEFAULT_TOOLBAR_ORDER, RecordToolbarExtras, ToolbarExtraContext, ToolbarLayoutInput,
+        solve_toolbar_layout_full,
+    };
+    use t3k_capture_grab::AspectRatioPreset;
+    use t3k_graphics::{MonitorWorkArea, RectF};
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.scene.mode = OverlayModeKind::Screenshot;
+    let sel = RectI::new(120, 120, 960, 680);
+    set_selection_rect(&mut ov, sel);
+    ov.select_markup_tool(MarkupTool::Arrow);
+    let initial = MarkupColor::rgba(200, 80, 40, 200);
+    ov.preferences.current_color = initial;
+    ov.preferences.profile_for_mut(MarkupTool::Arrow).color = initial;
+
+    let order: Vec<String> = DEFAULT_TOOLBAR_ORDER.iter().map(|s| (*s).to_string()).collect();
+    let monitors = [MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1040.0), 1.0)];
+    let layout = solve_toolbar_layout_full(
+        &ToolbarLayoutInput {
+            selection: sel,
+            mode: OverlayModeKind::Screenshot,
+            lifecycle: OverlayLifecycleState::Selected,
+            active_tool: Some(MarkupTool::Arrow),
+            prefs: &ov.preferences,
+            can_undo: false,
+            can_redo: false,
+            has_annotations: false,
+            beauty_enabled: false,
+            watermark_enabled: false,
+            aspect_ratio: AspectRatioPreset::Free,
+            toolbar_order: &order,
+            toolbar_hidden: &[],
+            has_custom_origin: false,
+            custom_origin: PointF::default(),
+            monitors: &monitors,
+            is_customizer_open: false,
+            record_format_idx: 0,
+            record_fps: 30,
+            record_bitrate_mbps: 8,
+            record_studio_mode: true,
+            record_mic: false,
+            record_sys: true,
+        },
+        RecordToolbarExtras::default(),
+        None,
+        &ToolbarExtraContext::default(),
+    );
+    let swatch_btn = layout
+        .secondary_buttons
+        .iter()
+        .find(|b| b.is_palette_indicator)
+        .expect("secondary bar palette indicator button");
+    let pt = (
+        ((swatch_btn.rect.left + swatch_btn.rect.right) * 0.5).round() as i32,
+        ((swatch_btn.rect.top + swatch_btn.rect.bottom) * 0.5).round() as i32,
+    );
+
+    let mut st = CaptureInteractionState {
+        last_toolbar_layout: layout,
+        ..Default::default()
+    };
+
+    // 1) Ctrl+上滚：提升 HSV 亮度 V（保持 Alpha 不变）
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, pt, true, false);
+    let brightened = ov.preferences.current_color;
+    assert_eq!(brightened.a, 200, "Ctrl+滚轮调亮度不应改变透明度");
+    assert!(
+        brightened.r > initial.r && brightened.g > initial.g && brightened.b > initial.b,
+        "Ctrl+上滚应同步提升 RGB 明度分量: before={initial:?}, after={brightened:?}"
+    );
+
+    // 2) Ctrl+下滚多次：降低 HSV 亮度 V（保持 Alpha 不变）
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, -120, pt, true, false);
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, -120, pt, true, false);
+    let darkened = ov.preferences.current_color;
+    assert_eq!(darkened.a, 200);
+    assert!(darkened.r < brightened.r);
+
+    // 3) Shift+上滚：调节不透明度 Alpha（保持 RGB 不变）
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, pt, false, true);
+    let op_up = ov.preferences.current_color;
+    assert_eq!((op_up.r, op_up.g, op_up.b), (darkened.r, darkened.g, darkened.b));
+    assert_eq!(op_up.a, 216);
+
+    // 4) 普通滚轮：循环 7 色预设色板
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, pt, false, false);
+    let cycled = ov.preferences.current_color;
+    assert!(POPOVER_COLOR_PALETTE.iter().any(|c| c.r == cycled.r && c.g == cycled.g && c.b == cycled.b));
+}

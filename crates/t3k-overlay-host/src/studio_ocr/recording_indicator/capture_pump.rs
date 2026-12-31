@@ -18,9 +18,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use t3k_capture_record::{CaptureRegionRect, CursorOverlay, RecordState};
+use t3k_capture_record::constants::{REC_FRAME_TIMEOUT_MS, REC_INIT_TIMEOUT_MS};
+use t3k_capture_record::{
+    CaptureRegionRect, CursorOverlay, RecordState, WindowCaptureBackendKind,
+};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ,
@@ -38,6 +41,11 @@ use crate::native_win::now_epoch_ms;
 
 use super::state_lock;
 use super::timeline_recorder::{set_timeline_recorder_paused, start_timeline_recorder};
+use super::window_capturer::{
+    DxgiHdrRegionCapturer, PrintWindowCapturer, WgcWindowCapturer,
+    fill_secure_desktop_placeholder, is_capturable_top_level_window,
+    is_desktop_temporarily_inaccessible, resolve_pump_window_backend_kind,
+};
 
 /// 倒计时归零后的 DWM 消隐门闩：仅当 65ms 消隐完成并发送 `recording.syncStart` 后释放。
 static SYNC_START_READY: AtomicBool = AtomicBool::new(true);
@@ -311,6 +319,53 @@ pub fn stop_video_frame_producer() {
 }
 
 /// 绑定 P1 返回的 `record-encode` 共享内存槽并启动持久化 DIB + 绝对 deadline 推流线程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CapturePumpFrameSource {
+    Wgc,
+    PrintWindow,
+    DxgiHdr,
+    GdiBitBlt,
+    Placeholder,
+}
+
+pub(crate) fn run_window_or_region_capture_step<FWgc, FPrint, FHdr, FGdi>(
+    strict_window_mode: bool,
+    secure_desktop_active: bool,
+    buf: &mut [u8],
+    mut try_wgc: FWgc,
+    mut try_print_window: FPrint,
+    mut try_dxgi_hdr: FHdr,
+    mut try_gdi_bitblt: FGdi,
+) -> (bool, CapturePumpFrameSource)
+where
+    FWgc: FnMut(&mut [u8]) -> bool,
+    FPrint: FnMut(&mut [u8]) -> bool,
+    FHdr: FnMut(&mut [u8]) -> bool,
+    FGdi: FnMut(&mut [u8]) -> bool,
+{
+    if secure_desktop_active {
+        return (false, CapturePumpFrameSource::Placeholder);
+    }
+    if strict_window_mode {
+        // 独立窗口模式严禁穿透回落到全屏/区域 GDI BitBlt 或 DXGI 桌面抓帧（防止录下遮挡窗体）；
+        // WGC Frame 0 尚未就绪时仅按 WGC -> PrintWindow -> 占位帧 链路退避。
+        if try_wgc(buf) {
+            return (true, CapturePumpFrameSource::Wgc);
+        }
+        if try_print_window(buf) {
+            return (true, CapturePumpFrameSource::PrintWindow);
+        }
+        return (false, CapturePumpFrameSource::Placeholder);
+    }
+    if try_dxgi_hdr(buf) {
+        return (true, CapturePumpFrameSource::DxgiHdr);
+    }
+    if try_gdi_bitblt(buf) {
+        return (true, CapturePumpFrameSource::GdiBitBlt);
+    }
+    (false, CapturePumpFrameSource::Placeholder)
+}
+
 pub fn attach_record_encode_shm(
     session_id: &str,
     shm_name: &str,
@@ -393,15 +448,56 @@ pub fn attach_record_encode_shm(
                 return;
             }
 
-            let Some(mut capturer) = PersistentGdiCapturer::new(enc_w as i32, enc_h as i32) else {
+            let (init_window_mode, init_target_hwnd, init_rect) = {
+                let g = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                (
+                    g.window_capture_mode,
+                    g.session_target_window_hwnd,
+                    g.border.target_rect,
+                )
+            };
+
+            let mut wgc_capturer: Option<WgcWindowCapturer> = None;
+            let mut print_capturer: Option<PrintWindowCapturer> = None;
+            let mut hdr_capturer: Option<DxgiHdrRegionCapturer> = None;
+            let strict_window_mode = init_window_mode && init_target_hwnd != 0;
+            let active_backend_kind =
+                resolve_pump_window_backend_kind(init_window_mode, init_target_hwnd);
+
+            if strict_window_mode {
+                let hwnd = HWND(init_target_hwnd as *mut c_void);
+                if matches!(active_backend_kind, WindowCaptureBackendKind::WgcDirect3D11)
+                    && is_capturable_top_level_window(hwnd)
+                {
+                    wgc_capturer = WgcWindowCapturer::try_new(hwnd, enc_w, enc_h, false);
+                }
+                // 即使选择了 WGC 也同步预备 PrintWindow 兜底，确保 Frame 0 尚未吐帧时不穿透桌面 BitBlt
+                print_capturer = PrintWindowCapturer::try_new(hwnd, enc_w as i32, enc_h as i32);
+            } else {
+                hdr_capturer = DxgiHdrRegionCapturer::try_new_if_hdr_monitor(
+                    init_rect.left,
+                    init_rect.top,
+                    enc_w as i32,
+                    enc_h as i32,
+                );
+            }
+
+            let mut gdi_capturer = if strict_window_mode {
+                None
+            } else {
+                PersistentGdiCapturer::new(enc_w as i32, enc_h as i32)
+            };
+            if gdi_capturer.is_none() && wgc_capturer.is_none() && print_capturer.is_none() {
                 t3k_logging::t3k_warn!("PersistentGdiCapturer 初始化失败 ({}x{})", enc_w, enc_h);
                 return;
-            };
+            }
             let Some(mut staging_img) =
                 ImageBuf::new_zeroed(enc_w, enc_h, PixelFormat::Bgra8Straight)
             else {
                 return;
             };
+            let mut last_good_frame = vec![0u8; frame_bytes];
+            let mut has_last_good_frame = false;
             let mut cursor_overlay = CursorOverlay::new();
             let mut prev_l_down = false;
             let mut prev_r_down = false;
@@ -411,6 +507,8 @@ pub fn attach_record_encode_shm(
             let mut active_elapsed = Duration::ZERO;
             let mut active_segment_start: Option<Instant> = None;
             let in_flight = Arc::new(AtomicBool::new(false));
+            let mut in_flight_since: Option<Instant> = None;
+            let mut sync_wait_since: Option<Instant> = None;
             let mut frame_idx: u64 = 0;
             let mut last_pts: i64 = -1;
             let mut fps_window_start = Instant::now();
@@ -451,7 +549,8 @@ pub fn attach_record_encode_shm(
                 }
                 set_timeline_recorder_paused(is_paused || !is_recording);
 
-                if !is_recording || !SYNC_START_READY.load(Ordering::Acquire) {
+                if !is_recording {
+                    sync_wait_since = None;
                     if let Some(seg) = active_segment_start.take() {
                         active_elapsed += seg.elapsed();
                     }
@@ -459,6 +558,22 @@ pub fn attach_record_encode_shm(
                     next_deadline = Instant::now();
                     continue;
                 }
+                if !SYNC_START_READY.load(Ordering::Acquire) {
+                    let started_wait = sync_wait_since.get_or_insert_with(Instant::now);
+                    if started_wait.elapsed().as_millis() >= REC_INIT_TIMEOUT_MS as u128 {
+                        t3k_logging::t3k_warn!(
+                            "SYNC_START_READY 等待超过 {}ms 熔断放行",
+                            REC_INIT_TIMEOUT_MS
+                        );
+                        SYNC_START_READY.store(true, Ordering::Release);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(8));
+                        next_deadline = Instant::now();
+                        continue;
+                    }
+                }
+                sync_wait_since = None;
+
                 if active_segment_start.is_none() {
                     active_segment_start = Some(Instant::now());
                     next_deadline = Instant::now();
@@ -466,19 +581,61 @@ pub fn attach_record_encode_shm(
                     fps_window_frames = 0;
                 }
                 if in_flight.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(3));
-                    continue;
+                    if let Some(since) = in_flight_since
+                        && since.elapsed().as_millis() >= REC_FRAME_TIMEOUT_MS as u128
+                    {
+                        t3k_logging::t3k_warn!(
+                            "record-encode 视频帧回调超时 {}ms，解除阻塞防死锁",
+                            REC_FRAME_TIMEOUT_MS
+                        );
+                        in_flight.store(false, Ordering::Release);
+                        in_flight_since = None;
+                    } else {
+                        std::thread::sleep(Duration::from_millis(3));
+                        continue;
+                    }
+                } else {
+                    in_flight_since = None;
                 }
 
                 // 非演播室（或 GIF）绘制真实鼠标光标 + CursorOverlay 点击波纹；演播室非 GIF 保持 Clean-Plate
                 let draw_cursor = !clean_plate_studio;
-                if let Some((cx, cy)) = capturer.capture_into_slice(
-                    rect.left,
-                    rect.top,
-                    draw_cursor,
+                let secure_desktop_active = is_desktop_temporarily_inaccessible();
+                let mut cursor_pos = (rect.left - 100, rect.top - 100);
+                let mut reused_placeholder = false;
+                let (captured_ok, _frame_src) = run_window_or_region_capture_step(
+                    strict_window_mode,
+                    secure_desktop_active,
                     staging_img.as_bytes_mut(),
-                ) {
+                    |buf| wgc_capturer.as_mut().is_some_and(|wgc| wgc.capture_into_slice(buf)),
+                    |buf| print_capturer.as_mut().is_some_and(|pw| pw.capture_into_slice(buf)),
+                    |buf| {
+                        hdr_capturer.as_mut().is_some_and(|hdr| {
+                            hdr.capture_region_into_slice(
+                                rect.left,
+                                rect.top,
+                                enc_w,
+                                enc_h,
+                                buf,
+                            )
+                        })
+                    },
+                    |buf| {
+                        if let Some(ref mut gdi) = gdi_capturer
+                            && let Some(pos) =
+                                gdi.capture_into_slice(rect.left, rect.top, draw_cursor, buf)
+                        {
+                            cursor_pos = pos;
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                );
+
+                if captured_ok {
                     if draw_cursor && show_click_effects {
+                        let (cx, cy) = cursor_pos;
                         let now_ms = now_epoch_ms();
                         let l_down = unsafe {
                             (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
@@ -503,78 +660,92 @@ pub fn attach_record_encode_shm(
                         let _ = cursor_overlay
                             .apply_to_frame(&mut staging_img, reg, cx, cy, now_ms, false, true);
                     }
+                    let src_b = staging_img.as_bytes();
+                    if src_b.len() >= frame_bytes {
+                        last_good_frame[..frame_bytes].copy_from_slice(&src_b[..frame_bytes]);
+                        has_last_good_frame = true;
+                    }
+                } else {
+                    // UAC 安全桌面 / 锁屏 / 暂空抓帧：补发上一有效帧或 TV-Black 占位帧，保证视频 PTS 与音频严格同步不断流
+                    reused_placeholder = fill_secure_desktop_placeholder(
+                        &last_good_frame,
+                        has_last_good_frame,
+                        &mut staging_img.as_bytes_mut()[..frame_bytes],
+                    );
+                }
 
-                    let bytes = staging_img.as_bytes();
-                    if bytes.len() >= frame_bytes {
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), slot_ptr, frame_bytes);
+                let bytes = staging_img.as_bytes();
+                if bytes.len() >= frame_bytes {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), slot_ptr, frame_bytes);
+                    }
+                    std::sync::atomic::fence(Ordering::SeqCst);
+
+                    let cur_elapsed = active_elapsed
+                        + active_segment_start
+                            .map(|s| s.elapsed())
+                            .unwrap_or(Duration::ZERO);
+                    let elapsed_ms = cur_elapsed.as_millis() as u64;
+                    let elapsed_pts =
+                        (cur_elapsed.as_secs_f64() * (safe_fps as f64)).round() as i64;
+                    let pts = elapsed_pts.max(last_pts + 1);
+                    last_pts = pts;
+                    let is_key = frame_idx.is_multiple_of((safe_fps as u64) * 2);
+                    frame_idx += 1;
+                    fps_window_frames += 1;
+
+                    in_flight.store(true, Ordering::Release);
+                    in_flight_since = Some(Instant::now());
+                    let fl_cb = Arc::clone(&in_flight);
+                    let sent = OverlayIpcClient::global().delegate_to_worker(
+                        "record-encode",
+                        "video-frame",
+                        json!({
+                            "sessionId": sid,
+                            "pts": pts,
+                            "width": enc_w,
+                            "height": enc_h,
+                            "stride": stride,
+                            "pixelFormat": "bgra32",
+                            "isKeyFrame": is_key,
+                            "reusePreviousFrame": reused_placeholder
+                        }),
+                        move |_| {
+                            fl_cb.store(false, Ordering::Release);
+                        },
+                    );
+
+                    let win_secs = fps_window_start.elapsed().as_secs_f64();
+                    let mut eff_fps_opt = None;
+                    if win_secs >= 1.0 {
+                        eff_fps_opt = Some((fps_window_frames as f64) / win_secs);
+                        fps_window_start = Instant::now();
+                        fps_window_frames = 0;
+                    }
+
+                    let mut disk_opt = None;
+                    if last_disk_check.elapsed() >= Duration::from_secs(3) {
+                        last_disk_check = Instant::now();
+                        disk_opt = Some(probe_disk_storage_budget(&output_path, bitrate_mbps));
+                    }
+
+                    if sent == 0 {
+                        in_flight.store(false, Ordering::Release);
+                        in_flight_since = None;
+                    } else if let Ok(mut g) = state_lock().lock()
+                        && g.visible
+                        && g.session_id == sid
+                    {
+                        g.frame_count = frame_idx;
+                        g.floating_bar.elapsed_ms = elapsed_ms;
+                        if let Some(ef) = eff_fps_opt {
+                            g.effective_fps = ef;
+                            g.performance_limited =
+                                frame_idx > (safe_fps as u64) && ef < (safe_fps as f64) * 0.82;
                         }
-                        std::sync::atomic::fence(Ordering::SeqCst);
-
-                        let cur_elapsed = active_elapsed
-                            + active_segment_start
-                                .map(|s| s.elapsed())
-                                .unwrap_or(Duration::ZERO);
-                        let elapsed_ms = cur_elapsed.as_millis() as u64;
-                        let elapsed_pts =
-                            (cur_elapsed.as_secs_f64() * (safe_fps as f64)).round() as i64;
-                        let pts = elapsed_pts.max(last_pts + 1);
-                        last_pts = pts;
-                        let is_key = frame_idx.is_multiple_of((safe_fps as u64) * 2);
-                        frame_idx += 1;
-                        fps_window_frames += 1;
-
-                        in_flight.store(true, Ordering::Release);
-                        let fl_cb = Arc::clone(&in_flight);
-                        let sent = OverlayIpcClient::global().delegate_to_worker(
-                            "record-encode",
-                            "video-frame",
-                            json!({
-                                "sessionId": sid,
-                                "pts": pts,
-                                "width": enc_w,
-                                "height": enc_h,
-                                "stride": stride,
-                                "pixelFormat": "bgra32",
-                                "isKeyFrame": is_key,
-                                "reusePreviousFrame": false
-                            }),
-                            move |_| {
-                                fl_cb.store(false, Ordering::Release);
-                            },
-                        );
-
-                        let win_secs = fps_window_start.elapsed().as_secs_f64();
-                        let mut eff_fps_opt = None;
-                        if win_secs >= 1.0 {
-                            eff_fps_opt = Some((fps_window_frames as f64) / win_secs);
-                            fps_window_start = Instant::now();
-                            fps_window_frames = 0;
-                        }
-
-                        let mut disk_opt = None;
-                        if last_disk_check.elapsed() >= Duration::from_secs(3) {
-                            last_disk_check = Instant::now();
-                            disk_opt = Some(probe_disk_storage_budget(&output_path, bitrate_mbps));
-                        }
-
-                        if sent == 0 {
-                            in_flight.store(false, Ordering::Release);
-                        } else if let Ok(mut g) = state_lock().lock()
-                            && g.visible
-                            && g.session_id == sid
-                        {
-                            g.frame_count = frame_idx;
-                            g.floating_bar.elapsed_ms = elapsed_ms;
-                            if let Some(ef) = eff_fps_opt {
-                                g.effective_fps = ef;
-                                g.performance_limited =
-                                    frame_idx > (safe_fps as u64) && ef < (safe_fps as f64) * 0.82;
-                            }
-                            if let Some((warn, rem)) = disk_opt {
-                                g.storage_warning = warn;
-                                g.estimated_remaining_sec = rem;
-                            }
+                        if let Some((warn, rem)) = disk_opt {
+                            g.storage_warning = warn;
+                            g.estimated_remaining_sec = rem;
                         }
                     }
                 }
@@ -594,4 +765,127 @@ pub fn attach_record_encode_shm(
     *video_producer_slot()
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(VideoFrameProducerHandle { stop, join });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_capture_record::select_window_capture_backend;
+
+    #[test]
+    fn window_capture_pump_selects_wgc_backend_for_valid_window_and_falls_back_cleanly() {
+        assert_eq!(
+            resolve_pump_window_backend_kind(true, 0),
+            WindowCaptureBackendKind::GdiRegionFallback
+        );
+        assert_eq!(
+            resolve_pump_window_backend_kind(false, 0x1234usize),
+            WindowCaptureBackendKind::GdiRegionFallback
+        );
+        assert_eq!(
+            select_window_capture_backend(true, true, true, true),
+            WindowCaptureBackendKind::WgcDirect3D11
+        );
+        assert_eq!(
+            select_window_capture_backend(true, true, false, true),
+            WindowCaptureBackendKind::PrintWindow
+        );
+        // 测试当前桌面可见顶层窗口或桌面 HWND 不崩溃
+        let desktop_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
+        assert!(!desktop_hwnd.0.is_null());
+        let _ = is_desktop_temporarily_inaccessible();
+    }
+
+    #[test]
+    fn capture_pump_emits_placeholder_frame_when_secure_desktop_blocks_capture() {
+        let mut last_good = vec![0u8; 64 * 4];
+        for px in last_good.as_chunks_mut::<4>().0 {
+            px[0] = 90;
+            px[1] = 140;
+            px[2] = 210;
+            px[3] = 255;
+        }
+        let mut out = vec![0u8; 64 * 4];
+
+        // 1. 若尚无有效历史帧，安全桌面阻塞时填充 TV-Black 安全暗底占位帧 [16,16,16,255]
+        let reused_empty = fill_secure_desktop_placeholder(&last_good, false, &mut out);
+        assert!(!reused_empty);
+        assert_eq!(&out[0..4], &[16, 16, 16, 255]);
+
+        // 2. 已有历史有效帧时，安全桌面切入期间补发上一帧占位，确保视频 PTS 不断流
+        let reused_prev = fill_secure_desktop_placeholder(&last_good, true, &mut out);
+        assert!(reused_prev);
+        assert_eq!(&out[0..4], &[90, 140, 210, 255]);
+    }
+
+    #[test]
+    fn window_mode_never_falls_through_to_gdi_bitblt_when_wgc_frame0_unready() {
+        let mut gdi_called = 0usize;
+        let mut hdr_called = 0usize;
+        let mut pw_called = 0usize;
+        let mut dummy = vec![0u8; 16];
+
+        // 1. 窗口模式下 WGC Frame 0 尚未吐帧，但 PrintWindow 可用：优先走 PrintWindow，严禁触碰 BitBlt/HDR
+        let (ok1, src1) = run_window_or_region_capture_step(
+            true,
+            false,
+            &mut dummy,
+            |_| false,
+            |_| {
+                pw_called += 1;
+                true
+            },
+            |_| {
+                hdr_called += 1;
+                true
+            },
+            |_| {
+                gdi_called += 1;
+                true
+            },
+        );
+        assert!(ok1);
+        assert_eq!(src1, CapturePumpFrameSource::PrintWindow);
+        assert_eq!(pw_called, 1);
+        assert_eq!(gdi_called, 0);
+        assert_eq!(hdr_called, 0);
+
+        // 2. 窗口模式下 WGC Frame 0 未就绪且 PrintWindow 也暂空：必须落入占位帧路径，仍然禁止穿透桌面 BitBlt
+        let (ok2, src2) = run_window_or_region_capture_step(
+            true,
+            false,
+            &mut dummy,
+            |_| false,
+            |_| false,
+            |_| {
+                hdr_called += 1;
+                true
+            },
+            |_| {
+                gdi_called += 1;
+                true
+            },
+        );
+        assert!(!ok2);
+        assert_eq!(src2, CapturePumpFrameSource::Placeholder);
+        assert_eq!(gdi_called, 0);
+        assert_eq!(hdr_called, 0);
+
+        // 3. 非窗口区域模式下，HDR 不可用时才回落 GDI BitBlt
+        let (ok3, src3) = run_window_or_region_capture_step(
+            false,
+            false,
+            &mut dummy,
+            |_| false,
+            |_| false,
+            |_| false,
+            |_| {
+                gdi_called += 1;
+                true
+            },
+        );
+        assert!(ok3);
+        assert_eq!(src3, CapturePumpFrameSource::GdiBitBlt);
+        assert_eq!(gdi_called, 1);
+    }
 }

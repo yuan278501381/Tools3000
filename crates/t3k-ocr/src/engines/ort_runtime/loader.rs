@@ -19,7 +19,90 @@ pub struct DynamicOrtRuntime {
 unsafe impl Send for DynamicOrtRuntime {}
 unsafe impl Sync for DynamicOrtRuntime {}
 
+/// 校验 DLL 文件是否具备合法的 Windows PE 头与宿主匹配架构（`x86_64` / `aarch64`）。
+pub fn is_valid_pe_dll_file(dll_path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(dll_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 64 {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(dll_path) else {
+        return false;
+    };
+    use std::io::Read;
+    let to_read = (meta.len() as usize).min(4096);
+    let mut buf = vec![0u8; to_read];
+    let Ok(n) = f.read(&mut buf) else {
+        return false;
+    };
+    let data = &buf[..n];
+    if data.len() < 64 || &data[0..2] != b"MZ" {
+        return false;
+    }
+    let lfanew = u32::from_le_bytes([data[0x3C], data[0x3D], data[0x3E], data[0x3F]]) as usize;
+    if lfanew + 6 > data.len() || &data[lfanew..lfanew + 4] != b"PE\0\0" {
+        return false;
+    }
+    let machine = u16::from_le_bytes([data[lfanew + 4], data[lfanew + 5]]);
+    #[cfg(target_arch = "x86_64")]
+    const EXPECTED_MACHINE: u16 = 0x8664;
+    #[cfg(target_arch = "aarch64")]
+    const EXPECTED_MACHINE: u16 = 0xAA64;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const EXPECTED_MACHINE: u16 = 0;
+
+    EXPECTED_MACHINE == 0 || machine == EXPECTED_MACHINE
+}
+
 impl DynamicOrtRuntime {
+    /// 按 `<app_dir>/onnxruntime.dll` -> `<models_dir>/runtime/onnxruntime.dll` 顺序探测可用运行时路径。
+    pub fn resolve_dll_path_with_dirs(
+        app_dir: Option<&Path>,
+        model_dir: Option<&Path>,
+    ) -> Option<PathBuf> {
+        if let Some(app) = app_dir {
+            let candidate = app.join(ORT_DEFAULT_DLL_NAME);
+            if is_valid_pe_dll_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if let Some(mdir) = model_dir {
+            let candidate = mdir.join("runtime").join(ORT_DEFAULT_DLL_NAME);
+            if is_valid_pe_dll_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// 按当前可执行文件目录 -> `<models_dir>/runtime/onnxruntime.dll` 顺序探测可用运行时路径。
+    pub fn resolve_dll_path(model_dir: Option<&Path>) -> Option<PathBuf> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        Self::resolve_dll_path_with_dirs(exe_dir.as_deref(), model_dir)
+    }
+
+    /// 优先从应用目录按需安全加载 `onnxruntime.dll`；若应用目录未部署则回退至 `<models_dir>/runtime/onnxruntime.dll`。
+    pub fn load_from_application_or_model_dir(
+        model_dir: Option<&Path>,
+        api_version: u32,
+    ) -> Result<Self, OcrError> {
+        if let Ok(rt) = Self::load_from_application_dir(api_version) {
+            return Ok(rt);
+        }
+        if let Some(mdir) = model_dir {
+            let runtime_dll = mdir.join("runtime").join(ORT_DEFAULT_DLL_NAME);
+            if is_valid_pe_dll_file(&runtime_dll) {
+                return Self::load_from_path(&runtime_dll, api_version);
+            }
+        }
+        Err(OcrError::EngineUnavailable(
+            "onnxruntime.dll not found in application directory or models/ocr/runtime".to_string(),
+        ))
+    }
+
     /// 仅从应用自身目录（`LOAD_LIBRARY_SEARCH_APPLICATION_DIR`）安全按需加载 `onnxruntime.dll`，
     /// 彻底防御 DLL 劫持并保证冷启 0 预载。
     pub fn load_from_application_dir(api_version: u32) -> Result<Self, OcrError> {

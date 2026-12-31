@@ -423,6 +423,9 @@ impl DCompCompositorState {
         is_recognized: bool,
         fade_alpha: f32,
     ) -> bool {
+        let Ok(_dcomp_draw_guard) = crate::dcomp_surface::try_lock_dcomp_surface_draw() else {
+            return false;
+        };
         let mut offset = POINT::default();
         let dxgi_surf: IDXGISurface = match unsafe { surface.BeginDraw(None, &mut offset) } {
             Ok(s) => s,
@@ -842,6 +845,9 @@ impl DCompCompositorState {
         let Some(ref back) = self.toast_back else {
             return false;
         };
+        let Ok(_dcomp_draw_guard) = crate::dcomp_surface::try_lock_dcomp_surface_draw() else {
+            return false;
+        };
         let mut offset = POINT::default();
         let dxgi_surf: IDXGISurface = match unsafe { back.BeginDraw(None, &mut offset) } {
             Ok(s) => s,
@@ -1048,6 +1054,8 @@ impl Drop for DCompCompositorState {
     fn drop(&mut self) {
         self.release_surfaces_and_trim();
         unsafe {
+            let _ = self.trail_visual.SetEffect(None);
+            let _ = self.toast_visual.SetEffect(None);
             let _ = self._target.SetRoot(None);
             let _ = self.dcomp_device.Commit();
         }
@@ -1090,5 +1098,25 @@ mod tests {
         let clamped = clamp_layered_fallback_rect_avoiding_fullscreen(full, virt);
         assert_eq!(clamped.width(), 2559);
         assert_eq!(clamped.height(), 1439);
+    }
+
+    #[test]
+    fn dcomp_compositor_surface_draw_serializes_with_global_draw_lock() {
+        // 确保与 dcomp_surface::try_lock_dcomp_surface_draw() 共用同一串行锁，防止手势线程与主线程并发 BeginDraw (0x88980801)
+        let guard = crate::dcomp_surface::try_lock_dcomp_surface_draw().expect("acquire draw lock");
+        let entered_on_other = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entered_c = std::sync::Arc::clone(&entered_on_other);
+        let jh = std::thread::spawn(move || {
+            let _g = crate::dcomp_surface::try_lock_dcomp_surface_draw().expect("acquire draw lock");
+            entered_c.store(true, std::sync::atomic::Ordering::Release);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        assert!(
+            !entered_on_other.load(std::sync::atomic::Ordering::Acquire),
+            "持锁期间另一线程不得进入 IDCompositionSurface::BeginDraw 临界区"
+        );
+        drop(guard);
+        jh.join().expect("thread join");
+        assert!(entered_on_other.load(std::sync::atomic::Ordering::Acquire));
     }
 }

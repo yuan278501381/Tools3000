@@ -12,14 +12,16 @@
 
 use std::collections::VecDeque;
 
-use fast_image_resize::images::Image as FirImage;
-use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use serde::{Deserialize, Serialize};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 
 use crate::distance_transform::compute_seam_feather_weights;
 use crate::fft_phase::{PhaseCorrelateOptions, phase_correlate_images};
 use crate::scroll_1d::{compute_absdiff_stats, compute_frame_texture_std};
+use crate::spill_store::{
+    ScrollDiskSpillStore, ScrollSpillChunkHandle, decode_pan_snapshot_blob,
+    encode_pan_snapshot_blob,
+};
 use crate::zncc_match::{find_primary_and_secondary_peaks, zncc_match_gray_u8};
 
 pub const PAN_SEAM_FEATHER_PX: f32 = 5.0;
@@ -40,10 +42,18 @@ pub enum PanAddResult {
 }
 
 #[derive(Debug, Clone)]
+enum PanUndoPayload {
+    Resident {
+        previous: ImageBuf,
+        canvas: ImageBuf,
+        valid_mask: Vec<u8>,
+    },
+    Spilled(ScrollSpillChunkHandle),
+}
+
+#[derive(Debug, Clone)]
 struct PanUndoSnapshot {
-    previous: ImageBuf,
-    canvas: ImageBuf,
-    valid_mask: Vec<u8>,
+    payload: PanUndoPayload,
     position: (i32, i32),
     last_view_rect: RectI,
     approx_bytes: usize,
@@ -60,6 +70,7 @@ pub struct ScrollPanCanvas {
     last_add_new_pixels: usize,
     undo_stack: VecDeque<PanUndoSnapshot>,
     undo_bytes: usize,
+    spill_store: ScrollDiskSpillStore,
 }
 
 impl Default for ScrollPanCanvas {
@@ -80,7 +91,23 @@ impl ScrollPanCanvas {
             last_add_new_pixels: 0,
             undo_stack: VecDeque::new(),
             undo_bytes: 0,
+            spill_store: ScrollDiskSpillStore::new(),
         }
+    }
+
+    pub fn with_spill_base_dir(base_dir: &std::path::Path, threshold_bytes: usize) -> Self {
+        Self {
+            spill_store: ScrollDiskSpillStore::with_base_dir(base_dir, threshold_bytes),
+            ..Self::new()
+        }
+    }
+
+    pub fn spill_store(&self) -> &ScrollDiskSpillStore {
+        &self.spill_store
+    }
+
+    pub const fn resident_undo_bytes(&self) -> usize {
+        self.undo_bytes
     }
 
     pub fn image(&self) -> Option<&ImageBuf> {
@@ -116,10 +143,31 @@ impl ScrollPanCanvas {
         let Some(snap) = self.undo_stack.pop_back() else {
             return false;
         };
-        self.undo_bytes = self.undo_bytes.saturating_sub(snap.approx_bytes);
-        self.previous = Some(snap.previous);
-        self.canvas = Some(snap.canvas);
-        self.valid_mask = snap.valid_mask;
+        let (previous, canvas, valid_mask) = match snap.payload {
+            PanUndoPayload::Resident {
+                previous,
+                canvas,
+                valid_mask,
+            } => {
+                self.undo_bytes = self.undo_bytes.saturating_sub(snap.approx_bytes);
+                (previous, canvas, valid_mask)
+            }
+            PanUndoPayload::Spilled(handle) => {
+                let restored = self
+                    .spill_store
+                    .restore_bytes(&handle)
+                    .ok()
+                    .and_then(|blob| decode_pan_snapshot_blob(&blob));
+                self.spill_store.remove_chunk(&handle);
+                let Some(decoded) = restored else {
+                    return false;
+                };
+                decoded
+            }
+        };
+        self.previous = Some(previous);
+        self.canvas = Some(canvas);
+        self.valid_mask = valid_mask;
         self.position = snap.position;
         self.last_view_rect = snap.last_view_rect;
         self.last_add_new_pixels = 0;
@@ -284,9 +332,11 @@ impl ScrollPanCanvas {
         let approx_bytes = prev.as_bytes().len() + canvas.as_bytes().len() + self.valid_mask.len();
         self.undo_bytes += approx_bytes;
         self.undo_stack.push_back(PanUndoSnapshot {
-            previous: prev.clone(),
-            canvas: canvas.clone(),
-            valid_mask: self.valid_mask.clone(),
+            payload: PanUndoPayload::Resident {
+                previous: prev.clone(),
+                canvas: canvas.clone(),
+                valid_mask: self.valid_mask.clone(),
+            },
             position: self.position,
             last_view_rect: self.last_view_rect,
             approx_bytes,
@@ -295,47 +345,42 @@ impl ScrollPanCanvas {
             || (self.undo_bytes > PAN_MAX_UNDO_BYTES && self.undo_stack.len() > 1)
         {
             if let Some(evicted) = self.undo_stack.pop_front() {
-                self.undo_bytes = self.undo_bytes.saturating_sub(evicted.approx_bytes);
+                match evicted.payload {
+                    PanUndoPayload::Resident { .. } => {
+                        self.undo_bytes = self.undo_bytes.saturating_sub(evicted.approx_bytes);
+                    }
+                    PanUndoPayload::Spilled(handle) => {
+                        self.spill_store.remove_chunk(&handle);
+                    }
+                }
+            }
+        }
+        // 当常驻撤销栈超过 32MB 阈值时，将最旧常驻快照溢写到磁盘临时目录
+        if self.undo_bytes > self.spill_store.threshold_bytes() {
+            for snap in &mut self.undo_stack {
+                if self.undo_bytes <= self.spill_store.threshold_bytes() {
+                    break;
+                }
+                if let PanUndoPayload::Resident {
+                    previous,
+                    canvas,
+                    valid_mask,
+                } = &snap.payload
+                {
+                    let blob = encode_pan_snapshot_blob(previous, canvas, valid_mask);
+                    if let Ok(handle) = self.spill_store.spill_bytes(&blob) {
+                        self.undo_bytes = self.undo_bytes.saturating_sub(snap.approx_bytes);
+                        snap.payload = PanUndoPayload::Spilled(handle);
+                    }
+                }
             }
         }
     }
 }
 
-/// 基于 `fast_image_resize` 的 SIMD 加速高质量图像缩放（自动兼容 x64 与 ARM64 NEON）。
+/// 基于统一通用层 `t3k_graphics::ops` 的 SIMD 加速高质量图像缩放（自动兼容 x64 AVX2 与 ARM64 NEON）。
 pub fn resize_image_high_quality(src: &ImageBuf, dst_w: u32, dst_h: u32) -> Option<ImageBuf> {
-    if src.width() == 0 || src.height() == 0 || dst_w == 0 || dst_h == 0 {
-        return None;
-    }
-    if src.width() == dst_w && src.height() == dst_h {
-        return Some(src.to_tight());
-    }
-
-    let tight = src.to_tight();
-    let pixel_type = match tight.format() {
-        PixelFormat::Gray8 => PixelType::U8,
-        PixelFormat::Bgr8 => PixelType::U8x3,
-        PixelFormat::Bgra8Straight | PixelFormat::Bgra8Premul => PixelType::U8x4,
-    };
-
-    let src_img = FirImage::from_vec_u8(
-        tight.width(),
-        tight.height(),
-        tight.as_bytes().to_vec(),
-        pixel_type,
-    )
-    .ok()?;
-    let mut dst_img = FirImage::new(dst_w, dst_h, pixel_type);
-    let mut resizer = Resizer::new();
-    let filter = if dst_w < tight.width() || dst_h < tight.height() {
-        FilterType::Box
-    } else {
-        FilterType::CatmullRom
-    };
-    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
-    resizer.resize(&src_img, &mut dst_img, Some(&options)).ok()?;
-
-    let stride = (dst_w as usize) * tight.format().bytes_per_pixel();
-    ImageBuf::from_vec(dst_w, dst_h, stride, tight.format(), dst_img.into_vec())
+    t3k_graphics::ops::resize_high_quality_simd(src, dst_w, dst_h)
 }
 
 /// 粗匹配（多路 2D FFT 相位相关 + 去边缘核心区 FFT + 活跃块兜底）+ 精匹配（多块 ZNCC + 静态UI自屏蔽重叠验真）联合位移估计。

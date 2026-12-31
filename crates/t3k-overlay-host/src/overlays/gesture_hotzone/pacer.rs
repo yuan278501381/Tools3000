@@ -170,7 +170,17 @@ impl NativeGesturePacer {
     }
 
     /// 两阶段节拍等待：返回 `true` 表示已到达可呈现截止点；返回 `false` 表示被唤醒事件或窗口消息提前打断。
+    #[allow(dead_code)]
     pub fn wait_or_pace(&mut self, wake_event: HANDLE) -> bool {
+        self.wait_or_pace_with_extra(wake_event, None)
+    }
+
+    /// 两阶段节拍等待（支持附加跨进程 SHM NamedWakeEvent 直唤句柄，0 延迟排空高频轨迹点）。
+    pub fn wait_or_pace_with_extra(
+        &mut self,
+        wake_event: HANDLE,
+        extra_wake: Option<HANDLE>,
+    ) -> bool {
         if self.phase == PacerPhase::Idle {
             return false;
         }
@@ -223,12 +233,21 @@ impl NativeGesturePacer {
                 unsafe {
                     let _ = SetWaitableTimer(self.timer_handle, &due, 0, None, None, false);
                 }
-                let mut handles = [HANDLE::default(); 2];
+                let mut handles = [HANDLE::default(); 3];
                 let mut count = 0usize;
-                let has_wake = !wake_event.is_invalid() && !wake_event.0.is_null();
-                if has_wake {
+                let mut wake_slots = 0u32;
+                if !wake_event.is_invalid() && !wake_event.0.is_null() {
                     handles[count] = wake_event;
                     count += 1;
+                    wake_slots += 1;
+                }
+                if let Some(ew) = extra_wake
+                    && !ew.is_invalid()
+                    && !ew.0.is_null()
+                {
+                    handles[count] = ew;
+                    count += 1;
+                    wake_slots += 1;
                 }
                 handles[count] = self.timer_handle;
                 count += 1;
@@ -247,7 +266,7 @@ impl NativeGesturePacer {
                 if wait_res == WAIT_EVENT(WAIT_OBJECT_0.0 + (count as u32)) {
                     return false;
                 }
-                if has_wake && wait_res == WAIT_OBJECT_0 {
+                if wake_slots > 0 && wait_res.0 < WAIT_OBJECT_0.0 + wake_slots {
                     return false;
                 }
             } else {

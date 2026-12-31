@@ -633,12 +633,16 @@ jobs:
             Copy-Item -LiteralPath $src -Destination (Join-Path "deploy_dist" $b) -Force
           }
 
-          foreach ($SubDir in @("resources", "i18n\locales")) {
+          foreach ($SubDir in @("resources")) {
             if (Test-Path -LiteralPath $SubDir) {
               $dstDir = Join-Path "deploy_dist" $SubDir
               New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
               Copy-Item -Path (Join-Path $SubDir "*") -Destination $dstDir -Recurse -Force
             }
+          }
+          $RedundantGenDir = Join-Path "deploy_dist" "resources\generated"
+          if (Test-Path -LiteralPath $RedundantGenDir) {
+            Remove-Item -LiteralPath $RedundantGenDir -Recurse -Force
           }
           foreach ($LicFile in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
             if (Test-Path -LiteralPath $LicFile -PathType Leaf) {

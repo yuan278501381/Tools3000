@@ -22,11 +22,14 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect,
 };
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowThreadProcessId, SetCursorPos, WindowFromPoint,
+};
 
 use crate::native_win::{crop_image_buf, query_primary_work_area};
 
@@ -151,7 +154,23 @@ pub fn is_point_inside_capture_rect(pt: (i32, i32), capture_rect: RectI) -> bool
         && pt.1 <= capture_rect.bottom - inset
 }
 
-/// 在捕获框内部挑选避开全部 UI 热区的安全落点，供自动滚动启动/恢复时安全移入光标。
+/// 检查屏幕坐标是否命中本进程（`Tools3000_Overlay.exe`）的非穿透浮窗（含快捷键提示条/控制栏/Dock/Popover）。
+fn is_point_on_own_process_window(pt: (i32, i32)) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    unsafe {
+        let hwnd = WindowFromPoint(POINT { x: pt.0, y: pt.1 });
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
+/// 在捕获框内部挑选避开全部 UI 热区与本进程非穿透浮窗的安全落点，供自动滚动启动/恢复时安全移入光标。
 pub fn compute_safe_cursor_point(capture_rect: RectI, zones: &ScrollUiHotZones) -> (i32, i32) {
     let cap_w = capture_rect.width().max(1);
     let cap_h = capture_rect.height().max(1);
@@ -165,7 +184,13 @@ pub fn compute_safe_cursor_point(capture_rect: RectI, zones: &ScrollUiHotZones) 
         (clamp_x(capture_rect.left + (cap_w * 65) / 100), clamp_y(capture_rect.top + (cap_h * 62) / 100)),
         (clamp_x(capture_rect.left + (cap_w * 25) / 100), clamp_y(capture_rect.top + (cap_h * 70) / 100)),
         (clamp_x(capture_rect.left + (cap_w * 75) / 100), clamp_y(capture_rect.top + (cap_h * 25) / 100)),
+        (clamp_x((capture_rect.left + capture_rect.right) / 2), clamp_y(capture_rect.top + (cap_h * 60) / 100)),
     ];
+    for pt in candidates {
+        if !is_point_in_ui_hot_zone(zones, pt) && !is_point_on_own_process_window(pt) {
+            return pt;
+        }
+    }
     for pt in candidates {
         if !is_point_in_ui_hot_zone(zones, pt) {
             return pt;
@@ -174,46 +199,66 @@ pub fn compute_safe_cursor_point(capture_rect: RectI, zones: &ScrollUiHotZones) 
     candidates[0]
 }
 
+/// 自动滚动发轮前的光标定位裁决。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorPrepareOutcome {
+    /// 光标已在目标选区安全位置，可立即发滚轮。
+    Ready,
+    /// 已通过 `SetCursorPos` 将光标移入安全区，须非阻塞等待约 45ms 让 Windows 切换窗口滚轮路由后再发滚轮。
+    MovedNeedsSettle,
+    /// 用户主动将光标停留在控制栏/Dock 热区上，本步温和让步绝不打空计为假触底。
+    BlockedByUiHotZone,
+}
+
 /// 发送自动滚动前校验光标位置：
-/// - 若 `nudge_into_rect` 为 true 且光标在捕获框外或落入 UI 热区，自动将光标移至捕获框内部安全区；
-/// - 若光标当前悬停在控制栏/Dock/Popover/Loupe 热区内（且非刚启动强制入区），返回 `false` 暂停本步发轮防打空假触底。
+/// - 若 `nudge_into_rect` 为 true 且光标在捕获框外或落入 UI 热区/本进程浮窗，自动移至捕获框内部安全区并要求短暂沉降；
+/// - 若光标当前悬停在控制栏/Dock/Popover/Loupe 热区内（且非刚启动强制入区），返回 `BlockedByUiHotZone` 让步防打空假触底。
 pub fn prepare_cursor_for_auto_scroll(
     capture_rect: RectI,
     zones: &ScrollUiHotZones,
     nudge_into_rect: &mut bool,
-) -> bool {
+) -> CursorPrepareOutcome {
     if cfg!(test) {
         *nudge_into_rect = false;
-        return true;
+        return CursorPrepareOutcome::Ready;
     }
     let mut cur = POINT::default();
     if unsafe { GetCursorPos(&mut cur).is_err() } {
-        return true;
+        return CursorPrepareOutcome::Ready;
     }
     let pt = (cur.x, cur.y);
     let inside = is_point_inside_capture_rect(pt, capture_rect);
     let in_hot = is_point_in_ui_hot_zone(zones, pt);
+    let on_own = is_point_on_own_process_window(pt);
     if *nudge_into_rect {
         *nudge_into_rect = false;
-        if !inside || in_hot {
+        if !inside || in_hot || on_own {
             let safe = compute_safe_cursor_point(capture_rect, zones);
             unsafe {
                 let _ = SetCursorPos(safe.0, safe.1);
             }
-            return !is_point_in_ui_hot_zone(zones, safe);
+            return if is_point_in_ui_hot_zone(zones, safe) {
+                CursorPrepareOutcome::BlockedByUiHotZone
+            } else {
+                CursorPrepareOutcome::MovedNeedsSettle
+            };
         }
     } else if in_hot {
         // 用户主动将光标移入悬浮控制栏/Dock 上方操作按钮 -> 让步本步自动滚动，绝不打空计为触底！
-        return false;
-    } else if !inside {
-        // 自动滚动中若光标仍在选区外，先入区再发滚轮避免滚动到无关窗口
+        return CursorPrepareOutcome::BlockedByUiHotZone;
+    } else if !inside || on_own {
+        // 自动滚动中若光标仍在选区外或落在自身提示窗上，先入区等待路由生效再发滚轮
         let safe = compute_safe_cursor_point(capture_rect, zones);
         unsafe {
             let _ = SetCursorPos(safe.0, safe.1);
         }
-        return !is_point_in_ui_hot_zone(zones, safe);
+        return if is_point_in_ui_hot_zone(zones, safe) {
+            CursorPrepareOutcome::BlockedByUiHotZone
+        } else {
+            CursorPrepareOutcome::MovedNeedsSettle
+        };
     }
-    true
+    CursorPrepareOutcome::Ready
 }
 
 /// 发送垂直滚轮亚刻度单位（正=向上，负=向下；`120` = 1 格）。
@@ -529,6 +574,10 @@ impl AutoScrollRecoverySm {
 pub enum AutoScrollStepPhase {
     #[default]
     ReadyToScroll,
+    /// `SetCursorPos` 将光标移入目标区后短暂非阻塞等待（~45ms），确保 Windows 完成窗口滚轮路由切换。
+    WaitingCursorSettle {
+        ready_at_ms: u64,
+    },
     WaitingScrollDelay {
         ready_at_ms: u64,
     },
@@ -567,14 +616,15 @@ impl Default for AutoScrollRuntime {
 
 impl AutoScrollRuntime {
     pub fn for_capture_height(cap_h: i32) -> Self {
-        let wheel_units = if cap_h < 260 {
+        // 保守起手步长，杜绝高 DPI 首步猛滚 3 格直接超调失配；首帧匹配成功后由闭环比例自适应加速
+        let wheel_units = if cap_h < 280 {
             90
-        } else if cap_h < 360 {
+        } else if cap_h < 520 {
             WHEEL_DELTA_UNIT
-        } else if cap_h < 680 {
-            WHEEL_DELTA_UNIT * 2
+        } else if cap_h < 900 {
+            180
         } else {
-            WHEEL_DELTA_UNIT * 3
+            WHEEL_DELTA_UNIT * 2
         };
         Self {
             wheel_units,
@@ -1322,6 +1372,16 @@ impl VerticalStitchSession {
 
     /// 推入新帧并执行双向追踪（含上滚越顶扩图）+ 加固 2/3 + 侧边栏抑制 + 容错重锚状态机。
     pub fn push_frame(&mut self, frame: &ImageBuf, now_ms: u64) -> VerticalPushOutcome {
+        self.push_frame_with_transition(frame, None, now_ms)
+    }
+
+    /// 带可选预计算 `ScrollFrameTransition` 的推帧入口（供自动滚动闭环复用，杜绝同帧二次重复匹配）。
+    pub fn push_frame_with_transition(
+        &mut self,
+        frame: &ImageBuf,
+        precomputed_tr: Option<ScrollFrameTransition>,
+        now_ms: u64,
+    ) -> VerticalPushOutcome {
         let bgr = frame.convert_to(PixelFormat::Bgr8).to_tight();
         if self.records.is_empty() {
             self.width = bgr.width();
@@ -1381,7 +1441,7 @@ impl VerticalStitchSession {
             };
         }
 
-        let tr = analyze_frame_transition(&prev, &bgr);
+        let tr = precomputed_tr.unwrap_or_else(|| analyze_frame_transition(&prev, &bgr));
 
         // 1. 正常正向匹配
         if tr.matched

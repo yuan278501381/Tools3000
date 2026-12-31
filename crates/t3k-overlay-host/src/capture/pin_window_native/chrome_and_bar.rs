@@ -776,8 +776,16 @@ pub(crate) fn build_floating_bar_items(
             push_icon(
                 &mut raw_items,
                 FloatingBarCmd::Ocr,
-                VectorIconId::ActionExtractText,
-                i18n.tr("提取文字 (Ctrl+T)", "Extract Text (Ctrl+T)"),
+                if inst.is_text_card && !inst.pinned_source_text.is_empty() {
+                    VectorIconId::ToolText
+                } else {
+                    VectorIconId::ActionExtractText
+                },
+                if inst.is_text_card && !inst.pinned_source_text.is_empty() {
+                    i18n.tr("划选原文 (Ctrl+T)", "Select Text (Ctrl+T)")
+                } else {
+                    i18n.tr("提取文字 (Ctrl+T)", "Extract Text (Ctrl+T)")
+                },
                 inst.ocr_selection_mode,
                 false,
             );
@@ -789,20 +797,30 @@ pub(crate) fn build_floating_bar_items(
                 inst.translate_bar.visible,
                 false,
             );
-            push_icon(
-                &mut raw_items,
-                FloatingBarCmd::TextReplace,
-                VectorIconId::TextReplaceEdit,
-                i18n.tr("原位改字", "In-Place Text Edit"),
-                inst.text_replace_mode,
-                false,
-            );
+            if !inst.is_text_card {
+                push_icon(
+                    &mut raw_items,
+                    FloatingBarCmd::TextReplace,
+                    VectorIconId::TextReplaceEdit,
+                    i18n.tr("原位改字", "In-Place Text Edit"),
+                    inst.text_replace_mode,
+                    false,
+                );
+            }
             push_div(&mut raw_items);
             push_icon(
                 &mut raw_items,
                 FloatingBarCmd::Copy,
                 VectorIconId::ActionCopy,
-                i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)"),
+                if inst.is_text_card
+                    && !inst.pinned_source_text.is_empty()
+                    && inst.markup_elements.is_empty()
+                    && !inst.translate_bar.showing_translation
+                {
+                    i18n.tr("复制原文 (Ctrl+C)", "Copy Text (Ctrl+C)")
+                } else {
+                    i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)")
+                },
                 false,
                 false,
             );
@@ -1225,7 +1243,10 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
     };
     inst.floating_bar.win_rect = win_rect;
 
-    let hwnd = ensure_layered_popup_window(
+    let hide_assist = crate::capture_visibility::should_exclude_from_capture(
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
+    let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
         &mut inst.floating_bar.hwnd_raw,
         CLASS_PIN_FLOATING_BAR,
         "Tools3000 Pin Floating Bar",
@@ -1234,9 +1255,13 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
         win_rect,
         false,
         true,
-        false,
+        hide_assist,
         inst.pin_id as isize,
     )?;
+    crate::capture_visibility::apply_category_display_affinity(
+        hwnd,
+        crate::capture_visibility::OverlayCaptureVisibilityCategory::CaptureAndAssist,
+    );
     register_hwnd_pin_id(hwnd, inst.pin_id);
 
     let snap = OverlayThemeHub::global().snapshot();
@@ -1254,13 +1279,15 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
     let material = crate::theme_sync::to_graphics_material(snap.surface_material);
     let transparency_enabled = snap.capabilities.transparency_enabled;
 
-    let res = present_layered_glass_d2d_window(
+    let res = crate::dcomp_surface::present_dcomp_or_layered_glass_window(
+        crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
         &format!("pin_bar_{}", inst.pin_id),
         hwnd,
         win_rect,
         10,
         250,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             let bw = bar_w as f32;

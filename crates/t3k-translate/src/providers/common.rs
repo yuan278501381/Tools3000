@@ -113,10 +113,7 @@ pub fn sha256_hex_lower(data: &[u8]) -> String {
 pub fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
     mac.update(data);
-    let bytes = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    out
+    mac.finalize().into_bytes().into()
 }
 
 pub fn hmac_sha256_hex_lower(key: &[u8], data: &[u8]) -> String {

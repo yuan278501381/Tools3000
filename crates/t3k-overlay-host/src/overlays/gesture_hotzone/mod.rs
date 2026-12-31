@@ -455,6 +455,9 @@ impl GestureTrailOverlay {
             b.rect.left + b.rect.width().max(24),
             b.rect.top + b.rect.height().max(24),
         );
+        let hide_gesture = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
+        );
         let hwnd = ensure_layered_popup_window(
             &mut self.hwnd_raw,
             CLASS_GESTURE_TRAIL,
@@ -464,9 +467,13 @@ impl GestureTrailOverlay {
             rect,
             true,
             true,
-            false,
+            hide_gesture,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
+        );
         let pts = self.points.clone();
         let hud = self.hud_label.clone();
         let code = self.gesture_code.clone();
@@ -833,7 +840,10 @@ impl HotZoneIndicatorOverlay {
         if !rect.is_valid() {
             return Ok(());
         }
-        let hwnd = ensure_layered_popup_window(
+        let hide_gesture = crate::capture_visibility::should_exclude_from_capture(
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
+        );
+        let hwnd = crate::dcomp_surface::ensure_dcomp_popup_window(
             &mut self.hwnd_raw,
             CLASS_HOT_ZONE_INDICATOR,
             "Tools3000 HotZone",
@@ -842,16 +852,21 @@ impl HotZoneIndicatorOverlay {
             rect,
             true,
             true,
-            true,
+            hide_gesture,
             0,
         )?;
+        crate::capture_visibility::apply_category_display_affinity(
+            hwnd,
+            crate::capture_visibility::OverlayCaptureVisibilityCategory::GestureTrail,
+        );
         let zone = self.active_zone;
         let dpi_scale = self.dpi_scale.clamp(1.0, 4.0);
         let dwell = self.dwell_progress;
         let pulsed = self.pulsed || self.state.hover_fired_for_entry;
         let action_label = self.action_label.clone();
 
-        present_layered_d2d_window(
+        crate::dcomp_surface::present_dcomp_or_layered_d2d_window(
+            crate::dcomp_surface::OverlaySurfaceTier::StaticSurface,
             "hot_zone_indicator",
             hwnd,
             rect,
@@ -1191,6 +1206,10 @@ mod tests {
         trail.clear();
         crate::native_win::destroy_native_window("gesture_trail_overlay", &mut trail.hwnd_raw);
 
+        // 1. 开发测试默认策略：手势轨迹与热区指示均默认允许第三方截取 (WDA_NONE)
+        crate::capture_visibility::reset_policy_for_test(
+            crate::capture_visibility::OverlayCaptureVisibilityPolicy::default(),
+        );
         let mut hz = HotZoneIndicatorOverlay::default();
         hz.show_zone(HotZone::TopRight, RectI::new(0, 0, 1920, 1080));
         let mut hz_aff = 0xFFFFu32;
@@ -1201,6 +1220,21 @@ mod tests {
             )
             .expect("GetWindowDisplayAffinity(hot_zone_indicator)");
         }
+        assert_eq!(hz_aff, WDA_NONE.0);
+
+        // 2. 开启 /capture/hideGestureTrailInCapture 后实时热切换至安全防捕获亲和性
+        let hide_policy = crate::capture_visibility::OverlayCaptureVisibilityPolicy {
+            hide_gesture_trail: true,
+            ..Default::default()
+        };
+        crate::capture_visibility::set_policy_and_reapply(hide_policy);
+        unsafe {
+            GetWindowDisplayAffinity(
+                HWND(hz.hwnd_raw as *mut std::ffi::c_void),
+                &mut hz_aff,
+            )
+            .expect("GetWindowDisplayAffinity(hot_zone_indicator after toggle)");
+        }
         let caps = t3k_system::RuntimeCapabilitiesHub::global().snapshot();
         let expected = crate::native_win::resolve_safe_display_affinity(
             true,
@@ -1208,6 +1242,9 @@ mod tests {
             caps.os_build,
         );
         assert_eq!(hz_aff, expected.0);
+        crate::capture_visibility::reset_policy_for_test(
+            crate::capture_visibility::OverlayCaptureVisibilityPolicy::default(),
+        );
         hz.hide();
         crate::native_win::destroy_native_window("hot_zone_indicator", &mut hz.hwnd_raw);
     }

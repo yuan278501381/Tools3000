@@ -11,12 +11,14 @@
 //!    无 Shift `/` 进历史活画布 & `,`/`.` 翻页、`Shift+/` (`?`) 展开快捷键表、方向键/WASD 分流）。
 
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use t3k_capture_grab::{AspectRatioPreset, HitArea, OverlayLifecycleState, OverlayModeKind};
 use t3k_capture_markup::{
     BeautyBackgroundType, BeautyMacTheme, BeautyShellOptions, BeautyShellStyle, MarkupColor,
-    MarkupPreferences, MarkupTool,
+    MarkupPreferences, MarkupTool, WatermarkAnchor, WatermarkMode, WatermarkRenderer,
 };
 use t3k_config::ConfigStore;
 use t3k_graphics::first_run_guide::CAPTURE_FIRST_RUN_GUIDE_TIP_ID;
@@ -194,11 +196,52 @@ pub fn resolve_sandbox_config_path() -> PathBuf {
     }
 }
 
-/// 读取当前沙箱 JSON 配置根节点。
+#[derive(Default)]
+struct CachedCaptureConfigRoot {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    value: Option<Value>,
+}
+
+fn capture_config_cache() -> &'static Mutex<CachedCaptureConfigRoot> {
+    static CACHE: OnceLock<Mutex<CachedCaptureConfigRoot>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(CachedCaptureConfigRoot::default()))
+}
+
+/// 主动失效截图配置内存快照缓存（写入磁盘或外部热同步配置后调用）。
+pub fn invalidate_capture_config_cache() {
+    if let Ok(mut g) = capture_config_cache().lock() {
+        g.value = None;
+    }
+}
+
+/// 读取当前沙箱 JSON 配置根节点（带文件 `(path, len, mtime)` 内存快照缓存，热路径 0 磁盘读取与 JSON 反序列化）。
 pub fn load_capture_config_root() -> Value {
+    let cfg_path = resolve_sandbox_config_path();
+    let meta = std::fs::metadata(&cfg_path).ok();
+    let cur_len = meta.as_ref().map_or(0, |m| m.len());
+    let cur_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+
+    if let Ok(g) = capture_config_cache().lock()
+        && let Some(ref cached) = g.value
+        && g.path == cfg_path
+        && g.len == cur_len
+        && g.modified == cur_mtime
+    {
+        return cached.clone();
+    }
+
     let ns = t3k_isolation::RuntimeNamespace::from_env();
     let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
-    load_sandbox_config_from_dir(&app_dir)
+    let fresh = load_sandbox_config_from_dir(&app_dir);
+    if let Ok(mut g) = capture_config_cache().lock() {
+        g.path = cfg_path;
+        g.len = cur_len;
+        g.modified = cur_mtime;
+        g.value = Some(fresh.clone());
+    }
+    fresh
 }
 
 fn beauty_style_from_str(raw: &str) -> BeautyShellStyle {
@@ -388,9 +431,123 @@ pub fn load_runtime_prefs_from_config(store: &ConfigStore) -> CaptureRuntimePref
             .to_ascii_lowercase(),
         copy_to_clipboard: store.get_or("/capture/copyToClipboard", true),
         save_to_file: store.get_or("/capture/saveToFile", false),
-        region_cycle_key: store.get_or("/capture/regionHistoryCycleKey", "R".to_string()),
+        region_cycle_key: store
+            .get_value("/capture/regionHistoryKey")
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                store.get_value("/capture/regionHistoryCycleKey").and_then(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+            })
+            .unwrap_or_else(|| "R".to_string()),
         first_run_guide_dismissed,
         action_shortcuts,
+    }
+}
+
+fn parse_watermark_mode_value(val: &Value) -> Option<WatermarkMode> {
+    if let Some(n) = val.as_i64() {
+        return Some(match n {
+            0 => WatermarkMode::ImageLogo,
+            1 => WatermarkMode::CornerText,
+            _ => WatermarkMode::TiledTraceability,
+        });
+    }
+    if let Some(s) = val.as_str() {
+        return Some(match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "image_logo" | "imagelogo" | "image" | "logo" => WatermarkMode::ImageLogo,
+            "1" | "corner_text" | "cornertext" | "corner" | "text" => WatermarkMode::CornerText,
+            _ => WatermarkMode::TiledTraceability,
+        });
+    }
+    None
+}
+
+fn parse_watermark_anchor_value(val: &Value) -> Option<WatermarkAnchor> {
+    if let Some(n) = val.as_i64() {
+        return Some(match n {
+            0 => WatermarkAnchor::TopLeft,
+            1 => WatermarkAnchor::TopRight,
+            2 => WatermarkAnchor::BottomLeft,
+            3 => WatermarkAnchor::BottomRight,
+            4 => WatermarkAnchor::Center,
+            _ => WatermarkAnchor::CustomFree,
+        });
+    }
+    if let Some(s) = val.as_str() {
+        return Some(match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "top_left" | "topleft" => WatermarkAnchor::TopLeft,
+            "1" | "top_right" | "topright" => WatermarkAnchor::TopRight,
+            "2" | "bottom_left" | "bottomleft" => WatermarkAnchor::BottomLeft,
+            "3" | "bottom_right" | "bottomright" => WatermarkAnchor::BottomRight,
+            "4" | "center" => WatermarkAnchor::Center,
+            _ => WatermarkAnchor::CustomFree,
+        });
+    }
+    None
+}
+
+/// 从 `ConfigStore` 水合截屏水印配置（SSOT 扁平键 `/capture/watermark*` 优先，单向兼容迁移旧嵌套键 `/capture/watermark/*`）。
+pub fn load_watermark_from_config(store: &ConfigStore, ov: &mut CaptureOverlayMultiMonitor) {
+    let policy_forced = store.get_or("/capture/watermarkPolicyForced", false);
+    let enabled = WatermarkRenderer::is_global_enabled(store, policy_forced);
+    ov.watermark_enabled = enabled;
+    ov.watermark_config.enabled = enabled;
+    ov.watermark_config.policy_forced = policy_forced;
+
+    if let Some(v) = store
+        .get_value("/capture/watermarkMode")
+        .or_else(|| store.get_value("/capture/watermark/mode"))
+        && let Some(m) = parse_watermark_mode_value(&v)
+    {
+        ov.watermark_config.mode = m;
+    }
+    if let Some(v) = store
+        .get_value("/capture/watermarkAnchor")
+        .or_else(|| store.get_value("/capture/watermark/anchor"))
+        && let Some(a) = parse_watermark_anchor_value(&v)
+    {
+        ov.watermark_config.anchor = a;
+    }
+
+    let img_path = store
+        .get_value("/capture/watermarkImagePath")
+        .or_else(|| store.get_value("/capture/watermark/imagePath"))
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .unwrap_or_default();
+    ov.watermark_config.image_path = img_path;
+
+    let wm_text = store
+        .get_value("/capture/watermarkText")
+        .or_else(|| store.get_value("/capture/watermark/textTemplate"))
+        .or_else(|| store.get_value("/capture/watermark/text"))
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default();
+    if !wm_text.trim().is_empty() {
+        ov.watermark_config.text_template = wm_text;
+    }
+
+    if let Some(opa) = store
+        .get_value("/capture/watermarkOpacity")
+        .or_else(|| store.get_value("/capture/watermark/opacity"))
+        .and_then(|v| v.as_f64())
+    {
+        ov.watermark_config.opacity = opa.clamp(0.03, 1.0) as f32;
+    }
+    if let Some(sc) = store
+        .get_value("/capture/watermarkScale")
+        .or_else(|| store.get_value("/capture/watermark/scale"))
+        .and_then(|v| v.as_f64())
+    {
+        ov.watermark_config.scale = sc.clamp(0.35, 3.0) as f32;
     }
 }
 
@@ -426,20 +583,8 @@ pub fn load_all_capture_prefs_into_overlay(
         store.get_or("/capture/showShortcutHints", true),
     );
 
-    // 水印开关与文本/图片路径加载
-    ov.watermark_enabled = store.get_or("/capture/watermark/enabled", false);
-    ov.watermark_config.enabled = ov.watermark_enabled;
-    ov.watermark_config.image_path = store.get_or("/capture/watermark/imagePath", String::new());
-    let wm_text: String = store.get_or("/capture/watermark/textTemplate", String::new());
-    if !wm_text.trim().is_empty() {
-        ov.watermark_config.text_template = wm_text;
-    }
-    ov.watermark_config.opacity = store
-        .get_or("/capture/watermark/opacity", ov.watermark_config.opacity as f64)
-        .clamp(0.03, 1.0) as f32;
-    ov.watermark_config.scale = store
-        .get_or("/capture/watermark/scale", ov.watermark_config.scale as f64)
-        .clamp(0.4, 3.0) as f32;
+    // 水印配置按扁平键 SSOT 加载（兼容迁移旧嵌套键 `/capture/watermark/*`）
+    load_watermark_from_config(&store, ov);
 
     // 同步水合 `/recording/*` 录屏准备栏全量配置（1:1 对齐 main:PluginEntry.cpp::buildRecordSetupFromConfig）
     load_recording_setup_from_store(&store, ov);
@@ -576,7 +721,11 @@ pub fn persist_recording_config_patch_to_path(
         let _ = std::fs::create_dir_all(parent);
     }
     let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
-    atomic_write_bytes(cfg_path, &bytes, false).map_err(|e| e.to_string())
+    let res = atomic_write_bytes(cfg_path, &bytes, false);
+    if res.is_ok() {
+        invalidate_capture_config_cache();
+    }
+    res.map_err(|e| e.to_string())
 }
 
 /// 将准备栏非单次录屏配置变更即时原子落盘并通知 P1 同步。
@@ -687,6 +836,7 @@ impl CapturePrefsFlushSnapshot {
         }
         let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
         atomic_write_bytes(&cfg_path, &bytes, false).map_err(|e| e.to_string())?;
+        invalidate_capture_config_cache();
 
         if OverlayIpcClient::global().has_pipe_session() {
             let _ = OverlayIpcClient::global().notify_host(
@@ -767,6 +917,47 @@ pub fn apply_toolbar_config_changed_payload(
     }
     if let Some(v) = payload.get("sizeUnit").and_then(Value::as_str) {
         ov.size_unit_dp = v.eq_ignore_ascii_case("dp");
+    }
+    if let Some(v) = payload
+        .get("regionHistoryKey")
+        .or_else(|| payload.get("regionHistoryCycleKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        ov.runtime_prefs.region_cycle_key = v.to_string();
+    }
+    if let Some(v) = payload.get("watermarkPolicyForced").and_then(Value::as_bool) {
+        ov.watermark_config.policy_forced = v;
+        if v {
+            ov.watermark_enabled = true;
+            ov.watermark_config.enabled = true;
+        }
+    }
+    if let Some(v) = payload.get("watermarkEnabled").and_then(Value::as_bool) {
+        let eff = v || ov.watermark_config.policy_forced;
+        ov.watermark_enabled = eff;
+        ov.watermark_config.enabled = eff;
+    }
+    if let Some(v) = payload.get("watermarkMode").and_then(parse_watermark_mode_value) {
+        ov.watermark_config.mode = v;
+    }
+    if let Some(v) = payload.get("watermarkAnchor").and_then(parse_watermark_anchor_value) {
+        ov.watermark_config.anchor = v;
+    }
+    if let Some(v) = payload.get("watermarkText").and_then(Value::as_str)
+        && !v.trim().is_empty()
+    {
+        ov.watermark_config.text_template = v.to_string();
+    }
+    if let Some(v) = payload.get("watermarkImagePath").and_then(Value::as_str) {
+        ov.watermark_config.image_path = v.trim().to_string();
+    }
+    if let Some(v) = payload.get("watermarkOpacity").and_then(Value::as_f64) {
+        ov.watermark_config.opacity = v.clamp(0.03, 1.0) as f32;
+    }
+    if let Some(v) = payload.get("watermarkScale").and_then(Value::as_f64) {
+        ov.watermark_config.scale = v.clamp(0.35, 3.0) as f32;
     }
     if let Some(keys) = payload
         .get("keys")
@@ -1393,5 +1584,64 @@ mod recording_setup_regression_tests {
         assert_eq!(ov.record_zoom_effect_mode, 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hist_063_and_hist_070_load_ssot_region_key_and_flat_watermark_keys_with_legacy_fallback() {
+        // 1) 现行 SSOT 扁平键：/capture/regionHistoryKey 与 /capture/watermarkEnabled 等
+        let flat_store = ConfigStore::from_value(json!({
+            "capture": {
+                "regionHistoryKey": "F8",
+                "watermarkEnabled": true,
+                "watermarkMode": 1,
+                "watermarkAnchor": 2,
+                "watermarkText": "CONFIDENTIAL-{user}",
+                "watermarkImagePath": "C:\\logo.png",
+                "watermarkOpacity": 0.42,
+                "watermarkScale": 1.75
+            }
+        }));
+        let prefs = load_runtime_prefs_from_config(&flat_store);
+        assert_eq!(prefs.region_cycle_key, "F8");
+
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        load_watermark_from_config(&flat_store, &mut ov);
+        assert!(ov.watermark_enabled);
+        assert!(ov.watermark_config.enabled);
+        assert_eq!(ov.watermark_config.mode, WatermarkMode::CornerText);
+        assert_eq!(ov.watermark_config.anchor, WatermarkAnchor::BottomLeft);
+        assert_eq!(ov.watermark_config.text_template, "CONFIDENTIAL-{user}");
+        assert_eq!(ov.watermark_config.image_path, "C:\\logo.png");
+        assert!((ov.watermark_config.opacity - 0.42).abs() < 1e-5);
+        assert!((ov.watermark_config.scale - 1.75).abs() < 1e-5);
+
+        // 2) 旧嵌套键单向迁移回退：/capture/regionHistoryCycleKey 与 /capture/watermark/*
+        let legacy_store = ConfigStore::from_value(json!({
+            "capture": {
+                "regionHistoryCycleKey": "H",
+                "watermark": {
+                    "enabled": true,
+                    "imagePath": "C:\\legacy.png",
+                    "textTemplate": "LEGACY-{date}",
+                    "opacity": 0.3,
+                    "scale": 1.25
+                }
+            }
+        }));
+        let legacy_prefs = load_runtime_prefs_from_config(&legacy_store);
+        assert_eq!(legacy_prefs.region_cycle_key, "H");
+
+        let mut ov_legacy = CaptureOverlayMultiMonitor::default();
+        load_watermark_from_config(&legacy_store, &mut ov_legacy);
+        assert!(ov_legacy.watermark_enabled);
+        assert_eq!(ov_legacy.watermark_config.image_path, "C:\\legacy.png");
+        assert_eq!(ov_legacy.watermark_config.text_template, "LEGACY-{date}");
+        assert!((ov_legacy.watermark_config.opacity - 0.3).abs() < 1e-5);
+        assert!((ov_legacy.watermark_config.scale - 1.25).abs() < 1e-5);
+        assert_eq!(
+            legacy_store.get_value("/capture/watermarkEnabled"),
+            Some(json!(true)),
+            "旧嵌套开关应单向迁移至 /capture/watermarkEnabled"
+        );
     }
 }

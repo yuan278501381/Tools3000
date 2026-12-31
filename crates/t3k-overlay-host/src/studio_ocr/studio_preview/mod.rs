@@ -10,6 +10,7 @@
 pub mod drawers;
 pub mod export_ui;
 pub mod frame_prefetch;
+pub mod inline_edit;
 pub mod input;
 mod input_actions;
 pub mod persistence;
@@ -65,7 +66,7 @@ use crate::theme_sync::{
 
 use drawers::{BackdropCategory, DrawerTab};
 use export_ui::{copy_file_hdrop_to_clipboard, default_export_stem};
-use frame_prefetch::StudioFramePrefetcher;
+use frame_prefetch::{PrefetchIdleUpgradeTracker, StudioFramePrefetcher};
 use input::{DragState, InlineTextEditState, get_hwnd_dpi_scale, now_ms, studio_preview_wnd_proc};
 use render::{
     compute_studio_hit_layout_with_scroll, create_bitmap_from_bgra8_direct,
@@ -300,6 +301,7 @@ pub struct StudioPreviewWindow {
     pub(crate) pending_worker_events: Arc<Mutex<Vec<WorkerWakeEvent>>>,
     pub(crate) bg_loader_handle: Option<JoinHandle<()>>,
     pub(crate) frame_prefetcher: Option<StudioFramePrefetcher>,
+    pub(crate) prefetch_upgrade_tracker: PrefetchIdleUpgradeTracker,
     pub(crate) has_active_timers: bool,
     pub(crate) session_exported_paths: HashSet<String>,
     pub(crate) recovery_dirty_since_ms: Option<u64>,
@@ -382,6 +384,7 @@ impl Default for StudioPreviewWindow {
             pending_worker_events: Arc::new(Mutex::new(Vec::new())),
             bg_loader_handle: None,
             frame_prefetcher: None,
+            prefetch_upgrade_tracker: PrefetchIdleUpgradeTracker::default(),
             has_active_timers: false,
             session_exported_paths: HashSet::new(),
             recovery_dirty_since_ms: None,
@@ -481,16 +484,19 @@ impl StudioPreviewWindow {
         self.timeline.source_height = self.source_height;
         self.ensure_default_clip();
 
-        // 若采集到了真实点击轨迹且尚未有手动运镜段，自动聚类生成平滑运镜关键帧
+        // 若采集到了真实点击/打字轨迹且尚未有手动运镜段，自动聚类生成平滑运镜关键帧（含 4 档防顶部裁切）
         if self.render_config.auto_zoom_enabled
             && self.timeline.zoom_segments.is_empty()
-            && !self.timeline.click_events.is_empty()
+            && (!self.timeline.click_events.is_empty()
+                || (self.render_config.typing_auto_zoom && !self.timeline.focus_events.is_empty()))
         {
-            self.timeline.zoom_segments = StudioTimelineAnalyzer::build_auto_zoom_segments(
-                &self.timeline,
-                self.render_config.default_zoom_factor,
-                self.render_config.auto_zoom_sensitivity,
-            );
+            self.timeline.zoom_segments =
+                StudioTimelineAnalyzer::build_auto_zoom_segments_with_options(
+                    &self.timeline,
+                    self.render_config.default_zoom_factor,
+                    self.render_config.typing_auto_zoom,
+                    self.render_config.auto_zoom_sensitivity,
+                );
         }
 
         // 确保 HWND 存在并强制重建 TIMER_PLAYBACK_ID / TIMER_STABILITY_ID（彻底根治二次打开死锁！）
@@ -572,10 +578,17 @@ impl StudioPreviewWindow {
         self.audio_player
             .sync_playback(self.playing, src_sec, eff_speed, force_seek || jumped);
 
-        if let Some(ref pf) = self.frame_prefetcher {
-            pf.request_src_sec(src_sec);
+        let prefer_proxy = self.playing || self.drag_state != DragState::None;
+        if prefer_proxy {
+            self.prefetch_upgrade_tracker
+                .mark_proxy_activity(src_sec, now_ms());
         } else {
-            let _ = self.decoder.decode_frame_at_sec(src_sec);
+            self.prefetch_upgrade_tracker.mark_hires_satisfied();
+        }
+        if let Some(ref pf) = self.frame_prefetcher {
+            pf.request_src_sec_tiered(src_sec, prefer_proxy);
+        } else {
+            let _ = self.decoder.decode_frame_at_sec_tiered(src_sec, prefer_proxy);
         }
     }
 
@@ -637,6 +650,7 @@ impl StudioPreviewWindow {
         let hover_sec = self.hover_timeline_sec;
         let inline_target = self.inline_edit.target;
         let inline_buf = self.inline_edit.buffer.clone();
+        let inline_sel = self.inline_edit.selection_range();
         let can_undo = !self.undo_stack.is_empty();
         let can_redo = !self.redo_stack.is_empty();
         let drawer_scroll_y = self.drawer_scroll_y;
@@ -794,6 +808,7 @@ impl StudioPreviewWindow {
                     hover_sec,
                     inline_target,
                     &inline_buf,
+                    inline_sel,
                     can_undo,
                     can_redo,
                 );
@@ -1654,15 +1669,66 @@ mod tests {
         );
         assert_eq!(t3k_capture_record::STUDIO_BACKDROP_PRESETS.len(), 49);
 
-        // 切换自动字幕绝不插入假占位文案
+        // 切换自动字幕：无论静音还是仅含音频峰值，无真实 ASR 文本时绝不插入 [Voice #N] 假占位字幕
         win.timeline.captions.clear();
+        win.timeline.audio_waveform_peaks.clear();
         win.execute_drawer_action(
             HWND::default(),
             drawers::DrawerAction::ToggleAutoCaptions,
             render::rect_xywh(0.0, 0.0, 100.0, 28.0),
             10.0,
         );
-        assert!(win.timeline.captions.is_empty(), "禁止插入假占位字幕文案");
+        assert!(win.timeline.captions.is_empty(), "纯静音或无音频轨道禁止插入假占位字幕");
+
+        // 即使存在音频波形峰值，无真实 ASR 转写结果时也必须保持 captions 为空，绝不造假文案
+        win.render_config.auto_captions_enabled = false;
+        win.timeline.duration_ms = 2000;
+        win.timeline.audio_waveform_peaks = vec![0.0, 0.0, 0.25, 0.30, 0.28, 0.0, 0.0, 0.22, 0.26, 0.0];
+        win.execute_drawer_action(
+            HWND::default(),
+            drawers::DrawerAction::ToggleAutoCaptions,
+            render::rect_xywh(0.0, 0.0, 100.0, 28.0),
+            10.0,
+        );
+        assert!(
+            win.timeline.captions.is_empty(),
+            "无真实 ASR 转写文本时不得插入 [Voice #N] 等假占位字幕"
+        );
+
+        // 仅当存在真实字幕条目时，开启自动字幕并导出 .srt 侧车才会按 cut_segments 裁剪映射写出
+        let srt_dir = std::env::temp_dir().join(format!("t3k_preview_srt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&srt_dir);
+        std::fs::create_dir_all(&srt_dir).unwrap();
+        let srt_path = srt_dir.join("real_captions.srt");
+        win.timeline.captions = vec![
+            t3k_capture_record::StudioCaptionSegment {
+                start_ms: 200,
+                end_ms: 900,
+                text: "真实语音转写句子".to_string(),
+            },
+            t3k_capture_record::StudioCaptionSegment {
+                start_ms: 1100,
+                end_ms: 1800,
+                text: "剪掉的段落".to_string(),
+            },
+        ];
+        let cuts = vec![t3k_capture_record::StudioCutSegment {
+            start_ms: 1000,
+            end_ms: 2000,
+            speed_factor: 0.0,
+            enabled: true,
+        }];
+        assert!(t3k_capture_record::StudioTimelineAnalyzer::export_srt_file(
+            &srt_path,
+            &win.timeline.captions,
+            &cuts
+        ));
+        let srt_bytes = std::fs::read(&srt_path).unwrap();
+        let srt_text = String::from_utf8_lossy(&srt_bytes);
+        assert!(srt_text.contains("真实语音转写句子"));
+        assert!(!srt_text.contains("剪掉的段落"));
+        assert!(!srt_text.contains("[Voice #"));
+        let _ = std::fs::remove_dir_all(&srt_dir);
     }
 
     #[test]

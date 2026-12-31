@@ -262,13 +262,20 @@ impl Default for CollageEditorWindow {
     }
 }
 
+/// 脱锁后需要执行的拼图窗口关闭载荷（杜绝持 `CollageEditorWindow::global()` 锁期间调 `DestroyWindow`/`ShowWindow` 引发同线程死锁）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CollagePendingWinClose {
+    pub hwnd_raw: usize,
+}
+
 impl CollageEditorWindow {
     pub fn global() -> &'static Mutex<Self> {
         static INST: OnceLock<Mutex<CollageEditorWindow>> = OnceLock::new();
         INST.get_or_init(|| Mutex::new(CollageEditorWindow::default()))
     }
 
-    pub fn open_with_tiles(&mut self, images: Vec<ImageBuf>, mode: CollageLayoutMode) {
+    /// 纯状态打开：完成瓦片初始化与布局计算，绝不在持锁期调用任何 Win32 创窗/显窗 API。
+    pub fn prepare_open_with_tiles(&mut self, images: Vec<ImageBuf>, mode: CollageLayoutMode) {
         self.generation_token = self.generation_token.wrapping_add(1);
         let total_incoming = images.len();
         self.tiles = images
@@ -281,10 +288,13 @@ impl CollageEditorWindow {
         self.view_zoom = 1.0;
         self.view_pan_x = 0.0;
         self.view_pan_y = 0.0;
+        self.hover_btn = None;
+        self.pressed_btn = None;
         self.hover_tile = None;
         self.selected_tile = None;
         self.dragging_tile = None;
         self.resizing_tile = None;
+        self.panning = false;
         self.drag_hover_tile = None;
         self.free_drag_locked = false;
         self.locked_free_shift_x = 0;
@@ -299,6 +309,11 @@ impl CollageEditorWindow {
             self.ensure_freeform_positions_initialized();
         }
         self.recompute_layout();
+    }
+
+    /// 供独立非全局实例测试复用；运行期全局单例必须优先走 `open_collage_editor_unlocked`。
+    pub fn open_with_tiles(&mut self, images: Vec<ImageBuf>, mode: CollageLayoutMode) {
+        self.prepare_open_with_tiles(images, mode);
         let _ = self.render_window();
     }
 
@@ -397,15 +412,23 @@ impl CollageEditorWindow {
         self.set_mode(mode);
     }
 
-    pub fn set_background(&mut self, bg: CollageBackgroundStyle) {
+    /// 纯状态切背景（零 Win32 同步调用，仅在窗口已建时标脏重绘，避免持锁调 `ShowWindow`/`SetForegroundWindow`）。
+    pub fn set_background_state(&mut self, bg: CollageBackgroundStyle) {
         self.options.background = bg;
         self.recompute_layout();
-        if self.visible {
-            let _ = self.render_window();
+    }
+
+    pub fn set_background(&mut self, bg: CollageBackgroundStyle) {
+        self.set_background_state(bg);
+        if self.visible && self.hwnd_raw != 0 {
+            unsafe {
+                let _ = InvalidateRect(Some(HWND(self.hwnd_raw as *mut c_void)), None, false);
+            }
         }
     }
 
-    pub fn set_mode(&mut self, mode: CollageLayoutMode) {
+    /// 纯状态切模式（零 Win32 同步调用）。
+    pub fn set_mode_state(&mut self, mode: CollageLayoutMode) {
         let prev_opts = self.options;
         if mode == CollageLayoutMode::Freeform && prev_opts.mode != CollageLayoutMode::Freeform {
             self.seed_freeform_from_layout(prev_opts, true);
@@ -421,8 +444,14 @@ impl CollageEditorWindow {
         self.drag_hover_tile = None;
         self.snap_guides.clear();
         self.recompute_layout();
-        if self.visible {
-            let _ = self.render_window();
+    }
+
+    pub fn set_mode(&mut self, mode: CollageLayoutMode) {
+        self.set_mode_state(mode);
+        if self.visible && self.hwnd_raw != 0 {
+            unsafe {
+                let _ = InvalidateRect(Some(HWND(self.hwnd_raw as *mut c_void)), None, false);
+            }
         }
     }
 
@@ -627,14 +656,18 @@ impl CollageEditorWindow {
         );
     }
 
-    pub fn action_enter_markup(&mut self) {
-        let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) else {
-            return;
-        };
+    /// 锁内纯准备：合成拼图并生成独立标注请求与待关闭窗口句柄（全部 Win32 动作留给脱锁后执行）。
+    pub fn prepare_enter_markup(
+        &mut self,
+    ) -> Option<(
+        CollagePendingWinClose,
+        crate::capture::scroll_overlay::StandaloneEditLaunchRequest,
+    )> {
+        let img = export::compose_collage_aligned(&self.tiles, self.options)?;
         let work = export::query_work_area_for_hwnd_or_rect(self.hwnd_raw, self.window_rect);
         let tile_count = self.tiles.len().max(1);
         let cfg = export::CaptureExportConfig::load_current();
-        self.close();
+        let close_plan = self.prepare_close();
         let req = crate::capture::scroll_overlay::build_standalone_edit_request(
             img,
             None,
@@ -646,28 +679,43 @@ impl CollageEditorWindow {
             cfg.filename_template,
             Some(cfg.save_dir),
         );
-        let _ = crate::capture::scroll_overlay::launch_standalone_edit(req);
+        Some((close_plan, req))
     }
 
-    pub fn action_pin_to_desktop(&mut self) {
-        let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) else {
-            return;
-        };
+    pub fn action_enter_markup(&mut self) {
+        if let Some((close_plan, req)) = self.prepare_enter_markup() {
+            finalize_close_window_unlocked(close_plan);
+            let _ = crate::capture::scroll_overlay::launch_standalone_edit(req);
+        }
+    }
+
+    /// 锁内纯准备：合成拼图并生成待关闭句柄与贴图几何参数。
+    pub fn prepare_pin_to_desktop(
+        &mut self,
+    ) -> Option<(CollagePendingWinClose, ImageBuf, RectI, String)> {
+        let img = export::compose_collage_aligned(&self.tiles, self.options)?;
         let work = export::query_work_area_for_hwnd_or_rect(self.hwnd_raw, self.window_rect);
         let rect = export::compute_centered_markup_rect(
             img.width().max(1) as i32,
             img.height().max(1) as i32,
             work,
         );
-        self.close();
-        let _ = crate::capture::pin_windows::create_pin_from_image(
-            None,
-            img,
-            rect,
-            String::new(),
-            format!("collage_{}", now_epoch_ms()),
-            true,
-        );
+        let close_plan = self.prepare_close();
+        Some((close_plan, img, rect, format!("collage_{}", now_epoch_ms())))
+    }
+
+    pub fn action_pin_to_desktop(&mut self) {
+        if let Some((close_plan, img, rect, key)) = self.prepare_pin_to_desktop() {
+            finalize_close_window_unlocked(close_plan);
+            let _ = crate::capture::pin_windows::create_pin_from_image(
+                None,
+                img,
+                rect,
+                String::new(),
+                key,
+                true,
+            );
+        }
     }
 
     pub fn action_save_as(&mut self) {
@@ -761,62 +809,232 @@ impl CollageEditorWindow {
         }
     }
 
-    pub fn action_copy_and_close(&mut self) {
+    /// 锁内纯准备：合成拼图并生成待关闭句柄，复制剪贴板与完成 Toast 均留到脱锁后执行。
+    pub fn prepare_copy_and_close(&mut self) -> (CollagePendingWinClose, Option<ImageBuf>, RectI) {
         let anchor_rect = self.window_rect;
-        let copied = export::compose_collage_aligned(&self.tiles, self.options)
-            .is_some_and(|img| write_image_to_clipboard_dib(&img));
-        self.close();
-        if copied {
-            let msg = crate::overlay_i18n::OverlayI18n::global()
-                .tr("拼图已复制到剪贴板", "Collage copied to clipboard");
-            export::emit_overlay_completion_toast(&msg, anchor_rect);
-        }
+        let composed = export::compose_collage_aligned(&self.tiles, self.options);
+        let close_plan = self.prepare_close();
+        (close_plan, composed, anchor_rect)
     }
 
-    pub fn close(&mut self) {
+    pub fn action_copy_and_close(&mut self) {
+        let (close_plan, composed, anchor_rect) = self.prepare_copy_and_close();
+        finalize_copy_and_close_unlocked(close_plan, composed, anchor_rect);
+    }
+
+    /// 锁内纯状态关闭：重置会话并取走句柄，绝不在持锁期调 `DestroyWindow`/`ShowWindow`。
+    pub fn prepare_close(&mut self) -> CollagePendingWinClose {
         self.generation_token = self.generation_token.wrapping_add(1);
         self.visible = false;
         self.waiting_capture_return = false;
+        self.hover_btn = None;
+        self.pressed_btn = None;
+        self.hover_tile = None;
+        self.selected_tile = None;
+        self.dragging_tile = None;
+        self.resizing_tile = None;
+        self.panning = false;
         self.drag_hover_tile = None;
         self.free_drag_locked = false;
         self.tiles.clear();
         self.last_layout = None;
         self.snap_guides.clear();
-        if self.hwnd_raw != 0 {
-            let h = HWND(self.hwnd_raw as *mut c_void);
-            unsafe {
-                let _ = KillTimer(Some(h), input::TIMER_ADD_CAPTURE_START);
-                let _ = KillTimer(Some(h), input::TIMER_ADD_CAPTURE_WATCH);
+        let hwnd_raw = std::mem::take(&mut self.hwnd_raw);
+        CollagePendingWinClose { hwnd_raw }
+    }
+
+    pub fn close(&mut self) {
+        let plan = self.prepare_close();
+        finalize_close_window_unlocked(plan);
+    }
+}
+
+/// 脱锁执行窗口销毁与 DWM/渲染表面清理（零持锁调用 `DestroyWindow` / `ShowWindow`，根治 `AppHangB1`）。
+pub(crate) fn finalize_close_window_unlocked(plan: CollagePendingWinClose) {
+    if plan.hwnd_raw == 0 {
+        return;
+    }
+    let h = HWND(plan.hwnd_raw as *mut c_void);
+    unsafe {
+        let _ = KillTimer(Some(h), input::TIMER_ADD_CAPTURE_START);
+        let _ = KillTimer(Some(h), input::TIMER_ADD_CAPTURE_WATCH);
+    }
+    release_window_surface(h);
+    DwmBackdropCache::global().forget_window(h);
+    mark_window_hidden("collage_editor", h, now_epoch_ms());
+    unsafe {
+        if IsWindow(Some(h)).as_bool() {
+            if GetWindowThreadProcessId(h, None) == GetCurrentThreadId() {
+                let _ = DestroyWindow(h);
+            } else {
+                let _ = ShowWindow(h, SW_HIDE);
             }
-            release_window_surface(h);
-            DwmBackdropCache::global().forget_window(h);
-            mark_window_hidden("collage_editor", h, now_epoch_ms());
-            unsafe {
-                if IsWindow(Some(h)).as_bool() {
-                    if GetWindowThreadProcessId(h, None) == GetCurrentThreadId() {
-                        let _ = DestroyWindow(h);
-                    } else {
-                        let _ = ShowWindow(h, SW_HIDE);
-                    }
-                }
-            }
-            self.hwnd_raw = 0;
         }
     }
 }
 
-fn ensure_collage_hwnd(editor: &mut CollageEditorWindow) -> Result<HWND, String> {
-    let cur_tid = unsafe { GetCurrentThreadId() };
-    if editor.hwnd_raw != 0 {
-        let h = HWND(editor.hwnd_raw as *mut c_void);
-        if unsafe { IsWindow(Some(h)).as_bool() }
-            && unsafe { GetWindowThreadProcessId(h, None) } == cur_tid
-        {
-            return Ok(h);
+pub(crate) fn finalize_copy_and_close_unlocked(
+    close_plan: CollagePendingWinClose,
+    composed: Option<ImageBuf>,
+    anchor_rect: RectI,
+) {
+    finalize_close_window_unlocked(close_plan);
+    if let Some(img) = composed
+        && write_image_to_clipboard_dib(&img)
+    {
+        let msg = crate::overlay_i18n::OverlayI18n::global()
+            .tr("拼图已复制到剪贴板", "Collage copied to clipboard");
+        export::emit_overlay_completion_toast(&msg, anchor_rect);
+    }
+}
+
+/// 全局脱锁打开拼图工作台（所有生产调用点唯一事实源，100% 规避持全局锁调 `CreateWindowExW`/`ShowWindow` 死锁）。
+pub fn open_collage_editor_unlocked(images: Vec<ImageBuf>, mode: CollageLayoutMode) {
+    {
+        let Ok(mut g) = CollageEditorWindow::global().lock() else {
+            return;
+        };
+        g.prepare_open_with_tiles(images, mode);
+    }
+    let _ = present_collage_editor_window_unlocked();
+}
+
+/// 全局脱锁切换拼图布局模式。
+pub fn set_collage_editor_mode_unlocked(mode: CollageLayoutMode) {
+    let (visible, hwnd_raw) = {
+        let Ok(mut g) = CollageEditorWindow::global().lock() else {
+            return;
+        };
+        g.set_mode_state(mode);
+        (g.visible, g.hwnd_raw)
+    };
+    if visible {
+        if hwnd_raw != 0 {
+            unsafe {
+                let _ = InvalidateRect(Some(HWND(hwnd_raw as *mut c_void)), None, false);
+            }
+        } else {
+            let _ = present_collage_editor_window_unlocked();
         }
-        editor.hwnd_raw = 0;
+    }
+}
+
+/// 全局脱锁关闭拼图工作台。
+pub fn close_collage_editor_unlocked() {
+    let plan = CollageEditorWindow::global()
+        .lock()
+        .ok()
+        .map(|mut g| g.prepare_close())
+        .unwrap_or_default();
+    finalize_close_window_unlocked(plan);
+}
+
+/// 脱锁创建/呈现拼图工作台原生窗口：全部 `CreateWindowExW`/`SetWindowPos`/`ShowWindow`/`SetForegroundWindow`
+/// 均在不持有 `CollageEditorWindow::global()` 互斥锁的状态下执行。
+fn present_collage_editor_window_unlocked() -> Result<(), String> {
+    let cur_tid = unsafe { GetCurrentThreadId() };
+    let (visible, existing_hwnd, maximized) = {
+        let Ok(mut g) = CollageEditorWindow::global().lock() else {
+            return Ok(());
+        };
+        if !g.visible {
+            return Ok(());
+        }
+        let valid_existing = if g.hwnd_raw != 0 {
+            let h = HWND(g.hwnd_raw as *mut c_void);
+            if unsafe { IsWindow(Some(h)).as_bool() }
+                && unsafe { GetWindowThreadProcessId(h, None) } == cur_tid
+            {
+                Some(h)
+            } else {
+                g.hwnd_raw = 0;
+                None
+            }
+        } else {
+            None
+        };
+        (g.visible, valid_existing, g.maximized)
+    };
+    if !visible {
+        return Ok(());
     }
 
+    let hwnd = match existing_hwnd {
+        Some(h) => h,
+        None => {
+            let (new_hwnd, rect, init_scale) = create_collage_hwnd_unlocked()?;
+            let still_visible = {
+                let Ok(mut g) = CollageEditorWindow::global().lock() else {
+                    finalize_close_window_unlocked(CollagePendingWinClose {
+                        hwnd_raw: new_hwnd.0 as usize,
+                    });
+                    return Ok(());
+                };
+                if !g.visible {
+                    false
+                } else {
+                    g.hwnd_raw = new_hwnd.0 as usize;
+                    g.window_rect = rect;
+                    g.dpi_scale = init_scale;
+                    true
+                }
+            };
+            if !still_visible {
+                finalize_close_window_unlocked(CollagePendingWinClose {
+                    hwnd_raw: new_hwnd.0 as usize,
+                });
+                return Ok(());
+            }
+            new_hwnd
+        }
+    };
+
+    let dpi_scale = if cfg!(test) {
+        1.0
+    } else {
+        compute_effective_ui_scale(Some(hwnd)).clamp(1.0, 4.0)
+    };
+    let win_rect = {
+        let Ok(mut g) = CollageEditorWindow::global().lock() else {
+            return Ok(());
+        };
+        g.dpi_scale = dpi_scale;
+        g.window_rect
+    };
+
+    let title = crate::overlay_i18n::OverlayI18n::global()
+        .tr("拼图工作台 - Tools3000", "Collage Workbench - Tools3000");
+    let title_w = to_wide_null(&title);
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+    if cfg!(test) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    } else {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        mark_window_visible(
+            "collage_editor",
+            hwnd,
+            win_rect.width().max(1),
+            win_rect.height().max(1),
+            if maximized {
+                0
+            } else {
+                (10.0 * dpi_scale).round() as i32
+            },
+            now_epoch_ms(),
+        );
+    }
+    Ok(())
+}
+
+fn create_collage_hwnd_unlocked() -> Result<(HWND, RectI, f32), String> {
     let hmod = unsafe { GetModuleHandleW(PCWSTR::null()) }
         .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
     let hinst = windows::Win32::Foundation::HINSTANCE(hmod.0);
@@ -887,8 +1105,7 @@ fn ensure_collage_hwnd(editor: &mut CollageEditorWindow) -> Result<HWND, String>
     let wh = ((DEFAULT_WIN_DIP_H as f32 * s).round() as i32).min(work.height() - 32);
     let wx = work.left + ((work.width() - ww).max(0)) / 2;
     let wy = work.top + ((work.height() - wh).max(0)) / 2;
-    editor.window_rect = RectI::from_xywh(wx, wy, ww, wh);
-    editor.dpi_scale = s;
+    let rect = RectI::from_xywh(wx, wy, ww, wh);
 
     let cls_w = to_wide_null(CLASS_COLLAGE_EDITOR);
     let title = crate::overlay_i18n::OverlayI18n::global()
@@ -938,6 +1155,23 @@ fn ensure_collage_hwnd(editor: &mut CollageEditorWindow) -> Result<HWND, String>
             HwndRenderSurface::new(hwnd, ww as u32, wh as u32, 96),
         );
     });
+    Ok((hwnd, rect, s))
+}
+
+fn ensure_collage_hwnd(editor: &mut CollageEditorWindow) -> Result<HWND, String> {
+    let cur_tid = unsafe { GetCurrentThreadId() };
+    if editor.hwnd_raw != 0 {
+        let h = HWND(editor.hwnd_raw as *mut c_void);
+        if unsafe { IsWindow(Some(h)).as_bool() }
+            && unsafe { GetWindowThreadProcessId(h, None) } == cur_tid
+        {
+            return Ok(h);
+        }
+        editor.hwnd_raw = 0;
+    }
+    let (hwnd, rect, s) = create_collage_hwnd_unlocked()?;
+    editor.window_rect = rect;
+    editor.dpi_scale = s;
     editor.hwnd_raw = hwnd.0 as usize;
     Ok(hwnd)
 }
@@ -959,7 +1193,12 @@ pub(crate) fn release_window_surface(hwnd: HWND) {
 }
 
 pub(crate) fn render_window_surface(hwnd: HWND) {
-    let Ok(mut g) = CollageEditorWindow::global().lock() else {
+    // 纵深防御：WM_PAINT 可能由 Win32 同步触发，严禁阻塞锁导致同线程重入死锁；
+    // 偶发争用时延后一帧重绘即可。
+    let Ok(mut g) = CollageEditorWindow::global().try_lock() else {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
         return;
     };
     if !g.visible {
@@ -1058,6 +1297,12 @@ pub fn render_collage_editor_snapshot_to_d2d(
 }
 
 #[cfg(test)]
+pub(crate) fn test_collage_global_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1100,6 +1345,7 @@ mod tests {
 
     #[test]
     fn collage_add_capture_return_delivers_tile_and_clears_wait_flag() {
+        let _serial = test_collage_global_lock().lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut g = CollageEditorWindow::global().lock().unwrap();
             g.open_with_tiles(

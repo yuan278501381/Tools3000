@@ -872,6 +872,55 @@ pub fn resolve_export_dimensions(
     (out_w, out_h)
 }
 
+/// 4 档防顶部裁切视口定位档位（保护打字输入框与顶部标题栏/导航栏不被放大视口切出画外）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntiTopCropTier {
+    /// 第 1 档 (`y_norm <= 0.12`)：标题栏/标签栏极顶部区域，强制贴顶 (`crop_y = 0`)。
+    TopBarLock,
+    /// 第 2 档 (`0.12 < y_norm <= 0.24`)：地址栏/搜索框上栏区域，施加 `0.10 * view_h` 上方留白偏置。
+    UpperToolbarGuard,
+    /// 第 3 档 (`0.24 < y_norm <= 0.36`)：表单上半屏区域，施加 `0.06 * view_h` 温和上方留白偏置。
+    UpperMidFormGuard,
+    /// 第 4 档 (`y_norm > 0.36`)：正文安全区，保证焦点周围上下至少 `18%` 内边距不被裁切。
+    StandardSafeMargin,
+}
+
+/// 根据焦点垂直归一化位置判定 4 档防顶部裁切等级，并计算修正后的安全垂直中心 `center_y`。
+pub fn resolve_anti_top_crop_center_y(
+    focus_y: f32,
+    src_h: f32,
+    zoom: f32,
+) -> (AntiTopCropTier, f32) {
+    let sh = src_h.max(2.0);
+    let safe_zoom = safe_clamp_f32(zoom, 1.0, 3.0);
+    let view_h = safe_clamp_f32(sh / safe_zoom, 2.0_f32.min(sh), sh);
+    let half_h = view_h * 0.5;
+    let fy = safe_clamp_f32(focus_y, 0.0, sh);
+    let y_norm = fy / sh;
+
+    let (tier, biased_cy) = if y_norm <= 0.12 {
+        (AntiTopCropTier::TopBarLock, half_h)
+    } else if y_norm <= 0.24 {
+        (AntiTopCropTier::UpperToolbarGuard, fy - view_h * 0.10)
+    } else if y_norm <= 0.36 {
+        (AntiTopCropTier::UpperMidFormGuard, fy - view_h * 0.06)
+    } else {
+        (AntiTopCropTier::StandardSafeMargin, fy)
+    };
+
+    let max_cy = (sh - half_h).max(half_h);
+    let mut cy = safe_clamp_f32(biased_cy, half_h, max_cy);
+    // 二次校验：无论在哪一档，必须确保原始焦点 `fy` 落于视口安全内侧 `[crop_y + 0.16*view_h, crop_y + 0.84*view_h]`
+    let margin = view_h * 0.16;
+    let min_cy_for_focus = fy - (half_h - margin);
+    let max_cy_for_focus = fy + (half_h - margin);
+    if min_cy_for_focus <= max_cy_for_focus {
+        cy = safe_clamp_f32(cy, min_cy_for_focus, max_cy_for_focus);
+    }
+    cy = safe_clamp_f32(cy, half_h, max_cy);
+    (tier, cy)
+}
+
 /// 演播室时间轴分析器（多段剪辑变速、自动运镜聚类与逐帧弹簧评估）。
 pub struct StudioTimelineAnalyzer;
 
@@ -1017,52 +1066,331 @@ impl StudioTimelineAnalyzer {
         }
     }
 
-    /// 基于点击事件聚类自动生成平滑缩放关键帧段（支持敏感度控制，保留极扁分辨率边界）。
-    pub fn build_auto_zoom_segments(
-        timeline: &StudioTimelineData,
-        default_zoom: f32,
-        sensitivity: f32,
-    ) -> Vec<StudioZoomSegment> {
-        let clamped_zoom = safe_clamp_f32(default_zoom, 1.0, 2.8);
-        let sens = safe_clamp_f32(sensitivity, 0.0, 1.0);
-        let sw = timeline.source_width.max(2) as f32;
-        let sh = timeline.source_height.max(2) as f32;
-        let dur_ms = timeline.duration_ms.max(1);
-        if timeline.click_events.is_empty() || clamped_zoom <= 1.02 {
-            return Vec::new();
-        }
+    /// 根据焦点垂直归一化位置判定 4 档防顶部裁切等级，并计算修正后的安全垂直中心 `center_y`。
+    pub fn resolve_anti_top_crop_center_y(
+        focus_y: f32,
+        src_h: f32,
+        zoom: f32,
+    ) -> (AntiTopCropTier, f32) {
+        resolve_anti_top_crop_center_y(focus_y, src_h, zoom)
+    }
 
-        let merge_gap_ms = (2200.0 - 900.0 * sens).round() as i64;
-        let hold_ms = (1500.0 + 700.0 * (1.0 - sens)).round() as i64;
-        let mut clicks = timeline.click_events.clone();
-        clicks.sort_by_key(|c| c.pts_ms);
+/// 基于点击事件与打字焦点聚类自动生成平滑缩放关键帧段（支持 `typing_auto_zoom` + 4 档防顶部裁切）。
+pub fn build_auto_zoom_segments(
+    timeline: &StudioTimelineData,
+    default_zoom: f32,
+    sensitivity: f32,
+) -> Vec<StudioZoomSegment> {
+    Self::build_auto_zoom_segments_with_options(
+        timeline,
+        default_zoom,
+        !timeline.focus_events.is_empty(),
+        sensitivity,
+    )
+}
 
-        let mut segments: Vec<StudioZoomSegment> = Vec::new();
-        for clk in clicks {
-            let fx = safe_clamp_f32(clk.x, 0.0, sw);
-            let fy = safe_clamp_f32(clk.y, 0.0, sh);
-            let start = (clk.pts_ms - 220).clamp(0, dur_ms);
-            let end = (clk.pts_ms + hold_ms).clamp(start + 1, dur_ms);
-            if let Some(last) = segments.last_mut()
-                && start <= last.end_ms + merge_gap_ms
-            {
-                last.end_ms = last.end_ms.max(end);
-                last.focus_x = (last.focus_x + fx) * 0.5;
-                last.focus_y = (last.focus_y + fy) * 0.5;
-                continue;
-            }
-            segments.push(StudioZoomSegment {
-                start_ms: start,
-                end_ms: end,
-                focus_x: fx,
-                focus_y: fy,
-                target_zoom: clamped_zoom,
-                enabled: true,
-                manual_inserted: false,
+/// 基于点击事件与可选 `focus_events`（打字自动运镜）聚类生成平滑缩放关键帧段，并施加 4 档防顶部裁切修正。
+pub fn build_auto_zoom_segments_with_options(
+    timeline: &StudioTimelineData,
+    default_zoom: f32,
+    include_typing_focus: bool,
+    sensitivity: f32,
+) -> Vec<StudioZoomSegment> {
+    #[derive(Clone, Copy)]
+    struct RawAnchor {
+        pts_ms: i64,
+        x: f32,
+        y: f32,
+        is_typing: bool,
+    }
+
+    let clamped_zoom = safe_clamp_f32(default_zoom, 1.0, 2.8);
+    let sens = safe_clamp_f32(sensitivity, 0.0, 1.0);
+    let sw = timeline.source_width.max(2) as f32;
+    let sh = timeline.source_height.max(2) as f32;
+    let max_focus_pts = if include_typing_focus {
+        timeline.focus_events.iter().map(|f| f.pts_ms).max().unwrap_or(0)
+    } else {
+        0
+    };
+    let max_click_pts = timeline.click_events.iter().map(|c| c.pts_ms).max().unwrap_or(0);
+    let dur_ms = timeline
+        .duration_ms
+        .max(max_click_pts + 1400)
+        .max(max_focus_pts + 1400)
+        .max(1);
+    if clamped_zoom <= 1.02 {
+        return Vec::new();
+    }
+
+    let mut anchors: Vec<RawAnchor> = Vec::with_capacity(
+        timeline.click_events.len()
+            + if include_typing_focus {
+                timeline.focus_events.len()
+            } else {
+                0
+            },
+    );
+    for clk in &timeline.click_events {
+        anchors.push(RawAnchor {
+            pts_ms: clk.pts_ms,
+            x: safe_clamp_f32(clk.x, 0.0, sw),
+            y: safe_clamp_f32(clk.y, 0.0, sh),
+            is_typing: false,
+        });
+    }
+    if include_typing_focus {
+        for foc in &timeline.focus_events {
+            anchors.push(RawAnchor {
+                pts_ms: foc.pts_ms,
+                x: safe_clamp_f32(foc.x, 0.0, sw),
+                y: safe_clamp_f32(foc.y, 0.0, sh),
+                is_typing: true,
             });
         }
-        segments
     }
+    if anchors.is_empty() {
+        return Vec::new();
+    }
+    anchors.sort_by_key(|a| a.pts_ms);
+
+    let merge_gap_ms = (2200.0 - 900.0 * sens).round() as i64;
+    let hold_ms = (1500.0 + 700.0 * (1.0 - sens)).round() as i64;
+    let lead_in_ms = (220.0 + 30.0 * (1.0 - sens)).round() as i64;
+
+    let mut segments: Vec<StudioZoomSegment> = Vec::new();
+    for anc in anchors {
+        let start = (anc.pts_ms - lead_in_ms).clamp(0, dur_ms);
+        let end = (anc.pts_ms + hold_ms).clamp(start + 1, dur_ms);
+        if let Some(last) = segments.last_mut() {
+            let dist = (anc.x - last.focus_x).hypot(anc.y - last.focus_y);
+            let same_zone = dist < sw * 0.28 && (anc.y - last.focus_y).abs() < sh * 0.26;
+            if start <= last.end_ms + merge_gap_ms && same_zone {
+                last.end_ms = last.end_ms.max(end);
+                if anc.is_typing {
+                    // 打字焦点高权重吸附，避免旧点击偏置把输入框拖出视口
+                    last.focus_x = last.focus_x * 0.25 + anc.x * 0.75;
+                    last.focus_y = last.focus_y * 0.25 + anc.y * 0.75;
+                } else {
+                    last.focus_x = (last.focus_x + anc.x) * 0.5;
+                    last.focus_y = (last.focus_y + anc.y) * 0.5;
+                }
+                continue;
+            }
+        }
+        segments.push(StudioZoomSegment {
+            start_ms: start,
+            end_ms: end,
+            focus_x: anc.x,
+            focus_y: anc.y,
+            target_zoom: clamped_zoom,
+            enabled: true,
+            manual_inserted: false,
+        });
+    }
+
+    // 应用 4 档防顶部裁切修正（保留原始 x，垂直中心按 4 档防护校正）
+    for seg in &mut segments {
+        let (_, safe_cy) = resolve_anti_top_crop_center_y(seg.focus_y, sh, seg.target_zoom);
+        seg.focus_y = safe_cy;
+    }
+    segments
+}
+
+/// 格式化毫秒为标准 SRT 时间码 (`HH:MM:SS,mmm`)。
+pub fn format_srt_timestamp(ms: i64) -> String {
+    let clamped = ms.max(0);
+    let hours = clamped / 3_600_000;
+    let mins = (clamped % 3_600_000) / 60_000;
+    let secs = (clamped % 60_000) / 1_000;
+    let millis = clamped % 1_000;
+    format!("{hours:02}:{mins:02}:{secs:02},{millis:03}")
+}
+
+/// 将源时间轴字幕按 `cut_segments` 裁剪与变速映射到成片时间轴，并生成标准 `.srt` 文本。
+pub fn format_srt_content(
+    captions: &[StudioCaptionSegment],
+    cuts: &[StudioCutSegment],
+) -> String {
+    let max_cap_end = captions.iter().map(|c| c.end_ms).max().unwrap_or(0);
+    let max_cut_end = cuts.iter().map(|c| c.end_ms + 1000).max().unwrap_or(0);
+    let total_ms = max_cap_end.max(max_cut_end).max(1);
+    let temp_tl = StudioTimelineData {
+        duration_ms: total_ms,
+        cut_segments: cuts.to_vec(),
+        ..Default::default()
+    };
+    let clips = Self::build_effective_video_clips(&temp_tl);
+
+    let mut out = String::new();
+    let mut seq = 1usize;
+    for seg in captions {
+        if seg.text.trim().is_empty() || seg.end_ms <= seg.start_ms {
+            continue;
+        }
+        let mut min_kept: Option<i64> = None;
+        let mut max_kept: Option<i64> = None;
+        for clip in &clips {
+            let ov_s = seg.start_ms.max(clip.src_start_ms);
+            let ov_e = seg.end_ms.min(clip.src_end_ms);
+            if ov_e > ov_s
+                && let (Some(ks), Some(ke)) = (
+                    Self::map_source_to_kept_ms(&clips, ov_s),
+                    Self::map_source_to_kept_ms(&clips, ov_e),
+                )
+            {
+                min_kept = Some(min_kept.map_or(ks, |m| m.min(ks)));
+                max_kept = Some(max_kept.map_or(ke, |m| m.max(ke)));
+            }
+        }
+        let (Some(mapped_start), Some(mapped_end)) = (min_kept, max_kept) else {
+            continue;
+        };
+        // 完全落在被剪除片段内或有效时长不足 80ms 的字幕自动剥离
+        if mapped_end <= mapped_start + 80 {
+            continue;
+        }
+        out.push_str(&format!(
+            "{seq}\r\n{} --> {}\r\n{}\r\n\r\n",
+            Self::format_srt_timestamp(mapped_start),
+            Self::format_srt_timestamp(mapped_end),
+            seg.text.trim()
+        ));
+        seq += 1;
+    }
+    out
+}
+
+/// 写出带 UTF-8 BOM 的时间轴裁剪对齐 `.srt` 侧车文件（原位原子落盘）。
+pub fn export_srt_file(
+    srt_path: &std::path::Path,
+    captions: &[StudioCaptionSegment],
+    cuts: &[StudioCutSegment],
+) -> bool {
+    if srt_path.as_os_str().is_empty() || captions.is_empty() {
+        return false;
+    }
+    let content = Self::format_srt_content(captions, cuts);
+    if content.is_empty() {
+        return false;
+    }
+    if let Some(parent) = srt_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut bytes = Vec::with_capacity(3 + content.len());
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(content.as_bytes());
+    let tmp = srt_path.with_extension("srt.tmp");
+    if std::fs::write(&tmp, &bytes).is_err() {
+        return false;
+    }
+    if std::fs::rename(&tmp, srt_path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return std::fs::write(srt_path, &bytes).is_ok();
+    }
+    true
+}
+
+/// 离线语音活动检测（VAD）：基于音频 PCM RMS 能量包络切分语音活跃时间窗 `(start_ms, end_ms)`。
+/// 仅用于真实 ASR 切段，严禁向时间轴插入 `[Voice #N]` 等假占位字幕文案。
+pub fn detect_voice_activity_windows_from_audio(
+    samples_f32: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    duration_ms: i64,
+) -> Vec<(i64, i64)> {
+    let ch = (channels as usize).max(1);
+    let sr = sample_rate.max(8_000) as usize;
+    let total_frames = samples_f32.len() / ch;
+    if total_frames == 0 || duration_ms <= 0 {
+        return Vec::new();
+    }
+    // 按 50ms 能量窗计算 RMS
+    let win_frames = (sr / 20).max(1);
+    let mut peaks = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < total_frames {
+        let end = (cursor + win_frames).min(total_frames);
+        let mut sum_sq = 0.0f64;
+        let mut count = 0usize;
+        for f in cursor..end {
+            for c in 0..ch {
+                let s = samples_f32[f * ch + c] as f64;
+                if s.is_finite() {
+                    sum_sq += s * s;
+                    count += 1;
+                }
+            }
+        }
+        let rms = if count > 0 {
+            (sum_sq / (count as f64)).sqrt() as f32
+        } else {
+            0.0
+        };
+        peaks.push(rms.clamp(0.0, 1.0));
+        cursor = end;
+    }
+    Self::detect_voice_activity_windows_from_peaks(&peaks, duration_ms)
+}
+
+/// 基于波形能量包络切分离线语音活动时间窗 `(start_ms, end_ms)`（纯静音返回空向量，绝不伪造字幕）。
+pub fn detect_voice_activity_windows_from_peaks(
+    peaks: &[f32],
+    duration_ms: i64,
+) -> Vec<(i64, i64)> {
+    if peaks.is_empty() || duration_ms <= 180 {
+        return Vec::new();
+    }
+    let bucket_ms = (duration_ms as f64) / (peaks.len() as f64);
+    let active_threshold = 0.035f32;
+    let merge_gap_ms = 350i64;
+    let min_seg_ms = 180i64;
+    let max_seg_ms = 4_500i64;
+
+    let mut raw_ranges: Vec<(i64, i64)> = Vec::new();
+    let mut cur_start: Option<i64> = None;
+    for (idx, &p) in peaks.iter().enumerate() {
+        let s_ms = ((idx as f64) * bucket_ms).round() as i64;
+        let e_ms = (((idx + 1) as f64) * bucket_ms).round() as i64;
+        if p.is_finite() && p >= active_threshold {
+            if let Some(last) = raw_ranges.last_mut()
+                && cur_start.is_none()
+                && s_ms - last.1 <= merge_gap_ms
+            {
+                cur_start = Some(last.0);
+                raw_ranges.pop();
+            } else if cur_start.is_none() {
+                cur_start = Some(s_ms);
+            }
+        } else if let Some(st) = cur_start.take() {
+            let prev_end = s_ms.max(st);
+            if prev_end - st >= min_seg_ms {
+                raw_ranges.push((st, prev_end));
+            }
+        }
+        if idx + 1 == peaks.len()
+            && let Some(st) = cur_start.take()
+            && e_ms - st >= min_seg_ms
+        {
+            raw_ranges.push((st, e_ms));
+        }
+    }
+
+    let mut out = Vec::new();
+    for (st, en) in raw_ranges {
+        let mut s = st;
+        while s < en {
+            let seg_end = (s + max_seg_ms).min(en);
+            if seg_end - s >= min_seg_ms {
+                out.push((s, seg_end));
+            }
+            s = seg_end;
+        }
+    }
+    out
+}
 
     /// 预计算整条时间轴在目标帧率下的平滑光标与弹簧摄像机轨迹（严格免疫 `#556` 极扁分辨率）。
     pub fn bake_evaluated_frames(
@@ -1081,11 +1409,12 @@ impl StudioTimelineAnalyzer {
         let dt_sec = 1.0 / (safe_fps as f64);
 
         let pacing = safe_clamp_f32(config.zoom_pacing, 0.0, 1.0) as f64;
-        let omega = 4.5 + 7.0 * pacing;
+        let omega_in = 4.5 + 7.0 * pacing;
+        let omega_out = omega_in * 0.78;
 
-        let mut spring_zoom = CriticallyDampedSpring1D::new(omega);
-        let mut spring_cx = CriticallyDampedSpring1D::new(omega);
-        let mut spring_cy = CriticallyDampedSpring1D::new(omega);
+        let mut spring_zoom = CriticallyDampedSpring1D::new(omega_in);
+        let mut spring_cx = CriticallyDampedSpring1D::new(omega_in);
+        let mut spring_cy = CriticallyDampedSpring1D::new(omega_in);
         spring_zoom.reset(1.0, 0.0);
         spring_cx.reset((sw_f * 0.5) as f64, 0.0);
         spring_cy.reset((sh_f * 0.5) as f64, 0.0);
@@ -1109,7 +1438,7 @@ impl StudioTimelineAnalyzer {
                 (raw_cx, raw_cy)
             };
 
-            // 自动缩放目标查询
+            // 自动缩放目标查询（含实时打字/点击焦点追踪 + 4 档防顶部裁切视口修正）
             let mut desired_zoom = 1.0_f64;
             let mut desired_cx = (sw_f * 0.5) as f64;
             let mut desired_cy = (sh_f * 0.5) as f64;
@@ -1118,15 +1447,36 @@ impl StudioTimelineAnalyzer {
             if config.auto_zoom_enabled && config.zoom_mode != StudioZoomMode::None {
                 for seg in &timeline.zoom_segments {
                     if seg.enabled && pts_ms >= seg.start_ms && pts_ms <= seg.end_ms {
-                        desired_zoom = safe_clamp_f32(seg.target_zoom, 1.0, 2.8) as f64;
-                        desired_cx = safe_clamp_f32(seg.focus_x, 0.0, sw_f) as f64;
-                        desired_cy = safe_clamp_f32(seg.focus_y, 0.0, sh_f) as f64;
+                        let dz = safe_clamp_f32(seg.target_zoom, 1.0, 2.8);
+                        desired_zoom = dz as f64;
+                        let mut fx = safe_clamp_f32(seg.focus_x, 0.0, sw_f);
+                        let mut fy = safe_clamp_f32(seg.focus_y, 0.0, sh_f);
+                        if !seg.manual_inserted {
+                            if let Some(foc) = timeline
+                                .focus_events
+                                .iter()
+                                .filter(|f| f.pts_ms >= seg.start_ms && f.pts_ms <= pts_ms + 120)
+                                .max_by_key(|f| f.pts_ms)
+                            {
+                                fx = safe_clamp_f32(foc.x, 0.0, sw_f);
+                                fy = safe_clamp_f32(foc.y, 0.0, sh_f);
+                            }
+                            let (_, safe_cy) = Self::resolve_anti_top_crop_center_y(fy, sh_f, dz);
+                            fy = safe_cy;
+                        }
+                        desired_cx = fx as f64;
+                        desired_cy = fy as f64;
                         spotlight_alpha = safe_clamp_f32(config.focus_spotlight_dim, 0.0, 0.65);
                         break;
                     }
                 }
             }
 
+            if desired_zoom >= spring_zoom.pos {
+                spring_zoom.omega = omega_in;
+            } else {
+                spring_zoom.omega = omega_out;
+            }
             let z = safe_clamp_f32(spring_zoom.step(desired_zoom, dt_sec) as f32, 1.0, 3.0);
             let cx = spring_cx.step(desired_cx, dt_sec) as f32;
             let cy = spring_cy.step(desired_cy, dt_sec) as f32;
@@ -1410,5 +1760,81 @@ mod contract_tests {
         assert!(s2 > s1);
         assert!(s1 > s_short);
         assert!(s_wx <= 4_800_000);
+    }
+
+    #[test]
+    fn build_auto_zoom_segments_generates_typing_segments_with_anti_top_crop() {
+        let tl = StudioTimelineData {
+            source_width: 1920,
+            source_height: 1080,
+            duration_ms: 6000,
+            focus_events: vec![
+                StudioFocusEvent { pts_ms: 500, x: 960.0, y: 70.0 },    // Tier 1: 极顶部标签/标题区
+                StudioFocusEvent { pts_ms: 4500, x: 240.0, y: 200.0 },  // Tier 2: 顶部地址栏/搜索栏
+            ],
+            ..Default::default()
+        };
+        let segs = StudioTimelineAnalyzer::build_auto_zoom_segments_with_options(&tl, 2.0, true, 0.6);
+        assert_eq!(segs.len(), 2, "typing_auto_zoom must emit segments for focus_events");
+
+        // 2.0x 缩放时 view_h = 540, half_h = 270
+        let (t1, cy1) = StudioTimelineAnalyzer::resolve_anti_top_crop_center_y(70.0, 1080.0, 2.0);
+        assert_eq!(t1, AntiTopCropTier::TopBarLock);
+        let crop1 = resolve_safe_studio_crop_rect(1920, 1080, segs[0].focus_x, cy1, 2.0);
+        assert!((crop1.crop_y - 0.0).abs() < 1e-3, "Tier 1 top bar must never be cropped at top");
+
+        let (t2, cy2) = StudioTimelineAnalyzer::resolve_anti_top_crop_center_y(200.0, 1080.0, 2.0);
+        assert_eq!(t2, AntiTopCropTier::UpperToolbarGuard);
+        let crop2 = resolve_safe_studio_crop_rect(1920, 1080, segs[1].focus_x, cy2, 2.0);
+        assert!(crop2.crop_y <= 200.0 - 540.0 * 0.16 + 1.0, "Tier 2 must preserve top headroom");
+
+        // 若关闭 typing_auto_zoom 且无 click_events，则不产生运镜段
+        let no_typing =
+            StudioTimelineAnalyzer::build_auto_zoom_segments_with_options(&tl, 2.0, false, 0.6);
+        assert!(no_typing.is_empty());
+    }
+
+    #[test]
+    fn export_srt_file_maps_cut_segments_and_audio_energy_segments() {
+        let dir = std::env::temp_dir().join(format!("t3k_srt_unit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt_path = dir.join("captions.srt");
+
+        let captions = vec![
+            StudioCaptionSegment { start_ms: 500, end_ms: 1800, text: "第一句字幕".to_string() },
+            StudioCaptionSegment { start_ms: 2200, end_ms: 3600, text: "被剪除片段".to_string() },
+            StudioCaptionSegment { start_ms: 4000, end_ms: 6000, text: "二倍速后续".to_string() },
+        ];
+        let cuts = vec![
+            StudioCutSegment { start_ms: 2000, end_ms: 4000, speed_factor: 0.0, enabled: true },
+            StudioCutSegment { start_ms: 4000, end_ms: 6000, speed_factor: 2.0, enabled: true },
+        ];
+        assert!(StudioTimelineAnalyzer::export_srt_file(&srt_path, &captions, &cuts));
+        let raw = std::fs::read(&srt_path).unwrap();
+        assert!(raw.starts_with(&[0xEF, 0xBB, 0xBF]), "SRT must contain UTF-8 BOM");
+        let text = String::from_utf8_lossy(&raw[3..]);
+        assert!(text.contains("第一句字幕"));
+        assert!(!text.contains("被剪除片段"), "deleted cut captions must be stripped");
+        assert!(text.contains("00:00:02,000 --> 00:00:03,000"), "2x speed cut must remap SRT timestamps");
+
+        // 离线语音活动检测仅输出纯时间窗 (start_ms, end_ms)，严禁伪造 [Voice #N] 字幕文本
+        let silent = vec![0.0f32; 48_000];
+        assert!(
+            StudioTimelineAnalyzer::detect_voice_activity_windows_from_audio(
+                &silent, 48_000, 1, 1000
+            )
+            .is_empty()
+        );
+        let mut active = vec![0.0f32; 48_000 * 2];
+        for s in &mut active[12_000..36_000] {
+            *s = 0.25;
+        }
+        let windows = StudioTimelineAnalyzer::detect_voice_activity_windows_from_audio(
+            &active, 48_000, 1, 2000,
+        );
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].0 >= 200 && windows[0].1 <= 850);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

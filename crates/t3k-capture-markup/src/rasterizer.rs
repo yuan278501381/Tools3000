@@ -34,8 +34,8 @@ use crate::text_raster::{
 };
 use crate::text_replace::{TextReplaceEngine, TextReplaceRenderSpec};
 use crate::types::{
-    ArrowStyle, LineCapStyle, LineStyle, MarkupColor, MarkupElement, MarkupTool, NumberBadgeShape,
-    NumberFormat, TextAlign, TextMarkupMode,
+    ArrowStyle, LineCapStyle, LineStyle, MarkupColor, MarkupElement, MarkupTool, TextAlign,
+    TextMarkupMode,
 };
 
 /// 将直通 `Bgra8Straight` `ImageBuf` 转换为 `tiny_skia::Pixmap`（预乘 RGBA）。
@@ -1554,42 +1554,16 @@ impl MarkupRasterizer {
         };
     }
 
-    /// 序号徽章：支持 0.20x..3.00x 无最小锁死、多字符胶囊自动拉宽、空心引出外缘起笔绝不穿心、DirectWrite 真字体（完美支持中文序号）。
+    /// 序号徽章：与 D2D 实时渲染 100% 共享 `number_badge::resolve_number_badge_visual_spec` SSOT：
+    /// - 0.20x..3.00x 无最小锁死、多字符胶囊自动拉宽、真实外缘引出箭身绝不穿心；
+    /// - 实心有序号绘制柔和投影与高对比内嵌间隙环（圆/方同源）；
+    /// - 隐藏序号（仅圆点/方点）自动关闭投影与内嵌间隙环；
+    /// - 空心模式 100% 透明中空，内缩半线宽绘主色矢量外环。
     fn render_number_canvas(canvas: &mut ImageBuf, elem: &MarkupElement) {
         let cx = elem.start_pt.x as f32;
         let cy = elem.start_pt.y as f32;
-        let eff_scale = elem.effective_number_scale();
-        let radius = (15.0 * eff_scale).max(1.0);
-        let label = if elem.hide_number_label {
-            String::new()
-        } else {
-            elem.number_format.format_value(elem.number_value)
-        };
-        let char_len = label.chars().count();
-        let prefer_cjk = elem.number_format == NumberFormat::Chinese;
-        let font_sz = if prefer_cjk {
-            if char_len >= 3 {
-                12.0
-            } else if char_len == 2 {
-                13.2
-            } else {
-                15.0
-            }
-        } else if char_len >= 4 {
-            12.0
-        } else if char_len == 3 {
-            12.5
-        } else if char_len == 2 {
-            13.8
-        } else {
-            16.0
-        } * eff_scale;
-
-        let font_family = if prefer_cjk {
-            "Microsoft YaHei UI"
-        } else {
-            "Segoe UI"
-        };
+        let (raw_label, font_family, font_sz) =
+            crate::number_badge::resolve_number_badge_typography(elem);
         let measure_style = TextRasterStyle {
             font_family: font_family.to_string(),
             font_size: font_sz.max(6.0),
@@ -1597,49 +1571,35 @@ impl MarkupRasterizer {
             align: TextAlign::Center,
             ..Default::default()
         };
-        let text_w = if label.is_empty() {
-            0.0
+        let measured_w = if raw_label.is_empty() {
+            None
         } else {
-            measure_text_layout(&label, &measure_style).width
+            Some(measure_text_layout(&raw_label, &measure_style).width)
         };
-
-        let box_h = radius * 2.0;
-        let box_w = if label.is_empty() {
-            box_h
-        } else if elem.number_shape == NumberBadgeShape::RoundedSquare {
-            box_h.max((text_w + 14.0 * eff_scale).ceil())
-        } else if char_len >= 4 || text_w > box_h - 6.0 * eff_scale {
-            box_h.max((text_w + 12.0 * eff_scale).ceil())
-        } else {
-            box_h
-        };
-        let half_w = box_w * 0.5;
-        let half_h = box_h * 0.5;
+        let spec = crate::number_badge::resolve_number_badge_visual_spec(elem, measured_w);
+        let half_w = spec.half_w;
+        let half_h = spec.half_h;
+        let box_w = half_w * 2.0;
+        let box_h = half_h * 2.0;
 
         let mut out = canvas.convert_to(PixelFormat::Bgra8Straight);
         if let Some(mut pm) = image_buf_to_pixmap(&out) {
-            // 1. 引出箭头从徽章真实外缘起笔（彻底根治空心徽章引出线穿圆心！）
+            // 1. 引出箭头从徽章真实外缘起笔（彻底根治空心/半透明徽章引出线穿圆心）
             if elem.has_leader_arrow && elem.end_pt != elem.start_pt {
                 let dx = elem.end_pt.x as f32 - cx;
                 let dy = elem.end_pt.y as f32 - cy;
                 let dist = dx.hypot(dy);
                 let ux = dx / dist.max(1e-4);
                 let uy = dy / dist.max(1e-4);
-                let corner_r = if elem.number_shape == NumberBadgeShape::RoundedSquare {
-                    (6.5 * eff_scale).min(box_h * 0.45)
-                } else {
-                    half_h
-                };
                 let edge_dist = crate::geometry::compute_loupe_boundary_distance(
                     ux,
                     uy,
                     half_w,
                     half_h,
-                    corner_r,
+                    spec.corner_r,
                     true,
                 );
                 if dist > edge_dist + 2.0 {
-                    let arrow_thick = (2.2 * eff_scale).max(2.0);
                     let start_edge = (cx + ux * edge_dist, cy + uy * edge_dist);
                     let end_p = (elem.end_pt.x as f32, elem.end_pt.y as f32);
                     Self::render_polyline_with_caps(
@@ -1647,7 +1607,7 @@ impl MarkupRasterizer {
                         &[start_edge, end_p],
                         LineCapStyle::None,
                         LineCapStyle::SolidTriangle,
-                        arrow_thick,
+                        spec.leader_stroke_width,
                         elem.line_style,
                         elem.color,
                         Transform::identity(),
@@ -1655,94 +1615,87 @@ impl MarkupRasterizer {
                 }
             }
 
-            // 2. 徽章本体（实心带柔和投影与精致内环；空心 100% 透明中空；hide_label 纯色圆点无影无环）
-            let corner_r = if elem.number_shape == NumberBadgeShape::RoundedSquare {
-                (6.5 * eff_scale).min(box_h * 0.45)
-            } else {
-                half_h
-            };
+            // 2. 徽章本体（柔和投影 -> 实心填充 -> 内嵌间隙环；隐藏序号零影零环；空心 100% 透明中空）
             let badge_path = Rect::from_ltrb(cx - half_w, cy - half_h, cx + half_w, cy + half_h)
-                .and_then(|r| build_rounded_rect_path(r, corner_r));
-            let draw_chrome = !elem.hide_number_label;
-            let lum = (0.299 * elem.color.r as f32
-                + 0.587 * elem.color.g as f32
-                + 0.114 * elem.color.b as f32)
-                / 255.0;
+                .and_then(|r| build_rounded_rect_path(r, spec.corner_r));
 
             if let Some(path) = badge_path {
-                if elem.fill {
-                    if draw_chrome {
-                        let sh_p = make_paint(MarkupColor::rgba(0, 0, 0, 95), BlendMode::SourceOver);
+                if spec.style.fill_interior {
+                    if spec.style.draw_solid_shadow && spec.shadow_color.a > 0 {
+                        let sh_p = make_paint(spec.shadow_color, BlendMode::SourceOver);
                         pm.fill_path(
                             &path,
                             &sh_p,
                             FillRule::Winding,
-                            Transform::from_translate(1.5 * eff_scale, 2.5 * eff_scale),
+                            Transform::from_translate(spec.shadow_offset.0, spec.shadow_offset.1),
                             None,
                         );
                     }
                     let fill_p = make_paint(elem.color, BlendMode::SourceOver);
                     pm.fill_path(&path, &fill_p, FillRule::Winding, Transform::identity(), None);
-                    if draw_chrome {
-                        let ring_c = if lum > 0.72 {
-                            MarkupColor::rgba(15, 23, 42, 75)
-                        } else {
-                            MarkupColor::rgba(255, 255, 255, 220)
-                        };
-                        let inset = 1.0 * eff_scale;
+                    if spec.style.draw_solid_inner_ring && spec.inner_ring_color.a > 0 {
+                        let inset = spec.inner_ring_inset;
                         if let Some(ir) = Rect::from_ltrb(
                             cx - half_w + inset,
                             cy - half_h + inset,
                             cx + half_w - inset,
                             cy + half_h - inset,
-                        ) && let Some(ip) = build_rounded_rect_path(ir, (corner_r - inset).max(0.5))
+                        ) && let Some(ip) =
+                            build_rounded_rect_path(ir, (spec.corner_r - inset).max(0.5))
                         {
                             pm.stroke_path(
                                 &ip,
-                                &make_paint(ring_c, BlendMode::SourceOver),
-                                &round_stroke((1.2 * eff_scale).max(0.8)),
+                                &make_paint(spec.inner_ring_color, BlendMode::SourceOver),
+                                &round_stroke(spec.inner_ring_stroke_width),
                                 Transform::identity(),
                                 None,
                             );
                         }
                     }
-                } else {
-                    let hollow_w = if elem.hide_number_label {
-                        (2.2 * eff_scale).max(1.0)
-                    } else {
-                        2.2 * eff_scale
-                    };
+                } else if spec.style.draw_hollow_outline {
+                    let inset = spec.hollow_inset;
                     let paint = make_paint(elem.color, BlendMode::SourceOver);
-                    pm.stroke_path(&path, &paint, &round_stroke(hollow_w), Transform::identity(), None);
+                    if let Some(hr) = Rect::from_ltrb(
+                        cx - half_w + inset,
+                        cy - half_h + inset,
+                        cx + half_w - inset,
+                        cy + half_h - inset,
+                    ) && let Some(hp) =
+                        build_rounded_rect_path(hr, (spec.corner_r - inset).max(1.0))
+                    {
+                        pm.stroke_path(
+                            &hp,
+                            &paint,
+                            &round_stroke(spec.hollow_stroke_width),
+                            Transform::identity(),
+                            None,
+                        );
+                    }
                 }
             }
             out = pixmap_to_image_buf(&pm);
         }
 
-        // 3. DirectWrite 真字体居中绘制序号文字
-        if !label.is_empty() {
-            let label_color = if elem.fill {
-                let lum = (0.2126 * elem.color.r as f32
-                    + 0.7152 * elem.color.g as f32
-                    + 0.0722 * elem.color.b as f32)
-                    / 255.0;
-                if lum > 0.62 {
-                    MarkupColor::BLACK
-                } else {
-                    MarkupColor::WHITE
-                }
-            } else {
-                elem.color
-            };
+        // 3. DirectWrite 真字体居中绘制序号文字（含光学重心校准）
+        if !spec.label.is_empty() {
             let style = TextRasterStyle {
-                font_family: font_family.to_string(),
-                font_size: font_sz.max(6.0),
+                font_family: spec.font_family.to_string(),
+                font_size: spec.font_size.max(6.0),
                 bold: true,
                 align: TextAlign::Center,
-                color: label_color,
+                color: spec.label_color,
                 ..Default::default()
             };
-            draw_centered_text_onto_canvas(&mut out, cx, cy, box_w, box_h, &label, &style, 0.0);
+            draw_centered_text_onto_canvas(
+                &mut out,
+                cx + spec.optical_offset_x,
+                cy + spec.optical_offset_y,
+                box_w,
+                box_h,
+                &spec.label,
+                &style,
+                0.0,
+            );
         }
 
         *canvas = if canvas.format() == PixelFormat::Bgra8Straight {

@@ -326,7 +326,7 @@ try {
     # 校验 4.5：关闭前同步内核资源卫生审计 (SmokeCold：0 自有僵尸线程/进程、0 CLR/WV2/网盘 Shell 污染、0 违规冷加载 DLL)
     if (Test-Path -LiteralPath $HygieneAuditScript -PathType Leaf) {
         Write-Host "[SMOKE] 执行关闭前内核资源卫生审计 (Profile=SmokeCold, PID=$($proc.Id))..." -ForegroundColor Cyan
-        & $HygieneAuditScript -Mode LiveTree -RootPid $proc.Id -Profile SmokeCold -BinDirectory $BinDirectory
+        & $HygieneAuditScript -Mode LiveTree -RootPid $proc.Id -Profile SmokeCold -BinDirectory $BinDirectory -ExcludePids $preExistingToolsPids
         if ($LASTEXITCODE -ne 0) {
             throw "[SMOKE] 关闭前内核资源卫生审计未通过 (exit=$LASTEXITCODE)！"
         }

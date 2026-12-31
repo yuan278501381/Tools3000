@@ -319,6 +319,24 @@ fn create_pin_from_clipboard_color_and_text_preserves_drop_anchor_and_note_meta(
         let inst = reg.instances.get(&text_pin).expect("text pin exists");
         assert_eq!(inst.clipboard_item_id, 4202);
         assert_eq!(inst.content_hash, "sha256_text_4202");
+        assert!(inst.is_text_card);
+        assert_eq!(inst.pinned_source_text, "第一行剪贴板内容\n第二行待参考内容");
+        assert_eq!(inst.ocr_lines.len(), 2);
+        assert_eq!(inst.ocr_lines[0].text, "第一行剪贴板内容");
+        assert_eq!(inst.ocr_lines[1].text, "第二行待参考内容");
+        assert!(inst.content_fingerprint != 0);
+        assert!(inst.live_ocr_auto_triggered);
+    }
+
+    // 文本卡片不应进入原位改字，但允许切换划选原文模式
+    edit_and_ocr::start_pin_text_replace(text_pin);
+    edit_and_ocr::toggle_pin_ocr_mode(text_pin);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&text_pin).expect("text pin exists");
+        assert!(!inst.text_replace_mode);
+        assert!(inst.ocr_selection_mode);
+        assert!(!inst.ocr_loading);
     }
 }
 
@@ -377,14 +395,15 @@ fn click_through_syncs_ws_ex_transparent_and_cancel_all_unlocks_safely() {
 #[test]
 fn text_replace_apply_ocr_annotate_undo_redo_and_merge_collage_flow() {
     let _ui_guard = lock_test_ui();
+    let _collage_serial = crate::capture::collage_editor::test_collage_global_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     close_all_pins();
     struct Cleanup;
     impl Drop for Cleanup {
         fn drop(&mut self) {
             close_all_pins();
-            if let Ok(mut ed) = crate::capture::collage_editor::CollageEditorWindow::global().lock() {
-                ed.close();
-            }
+            crate::capture::collage_editor::close_collage_editor_unlocked();
         }
     }
     let _c = Cleanup;
@@ -1330,4 +1349,436 @@ fn benchmark_1080p_pin_30_wheel_zoom_steps_zero_redundant_alloc_and_anchor_preci
             .display_image_generation
     };
     assert!(gen_after > gen_before, "旋转变换必须递增 display_image_generation");
+}
+
+#[test]
+fn hist_077_autofit_config_region_capture_in_place_and_lod_cache() {
+    use t3k_capture_pin::PinSpawnOrigin;
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+
+    struct SandboxGuard {
+        prev_data_root: Option<String>,
+        temp_dir: std::path::PathBuf,
+    }
+    impl Drop for SandboxGuard {
+        fn drop(&mut self) {
+            close_all_pins();
+            unsafe {
+                match &self.prev_data_root {
+                    Some(v) => std::env::set_var("TOOLS3000_DATA_ROOT", v),
+                    None => std::env::remove_var("TOOLS3000_DATA_ROOT"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.temp_dir);
+        }
+    }
+
+    let temp_dir = std::env::temp_dir().join(format!("t3k_hist077_{}", now_epoch_ms()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let prev_data_root = std::env::var("TOOLS3000_DATA_ROOT").ok();
+    unsafe {
+        std::env::set_var("TOOLS3000_DATA_ROOT", &temp_dir);
+    }
+    let _guard = SandboxGuard {
+        prev_data_root,
+        temp_dir: temp_dir.clone(),
+    };
+
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    // 1) F1 原地区域截图 (RegionCaptureInPlace / "sc_*") 即使开启自动适配也必须严守 1:1
+    std::fs::write(
+        app_dir.join("config.json"),
+        serde_json::to_string(&serde_json::json!({
+            "capture": { "pinAutoFitOversized": true }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let big_f1 = make_solid_image(3000, 2000, 10, 20, 30, 255);
+    let f1_rect = RectI::from_xywh(10, 20, 3000, 2000);
+    let f1_pin = create_pin_from_image(
+        None,
+        big_f1,
+        f1_rect,
+        String::new(),
+        "sc_123456".to_string(),
+        false,
+    )
+    .expect("F1 region pin");
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&f1_pin).unwrap();
+        assert_eq!(inst.rect, f1_rect);
+        assert!((inst.zoom_scale - 1.0).abs() < 1e-4);
+    }
+    let _ = close_pin_window(f1_pin);
+
+    // 2) 关闭 /capture/pinAutoFitOversized 后，外部超大图同样保持 1:1 不自动缩小
+    std::fs::write(
+        app_dir.join("config.json"),
+        serde_json::to_string(&serde_json::json!({
+            "capture": { "pinAutoFitOversized": false }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let ext_img = make_solid_image(3200, 2000, 40, 50, 60, 255);
+    let ext_pin = create_pin_from_image_with_origin(
+        None,
+        ext_img,
+        RectI::from_xywh(0, 0, 3200, 2000),
+        String::new(),
+        String::new(),
+        PinSpawnOrigin::ImageFile,
+        false,
+    )
+    .expect("autofit off pin");
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&ext_pin).unwrap();
+        assert_eq!((inst.rect.width(), inst.rect.height()), (3200, 2000));
+        assert!((inst.zoom_scale - 1.0).abs() < 1e-4);
+    }
+    let _ = close_pin_window(ext_pin);
+
+    // 3) >=16MP 巨图在 zoom_scale <= 0.45 时接入 should_downscale_to_lod 生成并复用 LOD 纹理
+    let huge_16mp = make_solid_image(4096, 4096, 15, 25, 35, 255);
+    let lod_pin = create_pin_from_image(
+        None,
+        huge_16mp,
+        RectI::from_xywh(50, 50, 4096, 4096),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .expect("16MP pin");
+    {
+        let mut reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get_mut(&lod_pin).unwrap();
+        inst.zoom_scale = 0.25;
+        inst.rect = RectI::from_xywh(50, 50, 1024, 1024);
+        assert!(PinMemoryGovernor::should_downscale_to_lod(4096, 4096, inst.zoom_scale));
+        inst.ensure_lod_image_if_needed();
+        let (cw, ch, _) = inst.lod_cache.as_ref().expect("lod_cache populated");
+        assert_eq!((*cw, *ch), (1024, 1024));
+        inst.bump_image_generation();
+        assert!(inst.lod_cache.is_none());
+    }
+}
+
+#[test]
+fn hist_079_transform_unfolds_collapsed_pin_and_clears_stale_ocr() {
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+        }
+    }
+    let _cleanup = Cleanup;
+
+    let img = make_solid_image(240, 160, 30, 80, 160, 255);
+    let pin_id = create_pin_from_image(
+        None,
+        img,
+        RectI::from_xywh(180, 140, 240, 160),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .expect("create pin");
+
+    {
+        let mut reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get_mut(&pin_id).unwrap();
+        inst.ocr_lines = vec![OcrLineBox {
+            text: "Old OCR".to_string(),
+            rect: RectI::from_xywh(10, 10, 80, 24),
+            char_boxes: vec![RectI::from_xywh(10, 10, 12, 24)],
+            detected_lang: String::new(),
+        }];
+        inst.ocr_selected_rects = vec![RectI::from_xywh(10, 10, 80, 24)];
+        inst.ocr_selected_text = "Old OCR".to_string();
+        inst.ocr_selection_mode = true;
+        inst.live_ocr_auto_triggered = true;
+    }
+
+    // 1) 灰度滤镜不改变几何坐标，应保留有效 OCR
+    toggle_pin_grayscale(pin_id);
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert_eq!(inst.ocr_lines.len(), 1);
+        assert!(inst.live_ocr_auto_triggered);
+    }
+
+    // 2) 折叠后旋转：必须自动展开 collapsed=false 并彻底清空过期 OCR 坐标系
+    toggle_pin_fold(pin_id);
+    assert!(pin_registry().lock().unwrap().instances.get(&pin_id).unwrap().collapsed);
+
+    rotate_pin_cw(pin_id);
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.collapsed, "rotate must auto-unfold collapsed pin");
+        assert!(inst.ocr_lines.is_empty(), "rotate must clear stale ocr_lines");
+        assert!(
+            inst.ocr_selected_rects.is_empty(),
+            "rotate must clear stale ocr_selected_rects"
+        );
+        assert!(inst.ocr_selected_text.is_empty());
+        assert!(!inst.ocr_selection_mode);
+        assert!(!inst.live_ocr_auto_triggered);
+        assert_eq!((inst.base_width, inst.base_height), (160, 240));
+    }
+
+    // 3) 再次折叠后水平翻转同样必须自动展开并清理过期 OCR
+    {
+        let mut reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get_mut(&pin_id).unwrap();
+        inst.ocr_lines = vec![OcrLineBox {
+            text: "Rotated OCR".to_string(),
+            rect: RectI::from_xywh(5, 5, 50, 20),
+            char_boxes: vec![],
+            detected_lang: String::new(),
+        }];
+        inst.ocr_selected_rects = vec![RectI::from_xywh(5, 5, 50, 20)];
+        inst.live_ocr_auto_triggered = true;
+    }
+    toggle_pin_fold(pin_id);
+    flip_pin_horizontal(pin_id);
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.collapsed, "flip must auto-unfold collapsed pin");
+        assert!(inst.ocr_lines.is_empty());
+        assert!(inst.ocr_selected_rects.is_empty());
+        assert!(!inst.live_ocr_auto_triggered);
+    }
+}
+
+#[test]
+fn hist_082_annotated_pin_copy_strategy_prefers_rendered_image_over_plain_text() {
+    use crate::capture::pin_window_native::context_menu_model::{
+        MenuActionKind, MenuPoolMeta, build_root_rows_with_meta,
+    };
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+        }
+    }
+    let _cleanup = Cleanup;
+
+    let img = make_solid_image(180, 90, 240, 240, 240, 255);
+    let pin_id = create_pin_from_image(
+        None,
+        img,
+        RectI::from_xywh(120, 120, 180, 90),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .expect("create pin");
+
+    {
+        let mut reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get_mut(&pin_id).unwrap();
+        inst.ocr_selected_rects = vec![RectI::from_xywh(12, 18, 96, 22)];
+        inst.ocr_selected_text = "Hello OCR".to_string();
+        assert_eq!(resolve_pin_copy_strategy(inst), PinCopyStrategy::SelectedOcrText);
+    }
+
+    // 施加 H 高亮批注后，Ctrl+C 策略必须切换为带标注渲染图而非纯文本，且右键菜单不再误显示“复制所选文字”
+    annotate_pin_selected_text(pin_id, "highlight");
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert_eq!(inst.markup_elements.len(), 1);
+        assert_eq!(inst.ocr_selected_text, "Hello OCR");
+        assert_eq!(resolve_pin_copy_strategy(inst), PinCopyStrategy::RenderedImage);
+        let rows = build_root_rows_with_meta(inst, &MenuPoolMeta::from_counts([0; 7]));
+        assert!(!rows.iter().any(|r| r.action == MenuActionKind::CopySelectedText));
+    }
+
+    // 再次按 H 移除批注后恢复纯文字复制策略
+    annotate_pin_selected_text(pin_id, "highlight");
+    {
+        let reg = pin_registry().lock().unwrap();
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(inst.markup_elements.is_empty());
+        assert_eq!(resolve_pin_copy_strategy(inst), PinCopyStrategy::SelectedOcrText);
+    }
+}
+
+#[test]
+fn hist_083_pin_image_file_creates_pin_from_disk_png_without_clipboard_fallback() {
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    let dir = std::env::temp_dir().join(format!("t3k_hist083_{}", now_epoch_ms()));
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    let png_path = dir.join("cli_pin_sample.png");
+    let src = make_solid_image(72, 48, 25, 110, 210, 255);
+    let png_bytes = t3k_capture_markup::encode_image_png_bytes(&src, png::Compression::Fast)
+        .expect("encode png");
+    std::fs::write(&png_path, png_bytes).unwrap();
+
+    let created_id = create_pin_from_shm_or_clipboard(&serde_json::json!({
+        "path": png_path.display().to_string()
+    }))
+    .expect("pinImageFile payload should create pin");
+
+    let reg = pin_registry().lock().unwrap();
+    let inst = reg.instances.get(&created_id).expect("pin created");
+    assert_eq!((inst.base_width, inst.base_height), (72, 48));
+
+    // 无效图片路径必须直接返回 Err，绝不静默回退读取剪贴板
+    drop(reg);
+    let bad = create_pin_from_shm_or_clipboard(&serde_json::json!({
+        "path": dir.join("missing.png").display().to_string()
+    }));
+    assert!(bad.is_err());
+}
+
+#[test]
+fn hist_084_pin_session_store_save_and_restore_roundtrip_and_next_id_bump() {
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    let dir = std::env::temp_dir().join(format!("t3k_hist084_{}", now_epoch_ms()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prev_data_root = std::env::var("TOOLS3000_DATA_ROOT").ok();
+    unsafe {
+        std::env::set_var("TOOLS3000_DATA_ROOT", &dir);
+    }
+    struct Cleanup {
+        prev_data_root: Option<String>,
+        dir: std::path::PathBuf,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+            unsafe {
+                match &self.prev_data_root {
+                    Some(v) => std::env::set_var("TOOLS3000_DATA_ROOT", v),
+                    None => std::env::remove_var("TOOLS3000_DATA_ROOT"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+    let _cleanup = Cleanup {
+        prev_data_root,
+        dir: dir.clone(),
+    };
+
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(
+        app_dir.join("config.json"),
+        serde_json::to_string(&serde_json::json!({
+            "capture": { "restorePinsOnStartup": true }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let p1 = create_pin_from_image(
+        Some(501),
+        make_solid_image(120, 80, 10, 20, 30, 255),
+        RectI::from_xywh(100, 110, 120, 80),
+        "persist-1".to_string(),
+        "sc_501".to_string(),
+        false,
+    )
+    .unwrap();
+    rotate_pin_cw(p1);
+    let p2 = create_pin_from_image(
+        Some(502),
+        make_solid_image(120, 60, 40, 50, 60, 255),
+        RectI::from_xywh(300, 120, 120, 60),
+        "persist-2".to_string(),
+        String::new(),
+        false,
+    )
+    .unwrap();
+    // 旋转 270 度后再折叠保存，验证重启恢复后的展开尺寸必须基于旋转后 60x120 而非未旋转 120x60
+    rotate_pin_ccw(p2);
+    toggle_pin_fold(p2);
+
+    let session_dir = dir.join("pin_session");
+    assert_eq!(save_live_pins_to_session_store(&session_dir).unwrap(), 2);
+    close_all_pins();
+    assert_eq!(live_pin_count(), 0);
+
+    let work = RectI::new(0, 0, 1920, 1040);
+    let rep = crate::ledger_restore::restore_pins_from_session_store_dir(&session_dir, &[work], work)
+        .expect("restore from session store");
+    assert_eq!(rep.restored_pins, 2);
+    assert_eq!(live_pin_count(), 2);
+    {
+        let reg = pin_registry().lock().unwrap();
+        let r1 = reg.instances.get(&501).expect("pin 501 restored");
+        assert_eq!(r1.note_caption.caption, "persist-1");
+        assert_eq!(r1.rotation_deg, 90);
+        let r2 = reg.instances.get(&502).expect("pin 502 restored");
+        assert!(r2.collapsed);
+        assert_eq!(r2.rotation_deg, 270);
+        assert_eq!((r2.base_width, r2.base_height), (60, 120));
+        let unfolded = r2.unfolded_rect.expect("unfolded_rect computed");
+        assert_eq!((unfolded.width(), unfolded.height()), (60, 120));
+    }
+    toggle_pin_fold(502);
+    {
+        let reg = pin_registry().lock().unwrap();
+        let r2 = reg.instances.get(&502).expect("pin 502 unfolded");
+        assert!(!r2.collapsed);
+        assert_eq!((r2.rect.width(), r2.rect.height()), (60, 120));
+    }
+
+    // 恢复后新建贴图不得撞号覆盖 501/502
+    let p_new = create_pin_from_image(
+        None,
+        make_solid_image(64, 64, 1, 2, 3, 255),
+        RectI::from_xywh(20, 20, 64, 64),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .unwrap();
+    assert!(p_new > 502);
+
+    // 关闭 /capture/restorePinsOnStartup 后禁止恢复
+    close_all_pins();
+    std::fs::write(
+        app_dir.join("config.json"),
+        serde_json::to_string(&serde_json::json!({
+            "capture": { "restorePinsOnStartup": false }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let rep_off =
+        crate::ledger_restore::restore_pins_from_session_store_dir(&session_dir, &[work], work)
+            .expect("restore disabled");
+    assert_eq!(rep_off.restored_pins, 0);
+    assert_eq!(live_pin_count(), 0);
 }

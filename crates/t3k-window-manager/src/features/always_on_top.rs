@@ -104,6 +104,15 @@ mod win_impl {
         let Some(code) = outcome.to_host_code() else {
             return false;
         };
+        let mut ev = crate::core::json::JsonValue::object();
+        ev.insert("code", crate::core::json::JsonValue::from_usize(code));
+        ev.insert(
+            "hwnd",
+            crate::core::json::JsonValue::from_i64(target_hwnd.0 as i64),
+        );
+        if crate::pal::emit_host_event("alwaysOnTopResult", &ev.to_string_compact()) {
+            return true;
+        }
         let host_cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
         let msg_wide = to_wide(HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME);
         let ok = unsafe {

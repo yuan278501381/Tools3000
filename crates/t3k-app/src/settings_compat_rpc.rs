@@ -817,7 +817,7 @@ pub(crate) fn query_virtual_desktops() -> Value {
     t3k_system::VirtualDesktopController::query_virtual_desktops_json(None)
 }
 
-fn pid_working_set_bytes(pid: u32) -> u64 {
+pub(crate) fn pid_working_set_bytes(pid: u32) -> u64 {
     if pid == 0 {
         return 0;
     }
@@ -1548,15 +1548,27 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     })?;
 
     // ── 9. remote.{getSettings,updateSettings,getState} ──────────────────────
-    register_domain_get_update(root, "remote.getSettings", "remote.updateSettings", "/remote_boost")?;
+    let coord_rmg = root.coordinator();
+    root.register_host_fn("remote.getSettings", move |_req| {
+        Ok(crate::runtime_inbound::input_bridges::build_remote_settings_json(&coord_rmg))
+    })?;
 
+    let coord_rmu = root.coordinator();
+    let sync_rmu = root.domain_sync();
+    let comp_rmu = root.compliance();
+    root.register_host_fn("remote.updateSettings", move |req| {
+        crate::runtime_inbound::input_bridges::update_remote_settings_from_rpc(
+            &coord_rmu,
+            &sync_rmu,
+            &comp_rmu,
+            &req.payload,
+        )
+    })?;
+
+    let coord_rms = root.coordinator();
     let caps = root.capabilities();
     root.register_host_fn("remote.getState", move |_req| {
-        let snap = caps.snapshot();
-        Ok(json!({
-            "isRemoteSession": snap.is_remote_session,
-            "renderTier": snap.render_tier.as_str(),
-        }))
+        Ok(crate::runtime_inbound::input_bridges::build_remote_state_json(&coord_rms, &caps))
     })?;
 
     // ── 10. search.{getDrives,getExternalCliInfo} ────────────────────────────
@@ -1584,55 +1596,23 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         Ok(json!({ "windows": enumerate_open_windows() }))
     })?;
 
-    let cfg_wmg = root.config();
-    let reg_wmg = root.registry();
+    let coord_wmg = root.coordinator();
     root.register_host_fn("windowManager.getSettings", move |_req| {
-        let mut raw = get_domain_object(&cfg_wmg, "/windowManager");
-        let enabled = raw
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                cfg_wmg
-                    .get_value("/plugins/window_manager/enabled")
-                    .and_then(|v| v.as_bool())
-            })
-            .unwrap_or(false);
-        let running = reg_wmg.resident_pid(ResidentRole::OverlayHost).is_some() && enabled;
-        let exe_available = resolve_host_bin_dir()
-            .join("Tools3000_Overlay.exe")
-            .is_file();
-        if let Some(obj) = raw.as_object_mut() {
-            obj.insert("enabled".to_string(), json!(enabled));
-            obj.insert("running".to_string(), json!(running));
-            obj.insert("exeAvailable".to_string(), json!(exe_available));
-            if !obj.contains_key("settings") {
-                let mut inner = Map::new();
-                for key in ["features", "snapZones", "workspaces", "altDrag", "focusBorder", "multiMonitor", "quickSwitch", "hotkeys"] {
-                    if let Some(v) = obj.get(key) {
-                        inner.insert(key.to_string(), v.clone());
-                    }
-                }
-                obj.insert("settings".to_string(), Value::Object(inner));
-            }
-        }
-        Ok(raw)
+        Ok(crate::window_manager_ctrl::build_get_settings_response(
+            &coord_wmg,
+        ))
     })?;
 
-    let cfg_wmu = root.config();
+    let coord_wmu = root.coordinator();
     let sync_wmu = root.domain_sync();
     let comp_wmu = root.compliance();
-    let reg_wmu = root.registry();
     root.register_host_fn("windowManager.updateSettings", move |req| {
-        let resp = patch_domain_object(&comp_wmu, &cfg_wmu, &sync_wmu, "/windowManager", &req.payload)?;
-        if let Some(en) = req.payload.get("enabled").and_then(Value::as_bool) {
-            let _ = cfg_wmu.set_value("/plugins/window_manager/enabled", json!(en));
-        }
-        let _ = reg_wmu.send_resident_envelope(
-            ResidentRole::GpuiHost,
-            &t3k_ipc::HostEnvelope::event("settings", "windowManager:stateChanged", resp.clone()),
-            t3k_ipc::OutboundPriority::Normal,
-        );
-        Ok(resp)
+        crate::window_manager_ctrl::update_window_manager_settings(
+            &coord_wmu,
+            &comp_wmu,
+            &sync_wmu,
+            &req.payload,
+        )
     })?;
 
     // ── 14. tray.getStatus（tray.getSnapshot 已归口 TrayModule 单一事实源，零重复路由）──
@@ -1646,40 +1626,9 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         }))
     })?;
 
-    let cfg_wms = root.config();
-    let reg_wms = root.registry();
-    let ledger_wms = root.ledger();
+    let coord_wms = root.coordinator();
     root.register_host_fn("windowManager.getRuntimeStats", move |_req| {
-        let wm = get_domain_object(&cfg_wms, "/windowManager");
-        let overlay_pid = reg_wms.resident_pid(ResidentRole::OverlayHost);
-        let overlay_ws = overlay_pid.map(pid_working_set_bytes).unwrap_or(0);
-        let snap = ledger_wms.snapshot();
-        let monitors = enumerate_system_monitors();
-        let vds = query_virtual_desktops();
-        let layouts_cnt = wm
-            .pointer("/snapZones/layouts")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        let ws_cnt = wm
-            .pointer("/workspaces/items")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        Ok(json!({
-            "running": overlay_pid.is_some(),
-            "pid": overlay_pid.unwrap_or(0),
-            "workingSetBytes": overlay_ws,
-            "workingSetMb": (overlay_ws as f64) / (1024.0 * 1024.0),
-            "managedWindows": snap.always_on_top_hwnds.len() + snap.tray_minimized_hwnds.len(),
-            "alwaysOnTopCount": snap.always_on_top_hwnds.len(),
-            "trayMinimizedCount": snap.tray_minimized_hwnds.len(),
-            "activeProfiles": layouts_cnt + ws_cnt,
-            "layoutCount": layouts_cnt,
-            "workspaceCount": ws_cnt,
-            "monitorCount": monitors.len(),
-            "virtualDesktopCount": vds.get("count").and_then(Value::as_u64).unwrap_or(1),
-        }))
+        Ok(crate::window_manager_ctrl::build_runtime_stats(&coord_wms))
     })?;
 
     root.register_host_fn("windowManager.getMonitors", move |_req| {
@@ -1690,88 +1639,11 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         Ok(query_virtual_desktops())
     })?;
 
-    let cfg_audit = root.config();
-    let hk_audit = root.hotkeys();
+    let coord_audit = root.coordinator();
     root.register_host_fn("windowManager.auditBindings", move |_req| {
-        let monitors = enumerate_system_monitors();
-        let active_mon_ids: BTreeSet<String> = monitors
-            .iter()
-            .filter_map(|m| m.get("id").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()))
-            .collect();
-        let vds = query_virtual_desktops();
-        let active_vd_ids: BTreeSet<String> = vds
-            .get("desktops")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|d| d.get("id").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let wm = get_domain_object(&cfg_audit, "/windowManager");
-        let mut offline_monitor_ids = Vec::new();
-        let mut removed_desktop_ids = Vec::new();
-        let mut total_bindings = 0usize;
-
-        if let Some(mon_map) = wm.pointer("/snapZones/monitorBindings").and_then(Value::as_object) {
-            for mon_id in mon_map.keys() {
-                total_bindings += 1;
-                if !active_mon_ids.contains(&mon_id.to_ascii_lowercase()) {
-                    offline_monitor_ids.push(mon_id.clone());
-                }
-            }
-        }
-        if let Some(vd_map) = wm.pointer("/snapZones/desktopBindings").and_then(Value::as_object) {
-            for key in vd_map.keys() {
-                total_bindings += 1;
-                // 严格按 "monitorId|desktopId" 双段拆分核验
-                if let Some((mon_part, vd_part)) = key.split_once('|') {
-                    if !mon_part.is_empty() && !active_mon_ids.contains(&mon_part.to_ascii_lowercase()) {
-                        offline_monitor_ids.push(mon_part.to_string());
-                    }
-                    if !vd_part.is_empty()
-                        && !active_vd_ids.is_empty()
-                        && !active_vd_ids.contains(&vd_part.to_ascii_lowercase())
-                    {
-                        removed_desktop_ids.push(key.clone());
-                    }
-                } else if !key.is_empty()
-                    && !active_vd_ids.is_empty()
-                    && !active_vd_ids.contains(&key.to_ascii_lowercase())
-                {
-                    removed_desktop_ids.push(key.clone());
-                }
-            }
-        }
-
-        let mut conflicts = Vec::new();
-        let mut shortcut_owners: BTreeMap<String, String> = BTreeMap::new();
-        for hk in hk_audit.snapshot_all() {
-            let disp = hk.def.to_display_string();
-            if disp.is_empty() {
-                continue;
-            }
-            let norm = disp.to_ascii_lowercase();
-            if let Some(prev) = shortcut_owners.get(&norm) {
-                conflicts.push(json!({
-                    "shortcut": disp,
-                    "first": prev,
-                    "second": hk.name,
-                }));
-            } else {
-                shortcut_owners.insert(norm, hk.name);
-            }
-        }
-
-        Ok(json!({
-            "offlineMonitorCount": offline_monitor_ids.len(),
-            "removedDesktopCount": removed_desktop_ids.len(),
-            "offlineMonitorIds": offline_monitor_ids,
-            "removedDesktopIds": removed_desktop_ids,
-            "conflicts": conflicts,
-            "totalBindings": total_bindings,
-        }))
+        Ok(crate::window_manager_ctrl::audit_window_manager_bindings(
+            &coord_audit,
+        ))
     })?;
 
     Ok(())
@@ -1783,10 +1655,18 @@ pub(crate) mod tests {
     use t3k_isolation::RuntimeNamespace;
 
     pub(crate) fn make_test_root(tag: &str) -> HostCompositionRoot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kCompatRpc_{tag}_{}", std::process::id());
+        ns.prefix = format!("T3kCompatRpc_{tag}_{}_{}_{}", std::process::id(), nanos, seq);
         ns.allow_scm_service = false;
         let data_dir = std::env::temp_dir().join(&ns.prefix);
+        let _ = std::fs::remove_dir_all(&data_dir);
         HostCompositionRoot::bootstrap(crate::composition::HostBootConfig::for_probe(ns, data_dir))
             .expect("bootstrap")
     }

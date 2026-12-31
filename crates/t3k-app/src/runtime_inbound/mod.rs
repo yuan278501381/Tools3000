@@ -368,6 +368,7 @@ pub(crate) fn handle_resident_inbound(
             || (target == "clipboard"
                 && (method == "hoverPreviewHide" || action_hint == "hoverPreviewHide"))
         {
+            crate::clipboard_ui_bridge::set_active_hover_preview_image_id(0);
             if coord
                 .registry()
                 .resident_pid(ResidentRole::OverlayHost)
@@ -634,33 +635,21 @@ pub(crate) fn handle_resident_inbound(
     if target == "windowManager"
         && matches!(
             method,
-            "editorResult" | "workspaceCaptured" | "dialogJump" | "openManager"
+            "editorResult"
+                | "workspaceCaptured"
+                | "dialogJump"
+                | "quickSwitchBounds"
+                | "openManager"
+                | "runtimeState"
+                | "alwaysOnTopResult"
         )
     {
-        if method == "openManager" {
-            let _ = coord.registry().ensure_resident(
-                ResidentRole::GpuiHost,
-                Some(Arc::clone(coord.bridge())),
-                None,
-                false,
-                now,
-            );
-            let _ = coord.registry().send_resident_envelope(
-                ResidentRole::GpuiHost,
-                &HostEnvelope::cmd(
-                    "settings",
-                    "navigate",
-                    json!({ "page": "window_manager" }),
-                ),
-                OutboundPriority::ControlHigh,
-            );
-        } else if coord.registry().resident_pid(ResidentRole::GpuiHost).is_some() {
-            let _ = coord.registry().send_resident_envelope(
-                ResidentRole::GpuiHost,
-                &HostEnvelope::event("windowManager", method, env.payload.clone()),
-                OutboundPriority::ControlHigh,
-            );
-        }
+        crate::window_manager_ctrl::handle_overlay_window_manager_event(
+            coord,
+            method,
+            &env.payload,
+            now,
+        );
         return;
     }
 
@@ -1065,10 +1054,39 @@ pub(crate) fn accept_duplex_named_pipe(h: windows::Win32::Foundation::HANDLE) ->
     Ok(unsafe { std::fs::File::from_raw_handle(h.0) })
 }
 
+pub(crate) const SELECTION_COPY_POLL_STEP_MS: u64 = 15;
+pub(crate) const SELECTION_COPY_MAX_WAIT_MS: u64 = 600;
+#[cfg(test)]
+pub(crate) const SELECTION_COPY_MAX_POLL_ITERS: usize =
+    (SELECTION_COPY_MAX_WAIT_MS / SELECTION_COPY_POLL_STEP_MS) as usize;
+
+/// 按固定步进与最大时间预算轮询剪贴板序列号变化（支持早到早退与无选区零泄漏）。
+pub(crate) fn poll_selection_clipboard_with_budget<FCheck, FRead>(
+    seq_before: u32,
+    poll_step: std::time::Duration,
+    max_wait: std::time::Duration,
+    mut current_seq: FCheck,
+    mut read_text: FRead,
+) -> (bool, String, usize)
+where
+    FCheck: FnMut() -> u32,
+    FRead: FnMut() -> Option<String>,
+{
+    let step_ms = poll_step.as_millis().max(1);
+    let max_iters = max_wait.as_millis().div_ceil(step_ms).max(1) as usize;
+    for iter in 1..=max_iters {
+        thread::sleep(poll_step);
+        if current_seq() != seq_before {
+            return (true, read_text().unwrap_or_default(), iter);
+        }
+    }
+    (false, String::new(), max_iters)
+}
+
 /// 无损抓取当前选区文本：
 /// 1. 优先通过 Win32 原生编辑控件 (`EM_GETSEL` + `WM_GETTEXT`) 直接零污染读取；
 /// 2. 回退 `Ctrl+C` 抓取前先完整备份剪贴板（文本 / PNG 图片 / `CF_HDROP` 文件 / 空剪贴板），
-///    抓取结束后原样无损恢复（原剪贴板为空则清空），彻底杜绝破坏用户剪贴板图片或文件！
+///    在 `600ms` 慢拷贝自适应窗口内以 `15ms` 步进早到早退读取，抓取结束后原样无损恢复！
 pub(crate) fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String {
     if let Some(direct) = selection_translate::try_read_native_edit_selection_direct()
         && !direct.trim().is_empty()
@@ -1156,17 +1174,21 @@ pub(crate) fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator
         );
     }
 
-    let mut captured = String::new();
-    for _ in 0..14 {
-        thread::sleep(std::time::Duration::from_millis(15));
-        if unsafe { GetClipboardSequenceNumber() } != seq_before {
+    let bound_hwnd = coord.bound_hwnd_raw() as usize;
+    let (_seq_changed, captured, _polls) = poll_selection_clipboard_with_budget(
+        seq_before,
+        std::time::Duration::from_millis(SELECTION_COPY_POLL_STEP_MS),
+        std::time::Duration::from_millis(SELECTION_COPY_MAX_WAIT_MS),
+        || unsafe { GetClipboardSequenceNumber() },
+        || {
             let mut s = ScopedClipboardSession::new_win32();
-            if s.open(coord.bound_hwnd_raw() as usize, 3, 10, None) {
-                captured = read_clipboard_unicode_text_locked().unwrap_or_default();
+            if s.open(bound_hwnd, 3, 10, None) {
+                read_clipboard_unicode_text_locked()
+            } else {
+                None
             }
-            break;
-        }
-    }
+        },
+    );
 
     if unsafe { GetClipboardSequenceNumber() } != seq_before {
         match backup {
@@ -1573,6 +1595,17 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
             }
         }
         _ => {
+            if matches!(name, "Pin Paste" | "Pin From Clipboard")
+                && crate::clipboard_ui_bridge::try_consume_contextual_clipboard_pin_paste(coord)
+            {
+                coord.compliance().record_audit(
+                    "hotkey.triggered",
+                    name,
+                    "dispatched_clipboard_context_pin",
+                    "L0",
+                );
+                return;
+            }
             let _requires_fg = prepare_overlay_hotkey_resident(
                 coord.registry(),
                 Some(Arc::clone(coord.bridge())),
@@ -1603,6 +1636,18 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
                 {
                     obj.insert("annotatorSettings".to_string(), an);
                 }
+                if matches!(name, "Pin Paste" | "Pin From Clipboard") {
+                    let pin_hk = coord
+                        .config_store()
+                        .get_value("/hotkeys/Pin Paste")
+                        .or_else(|| coord.config_store().get_value("/hotkeys/pinPaste"))
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "F3".to_string());
+                    let uses_shift = pin_hk
+                        .split('+')
+                        .any(|tok| tok.trim().eq_ignore_ascii_case("shift"));
+                    obj.insert("hotkeyUsesShift".to_string(), json!(uses_shift));
+                }
             }
             let _ = coord.registry().send_resident_envelope(
                 ResidentRole::OverlayHost,
@@ -1629,7 +1674,7 @@ pub(crate) use hot_corner::{
 
 pub(crate) mod selection_translate;
 pub(crate) use selection_translate::{
-    publish_visual_snapshot_and_broadcast, push_window_manager_config_to_overlay,
+    publish_visual_snapshot_and_broadcast,
     sync_overlay_tool_settings_from_config, wire_selection_translate_slot,
     wire_triple_space_translate_slot,
 };

@@ -555,10 +555,12 @@ pub fn reconstruct_table(blocks: &[OcrResult]) -> OcrTableGrid {
                 let x1 = (cell.box_rect.x + cell.box_rect.width.max(1) - global_min_x)
                     .clamp(x0, (span_w - 1) as i32);
                 let start_x = x0.max(last_marked + 1);
-                for slot in &mut x_occ[(start_x as usize)..=(x1 as usize)] {
-                    *slot = slot.saturating_add(1);
+                if start_x <= x1 {
+                    for slot in &mut x_occ[(start_x as usize)..=(x1 as usize)] {
+                        *slot = slot.saturating_add(1);
+                    }
+                    last_marked = last_marked.max(x1);
                 }
-                last_marked = last_marked.max(x1);
             }
         }
         let non_gutter_floor = (rows.len() / 4).max(2) as u16;
@@ -805,5 +807,26 @@ mod tests {
         let csv = grid.to_csv(true);
         assert!(csv.starts_with('\u{FEFF}'));
         assert!(csv.contains("\"新鲜,特级\""));
+    }
+
+    #[test]
+    fn reconstruct_table_handles_overlapping_out_of_order_and_zero_width_cells_without_panic() {
+        // HIST-099 回归：同排重叠单元格（第二块落在 last_marked 之内导致 start_x > x1）、
+        // 乱序 X、零宽/1px 极窄块必须安全跳过切片不 panic
+        let blocks = vec![
+            OcrResult::new("ColA", 0.99, PixelRect::new(20, 10, 100, 20)),
+            OcrResult::new("Overlap", 0.95, PixelRect::new(40, 10, 40, 20)),
+            OcrResult::new("ColB", 0.99, PixelRect::new(200, 10, 80, 20)),
+            OcrResult::new("", 0.90, PixelRect::new(10, 45, 0, 20)),
+            OcrResult::new("V1", 0.99, PixelRect::new(20, 45, 80, 20)),
+            OcrResult::new("|", 0.90, PixelRect::new(25, 45, 1, 20)),
+            OcrResult::new("V2", 0.99, PixelRect::new(200, 45, 80, 20)),
+            OcrResult::new("V3", 0.99, PixelRect::new(20, 80, 80, 20)),
+            OcrResult::new("V4", 0.99, PixelRect::new(200, 80, 80, 20)),
+        ];
+        let grid = reconstruct_table(&blocks);
+        assert!(grid.is_table);
+        assert_eq!(grid.row_count, 3);
+        assert!(grid.col_count >= 2);
     }
 }

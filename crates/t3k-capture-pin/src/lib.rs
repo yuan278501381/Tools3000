@@ -15,6 +15,7 @@ pub mod fold_saliency;
 pub mod gif_decoder;
 pub mod input_policy;
 pub mod manager;
+pub mod paste_policy;
 pub mod policy;
 
 pub use fold_saliency::{
@@ -38,8 +39,21 @@ pub use input_policy::{
 pub use manager::{
     CapturePinModule, ClosedPinSnapshot, CreatedPinInfo, GROUP_PALETTE_HEXES, LoadedPinSession,
     PinAlignKind, PinGridItemInput, PinGroupCustomMeta, PinGroupManager, PinLosslessImageSlot,
-    PinManager, PinMemoryGovernor, PinRecycleBin, PinSessionDocument, PinSessionRecord,
-    PinSessionStore, PinWindow, compute_adaptive_pin_grid_tile_layout, make_solid_pin_image,
+    PinManager, PinMemoryGovernor, PinRecycleBin, PinSessionDocument, PinSessionRawEntry,
+    PinSessionRecord, PinSessionStore, PinWindow, compute_adaptive_pin_grid_tile_layout,
+    make_solid_pin_image,
+};
+pub use t3k_graphics::RectI as PinRectI;
+pub use paste_policy::{
+    PIN_PASTE_DEFAULT_SESSION_TIMEOUT_MS, PIN_PASTE_MIN_SESSION_TIMEOUT_MS,
+    PIN_TEXT_CARD_MAX_DISPLAY_CHARS, PIN_TEXT_CARD_MAX_DISPLAY_LINES, ParsedPinColor,
+    PinPasteSessionState, PinPasteSlotMeta, PinPasteStepDecision, PinTextPrimaryScript,
+    SUPPORTED_PIN_DROP_IMAGE_EXTENSIONS, compute_pin_content_fingerprint,
+    compute_pin_image_fingerprint, compute_pin_text_fingerprint, detect_pin_text_primary_script,
+    is_arabic_char, is_cjk_ideograph_char, is_cyrillic_char, is_hangul_char,
+    is_high_legibility_mono_token, is_japanese_kana_char, is_supported_pin_drop_image_extension,
+    is_thai_char, normalize_pin_card_display_text, parse_pin_color_string, rgb_to_hsl_int,
+    should_use_monospace_for_pin_note, trim_clipboard_source_text,
 };
 pub use policy::{
     PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinBorderVisualFlags, PinCascadeTracker,
@@ -976,5 +990,77 @@ mod tests {
         assert_eq!(gm.group_accent_hex(2), "#10B981");
         assert!(gm.reset_group_meta(2));
         assert!(!gm.has_group_customization(2));
+    }
+
+    #[test]
+    fn session_store_save_entries_preserves_extended_metadata_and_clears_orphans() {
+        let dir = unique_temp_dir("session_entries");
+        let store = PinSessionStore::new(dir.clone());
+        assert!(!store.has_persisted_session());
+
+        let img = make_solid_pin_image(12, 8, [10, 20, 30, 255]).unwrap();
+        let rec = PinSessionRecord {
+            id: "101".to_string(),
+            rect: RectI::from_xywh(120, 140, 12, 8),
+            orig_width: 12,
+            orig_height: 8,
+            scale: 1.25,
+            opacity: 0.85,
+            group_id: 2,
+            collapsed: true,
+            always_on_top: false,
+            click_through: true,
+            show_shadow: true,
+            show_border: false,
+            inverted: true,
+            grayscale: true,
+            note: "persist-note".to_string(),
+            source_text: "src".to_string(),
+            dpi: 144,
+            locked: true,
+            sidecar_key: "sc_101".to_string(),
+            clipboard_item_id: 88,
+            content_hash: "hash101".to_string(),
+            rotation_deg: 90,
+            flip_h: true,
+            flip_v: false,
+            translate_mode: "bilingual".to_string(),
+            translate_target_lang: "ja-JP".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            store.save_session_entries(&[(rec, img)], 2, false).unwrap(),
+            1
+        );
+        assert!(store.has_persisted_session());
+
+        let mon = RectI::new(0, 0, 1920, 1040);
+        let loaded = store
+            .load_session(&[mon], mon)
+            .unwrap()
+            .expect("loaded session");
+        assert_eq!(loaded.document.active_group_filter, 2);
+        assert_eq!(loaded.items.len(), 1);
+        let (r, loaded_img) = &loaded.items[0];
+        assert_eq!(r.id, "101");
+        assert_eq!(r.dpi, 144);
+        assert!(r.locked);
+        assert!(r.collapsed);
+        assert_eq!(r.note, "persist-note");
+        assert_eq!(r.sidecar_key, "sc_101");
+        assert_eq!(r.clipboard_item_id, 88);
+        assert_eq!(r.content_hash, "hash101");
+        assert_eq!(r.rotation_deg, 90);
+        assert!(r.flip_h);
+        assert_eq!(r.translate_mode, "bilingual");
+        assert_eq!(r.translate_target_lang, "ja-JP");
+        assert_eq!((loaded_img.width(), loaded_img.height()), (12, 8));
+
+        store.clear_session().unwrap();
+        let reloaded = store.load_session(&[mon], mon).unwrap().expect("empty doc");
+        assert!(reloaded.items.is_empty());
+        assert!(!dir.join("pin_101_v1.png").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -86,9 +86,23 @@ impl UnifiedSurfacePresenter {
             transparent_per_pixel,
             virtual_bounds,
         );
-        SharedGpuContext::global().invalidate_device();
         *self = Self::Layered(LayeredPresenter::new(hwnd));
+        invalidate_shared_gpu_device_coordinated();
     }
+}
+
+/// 真设备失效/重置路径协同清退：先协同释放 WM / `ui_native` / 手势后台渲染线程及主线程残留 DComp/D2D 引用，
+/// 再销毁 `SharedGpuContext` 全局设备，防止后台线程持有旧代 COM 引用导致跨代泄漏与 Stage 2 归零卡死。
+pub fn invalidate_shared_gpu_device_coordinated() {
+    crate::window_manager::runtime::purge_idle_window_manager_surfaces_for_l2();
+    let _ = crate::ui_native::purge_idle_windows_sync(150);
+    let gesture_engine = crate::overlays::gesture_hotzone::GestureRenderEngine::global();
+    if !gesture_engine.request_stage2_release_sync(150) {
+        gesture_engine.request_stage2_release();
+    }
+    crate::dcomp_surface::release_all_dcomp_presenters_cold_path();
+    crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
+    SharedGpuContext::global().invalidate_device();
 }
 
 /// 根据 `ActivePopupOverlayState` 与当前屏幕视口集合计算 `EndDraw()` 前后并集脏矩形计划 (SSOT)。
@@ -197,8 +211,12 @@ fn sync_idle_watermark_guard_locked(st: &mut IdleWatermarkState) {
     }
 }
 
-/// 记录主线程或任意叠加层最近活跃时间戳至静默水位守卫。
+/// 记录主线程或任意叠加层最近活跃时间戳至静默水位守卫与闲置追踪器（SSOT，防双水印分裂导致 L1/L2 瞬时重复触发）。
 pub fn record_idle_watermark_activity(now_ms: u64) {
+    {
+        let g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+        g.last_activity_ms.store(now_ms, Ordering::Release);
+    }
     let mut st = idle_watermark_state()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -235,6 +253,7 @@ pub fn mark_window_visible(tag: &str, hwnd: HWND, width: i32, height: i32, radiu
         let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
         g.record_visible(tag, now_ms);
     }
+    record_idle_watermark_activity(now_ms);
     if !hwnd.is_invalid() && tag != "capture_overlay" {
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         if (ex_style & (WS_EX_LAYERED.0 | WS_EX_NOREDIRECTIONBITMAP.0)) == 0 {
@@ -273,7 +292,22 @@ pub fn should_purge_idle_and_exit(now_ms: u64, idle_grace_ms: u64, has_live_pins
     g.can_purge_idle(now_ms, idle_grace_ms, has_live_pins)
 }
 
-/// 冷路径内存回收与空闲工作集修剪（受 `QuietIdleWatermarkGuard` 与 HDD 零换页保护约束）。
+/// L1 轻冷回收（窗体关闭/隐藏瞬间调用）：立刻释放大块单窗显存/位图/渲染缓存并执行 `dxgi3.Trim()`，
+/// **保活** `SharedGpuContext` 核心 D3D11/D2D1/DComp 设备壳（仅约 3~5MB），确保下次 F1 截图与手势
+/// 无需重新创建整套 GPU 设备（省去 30~90ms 重建与缺页延迟）。
+pub fn on_window_hidden_l1_surface_trim() {
+    crate::dcomp_surface::release_all_dcomp_surfaces_l1();
+    crate::capture::markup_d2d::clear_roi_bitmap_cache();
+    crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+    crate::render::d2d::clear_render_caches();
+    SharedGpuContext::global().trim_cold_path();
+    t3k_logging::t3k_info!(
+        "[INFO] surface_host L1 surface trim: gpu_devices_kept_warm={}",
+        SharedGpuContext::global().has_live_devices()
+    );
+}
+
+/// L2 深度冷路径内存回收与空闲工作集修剪（仅在低内存告警、主动清理或超长闲置时触发；受 `QuietIdleWatermarkGuard` 与 HDD 零换页保护约束）。
 pub fn on_all_windows_closed_cold_path() {
     on_all_windows_closed_cold_path_inner(false);
 }
@@ -284,12 +318,33 @@ pub fn on_all_windows_closed_explicit_cold_path() {
 }
 
 fn on_all_windows_closed_cold_path_inner(force_explicit: bool) {
-    crate::ui_native::purge_idle_windows();
+    // 1. 协同释放 3 路渲染线程（WM / ui_native / Gesture）持有的全部 DComp/D2D 强引用，
+    //    确保最后调用 SharedGpuContext::release_idle_devices_if_unused() 时 dcomp=1/1, d2d=1/1 真正归零！
+    crate::window_manager::runtime::purge_idle_window_manager_surfaces_for_l2();
+    let _ = crate::ui_native::purge_idle_windows_sync(150);
+    let _ = crate::overlays::gesture_hotzone::GestureRenderEngine::global()
+        .request_stage2_release_sync(150);
+
+    // 2. 释放隐藏态 PinZoomStage / CaptureLiveWindow 与全部 TLS 位图/字形/图元缓存
+    if crate::capture::pin_windows::live_pin_count() == 0 {
+        crate::capture::pin_window_native::wheel_zoom_stage::release_pin_zoom_stage(0);
+    }
+    if visible_window_count() == 0 {
+        crate::capture::live_window::destroy_live_capture_windows();
+    }
     crate::capture::markup_d2d::clear_roi_bitmap_cache();
     crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+    t3k_capture_markup::clear_text_raster_tls_cache();
+    crate::studio_ocr::ocr_result::render::release_ocr_thread_local_caches();
+    crate::capture::collage_editor::render::release_collage_icon_cache();
+    crate::studio_ocr::studio_preview::release_studio_thread_local_caches();
     crate::render::d2d::clear_render_caches();
+
+    // 3. 释放主线程 DCOMP_WINDOWS / Native SharedGraphics / WM SharedGraphics
     crate::native_win::release_native_shared_gfx_cold_path();
     crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
+
+    // 4. 全进程 3 线程 COM 强引用归零校验并彻底释放闲置 GPU 设备与修剪工作集
     let gpu_zeroed = SharedGpuContext::global().release_idle_devices_if_unused();
     let now_ms = crate::native_win::now_epoch_ms();
     let private_bytes = sample_process_memory_counters().private_bytes;
@@ -376,6 +431,22 @@ mod tests {
     }
 
     #[test]
+    fn idle_watermark_activity_advances_tracker_deadline_to_prevent_rapid_l1_retrigger() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        {
+            let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+            g.active_tags.clear();
+            g.last_activity_ms.store(10_000, Ordering::Release);
+        }
+        assert!(should_purge_idle_and_exit(60_000, 45_000, false));
+        // 模拟短暂非显窗活动（如拖拽窗口或手势微动）重置 L1 标记时同步推进统一活跃时间戳
+        record_idle_watermark_activity(60_100);
+        assert!(!should_purge_idle_and_exit(60_300, 45_000, false));
+        assert!(!should_purge_idle_and_exit(105_099, 45_000, false));
+        assert!(should_purge_idle_and_exit(105_100, 45_000, false));
+    }
+
+    #[test]
     fn on_all_windows_closed_cold_path_releases_idle_shared_gpu_devices_to_zero() {
         let _ui_guard = crate::native_win::lock_test_ui();
         let bundle = SharedGpuContext::global()
@@ -389,5 +460,20 @@ mod tests {
             let probe = SharedGpuContext::global().last_release_probe();
             assert!(probe.all_zero_released);
         }
+    }
+
+    #[test]
+    fn coordinated_gpu_invalidation_clears_shared_devices_without_leaking_generation() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let bundle = SharedGpuContext::global()
+            .acquire_d2d_device()
+            .expect("acquire SharedGpuContext");
+        assert!(SharedGpuContext::global().has_live_devices());
+        drop(bundle);
+
+        invalidate_shared_gpu_device_coordinated();
+        assert!(!SharedGpuContext::global().has_live_devices());
+        let probe = SharedGpuContext::global().last_release_probe();
+        assert!(probe.all_zero_released);
     }
 }

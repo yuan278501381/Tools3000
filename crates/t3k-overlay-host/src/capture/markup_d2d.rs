@@ -18,13 +18,13 @@ use t3k_capture_markup::preview_bridge::hash_non_magnifier_scene_signature;
 use t3k_capture_markup::{
     AdaptiveDashResult, ArrowStyle, BeautyShellOptions, BeautyShellStyle, LineCapGeometry,
     LineCapStyle, LineStyle, MarkupColor, MarkupElement, MarkupRasterizer, MarkupTool,
-    NumberBadgeShape, PointI, TextAlign, TextMarkupMode, TextReplaceEngine, TextReplaceRenderSpec,
+    TextAlign, TextMarkupMode, TextReplaceEngine, TextReplaceRenderSpec,
     WatermarkConfig, WatermarkContext, apply_blur_effect, apply_inpaint_element_to_canvas,
     apply_mosaic_effect, build_cubic_ribbon_arrow_mesh, build_curved_path_lut,
     build_ellipse_float_contour, build_line_cap_geometry, build_line_or_curve_path,
     build_rounded_rect_float_contour, build_sweep_fade_arrow_mesh, build_tapered_arrow_mesh,
     compute_adaptive_text_outline_color, compute_cap_trim_metrics, compute_effect_roi,
-    compute_loupe_boundary_distance, crop_bgra_roi, element_selection_box, eval_wavy_points,
+    crop_bgra_roi, element_selection_box, eval_wavy_points,
     generate_catmull_rom_spline, hash_element_roi_key, layout_curved_glyphs,
     needs_catmull_rom_smoothing, resolve_arrow_outline_color, resolve_cubic_ribbon_points,
     resolve_curved_text_control_points, resolve_effective_beauty_padding,
@@ -259,7 +259,34 @@ pub(crate) fn draw_number_badge_d2d_pub(
     brush: &ID2D1SolidColorBrush,
     elem: &MarkupElement,
 ) {
-    draw_number_badge_d2d(gfx, rt, brush, elem);
+    crate::capture::markup_d2d_number::draw_number_badge_d2d(gfx, rt, brush, elem);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_styled_polyline_d2d_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    pts: &[(f32, f32)],
+    style: LineStyle,
+    brush: &ID2D1Brush,
+    width: f32,
+    start_inset: f32,
+    end_inset: f32,
+    start_gap: bool,
+    end_gap: bool,
+) {
+    draw_styled_polyline_d2d(
+        gfx,
+        rt,
+        pts,
+        style,
+        brush,
+        width,
+        start_inset,
+        end_inset,
+        start_gap,
+        end_gap,
+    );
 }
 
 pub(crate) fn draw_rect_stroke_styled_pub(
@@ -1380,58 +1407,13 @@ fn draw_unified_spotlights_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, bru
     }
 }
 
-fn draw_number_badge_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, elem: &MarkupElement) {
-    let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
-    let (cx, cy) = (elem.start_pt.x as f32, elem.start_pt.y as f32);
-    let base_r = (15.0 * eff_dpi * elem.effective_number_scale()).max(2.0);
-    let label = if elem.hide_number_label { String::new() } else { elem.number_format.format_value(elem.number_value) };
-    let char_cnt = label.chars().count();
-    let half_w = if char_cnt <= 1 { base_r } else { (base_r + (char_cnt as f32 - 1.0) * base_r * 0.42).min(base_r * 2.6) };
-    let half_h = base_r;
-    let is_sq = elem.number_shape == NumberBadgeShape::RoundedSquare;
-    let corner_r = if is_sq { half_h * 0.35 } else { half_h };
-
-    if elem.has_leader_arrow && elem.end_pt != elem.start_pt {
-        let (dx, dy) = (elem.end_pt.x as f32 - cx, elem.end_pt.y as f32 - cy);
-        let dist = dx.hypot(dy);
-        if dist > 2.0 {
-            let (ux, uy) = (dx / dist, dy / dist);
-            let edge_d = if !elem.fill { compute_loupe_boundary_distance(ux, uy, half_w, half_h, corner_r, is_sq) } else { 0.0 };
-            if dist > edge_d + 2.0 {
-                let mut arrow = elem.clone();
-                arrow.tool = MarkupTool::Arrow;
-                arrow.start_pt = PointI::new((cx + ux * edge_d).round() as i32, (cy + uy * edge_d).round() as i32);
-                draw_line_or_arrow_d2d(gfx, rt, brush, &arrow);
-            }
-        }
-    }
-
-    let rs = gfx.get_or_create_round_stroke_style();
-    let sw = (base_r * 0.18).max(1.5);
-    let badge_rc = rect_f(cx - half_w, cy - half_h, cx + half_w, cy + half_h);
-    unsafe {
-        brush.SetColor(&mc_to_d2d(elem.color));
-        if !is_sq && (half_w - half_h).abs() < 0.5 {
-            let ell = D2D1_ELLIPSE { point: pt2f(cx, cy), radiusX: half_w, radiusY: half_h };
-            if elem.fill { rt.FillEllipse(&ell, brush); } else { rt.DrawEllipse(&ell, brush, sw, rs.as_ref()); }
-        } else {
-            let rr = rounded_rect(badge_rc, corner_r);
-            if elem.fill { rt.FillRoundedRectangle(&rr, brush); } else { rt.DrawRoundedRectangle(&rr, brush, sw, rs.as_ref()); }
-        }
-        if !label.is_empty() {
-            let font_sz = (base_r * if char_cnt >= 3 { 0.88 } else { 1.12 }).clamp(8.0, 64.0);
-            let label_col = if elem.fill {
-                let luma = (0.2126 * elem.color.r as f32 + 0.7152 * elem.color.g as f32 + 0.0722 * elem.color.b as f32) / 255.0;
-                if luma > 0.62 { MarkupColor::BLACK } else { MarkupColor::WHITE }
-            } else { elem.color };
-            let i18n = OverlayI18n::global();
-            if let Some(fmt) = make_text_format(gfx, &D2dTextFormatSpec { family: i18n.preferred_font_family(), locale: i18n.dwrite_locale(), font_sz, bold: true, italic: false, align: TextAlign::Center, center_para: true, wrap: false, rtl: false }) {
-                let wide: Vec<u16> = label.encode_utf16().collect();
-                brush.SetColor(&mc_to_d2d(label_col));
-                rt.DrawText(&wide, &fmt, &badge_rc, brush, D2D1_DRAW_TEXT_OPTIONS_NONE, Default::default());
-            }
-        }
-    }
+fn draw_number_badge_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    elem: &MarkupElement,
+) {
+    crate::capture::markup_d2d_number::draw_number_badge_d2d(gfx, rt, brush, elem);
 }
 
 fn draw_selection_overlay_d2d(

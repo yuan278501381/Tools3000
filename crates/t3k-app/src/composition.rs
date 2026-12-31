@@ -895,6 +895,7 @@ impl HostCompositionRoot {
             search_mod.spawn_background_local_catalog_scan();
         }
         self.coordinator.set_search_module(Arc::clone(&search_mod), search_sid, search_portable);
+        crate::window_manager_ctrl::sync_searchable_workspaces_to_search(&self.coordinator);
         self.register_extension_module(Box::new(SharedSearchModule(search_mod)))
             .map_err(|e| format!("注册 search 失败: {e}"))?;
         if !probe_mode
@@ -1441,24 +1442,12 @@ impl HostCompositionRoot {
             Ok(json!({ "paused": hk_list.is_paused(), "hotkeys": items }))
         })?;
 
-        let hk_pause = Arc::clone(&self.hotkeys);
-        let arb_pause = Arc::clone(self.coordinator.arbitrator());
+        let coord_hk_pause = Arc::clone(&self.coordinator);
         self.register_host_fn("hotkey.setPaused", move |req| {
-            let paused = req
-                .payload
-                .get("paused")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            arb_pause.set_context_bit(
-                t3k_hooks::input_context_bits::UI_RECORDING_HOTKEY,
-                paused,
-            );
-            let summary = hk_pause.set_paused(paused);
-            Ok(json!({
-                "paused": hk_pause.is_paused(),
-                "attempted": summary.attempted,
-                "recovered": summary.recovered,
-            }))
+            Ok(crate::runtime_inbound::input_bridges::handle_hotkey_set_paused_rpc(
+                &coord_hk_pause,
+                &req.payload,
+            ))
         })?;
 
         let hk_reconcile = Arc::clone(&self.hotkeys);
@@ -1885,6 +1874,12 @@ pub(crate) fn build_resident_resource_profile_envelopes(
     }
 }
 
+impl Drop for HostCompositionRoot {
+    fn drop(&mut self) {
+        self.coordinator.cleanup_probe_temp_dir();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1918,10 +1913,18 @@ mod tests {
     }
 
     fn make_probe_root(tag: &str) -> HostCompositionRoot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
+        let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("Tools3000RustCompTest_{tag}_{}", std::process::id());
+        ns.prefix = format!("Tools3000RustCompTest_{tag}_{}_{}_{}", std::process::id(), nanos, seq);
         ns.allow_scm_service = false;
         let data_dir = std::env::temp_dir().join(&ns.prefix);
+        let _ = std::fs::remove_dir_all(&data_dir);
         HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, data_dir))
             .expect("composition root bootstrap should succeed with zero RPC conflict")
     }

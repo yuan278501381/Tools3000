@@ -3,7 +3,7 @@
 //! 100% 协议兼容 `src/service/main.cpp`、`src/cli/src/pipe_client.rs` 与 `src/search/SearchPlugin.cpp`，
 //! 并全面启用按 `client_sid` 分桶隔离的 `ViewportSessionStore` / `QueryEpochRegistry` / `HistoryRegistry`。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -57,7 +57,7 @@ use crate::query::history::HistoryRegistry;
 use crate::query::viewport::ViewportSessionStore;
 use crate::win_utils::{
     current_epoch_ms, detect_system_or_db_on_rotational_hdd, monotonic_tick_ms,
-    query_self_memory_usage,
+    query_self_memory_usage, query_volume_physical_disk_number,
 };
 
 /// RAII 在途用户查询计数守卫：所有查询入口进入时递增 `in_flight_user_queries`，退场自动递减。
@@ -1225,8 +1225,71 @@ fn handle_named_action(
     }
 }
 
+/// 将待建库本地卷按介质与物理磁盘号分组：
+/// - 非机械盘（SSD/NVMe）：每卷独立一组全并发建库；
+/// - 机械旋转硬盘：按物理磁盘编号合并为同盘串行组，严禁同机械盘多分区并发争抢磁头。
+pub(crate) fn group_volumes_for_bootstrap<F>(
+    vols: Vec<Arc<VolumeIndex>>,
+    resolve_disk_num: F,
+) -> Vec<(String, bool, Vec<Arc<VolumeIndex>>)>
+where
+    F: Fn(&VolumeIndex) -> Option<u32>,
+{
+    let mut groups: Vec<(String, bool, Vec<Arc<VolumeIndex>>)> = Vec::new();
+    let mut hdd_by_disk: BTreeMap<u32, Vec<Arc<VolumeIndex>>> = BTreeMap::new();
+
+    for vol in vols {
+        if vol.is_rotational_disk() {
+            let disk_id = resolve_disk_num(&vol).unwrap_or(u32::MAX);
+            hdd_by_disk.entry(disk_id).or_default().push(vol);
+        } else {
+            groups.push((vol.desc.volume_key.clone(), false, vec![vol]));
+        }
+    }
+
+    for (disk_id, disk_vols) in hdd_by_disk {
+        let label = if disk_id == u32::MAX {
+            "hdd-unknown".to_string()
+        } else {
+            format!("hdd-disk-{disk_id}")
+        };
+        groups.push((label, true, disk_vols));
+    }
+    groups
+}
+
+struct ScopedBackgroundIoPriority(bool);
+
+impl ScopedBackgroundIoPriority {
+    fn enter(enable: bool) -> Self {
+        if enable {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+            };
+            let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }
+                .is_ok();
+            Self(ok)
+        } else {
+            Self(false)
+        }
+    }
+}
+
+impl Drop for ScopedBackgroundIoPriority {
+    fn drop(&mut self) {
+        if self.0 {
+            use windows::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END,
+            };
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+            }
+        }
+    }
+}
+
 /// 启动期自动发现并加载本机固定卷（优先真只读 mmap 加载 `EASYDB03` 快照 + `EASYDL01` `.delta` 侧车回放 +
-/// `UsnJournalID` 校验 + 秒级 USN 追平；遇断层立即自愈全量 MFT 重建；同步探测 HDD 旋转介质）。
+/// `UsnJournalID` 校验 + 秒级 USN 追平；遇断层立即自愈全量 MFT 重建；同物理机械盘多分区串行防争抢磁头）。
 pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Option<char>) {
     let db_path_opt = state.db_path.read().unwrap_or_else(|e| e.into_inner()).clone();
     let db_on_hdd = detect_system_or_db_on_rotational_hdd(db_path_opt.as_deref());
@@ -1278,75 +1341,89 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
         .initial_index_workers
         .store(vols.len(), Ordering::Release);
 
+    let grouped = group_volumes_for_bootstrap(vols, |vol| {
+        query_volume_physical_disk_number(&vol.desc.device_path, vol.desc.drive_letter)
+    });
+
     let any_rebuilt_from_gap = Arc::new(AtomicBool::new(false));
-    let mut handles = Vec::with_capacity(vols.len());
-    for vol in vols {
+    let mut handles = Vec::with_capacity(grouped.len());
+    for (group_label, is_rotational_group, group_vols) in grouped {
         let st = Arc::clone(state);
         let gap_flag = Arc::clone(&any_rebuilt_from_gap);
-        let matched_baseline = loaded_snapshot.as_ref().and_then(|snap| {
-            snap.volumes
-                .iter()
-                .find(|base| {
-                    if vol.desc.has_guid_bytes && base.has_guid {
-                        base.guid_bytes == vol.desc.guid_bytes
-                            && base.volume_serial == vol.desc.volume_serial
-                    } else {
-                        base.drive_letter == vol.desc.drive_letter
-                            && base.volume_serial == vol.desc.volume_serial
-                            && base.volume_serial != 0
-                    }
-                })
-                .cloned()
-        });
-        let matched_delta = loaded_delta.as_ref().and_then(|delta| {
-            delta
-                .volumes
-                .iter()
-                .find(|dv| {
-                    dv.drive_letter == vol.desc.drive_letter
-                        && (dv.volume_serial == 0
-                            || vol.desc.volume_serial == 0
-                            || dv.volume_serial == vol.desc.volume_serial)
-                })
-                .cloned()
-        });
+        let snap_ref = loaded_snapshot.clone();
+        let delta_ref = loaded_delta.clone();
+        let vol_count = group_vols.len();
+
         if let Ok(h) = std::thread::Builder::new()
-            .name(format!("t3k-idx-{}", vol.desc.volume_key))
+            .name(format!("t3k-idx-{group_label}"))
             .spawn(move || {
-                let mut loaded_from_snap = false;
-                if let Some(base) = matched_baseline
-                    && let Some(live_jid) = vol.query_live_usn_journal_id()
-                    && !should_rebuild_for_usn_journal_id_mismatch(base.usn_journal_id, live_jid)
-                {
-                    vol.attach_snapshot_baseline(base);
-                    if let Some(ref delta_vol) = matched_delta {
-                        let _ = vol.apply_delta_sidecar_volume(delta_vol);
-                    }
-                    match vol.catch_up_usn_journal_detailed() {
-                        UsnCatchUpOutcome::JournalGap(reason) => {
-                            log_info(&format!(
-                                "USN journal gap on startup for volume {}: {}; triggering full MFT rebuild",
-                                vol.desc.volume_key, reason
-                            ));
-                            gap_flag.store(true, Ordering::Release);
-                            loaded_from_snap = false;
+                let _bg_io = ScopedBackgroundIoPriority::enter(is_rotational_group);
+                for vol in group_vols {
+                    let matched_baseline = snap_ref.as_ref().and_then(|snap| {
+                        snap.volumes
+                            .iter()
+                            .find(|base| {
+                                if vol.desc.has_guid_bytes && base.has_guid {
+                                    base.guid_bytes == vol.desc.guid_bytes
+                                        && base.volume_serial == vol.desc.volume_serial
+                                } else {
+                                    base.drive_letter == vol.desc.drive_letter
+                                        && base.volume_serial == vol.desc.volume_serial
+                                        && base.volume_serial != 0
+                                }
+                            })
+                            .cloned()
+                    });
+                    let matched_delta = delta_ref.as_ref().and_then(|delta| {
+                        delta
+                            .volumes
+                            .iter()
+                            .find(|dv| {
+                                dv.drive_letter == vol.desc.drive_letter
+                                    && (dv.volume_serial == 0
+                                        || vol.desc.volume_serial == 0
+                                        || dv.volume_serial == vol.desc.volume_serial)
+                            })
+                            .cloned()
+                    });
+
+                    let mut loaded_from_snap = false;
+                    if let Some(base) = matched_baseline
+                        && let Some(live_jid) = vol.query_live_usn_journal_id()
+                        && !should_rebuild_for_usn_journal_id_mismatch(base.usn_journal_id, live_jid)
+                    {
+                        vol.attach_snapshot_baseline(base);
+                        if let Some(ref delta_vol) = matched_delta {
+                            let _ = vol.apply_delta_sidecar_volume(delta_vol);
                         }
-                        UsnCatchUpOutcome::Updated(_)
-                        | UsnCatchUpOutcome::UpToDate
-                        | UsnCatchUpOutcome::TransientError(_) => {
-                            loaded_from_snap = true;
+                        match vol.catch_up_usn_journal_detailed() {
+                            UsnCatchUpOutcome::JournalGap(reason) => {
+                                log_info(&format!(
+                                    "USN journal gap on startup for volume {}: {}; triggering full MFT rebuild",
+                                    vol.desc.volume_key, reason
+                                ));
+                                gap_flag.store(true, Ordering::Release);
+                                loaded_from_snap = false;
+                            }
+                            UsnCatchUpOutcome::Updated(_)
+                            | UsnCatchUpOutcome::UpToDate
+                            | UsnCatchUpOutcome::TransientError(_) => {
+                                loaded_from_snap = true;
+                            }
                         }
                     }
+                    if !loaded_from_snap {
+                        vol.enumerate_files();
+                    }
+                    st.initial_index_workers.fetch_sub(1, Ordering::AcqRel);
                 }
-                if !loaded_from_snap {
-                    vol.enumerate_files();
-                }
-                st.initial_index_workers.fetch_sub(1, Ordering::AcqRel);
             })
         {
             handles.push(h);
         } else {
-            state.initial_index_workers.fetch_sub(1, Ordering::AcqRel);
+            state
+                .initial_index_workers
+                .fetch_sub(vol_count, Ordering::AcqRel);
         }
     }
     for h in handles {
@@ -1512,5 +1589,53 @@ mod tests {
         assert!(is_usn_journal_gap_error("usn_journal_gap:journal_id_mismatch"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn rotational_hdd_partitions_on_same_physical_disk_serialize_while_ssds_run_in_parallel() {
+        use crate::index::volume_mount::VolumeDescriptor;
+
+        let make_vol = |drv: char, rot: bool| {
+            let v = Arc::new(VolumeIndex::new_local(VolumeDescriptor {
+                volume_key: drv.to_string(),
+                drive_letter: Some(drv),
+                host_drive_letter: Some(drv),
+                mount_root: format!("{drv}:\\"),
+                ..Default::default()
+            }));
+            v.set_rotational_disk(rot);
+            v
+        };
+
+        let vols = vec![
+            make_vol('C', false), // SSD
+            make_vol('D', true),  // HDD Disk 1
+            make_vol('E', true),  // HDD Disk 1
+            make_vol('F', true),  // HDD Disk 2
+            make_vol('G', false), // SSD
+        ];
+
+        let grouped = group_volumes_for_bootstrap(vols, |v| match v.desc.drive_letter {
+            Some('D' | 'E') => Some(1),
+            Some('F') => Some(2),
+            _ => Some(0),
+        });
+
+        assert_eq!(grouped.len(), 4);
+        assert_eq!(grouped[0].0, "C");
+        assert!(!grouped[0].1);
+        assert_eq!(grouped[0].2.len(), 1);
+
+        assert_eq!(grouped[1].0, "G");
+        assert!(!grouped[1].1);
+        assert_eq!(grouped[1].2.len(), 1);
+
+        assert_eq!(grouped[2].0, "hdd-disk-1");
+        assert!(grouped[2].1);
+        assert_eq!(grouped[2].2.len(), 2);
+
+        assert_eq!(grouped[3].0, "hdd-disk-2");
+        assert!(grouped[3].1);
+        assert_eq!(grouped[3].2.len(), 1);
     }
 }

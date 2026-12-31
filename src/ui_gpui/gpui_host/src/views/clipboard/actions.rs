@@ -856,8 +856,10 @@ impl ClipboardAppView {
         let inside = win32_bridge::is_cursor_inside_client_area(hwnd);
 
         if hovered {
-            let decision = self.hover_preview.plan_hover_enter_at(
+            let preview_pane_visible = self.show_preview_pane_effective();
+            let decision = self.hover_preview.plan_hover_enter_effective_at(
                 &self.settings,
+                preview_pane_visible,
                 self.overlay_blocks_hover_preview(),
                 self.dragging_card || self.pin_order.drag_source_row.is_some(),
                 inside,
@@ -882,10 +884,11 @@ impl ClipboardAppView {
                             .await;
                         let _ = this.update(cx, |v, _cx| {
                             let h = win32_bridge::active_hwnd();
-                            let ok = v.hover_preview.try_commit_scheduled_open_with_gen(
+                            let ok = v.hover_preview.try_commit_scheduled_open_effective_with_gen(
                                 timer_gen,
                                 item_id,
                                 &v.settings,
+                                v.show_preview_pane_effective(),
                                 v.overlay_blocks_hover_preview(),
                                 v.dragging_card || v.pin_order.drag_source_row.is_some(),
                                 win32_bridge::is_cursor_inside_client_area(h),
@@ -1495,7 +1498,18 @@ impl ClipboardAppView {
                     && !search_focused
                     && !self.is_detail_viewer_focused(window, cx)
                 {
-                    // 对齐 main:ui_runtime.rs:3042：非多选态且选中项为图片时按 Space 一键打开看图预览
+                    // 对齐 main:ui_runtime.rs:3042：若当前正显示图片悬停放大预览则所见即所得优先打开该图，
+                    // 否则在非多选态且选中项为图片时按 Space 一键打开看图预览
+                    if self.hover_preview.active_id != 0
+                        && let Some(hover_img_id) = self
+                            .items
+                            .iter()
+                            .find(|it| it.id == self.hover_preview.active_id && it.kind == "image")
+                            .map(|it| it.id)
+                    {
+                        emit_clipboard_action("openImageViewer", json!({ "id": hover_img_id }));
+                        return;
+                    }
                     if !self.multi_select_mode
                         && self.selection.selected_ids.is_empty()
                         && let Some(img_id) = self

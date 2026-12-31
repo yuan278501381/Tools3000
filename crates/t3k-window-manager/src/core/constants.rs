@@ -112,6 +112,11 @@ pub const TIMER_WORKSPACE_PROGRESS_HIDE: usize = 1009;
 pub const TIMER_SLINT_IDLE_PURGE: usize = 1010;
 pub const TIMER_QS_REVEAL: usize = 1011;
 
+/// QuickSwitch 跨进程键位修饰位图单一事实源（P1 -> P3 `inputQsKey.modMask` 严禁硬编码反转）。
+pub const QS_MOD_ALT: u32 = 1 << 0;
+pub const QS_MOD_CTRL: u32 = 1 << 1;
+pub const QS_MOD_SHIFT: u32 = 1 << 2;
+
 /// 定时器周期与安全超时门限。
 pub const PARENT_WATCH_INTERVAL_MS: u32 = 1000;
 pub const COLD_PATH_TRIM_DELAY_MS: u32 = 2000;

@@ -33,7 +33,21 @@ pub(crate) fn synthetic_fg_unlock_up_seq() -> u64 {
 
 #[inline]
 pub(crate) fn is_phys_alt_held() -> bool {
-    PHYS_ALT_HELD.load(Ordering::Acquire)
+    if PHYS_ALT_HELD.load(Ordering::Acquire) {
+        return true;
+    }
+    #[cfg(feature = "windows-pal")]
+    if !KBD_HOOK_INSTALLED.load(Ordering::Acquire) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_LMENU, VK_MENU, VK_RMENU,
+        };
+        return unsafe {
+            ((GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000) != 0)
+                || ((GetAsyncKeyState(VK_RMENU.0 as i32) as u16 & 0x8000) != 0)
+        };
+    }
+    false
 }
 
 #[inline]

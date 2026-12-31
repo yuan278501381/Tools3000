@@ -96,13 +96,17 @@ foreach ($bin in $Binaries) {
     $deployedBins.Add($dst)
 }
 
-foreach ($sub in @("resources", "i18n\locales")) {
+foreach ($sub in @("resources")) {
     $srcSub = Join-Path $ProjectRoot $sub
     if (Test-Path -LiteralPath $srcSub) {
         $dstSub = Join-Path $distDir $sub
         New-Item -ItemType Directory -Path $dstSub -Force | Out-Null
         Copy-Item -Path (Join-Path $srcSub "*") -Destination $dstSub -Recurse -Force
     }
+}
+$redundantGenDir = Join-Path $distDir "resources\generated"
+if (Test-Path -LiteralPath $redundantGenDir) {
+    Remove-Item -LiteralPath $redundantGenDir -Recurse -Force
 }
 foreach ($lic in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
     $srcLic = Join-Path $ProjectRoot $lic
