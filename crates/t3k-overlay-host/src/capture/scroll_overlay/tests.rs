@@ -644,3 +644,46 @@ fn scroll_control_bar_real_win32_lbutton_click_toggles_auto_scroll_and_direction
         );
     }
 }
+
+#[test]
+fn scroll_space_double_fire_debounces_and_start_grace_protects_auto_scroll() {
+    let mut ov = ScrollCaptureOverlay::default();
+    ov.open(RectI::new(100, 100, 820, 720), ScrollOverlayMode::Vertical1D);
+    assert_eq!(ov.runtime_state, ScrollRuntimeState::PausedManual);
+
+    // 1) 模拟 WM_KEYDOWN 与 Channel 2 InputStreamRing 在 10ms 内连续投递两次 VK_SPACE：
+    //    去抖门禁必须仅切一次，稳定保持 AutoScrolling 绝不秒开秒停自杀！
+    assert!(ov.dispatch_transient_key(VK_SPACE.0, false, false));
+    assert_eq!(ov.runtime_state, ScrollRuntimeState::AutoScrolling);
+    assert!(ov.dispatch_transient_key(VK_SPACE.0, false, false));
+    assert_eq!(
+        ov.runtime_state,
+        ScrollRuntimeState::AutoScrolling,
+        "120ms 同键去抖必须拦截重复 Space，防止启动自动滚动后立刻自杀回暂停"
+    );
+
+    // 2) 启动自动滚动 240ms 宽限窗内到达的残留异步 MouseButtonDown 绝不可立即中断自动滚动
+    ov.handle_input_stream_slots(&[InputStreamSlot {
+        event_kind: InputStreamEventKind::MouseButtonDown as u32,
+        vk_or_button: 1,
+        x: 400,
+        y: 400,
+        ..Default::default()
+    }]);
+    assert_eq!(
+        ov.runtime_state,
+        ScrollRuntimeState::AutoScrolling,
+        "启动后 240ms 宽限窗内残留异步左键按压不得掐断自动滚动"
+    );
+
+    // 3) 超过 240ms 宽限窗后，用户主动点击选区内部正文 -> 正常交棒手动模式
+    ov.auto_scroll_started_ms = ov.auto_scroll_started_ms.saturating_sub(500);
+    ov.handle_input_stream_slots(&[InputStreamSlot {
+        event_kind: InputStreamEventKind::MouseButtonDown as u32,
+        vk_or_button: 1,
+        x: 400,
+        y: 400,
+        ..Default::default()
+    }]);
+    assert_eq!(ov.runtime_state, ScrollRuntimeState::PausedManual);
+}

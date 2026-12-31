@@ -159,6 +159,7 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
     let is_rec = matches!(guard.state, RecordState::Recording);
     let is_paused = matches!(guard.state, RecordState::Paused);
     let corner_r = guard.border_corner_radius.max(0.0);
+    // 单一事实源：与 apply_category_display_affinity 保持完全一致，杜绝每帧 WDA_EXCLUDEFROMCAPTURE <-> WDA_NONE 乒乓闪烁
     let hide_from_rec = should_hide_indicator_in_capture(false);
 
     let Ok(b_hwnd) = crate::dcomp_surface::ensure_dcomp_popup_window(
@@ -614,7 +615,12 @@ pub fn draw_recording_bar_scene_d2d(
     i18n: &OverlayI18n,
 ) {
     let ui_scale = params.ui_scale.max(0.85);
-    let base_xf = Matrix3x2 {
+    // 严格保留 DComp StaticSurface::BeginDraw 预设的图集偏移矩阵 origin_xf，严禁裸覆盖抹零！
+    let mut origin_xf = Matrix3x2::identity();
+    unsafe {
+        rt.GetTransform(&mut origin_xf);
+    }
+    let scale_xf = Matrix3x2 {
         m11: ui_scale,
         m12: 0.0,
         m21: 0.0,
@@ -622,6 +628,7 @@ pub fn draw_recording_bar_scene_d2d(
         m31: 0.0,
         m32: 0.0,
     };
+    let base_xf = scale_xf * origin_xf;
     unsafe {
         rt.SetTransform(&base_xf);
         let clear = D2D1_COLOR_F {
@@ -655,7 +662,7 @@ pub fn draw_recording_bar_scene_d2d(
     // 将坐标原点平移至面板逻辑左上角 `(pad_x, pad_t)`，同时应用 `m11 = m22 = ui_scale` 逻辑缩放矩阵；
     // 1:1 对齐 `main:RecordingIndicator.cpp`：后续所有坐标、矢量图标及 `draw_themed_text_with_options_d2d`
     // 均位于 DIP 逻辑坐标系下，严禁二次乘以 `ui_scale`（否则高 DPI 会触发二次放大爆框）。
-    let panel_xf = Matrix3x2 {
+    let panel_local_xf = Matrix3x2 {
         m11: ui_scale,
         m12: 0.0,
         m21: 0.0,
@@ -663,6 +670,7 @@ pub fn draw_recording_bar_scene_d2d(
         m31: pad_x * ui_scale,
         m32: pad_t * ui_scale,
     };
+    let panel_xf = panel_local_xf * origin_xf;
     unsafe {
         rt.SetTransform(&panel_xf);
     }
@@ -739,7 +747,7 @@ pub fn draw_recording_bar_scene_d2d(
             TextParaAlign::Center,
             &text_opts,
         );
-        unsafe { rt.SetTransform(&base_xf); }
+        unsafe { rt.SetTransform(&origin_xf); }
         return;
     }
 
@@ -838,7 +846,7 @@ pub fn draw_recording_bar_scene_d2d(
             false,
         );
 
-        unsafe { rt.SetTransform(&base_xf); }
+        unsafe { rt.SetTransform(&origin_xf); }
         return;
     }
 
@@ -885,7 +893,7 @@ pub fn draw_recording_bar_scene_d2d(
             params.pressed_button == IndicatorButton::MiniToggle,
             false,
         );
-        unsafe { rt.SetTransform(&base_xf); }
+        unsafe { rt.SetTransform(&origin_xf); }
         return;
     }
 
@@ -1147,7 +1155,7 @@ pub fn draw_recording_bar_scene_d2d(
     }
 
     unsafe {
-        rt.SetTransform(&base_xf);
+        rt.SetTransform(&origin_xf);
     }
 }
 

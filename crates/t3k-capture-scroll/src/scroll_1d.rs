@@ -24,9 +24,7 @@ pub use crate::stitch_guards::{
     StickyBottomVerifyResult, is_duplicate_segment_in_tail, is_short_duplicate_segment_in_tail,
     verify_and_clamp_sticky_bottom_trim,
 };
-use crate::zncc_match::{
-    detect_self_repetition, find_primary_and_secondary_peaks, zncc_match_gray_u8,
-};
+use crate::zncc_match::zncc_match_gray_u8;
 
 pub const MIN_SHORT_DUP_SEGMENT_ROWS: i32 = 24;
 pub const LONG_DUP_SEGMENT_ROWS: i32 = 56;
@@ -386,8 +384,8 @@ pub fn detect_dynamic_anomaly_regions(
     if overlap_h < 24 || w < 32 {
         return Vec::new();
     }
-    let ga = upper.convert_to(PixelFormat::Gray8).to_tight();
-    let gb = lower.convert_to(PixelFormat::Gray8).to_tight();
+    let ub = to_tight_bgr8(upper);
+    let lb = to_tight_bgr8(lower);
 
     let cell = 16usize;
     let gx = w.div_ceil(cell);
@@ -404,13 +402,20 @@ pub fn detect_dynamic_anomaly_regions(
             total_cells += 1;
             let mut diff_sum = 0u64;
             let mut px_cnt = 0u64;
-            for r in y0..y1 {
-                let ra = ga.row((dyn_top + delta_y as usize + r) as u32);
-                let rb = gb.row((dyn_top + r) as u32);
-                for x in x0..x1 {
-                    diff_sum += (i32::from(ra[x]) - i32::from(rb[x])).unsigned_abs() as u64;
+            let mut r = y0;
+            while r < y1 {
+                let ra = ub.row((dyn_top + delta_y as usize + r) as u32);
+                let rb = lb.row((dyn_top + r) as u32);
+                let mut x = x0;
+                while x < x1 {
+                    let off = x * 3;
+                    let la = i32::from(rgb_to_luma_u8(ra[off + 2], ra[off + 1], ra[off]));
+                    let lb_v = i32::from(rgb_to_luma_u8(rb[off + 2], rb[off + 1], rb[off]));
+                    diff_sum += (la - lb_v).unsigned_abs() as u64;
                     px_cnt += 1;
+                    x += 2;
                 }
+                r += 2;
             }
             if px_cnt > 0 && (diff_sum as f64) / (px_cnt as f64) >= 18.0 {
                 hot_cells.push(RectI::new(
@@ -709,7 +714,131 @@ pub fn detect_sticky_vertical_margins(upper: &ImageBuf, lower: &ImageBuf) -> (us
     (top, bottom)
 }
 
-/// 分析相邻两帧的垂直滚动位移与上下固定栏高度（多频带 ZNCC 共识匹配 + 双轨全重叠严格校验）。
+/// 将灰度图水平 ROI `[rx..rx+rw]` 按盒滤均值下采样到 `dst_w <= 160`（1:1 保留垂直逐行精度，消除宽屏计算开销）。
+fn downsample_gray_roi_horiz(
+    gray: &ImageBuf,
+    rx: usize,
+    rw: usize,
+    y_start: usize,
+    y_end: usize,
+    max_w: usize,
+) -> (Vec<u8>, usize) {
+    let rows = y_end.saturating_sub(y_start);
+    let dst_w = rw.min(max_w).max(1);
+    let mut out = vec![0u8; dst_w * rows];
+    if dst_w == rw {
+        for r in 0..rows {
+            let src = &gray.row((y_start + r) as u32)[rx..rx + rw];
+            out[r * dst_w..(r + 1) * dst_w].copy_from_slice(src);
+        }
+        return (out, dst_w);
+    }
+    for r in 0..rows {
+        let src = &gray.row((y_start + r) as u32)[rx..rx + rw];
+        let dst = &mut out[r * dst_w..(r + 1) * dst_w];
+        for (x, slot) in dst.iter_mut().enumerate() {
+            let x0 = (x * rw) / dst_w;
+            let x1 = (((x + 1) * rw) / dst_w).max(x0 + 1).min(rw);
+            let mut sum = 0u32;
+            for &v in &src[x0..x1] {
+                sum += u32::from(v);
+            }
+            *slot = (sum / ((x1 - x0) as u32)) as u8;
+        }
+    }
+    (out, dst_w)
+}
+
+/// 在 1D 垂直相关响应曲线中提取 Top-K 非极大值抑制峰值（避免周期表格/代码相邻行次峰遮蔽真实滚动位移）。
+fn extract_top_k_vertical_peaks(
+    scores: &[f32],
+    max_peaks: usize,
+    suppress_ry: usize,
+    min_score: f32,
+) -> Vec<(usize, f32)> {
+    let mut used = vec![false; scores.len()];
+    let mut out = Vec::with_capacity(max_peaks);
+    for _ in 0..max_peaks {
+        let mut best_val = min_score;
+        let mut best_idx = None;
+        for (i, &v) in scores.iter().enumerate() {
+            if !used[i] && v.is_finite() && v > best_val {
+                best_val = v;
+                best_idx = Some(i);
+            }
+        }
+        let Some(idx) = best_idx else {
+            break;
+        };
+        out.push((idx, best_val));
+        let lo = idx.saturating_sub(suppress_ry);
+        let hi = (idx + suppress_ry + 1).min(scores.len());
+        used[lo..hi].fill(true);
+    }
+    out
+}
+
+/// 1D 行边缘梯度能量剖面全局位移估计（1:1 对齐 v1.7.25 `estimateRowProfileDelta`：大留白/大幅滚动全局兜底）。
+fn estimate_row_profile_delta(u_small: &[u8], l_small: &[u8], w: usize, dyn_h: usize) -> Option<i32> {
+    if dyn_h < 32 || w < 4 {
+        return None;
+    }
+    let build_prof = |buf: &[u8]| -> Vec<f64> {
+        let mut prof = vec![0.0_f64; dyn_h];
+        for y in 0..dyn_h {
+            let row = &buf[y * w..(y + 1) * w];
+            let prev = &buf[y.saturating_sub(1) * w..(y.saturating_sub(1) + 1) * w];
+            let mut acc = 0.0_f64;
+            for x in 1..w {
+                let gx = (i32::from(row[x]) - i32::from(row[x - 1])).abs();
+                let gy = (i32::from(row[x]) - i32::from(prev[x])).abs();
+                acc += f64::from(gx + gy);
+            }
+            prof[y] = acc / ((w - 1) as f64);
+        }
+        prof
+    };
+    let up = build_prof(u_small);
+    let lp = build_prof(l_small);
+    let min_overlap = (dyn_h / 6).max(16);
+    if dyn_h <= min_overlap + 4 {
+        return None;
+    }
+    let max_delta = dyn_h - min_overlap;
+    let mut best_delta = None;
+    let mut best_corr = 0.62_f64;
+    for d in 3..=max_delta {
+        let ov = dyn_h - d;
+        let mut su = 0.0_f64;
+        let mut sl = 0.0_f64;
+        let mut suu = 0.0_f64;
+        let mut sll = 0.0_f64;
+        let mut sul = 0.0_f64;
+        for i in 0..ov {
+            let a = up[d + i];
+            let b = lp[i];
+            su += a;
+            sl += b;
+            suu += a * a;
+            sll += b * b;
+            sul += a * b;
+        }
+        let n = ov as f64;
+        let vu = (suu - (su * su) / n).max(0.0);
+        let vl = (sll - (sl * sl) / n).max(0.0);
+        if vu < 1e-4 || vl < 1e-4 {
+            continue;
+        }
+        let corr = (sul - (su * sl) / n) / (vu * vl).sqrt();
+        if corr > best_corr {
+            best_corr = corr;
+            best_delta = Some(d as i32);
+        }
+    }
+    best_delta
+}
+
+/// 分析相邻两帧的垂直滚动位移与上下固定栏高度（水平降维 8 频带多峰共识 + 1D 行梯度兜底 + 全分辨率双轨校验）。
 pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFrameTransition {
     let mut tr = ScrollFrameTransition::default();
     if upper.width() != lower.width() || upper.height() != lower.height() || upper.height() < 32 {
@@ -742,7 +871,7 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
     }
     let dyn_h = dyn_bottom - dyn_top;
 
-    // 4. 在动态内容区选取 3 个高纹理频带作为模板，用 ZNCC 模板匹配在 upper 动态区搜寻位移
+    // 4. 水平盒滤降维至 <= 80 列 + 2x 纵向金字塔粗搜：8 频带多峰 ZNCC 共识 + 1D 行梯度兜底（Release < 5ms）
     let ga = upper.convert_to(PixelFormat::Gray8).to_tight();
     let gb = lower.convert_to(PixelFormat::Gray8).to_tight();
     let (roi_x, roi_w) = compute_content_horiz_roi(ga.width());
@@ -751,74 +880,162 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
 
     let rx = roi_x as usize;
     let rw = roi_w as usize;
-    let band_h = (dyn_h / 5).clamp(16, 48).min(dyn_h.saturating_sub(4));
+    let (u_small, sw) = downsample_gray_roi_horiz(&ga, rx, rw, dyn_top, dyn_bottom, 80);
+    let (l_small, _) = downsample_gray_roi_horiz(&gb, rx, rw, dyn_top, dyn_bottom, 80);
 
-    // 提取 upper 的动态内容灰度切片作为搜索区域
-    let mut search_buf = Vec::with_capacity(rw * dyn_h);
-    for y in dyn_top..dyn_bottom {
-        search_buf.extend_from_slice(&ga.row(y as u32)[rx..rx + rw]);
-    }
-
-    // 在 lower 动态区按顶部/中部/中上部采样候选模板带
-    let band_starts = [
-        dyn_top,
-        dyn_top + (dyn_h.saturating_sub(band_h)) / 4,
-        dyn_top + (dyn_h.saturating_sub(band_h)) / 2,
-    ];
-
-    let mut candidate_deltas: Vec<(i32, f64)> = Vec::new();
-    for &by in &band_starts {
-        if by + band_h > dyn_bottom {
-            continue;
-        }
-        let mut tpl_buf = Vec::with_capacity(rw * band_h);
-        for y in by..by + band_h {
-            tpl_buf.extend_from_slice(&gb.row(y as u32)[rx..rx + rw]);
-        }
-        // 检查模板带纹理是否充足（防止纯白空带误匹配）
-        let tpl_img = ImageBuf::from_vec(rw as u32, band_h as u32, rw, PixelFormat::Gray8, tpl_buf.clone());
-        if let Some(ti) = tpl_img.as_ref() {
-            let rep = detect_self_repetition(ti, 4, 0.96);
-            if rep.is_self_repetitive && rep.max_off_center_corr > 0.99 {
-                // 极强周期自重复带降权但仍交给全重叠校验裁决
+    // 高度 >= 240 时走 2x 纵向金字塔粗搜，再在全分辨率做 ±2px 精配（速度飙升 4x 且保持 1px 精度）
+    let v_scale = if dyn_h >= 240 { 2usize } else { 1usize };
+    let pyr_h = dyn_h / v_scale;
+    let (u_pyr, l_pyr) = if v_scale == 2 {
+        let mut up = vec![0u8; sw * pyr_h];
+        let mut lp = vec![0u8; sw * pyr_h];
+        for r in 0..pyr_h {
+            let r0 = (r * 2) * sw;
+            let r1 = (r * 2 + 1) * sw;
+            let dst = r * sw;
+            for x in 0..sw {
+                up[dst + x] = ((u16::from(u_small[r0 + x]) + u16::from(u_small[r1 + x])) >> 1) as u8;
+                lp[dst + x] = ((u16::from(l_small[r0 + x]) + u16::from(l_small[r1 + x])) >> 1) as u8;
             }
         }
-        if let Some(map) = zncc_match_gray_u8(&search_buf, rw, dyn_h, &tpl_buf, rw, band_h)
-            && let Some(peaks) = find_primary_and_secondary_peaks(&map, 2, 4)
-            && peaks.peak >= 0.65
-        {
-            // lower 中第 by 行对应 upper 中第 (dyn_top + peaks.best_y) 行
-            let matched_upper_y = dyn_top + peaks.best_y;
-            let signed_delta = (matched_upper_y as i32) - (by as i32);
-            candidate_deltas.push((signed_delta, f64::from(peaks.peak)));
+        (up, lp)
+    } else {
+        (u_small.clone(), l_small.clone())
+    };
+    let band_h = (pyr_h / 7).clamp(10, 24).min(pyr_h.saturating_sub(4));
+
+    const NUM_BANDS: usize = 8;
+    let max_band_rel = pyr_h.saturating_sub(band_h);
+    let span_end = ((max_band_rel * 78) / 100).max(1).min(max_band_rel);
+    let mut band_rels = Vec::with_capacity(NUM_BANDS);
+    for i in 0..NUM_BANDS {
+        let rel = if NUM_BANDS <= 1 || span_end == 0 {
+            0
+        } else {
+            (span_end * i) / (NUM_BANDS - 1)
+        };
+        if band_rels.last().is_none_or(|&prev| rel.abs_diff(prev) >= 3) {
+            band_rels.push(rel);
         }
     }
 
-    if candidate_deltas.is_empty() {
-        return tr;
+    let mut forward_votes: Vec<(i32, f64)> = Vec::new();
+    let mut backward_votes: Vec<(i32, f64)> = Vec::new();
+
+    for &rel_y in &band_rels {
+        if rel_y + band_h > pyr_h {
+            continue;
+        }
+        let tpl = &l_pyr[rel_y * sw..(rel_y + band_h) * sw];
+        // 快速过滤纯色空白模板带，避免无纹理带产生虚假高相关
+        let tpl_mean = tpl.iter().map(|&v| f64::from(v)).sum::<f64>() / (tpl.len().max(1) as f64);
+        let tpl_var = tpl
+            .iter()
+            .map(|&v| {
+                let d = f64::from(v) - tpl_mean;
+                d * d
+            })
+            .sum::<f64>()
+            / (tpl.len().max(1) as f64);
+        if tpl_var < 9.0 {
+            continue;
+        }
+        if let Some(map) = zncc_match_gray_u8(&u_pyr, sw, pyr_h, tpl, sw, band_h) {
+            for (best_y, peak) in extract_top_k_vertical_peaks(&map.scores, 3, 3, 0.62) {
+                let signed_delta = ((best_y as i32) - (rel_y as i32)) * (v_scale as i32);
+                if signed_delta > 0 {
+                    forward_votes.push((signed_delta, f64::from(peak)));
+                } else if signed_delta < 0 {
+                    backward_votes.push((signed_delta, f64::from(peak)));
+                }
+            }
+        }
     }
 
-    // 对候选位移做去重并执行全重叠双轨实证评估
+    // 按 ±4px 聚类聚合正向候选位移（Top-5 权重簇）
+    let mut forward_candidates: Vec<(i32, f64)> = Vec::new();
+    let mut rem = forward_votes;
+    for _ in 0..5 {
+        if rem.is_empty() {
+            break;
+        }
+        let mut best_seed = rem[0].0;
+        let mut best_w = -1.0_f64;
+        for &(d0, _) in &rem {
+            let wsum: f64 = rem
+                .iter()
+                .filter(|&&(d1, _)| (d1 - d0).abs() <= 4)
+                .map(|&(_, s)| s)
+                .sum();
+            if wsum > best_w {
+                best_w = wsum;
+                best_seed = d0;
+            }
+        }
+        let mut weighted_d = 0.0_f64;
+        let mut w_total = 0.0_f64;
+        let mut max_peak = 0.0_f64;
+        let mut next_rem = Vec::new();
+        for (d, s) in rem {
+            if (d - best_seed).abs() <= 4 {
+                weighted_d += f64::from(d) * s;
+                w_total += s;
+                max_peak = max_peak.max(s);
+            } else {
+                next_rem.push((d, s));
+            }
+        }
+        rem = next_rem;
+        if w_total > 0.0 {
+            let cd = (weighted_d / w_total).round() as i32;
+            if cd > 0 && forward_candidates.iter().all(|&(e, _)| (e - cd).abs() > 2) {
+                forward_candidates.push((cd, max_peak));
+            }
+        }
+    }
+
+    // 1D 行梯度剖面全局兜底候选（覆盖大幅滚动/稀疏文本场景）
+    if let Some(prof_d) = estimate_row_profile_delta(&u_small, &l_small, sw, dyn_h)
+        && forward_candidates.iter().all(|&(e, _)| (e - prof_d).abs() > 2)
+    {
+        forward_candidates.push((prof_d, 0.80));
+    }
+
+    // 5. 全分辨率原图双轨实证评估（先粗评中心位移，再对最优候选做 ±2px 精准微调，消除冗余遍历）
     let mut best_forward: Option<(i32, OverlapVerification, f64)> = None;
-    let mut best_backward_score = 0.0_f64;
-    let mut best_backward_delta = 0i32;
-
-    for &(cand_delta, peak_score) in &candidate_deltas {
-        if cand_delta == 0 {
-            continue;
-        }
-        if cand_delta < 0 {
-            if peak_score > best_backward_score {
-                best_backward_score = peak_score;
-                best_backward_delta = cand_delta;
+    let mut best_coarse_seed: Option<(i32, f64)> = None;
+    for &(cand_delta, peak_score) in &forward_candidates {
+        let offsets: &[i32] = if v_scale == 2 { &[0, -1, 1] } else { &[0] };
+        for &jitter in offsets {
+            let d = cand_delta + jitter;
+            if d < 1 || (d as usize) + 8 >= dyn_h {
+                continue;
             }
-            continue;
+            let ver = evaluate_overlap_at_delta(upper, lower, &u_act, &l_act, dyn_top, dyn_bottom, d);
+            if ver.valid {
+                let combined =
+                    peak_score * 0.45 + ver.active_ncc.max(0.0) * 0.40 + ver.inlier_ratio * 0.15;
+                if best_forward.is_none_or(|(_, _, s)| combined > s) {
+                    best_forward = Some((d, ver, combined));
+                    best_coarse_seed = Some((d, peak_score));
+                }
+                break;
+            }
         }
-        let ver = evaluate_overlap_at_delta(upper, lower, &u_act, &l_act, dyn_top, dyn_bottom, cand_delta);
-        if ver.valid {
-            let combined = peak_score * 0.5 + ver.active_ncc.max(0.0) * 0.35 + ver.inlier_ratio * 0.15;
-            if best_forward.is_none_or(|(_, _, s)| combined > s) {
-                best_forward = Some((cand_delta, ver, combined));
+    }
+    if let Some((seed_d, peak_score)) = best_coarse_seed {
+        for jitter in [-2, -1, 1, 2] {
+            let d = seed_d + jitter;
+            if d < 1 || (d as usize) + 8 >= dyn_h {
+                continue;
+            }
+            let ver = evaluate_overlap_at_delta(upper, lower, &u_act, &l_act, dyn_top, dyn_bottom, d);
+            if ver.valid {
+                let combined =
+                    peak_score * 0.45 + ver.active_ncc.max(0.0) * 0.40 + ver.inlier_ratio * 0.15;
+                if best_forward.is_none_or(|(_, _, s)| combined > s) {
+                    best_forward = Some((d, ver, combined));
+                }
             }
         }
     }
@@ -830,16 +1047,42 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
         tr.sticky_top_rows = sticky_top as i32;
         tr.sticky_bottom_rows = sticky_bottom as i32;
         tr.trim_prev_bottom_rows = sticky_bottom as i32;
-        // 下一帧从重叠区之后的新增行开始拼入（自动剥离重复页眉与重叠正文）
         tr.lower_start_row = (dyn_bottom as i32) - delta;
         tr.confidence = score;
         return tr;
     }
 
-    if best_backward_delta < 0 && best_backward_score >= 0.78 {
+    // 6. 反向滚动实证核验（同样支持 1D 行梯度反向兜底，防止把反向回滚误报超调）
+    let mut best_backward: Option<(i32, f64)> = None;
+    let mut back_cands: Vec<(i32, f64)> = Vec::new();
+    for (bd, s) in backward_votes {
+        if back_cands.iter().all(|&(e, _)| (e - bd).abs() > 2) {
+            back_cands.push((bd, s));
+        }
+    }
+    if let Some(rev_prof) = estimate_row_profile_delta(&l_small, &u_small, sw, dyn_h)
+        && back_cands.iter().all(|&(e, _)| (e + rev_prof).abs() > 2)
+    {
+        back_cands.push((-rev_prof, 0.80));
+    }
+    for (cand_neg, peak_score) in back_cands {
+        let rev_d = -cand_neg;
+        if rev_d < 1 || (rev_d as usize) + 8 >= dyn_h {
+            continue;
+        }
+        let ver = evaluate_overlap_at_delta(lower, upper, &l_act, &u_act, dyn_top, dyn_bottom, rev_d);
+        if ver.valid && best_backward.is_none_or(|(_, s)| peak_score > s) {
+            best_backward = Some((-rev_d, peak_score.max(ver.active_ncc)));
+        }
+    }
+
+    if let Some((b_delta, b_score)) = best_backward {
         tr.is_backward_scroll = true;
-        tr.signed_scroll_delta = best_backward_delta;
-        tr.confidence = best_backward_score;
+        tr.scroll_delta = -b_delta;
+        tr.signed_scroll_delta = b_delta;
+        tr.sticky_top_rows = sticky_top as i32;
+        tr.sticky_bottom_rows = sticky_bottom as i32;
+        tr.confidence = b_score;
     }
 
     tr
@@ -1910,5 +2153,31 @@ mod tests {
             "2D ScrollPanCanvas Drop must clean spill temp dir"
         );
         let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn scroll_1d_large_viewport_60pct_jump_matches_fast_without_2d_fft_stall() {
+        let w = 1600u32;
+        let h = 900u32;
+        let world = make_unique_doc(w, h + 700);
+        let frame0 = crop_rect_bgr(&world, 0, 0, w as usize, h as usize).unwrap();
+        let jump_delta = 540usize; // 60% 大步长滚动（旧 3 频带 2D FFT 实现会漏检且卡死）
+        let frame1 = crop_rect_bgr(&world, 0, jump_delta, w as usize, h as usize).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let tr = analyze_frame_transition(&frame0, &frame1);
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(
+            tr.matched && !tr.is_unchanged && !tr.is_backward_scroll,
+            "60% 大步长滚动必须稳定匹配, tr={tr:?}"
+        );
+        assert_eq!(
+            tr.scroll_delta, jump_delta as i32,
+            "位移必须 1px 精确命中 540"
+        );
+        assert!(
+            elapsed_ms < 2500,
+            "1600x900 1D 纵向匹配严禁退化为大 2D FFT 卡死, elapsed={elapsed_ms}ms"
+        );
     }
 }

@@ -26,7 +26,8 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::json;
 use t3k_capture_scroll::{
     ManualResyncGuard, ManualResyncPolicy, PAN_DEFAULT_BUDGET_BYTES, PanAddResult,
-    ScrollPanCanvas, VerticalScrollStitcher, analyze_frame_transition, compute_frame_texture_std,
+    ScrollFrameTransition, ScrollPanCanvas, VerticalScrollStitcher, analyze_frame_transition,
+    compute_frame_texture_std,
 };
 use t3k_graphics::{
     BackdropPreset, ImageBuf, PixelFormat, RectF, RectI, build_frosted_backdrop,
@@ -60,10 +61,10 @@ use crate::surface_host::SurfacePresenterKind;
 use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
 use self::auto_scroll::{
-    AutoScrollNonMatchAction, AutoScrollRuntime, AutoScrollStepPhase, ScrollUiHotZones,
-    ScrollViewportRadar, VerticalStitchSession, WHEEL_DELTA_UNIT, is_motion_settled,
-    prepare_cursor_for_auto_scroll, query_work_area_for_rect, send_vertical_wheel_units,
-    speed_profile_for,
+    AutoScrollNonMatchAction, AutoScrollRuntime, AutoScrollStepPhase, CursorPrepareOutcome,
+    ScrollUiHotZones, ScrollViewportRadar, VerticalStitchSession, WHEEL_DELTA_UNIT,
+    is_motion_settled, prepare_cursor_for_auto_scroll, query_work_area_for_rect,
+    send_vertical_wheel_units, speed_profile_for,
 };
 use self::control_bar::{ControlBarLayout, PopoverItem, PopoverKind};
 use self::dock::{ScrollDockHitTarget, ScrollDockLayout};
@@ -255,6 +256,8 @@ pub struct ScrollCaptureOverlay {
     pub last_poll_frame_hash: u64,
     pub last_poll_ms: u64,
     pub last_auto_scroll_ms: u64,
+    pub auto_scroll_started_ms: u64,
+    pub last_transient_key: (u16, u64),
     pub last_motion_ms: u64,
     pub stall_unchanged_count: u32,
     pub stream_ctrl_down: bool,
@@ -367,6 +370,8 @@ impl Default for ScrollCaptureOverlay {
             last_poll_frame_hash: 0,
             last_poll_ms: 0,
             last_auto_scroll_ms: 0,
+            auto_scroll_started_ms: 0,
+            last_transient_key: (0, 0),
             last_motion_ms: 0,
             stall_unchanged_count: 0,
             stream_ctrl_down: false,
@@ -654,6 +659,8 @@ impl ScrollCaptureOverlay {
         let now = now_epoch_ms();
         self.last_poll_ms = now;
         self.last_auto_scroll_ms = now;
+        self.auto_scroll_started_ms = if enable_auto { now } else { 0 };
+        self.last_transient_key = (0, 0);
         self.last_motion_ms = now;
         self.stall_unchanged_count = 0;
         self.last_poll_frame_hash = 0;
@@ -728,6 +735,14 @@ impl ScrollCaptureOverlay {
     }
 
     pub fn push_frame(&mut self, frame: &ImageBuf) -> bool {
+        self.push_frame_inner(frame, None)
+    }
+
+    fn push_frame_inner(
+        &mut self,
+        frame: &ImageBuf,
+        precomputed_tr: Option<ScrollFrameTransition>,
+    ) -> bool {
         if !self.visible || self.finish_requested {
             return false;
         }
@@ -735,7 +750,9 @@ impl ScrollCaptureOverlay {
         let mut need_dock_refresh = false;
         let ok = match self.mode {
             ScrollOverlayMode::Vertical1D => {
-                let outcome = self.vertical_session.push_frame(frame, now);
+                let outcome = self
+                    .vertical_session
+                    .push_frame_with_transition(frame, precomputed_tr, now);
                 if outcome.stitched_changed {
                     self.stitched_frames = self.vertical_session.segment_count();
                     self.stitched_revision = self.stitched_revision.wrapping_add(1);
@@ -962,20 +979,33 @@ impl ScrollCaptureOverlay {
             return;
         }
         let starting_auto = self.runtime_state != ScrollRuntimeState::AutoScrolling;
+        let now = now_epoch_ms();
         if starting_auto {
             self.paused = false;
             self.runtime_state = ScrollRuntimeState::AutoScrolling;
             self.stall_unchanged_count = 0;
             self.last_auto_scroll_ms = 0;
+            self.auto_scroll_started_ms = now;
             self.active_crop_edge = 0;
             self.dock_auto_follow = true;
             self.auto_runtime
                 .reset_for_resume(self.capture_frame_rect.height());
             loupe::hide_loupe(self);
+            t3k_logging::t3k_info!(
+                "[ScrollCapture] 启动自动滚动: mode={:?}, rect={}x{}, wheel_units={}",
+                self.mode,
+                self.capture_frame_rect.width(),
+                self.capture_frame_rect.height(),
+                self.auto_runtime.wheel_units
+            );
         } else {
             self.paused = true;
             self.runtime_state = ScrollRuntimeState::PausedManual;
             self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            t3k_logging::t3k_info!(
+                "[ScrollCapture] 暂停自动滚动: frames={}",
+                self.stitched_frames
+            );
         }
         let _ = self.render_all_windows();
     }
@@ -1003,6 +1033,12 @@ impl ScrollCaptureOverlay {
         };
         self.banner_tone = 1;
         self.banner_until_ms = now + 2200;
+        t3k_logging::t3k_info!(
+            "[ScrollCapture] 自动滚动驻留: overshoot={}, frames={}, wheel_units={}",
+            reason_overshoot,
+            self.stitched_frames,
+            self.auto_runtime.wheel_units
+        );
         let _ = self.render_all_windows();
     }
 
@@ -1044,7 +1080,7 @@ impl ScrollCaptureOverlay {
             return;
         }
 
-        // 2. 正向有效匹配 -> 闭环比例自调节步长 + 推入拼接
+        // 2. 正向有效匹配 -> 闭环比例自调节步长 + 复用已算 tr 推入拼接（0 重复计算）
         if tr.matched && !tr.is_unchanged && !tr.is_backward_scroll && tr.scroll_delta >= 3 {
             let dyn_h = (bgr.height() as i32 - tr.sticky_top_rows - tr.sticky_bottom_rows).max(80);
             self.auto_runtime.recovery_sm.on_forward_success();
@@ -1053,7 +1089,7 @@ impl ScrollCaptureOverlay {
                 dyn_h,
                 self.speed_preset,
             );
-            let _ = self.push_frame(&frame);
+            let _ = self.push_frame_inner(&frame, Some(tr));
             self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
             return;
         }
@@ -1117,8 +1153,16 @@ impl ScrollCaptureOverlay {
             return;
         }
         if from_lazy_load {
-            // 懒加载二次采样仍无位移 -> 再看是否触发第 3 轮触底
-            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            // 懒加载二次采样仍无位移 -> 推进停滞探针计数，避免空转多等一轮
+            let action = self
+                .auto_runtime
+                .recovery_sm
+                .on_unchanged_or_rebound(tr.is_unchanged);
+            if action == AutoScrollNonMatchAction::StopAtBottom {
+                self.enter_hold_at_bottom(now, false);
+            } else {
+                self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            }
             return;
         }
         let action = self
@@ -1170,14 +1214,44 @@ impl ScrollCaptureOverlay {
             match phase {
                 AutoScrollStepPhase::ReadyToScroll => {
                     let zones = self.ui_hot_zones();
-                    let can_send = prepare_cursor_for_auto_scroll(
+                    match prepare_cursor_for_auto_scroll(
                         self.capture_frame_rect,
                         &zones,
                         &mut self.auto_runtime.need_cursor_nudge,
-                    );
-                    if !can_send {
-                        // 光标正在控制栏/Dock 热区上：温和让步本步，绝不打空计为假触底！
-                        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                    ) {
+                        CursorPrepareOutcome::BlockedByUiHotZone => {
+                            // 光标正在控制栏/Dock 热区上：温和让步本步，绝不打空计为假触底！
+                            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                            return;
+                        }
+                        CursorPrepareOutcome::MovedNeedsSettle => {
+                            // 光标刚程序化移入捕获区：非阻塞等待 45ms 待 Windows 完成滚轮目标窗切换再发轮
+                            self.auto_runtime.phase = AutoScrollStepPhase::WaitingCursorSettle {
+                                ready_at_ms: now + 45,
+                            };
+                            return;
+                        }
+                        CursorPrepareOutcome::Ready => {}
+                    }
+                    let units = self.auto_runtime.wheel_units.max(48);
+                    let sent = if self.mode == ScrollOverlayMode::Horizontal1D {
+                        self.auto_runtime.horiz_channel.send_step(units)
+                    } else {
+                        send_vertical_wheel_units(-units)
+                    };
+                    self.last_auto_scroll_ms = now;
+                    if sent {
+                        self.auto_runtime.phase = AutoScrollStepPhase::WaitingScrollDelay {
+                            ready_at_ms: now + sp.delay_ms,
+                        };
+                    } else {
+                        self.enter_hold_at_bottom(now, false);
+                    }
+                }
+                AutoScrollStepPhase::WaitingCursorSettle { ready_at_ms } => {
+                    if now < ready_at_ms {
+                        self.auto_runtime.phase =
+                            AutoScrollStepPhase::WaitingCursorSettle { ready_at_ms };
                         return;
                     }
                     let units = self.auto_runtime.wheel_units.max(48);
@@ -1388,9 +1462,12 @@ impl ScrollCaptureOverlay {
                 if !in_dock {
                     self.active_crop_edge = 0;
                 }
+                let within_start_grace = self.auto_scroll_started_ms > 0
+                    && now_epoch_ms().saturating_sub(self.auto_scroll_started_ms) <= 240;
                 if !in_ctrl
                     && !in_pop
                     && !in_dock
+                    && !within_start_grace
                     && self.runtime_state == ScrollRuntimeState::AutoScrolling
                 {
                     // 用户左键点击底层滚动条或正文 -> 无感交棒手动抓帧态
@@ -1403,8 +1480,22 @@ impl ScrollCaptureOverlay {
         }
     }
 
-    /// 统一处理长截图瞬态快捷键（供窗口 `WM_KEYDOWN` 与 Channel 2 输入流共用）。
+    /// 统一处理长截图瞬态快捷键（供窗口 `WM_KEYDOWN` 与 Channel 2 输入流共用，带 120ms 同键去重防双触发自杀）。
     pub fn dispatch_transient_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        let now = now_epoch_ms();
+        let is_toggle_or_terminal = matches!(
+            vk,
+            v if v == VK_SPACE.0 || v == VK_ESCAPE.0 || v == VK_RETURN.0 || v == VK_F1.0
+        );
+        if is_toggle_or_terminal
+            && self.last_transient_key.0 == vk
+            && now.saturating_sub(self.last_transient_key.1) <= 120
+        {
+            return true;
+        }
+        if is_toggle_or_terminal {
+            self.last_transient_key = (vk, now);
+        }
         if vk == VK_ESCAPE.0 {
             self.close();
             return true;

@@ -37,16 +37,17 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible,
-    LoadCursorW, PostMessageW, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXSCREEN,
-    SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_REMOTESESSION, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetSystemMetrics,
+    GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
+    RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+    SM_CYVIRTUALSCREEN, SM_REMOTESESSION, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
+    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, ShowWindowAsync,
+    SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{Interface, PCWSTR};
 use windows_numerics::Vector2;
@@ -361,12 +362,19 @@ pub fn apply_display_affinity(hwnd: HWND, exclude_from_capture: bool) {
     let is_remote = caps.is_remote_session || unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
     let desired = resolve_safe_display_affinity(exclude_from_capture, is_remote, caps.os_build);
     unsafe {
+        // 相等短路：严禁高频重复写入相同亲和性触发 DWM 合成重定向闪烁
+        let mut current = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut current).is_ok() && current == desired.0 {
+            return;
+        }
         if desired == WDA_EXCLUDEFROMCAPTURE
             && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
         {
             return;
         }
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+        if current != WDA_NONE.0 {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
+        }
     }
 }
 
@@ -582,19 +590,31 @@ pub fn ensure_layered_popup_window_ex(
         *existing = created.0 as usize;
         created
     } else {
-        // 严禁在 UpdateLayeredWindow 提交有效像素缓冲前提前携带 SWP_SHOWWINDOW，彻底消灭黑框闪现
-        let flags = if cfg!(test) || !topmost {
-            SWP_NOACTIVATE | SWP_NOZORDER
-        } else {
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER
-        };
-        let insert_after = if cfg!(test) || !topmost {
-            None
-        } else {
-            Some(HWND_TOPMOST)
-        };
-        unsafe {
-            let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+        // 几何与置顶状态均未变更时跳过冗余 SetWindowPos，杜绝高频重绘引发 DWM 合成抖动
+        let mut cur_rc = RECT::default();
+        let geom_same = unsafe { GetWindowRect(hwnd, &mut cur_rc).is_ok() }
+            && cur_rc.left == rect.left
+            && cur_rc.top == rect.top
+            && (cur_rc.right - cur_rc.left) == w
+            && (cur_rc.bottom - cur_rc.top) == h;
+        let is_top =
+            (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0) != 0;
+        let z_ok = cfg!(test) || !topmost || is_top;
+        if !geom_same || !z_ok {
+            // 严禁在 UpdateLayeredWindow 提交有效像素缓冲前提前携带 SWP_SHOWWINDOW，彻底消灭黑框闪现
+            let flags = if cfg!(test) || !topmost {
+                SWP_NOACTIVATE | SWP_NOZORDER
+            } else {
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            };
+            let insert_after = if cfg!(test) || !topmost {
+                None
+            } else {
+                Some(HWND_TOPMOST)
+            };
+            unsafe {
+                let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+            }
         }
         hwnd
     };
@@ -700,31 +720,45 @@ where
         if cfg!(test) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         } else {
-            let (insert_after, z_flag) = match topmost {
-                Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
-                Some(false) => {
-                    if is_vis {
-                        (None, SWP_NOZORDER)
-                    } else {
-                        (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+            let mut cur_rc = RECT::default();
+            let geom_same = GetWindowRect(hwnd, &mut cur_rc).is_ok()
+                && cur_rc.left == rect.left
+                && cur_rc.top == rect.top
+                && (cur_rc.right - cur_rc.left) == rect.width().max(1)
+                && (cur_rc.bottom - cur_rc.top) == rect.height().max(1);
+            let is_top = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+            let z_satisfied = match topmost {
+                Some(true) => is_top,
+                Some(false) => is_vis || !is_top,
+                None => true,
+            };
+            if !(is_vis && geom_same && z_satisfied) {
+                let (insert_after, z_flag) = match topmost {
+                    Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
+                    Some(false) => {
+                        if is_vis {
+                            (None, SWP_NOZORDER)
+                        } else {
+                            (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+                        }
                     }
-                }
-                None => (None, SWP_NOZORDER),
-            };
-            let show_flags = if no_activate || is_vis {
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
-            } else {
-                SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
-            };
-            let _ = SetWindowPos(
-                hwnd,
-                insert_after,
-                rect.left,
-                rect.top,
-                rect.width().max(1),
-                rect.height().max(1),
-                show_flags,
-            );
+                    None => (None, SWP_NOZORDER),
+                };
+                let show_flags = if no_activate || is_vis {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
+                } else {
+                    SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    insert_after,
+                    rect.left,
+                    rect.top,
+                    rect.width().max(1),
+                    rect.height().max(1),
+                    show_flags,
+                );
+            }
         }
     }
     mark_window_visible(

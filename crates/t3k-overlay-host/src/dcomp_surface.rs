@@ -26,7 +26,7 @@ use t3k_graphics::{
     ThemePalette,
 };
 use t3k_logging::t3k_warn;
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -46,11 +46,12 @@ use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowLongW,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible,
-    SET_WINDOW_POS_FLAGS, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WINDOW_EX_STYLE, WNDPROC, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow,
+    IsWindowVisible, SET_WINDOW_POS_FLAGS, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WINDOW_EX_STYLE, WNDPROC, WS_CHILD, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
 use windows_numerics::Matrix3x2;
@@ -727,14 +728,24 @@ pub fn ensure_dcomp_popup_window(
         created
     } else {
         sync_popup_click_through_ex_style(hwnd, click_through, Some(no_activate));
-        let flags = if cfg!(test) {
-            SWP_NOACTIVATE | SWP_NOZORDER
-        } else {
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER
-        };
-        let insert_after = if cfg!(test) { None } else { Some(HWND_TOPMOST) };
-        unsafe {
-            let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+        let mut cur_rc = RECT::default();
+        let geom_same = unsafe { GetWindowRect(hwnd, &mut cur_rc).is_ok() }
+            && cur_rc.left == rect.left
+            && cur_rc.top == rect.top
+            && (cur_rc.right - cur_rc.left) == w
+            && (cur_rc.bottom - cur_rc.top) == h;
+        let is_top =
+            (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0) != 0;
+        if !geom_same || (!cfg!(test) && !is_top) {
+            let flags = if cfg!(test) {
+                SWP_NOACTIVATE | SWP_NOZORDER
+            } else {
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            };
+            let insert_after = if cfg!(test) { None } else { Some(HWND_TOPMOST) };
+            unsafe {
+                let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+            }
         }
         hwnd
     };
@@ -864,31 +875,46 @@ where
         if cfg!(test) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         } else {
-            let (insert_after, z_flag) = match topmost {
-                Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
-                Some(false) => {
-                    if is_vis {
-                        (None, SWP_NOZORDER)
-                    } else {
-                        (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+            // 已可见且几何与置顶状态均满足时跳过高频冗余 SetWindowPos，彻底消灭 60ms 呼吸周期 Z-Order 闪烁
+            let mut cur_rc = RECT::default();
+            let geom_same = GetWindowRect(hwnd, &mut cur_rc).is_ok()
+                && cur_rc.left == rect.left
+                && cur_rc.top == rect.top
+                && (cur_rc.right - cur_rc.left) == w as i32
+                && (cur_rc.bottom - cur_rc.top) == h as i32;
+            let is_top = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+            let z_satisfied = match topmost {
+                Some(true) => is_top,
+                Some(false) => is_vis || !is_top,
+                None => true,
+            };
+            if !(is_vis && geom_same && z_satisfied) {
+                let (insert_after, z_flag) = match topmost {
+                    Some(true) => (Some(HWND_TOPMOST), SET_WINDOW_POS_FLAGS(0)),
+                    Some(false) => {
+                        if is_vis {
+                            (None, SWP_NOZORDER)
+                        } else {
+                            (Some(HWND_NOTOPMOST), SET_WINDOW_POS_FLAGS(0))
+                        }
                     }
-                }
-                None => (None, SWP_NOZORDER),
-            };
-            let show_flags = if no_activate || is_vis {
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
-            } else {
-                SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
-            };
-            let _ = SetWindowPos(
-                hwnd,
-                insert_after,
-                rect.left,
-                rect.top,
-                w as i32,
-                h as i32,
-                show_flags,
-            );
+                    None => (None, SWP_NOZORDER),
+                };
+                let show_flags = if no_activate || is_vis {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | z_flag
+                } else {
+                    SWP_SHOWWINDOW | SWP_NOOWNERZORDER | z_flag
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    insert_after,
+                    rect.left,
+                    rect.top,
+                    w as i32,
+                    h as i32,
+                    show_flags,
+                );
+            }
         }
     }
     mark_window_visible(tag, hwnd, w as i32, h as i32, radius_px, now_epoch_ms());

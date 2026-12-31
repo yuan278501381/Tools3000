@@ -461,6 +461,12 @@ pub fn handle_toolbar_invoke(id: usize) {
                 .and_then(|g| current_selection_rect(&g))
                 .unwrap_or_else(|| RectI::new(200, 140, 820, 740));
             close_capture_overlay_with_reason("commit");
+            // 等待 1 个 DWM VSync 刷新，确保全屏截图暗幕/选区框完全退场后再抓长截图纯净第 0 帧
+            if !cfg!(test) {
+                unsafe {
+                    let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                }
+            }
             let _ = start_scroll_capture_live(sel_rect, scroll_mode);
             let mon = resolve_monitor_work_for_rect(sel_rect.to_rect_f(), &[], sel_rect);
             let work_i = RectI::new(

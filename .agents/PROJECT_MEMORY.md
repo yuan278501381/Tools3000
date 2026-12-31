@@ -28,6 +28,15 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-01] DComp 图集 `offset` 抹零核弹（录屏倒计时隐身 / 录屏条闪烁 / Toast / Lucide SVG）与长截图自动滚动全链路根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
+- **铁律沉淀（DComp Atlas `offset` 不可覆写）**：`DCompStaticPresenter::present` 通过 `IDCompositionSurface::BeginDraw(None, &mut offset)` 获得硬件图集偏移并预设 `SetTransform(translation(offset.x, offset.y))` + `PushAxisAlignedClip`。全仓任何 D2D 绘制函数在修改 `rt.SetTransform` 前**必须先 `rt.GetTransform(&mut origin_xf)`，一律右乘 `local_xf * origin_xf`，并在所有退出分支恢复 `origin_xf`**；严禁裸写 `SetTransform(&base_xf)` 或收尾重置 `Matrix3x2::identity()`！
+- **1. 录屏看不到倒计时 + 录屏工具栏闪烁 + 同源 2 处隐藏核弹根治 (`countdown.rs`, `recording_indicator/{render,mod}.rs`, `toast_and_queue.rs`, `svg_path.rs`, `dcomp_surface.rs`, `native_win.rs`)**：
+  - **4 处裸写 `SetTransform` 抹除图集 `offset`**：`countdown.rs`（致 3 秒倒计时在非零槽位 100% 裁切隐身）、`recording_indicator/render.rs`（致录屏悬浮条每 60ms 跳槽消失闪现）、`toast_and_queue.rs` 与 `render/svg_path.rs`（`IconCache::draw_icon`）全量收口为 `local * origin_xf` 并配非零图集偏移 `(128, 96)` 离屏像素断言回归单测；
+  - **消除高频冗余 `SetWindowPos` / `SetWindowDisplayAffinity` / `SetTimer` 闪烁**：`native_win.rs::apply_display_affinity` 增设 `GetWindowDisplayAffinity` 相等短路；`dcomp_surface.rs` 与 `native_win.rs` 在窗口已可见且几何与置顶状态一致时跳过冗余 `SetWindowPos(HWND_TOPMOST)`；`recording_indicator/mod.rs` 按需复用 `SetTimer` 且将大面积外扩边框呼吸降频至 120ms，消除双窗 Z-Order 竞态。
+- **2. 长截图自动滚动全链路 5 重缺陷根治 (`t3k-capture-scroll/src/{zncc_match,scroll_1d}.rs`, `scroll_overlay/{auto_scroll,mod,tests}.rs`, `toolbar_dispatch.rs`)**：
+  - **消除 UI 线程 2D FFT 内存与耗时爆炸**：1D 垂直切片 (`search_w == tpl_w`, `out_w == 1`) 禁止走 `compute_cross_correlation_fft`（原 1500x1200 退化为 `4096x2048` 134MB 复数 2D FFT × 6 次/步堵死主线程），新增零分配 1D 垂直滑窗互相关；`analyze_frame_transition` 升级为水平 `<= 80` 列盒滤 + 2× 纵向金字塔 8 频带 Top-3 多峰聚类 + `v1.7.25` 1D 行梯度剖面兜底 + 全分辨率 `±2px` 精修，`detect_dynamic_anomaly_regions` 零 `Gray8` 分配步进采样，且自动滚动闭环通过 `push_frame_with_transition` 零重复计算；
+  - **修复光标瞬移零等待、本进程窗遮挡、初始步长超调、`Space` 双触发与首帧残影**：`prepare_cursor_for_auto_scroll` 接入 `WindowFromPoint` 避让所有本进程非穿透浮窗（含 `ShortcutHint`），移位后走非阻塞 `WaitingCursorSettle(45ms)` 再发滚轮；保守起手步长（`<280:90 / <520:120 / <900:180 / >=900:240`）防高 DPI 首步超调；`dispatch_transient_key` 增加 120ms 同键去抖消除 `WM_KEYDOWN` + `InputStreamRing` `Space` 双触发自杀，`toggle_pause` 增设 240ms 启动点击宽限窗；进入长截图前经 `DwmFlush()` 等待截图遮罩退场再抓第 0 帧。
+
 ### [2026-12-31] 拼图工作台 `AppHangB1` 同线程死锁与全站按钮/拖拽点击失灵根治 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **现场证据与双料致命根因**：用户 `22:41:23` 截屏后点拼图触发 `Tools3000_Overlay.exe` 87 秒假死直至 `22:42:51` Windows `AppHangB1` 强杀。深查锁定 3 项直接根因与 1 项同类隐患：
   1. **P0 同线程不可重入 `Mutex::lock()` 死锁 (`collage_editor/{mod,input}.rs`, `collage_capture.rs`, `toolbar_dispatch.rs`, `ipc_dispatch.rs`, `pin_windows/edit_and_ocr.rs`)**：全部 4 处打开入口均在持有 `CollageEditorWindow::global().lock()` 期间调用 `CreateWindowExW`/`SetWindowPos`/`ShowWindow(SW_SHOWNORMAL)`/`SetForegroundWindow`，且工作台内关闭/最小化/最大化/继续截图/复制完成/贴图/进入标注/右键平移松手均在持锁期间调用 `DestroyWindow`/`ShowWindow`/`ReleaseCapture`/`SetCapture`；在 150% DPI 真实桌面下，Windows 同步重入 `collage_editor_wnd_proc`（`WM_PAINT` / `WM_DPICHANGED` / `WM_CAPTURECHANGED`）再次请求 `CollageEditorWindow::global().lock()` 瞬间永久死锁；单测因使用局部实例与 `cfg!(test)` `SW_HIDE` 漏过此链路；

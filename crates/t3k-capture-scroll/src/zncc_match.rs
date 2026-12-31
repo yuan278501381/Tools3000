@@ -195,7 +195,10 @@ pub fn zncc_match_gray_u8(
     }
 
     let integral = IntegralImage::from_gray_u8(search, search_w, search_h);
-    let cross_terms = if tpl_w * tpl_h >= FFT_CORR_TEMPLATE_AREA_THRESHOLD && out_w * out_h >= 64 {
+    let cross_terms = if out_w == 1 {
+        // 1D 垂直滑动（search_w == tpl_w）：绝不退化为 2D FFT（避免 4096x2048 复数缓冲百 MB 分配卡死主线程）
+        compute_cross_correlation_spatial_1d_vertical(search, search_w, search_h, &tpl_zero_mean, tpl_h)
+    } else if tpl_w * tpl_h >= FFT_CORR_TEMPLATE_AREA_THRESHOLD && out_w * out_h >= 64 {
         compute_cross_correlation_fft(search, search_w, search_h, &tpl_zero_mean, tpl_w, tpl_h)
     } else {
         compute_cross_correlation_spatial(search, search_w, search_h, &tpl_zero_mean, tpl_w, tpl_h)
@@ -353,6 +356,32 @@ pub fn detect_self_repetition(
         repeat_dx: (best_pos.0 as i32) - (ox as i32),
         repeat_dy: (best_pos.1 as i32) - (oy as i32),
     }
+}
+
+/// 专用 1D 垂直滑窗互相关（`search_w == tpl_w`）：零大矩阵分配、连续行顺序访存便于 LLVM 自动向量化。
+fn compute_cross_correlation_spatial_1d_vertical(
+    search: &[u8],
+    width: usize,
+    search_h: usize,
+    tpl_zm: &[f32],
+    tpl_h: usize,
+) -> Vec<f64> {
+    let out_h = search_h - tpl_h + 1;
+    let mut out = vec![0.0_f64; out_h];
+    for (y, slot) in out.iter_mut().enumerate() {
+        let mut acc = 0.0_f64;
+        for v in 0..tpl_h {
+            let s_row = &search[(y + v) * width..(y + v + 1) * width];
+            let t_row = &tpl_zm[v * width..(v + 1) * width];
+            let mut row_acc = 0.0_f32;
+            for (&s, &t) in s_row.iter().zip(t_row.iter()) {
+                row_acc += f32::from(s) * t;
+            }
+            acc += f64::from(row_acc);
+        }
+        *slot = acc;
+    }
+    out
 }
 
 fn compute_cross_correlation_spatial(

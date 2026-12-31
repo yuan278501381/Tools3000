@@ -359,7 +359,12 @@ pub fn draw_countdown_scene_d2d(
     i18n: &OverlayI18n,
 ) {
     let motion = evaluate_countdown_motion(sub_sec_ms, total_elapsed_ms);
-    let base_xf = scale_matrix(ui_scale, ui_scale);
+    // 严格保留 DComp StaticSurface::BeginDraw 预设的图集偏移矩阵 origin_xf，严禁裸覆盖抹零！
+    let mut origin_xf = Matrix3x2::identity();
+    unsafe {
+        rt.GetTransform(&mut origin_xf);
+    }
+    let base_xf = mul_matrix(scale_matrix(ui_scale, ui_scale), origin_xf);
     unsafe {
         rt.SetTransform(&base_xf);
         let clear = D2D1_COLOR_F {
@@ -957,6 +962,7 @@ pub fn draw_countdown_scene_d2d(
                 }
             }
         }
+        rt.SetTransform(&origin_xf);
     }
 }
 

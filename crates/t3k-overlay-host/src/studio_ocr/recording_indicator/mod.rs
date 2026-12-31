@@ -28,7 +28,7 @@ pub use self::stop_flow::{
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -248,9 +248,34 @@ static INDICATOR_STATE: OnceLock<Mutex<RecordingIndicator>> = OnceLock::new();
 static COUNTDOWN_LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_COUNTDOWN_FRAME_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_PULSE_FRAME_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_BORDER_PULSE_MS: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_TIMER_HWND: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_TIMER_INTERVAL_MS: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn state_lock() -> &'static Mutex<RecordingIndicator> {
     INDICATOR_STATE.get_or_init(|| Mutex::new(RecordingIndicator::default()))
+}
+
+fn sync_recording_render_timer_locked(guard: &RecordingIndicator) {
+    if cfg!(test) || guard.bar_hwnd_raw == 0 {
+        return;
+    }
+    let interval = if guard.floating_bar.countdown_remaining_sec > 0 {
+        16u32
+    } else {
+        80u32
+    };
+    if ACTIVE_TIMER_HWND.load(Ordering::Acquire) == guard.bar_hwnd_raw
+        && ACTIVE_TIMER_INTERVAL_MS.load(Ordering::Acquire) == interval
+    {
+        return;
+    }
+    let hwnd = HWND(guard.bar_hwnd_raw as *mut c_void);
+    unsafe {
+        let _ = SetTimer(Some(hwnd), RENDER_TIMER_ID, interval, None);
+    }
+    ACTIVE_TIMER_HWND.store(guard.bar_hwnd_raw, Ordering::Release);
+    ACTIVE_TIMER_INTERVAL_MS.store(interval, Ordering::Release);
 }
 
 fn render_recording_windows_locked(guard: &mut RecordingIndicator, now_ms: u64) {
@@ -265,27 +290,17 @@ fn render_recording_windows_locked(guard: &mut RecordingIndicator, now_ms: u64) 
         hide_native_window("recording_countdown", guard.countdown_hwnd_raw);
     }
 
-    // 2. 穿透录制边框窗 (`WDA_EXCLUDEFROMCAPTURE`, 画在录制区外侧)
+    // 2. 穿透录制边框窗（画在录制区外侧）
     if !guard.saving && !guard.completed {
         render_border_window_locked(guard, now_ms);
+        LAST_BORDER_PULSE_MS.store(now_ms, Ordering::Release);
     } else {
         hide_native_window("recording_indicator_border", guard.border_hwnd_raw);
     }
 
     // 3. 悬浮录屏控制条 (`FloatingGlassBar` 微晶灵动岛)
     sync_and_render_bar_window_locked(guard, now_ms);
-
-    if !cfg!(test) && guard.bar_hwnd_raw != 0 {
-        let hwnd = HWND(guard.bar_hwnd_raw as *mut c_void);
-        let interval = if guard.floating_bar.countdown_remaining_sec > 0 {
-            16
-        } else {
-            80
-        };
-        unsafe {
-            let _ = SetTimer(Some(hwnd), RENDER_TIMER_ID, interval, None);
-        }
-    }
+    sync_recording_render_timer_locked(guard);
 }
 
 /// 带完整会话快照开启或刷新 `LivePassthrough` 录屏指示边框、控制条与可选倒计时窗。
@@ -814,7 +829,17 @@ pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
         let last_pulse = LAST_PULSE_FRAME_MS.load(Ordering::Acquire);
         if need_render || now_ms.saturating_sub(last_pulse) >= 60 {
             LAST_PULSE_FRAME_MS.store(now_ms, Ordering::Release);
-            render_recording_windows_locked(&mut guard, now_ms);
+            // 呼吸刷新周期仅刷控制条；大面积外扩边框按 120ms 轻频节流，消除双窗频繁竞态
+            sync_and_render_bar_window_locked(&mut guard, now_ms);
+            let last_border = LAST_BORDER_PULSE_MS.load(Ordering::Acquire);
+            if !guard.saving
+                && !guard.completed
+                && now_ms.saturating_sub(last_border) >= 120
+            {
+                LAST_BORDER_PULSE_MS.store(now_ms, Ordering::Release);
+                render_border_window_locked(&mut guard, now_ms);
+            }
+            sync_recording_render_timer_locked(&guard);
         }
     }
 }
@@ -1263,6 +1288,10 @@ pub(super) unsafe extern "system" fn recording_bar_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            if ACTIVE_TIMER_HWND.load(Ordering::Acquire) == hwnd.0 as usize {
+                ACTIVE_TIMER_HWND.store(0, Ordering::Release);
+                ACTIVE_TIMER_INTERVAL_MS.store(0, Ordering::Release);
+            }
             if let Ok(mut guard) = state_lock().try_lock()
                 && guard.bar_hwnd_raw == hwnd.0 as usize
             {
@@ -1686,5 +1715,228 @@ mod tests {
         assert_eq!(shortcut_hint_debug_state(), (None, 0, false));
 
         destroy_shortcut_hint_window();
+    }
+
+    #[test]
+    fn countdown_and_recording_bar_preserve_nonzero_dcomp_atlas_offset() {
+        use t3k_graphics::{GlassPanelStyle, SurfaceMaterial};
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_ANTIALIAS_MODE_ALIASED, D2D1_RENDER_TARGET_PROPERTIES,
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, ID2D1RenderTarget,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+            WICBitmapCacheOnDemand,
+        };
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        use windows::core::Interface;
+        use windows_numerics::Matrix3x2;
+
+        let gfx = crate::render::d2d::SharedGraphics::new().expect("SharedGraphics::new");
+        let i18n = crate::overlay_i18n::OverlayI18n::global();
+        let palette = OverlayThemeHub::global().current_palette();
+        let style = OverlayThemeHub::global().current_floating_style();
+
+        let (canvas_w, canvas_h) = (760u32, 420u32);
+        let (off_x, off_y) = (128u32, 96u32);
+        let atlas_xf = Matrix3x2::translation(off_x as f32, off_y as f32);
+
+        let count_non_zero_alpha = |buf: &[u8], x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+            let mut n = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let a = buf[((y * canvas_w + x) * 4 + 3) as usize];
+                    if a > 8 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .expect("IWICImagingFactory");
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: Default::default(),
+            };
+
+            // 1) 验证倒计时窗在 DComp 非零图集偏移下完全渲染在槽位内且原点 0 泄漏
+            let bmp_cd = wic
+                .CreateBitmap(
+                    canvas_w,
+                    canvas_h,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapCacheOnDemand,
+                )
+                .expect("CreateBitmap countdown");
+            let wic_rt = gfx
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&bmp_cd, &rt_props)
+                .expect("CreateWicBitmapRenderTarget countdown");
+            let rt: ID2D1RenderTarget = wic_rt.cast().expect("cast RT");
+            rt.BeginDraw();
+            rt.SetTransform(&atlas_xf);
+            rt.PushAxisAlignedClip(
+                &crate::render::d2d::rect_f(0.0, 0.0, 360.0, 204.0),
+                D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+            countdown::draw_countdown_scene_d2d(
+                &gfx,
+                &rt,
+                360.0,
+                1.0,
+                3,
+                3,
+                180.0,
+                180.0,
+                "",
+                false,
+                palette.panel_bg,
+                palette.primary_text,
+                palette.panel_outer_border,
+                i18n,
+            );
+            let mut after_cd = Matrix3x2::default();
+            rt.GetTransform(&mut after_cd);
+            rt.PopAxisAlignedClip();
+            rt.EndDraw(None, None).expect("EndDraw countdown");
+            assert!((after_cd.m31 - off_x as f32).abs() < 0.01);
+            assert!((after_cd.m32 - off_y as f32).abs() < 0.01);
+
+            let mut buf_cd = vec![0u8; (canvas_w * canvas_h * 4) as usize];
+            bmp_cd
+                .CopyPixels(std::ptr::null(), canvas_w * 4, &mut buf_cd)
+                .expect("CopyPixels countdown");
+            let slot_px_cd = count_non_zero_alpha(&buf_cd, off_x, off_y, off_x + 360, off_y + 204);
+            let origin_px_cd = count_non_zero_alpha(&buf_cd, 0, 0, 120, 90);
+            assert!(
+                slot_px_cd > 5000,
+                "倒计时窗在 DComp 非零图集偏移槽位内必须绘制出完整像素, actual={slot_px_cd}"
+            );
+            assert_eq!(origin_px_cd, 0, "倒计时窗严禁抹除图集偏移向 (0,0) 泄漏绘制");
+
+            // 2) 验证录屏悬浮控制条在 DComp 非零图集偏移下完全渲染在槽位内且原点 0 泄漏
+            let guard = RecordingIndicator::default();
+            let layout = render::build_layout_for_state(
+                Some(&gfx),
+                &guard,
+                "REC",
+                "00:05",
+                "1920×1080",
+                "150 帧",
+                "后台",
+                "",
+                false,
+                false,
+                false,
+            );
+            let bar_w = (layout.total_logical_width as f32 + 48.0).min(600.0);
+            let bar_h = 110.0_f32;
+            let bmp_bar = wic
+                .CreateBitmap(
+                    canvas_w,
+                    canvas_h,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapCacheOnDemand,
+                )
+                .expect("CreateBitmap bar");
+            let wic_rt_bar = gfx
+                .d2d_factory
+                .CreateWicBitmapRenderTarget(&bmp_bar, &rt_props)
+                .expect("CreateWicBitmapRenderTarget bar");
+            let rt_bar: ID2D1RenderTarget = wic_rt_bar.cast().expect("cast RT bar");
+            let gp_style = GlassPanelStyle {
+                overlay_style: style,
+                material: SurfaceMaterial::Acrylic,
+                is_dark: palette.is_dark,
+                shadow_scale: 1.0,
+                fast_interactive_mode: false,
+            };
+            let params = render::BarRenderParams {
+                layout,
+                ui_scale: 1.0,
+                status_txt: "REC".to_string(),
+                timer_txt: "00:05".to_string(),
+                res_txt: "1920×1080".to_string(),
+                frame_txt: "150 帧".to_string(),
+                bg_label: "后台".to_string(),
+                saving_detail: String::new(),
+                completed_file_name: String::new(),
+                is_paused: false,
+                counting_down: false,
+                saving: false,
+                completed: false,
+                completed_is_gif: false,
+                collapsed_mini: false,
+                mic_muted: false,
+                sys_muted: false,
+                mic_level_norm: 0.3,
+                sys_level_norm: 0.5,
+                keycast_enabled: true,
+                annotator_active: false,
+                window_in_background: false,
+                hovered_button: IndicatorButton::None,
+                pressed_button: IndicatorButton::None,
+                now_ms: 1000,
+                pulse_origin_ms: 0,
+            };
+            rt_bar.BeginDraw();
+            rt_bar.SetTransform(&atlas_xf);
+            rt_bar.PushAxisAlignedClip(
+                &crate::render::d2d::rect_f(0.0, 0.0, bar_w, bar_h),
+                D2D1_ANTIALIAS_MODE_ALIASED,
+            );
+            render::draw_recording_bar_scene_d2d(
+                &gfx,
+                &rt_bar,
+                &palette,
+                &gp_style,
+                None,
+                true,
+                &params,
+                i18n,
+            );
+            let mut after_bar = Matrix3x2::default();
+            rt_bar.GetTransform(&mut after_bar);
+            rt_bar.PopAxisAlignedClip();
+            rt_bar.EndDraw(None, None).expect("EndDraw bar");
+            assert!((after_bar.m31 - off_x as f32).abs() < 0.01);
+            assert!((after_bar.m32 - off_y as f32).abs() < 0.01);
+
+            let mut buf_bar = vec![0u8; (canvas_w * canvas_h * 4) as usize];
+            bmp_bar
+                .CopyPixels(std::ptr::null(), canvas_w * 4, &mut buf_bar)
+                .expect("CopyPixels bar");
+            let slot_px_bar = count_non_zero_alpha(
+                &buf_bar,
+                off_x,
+                off_y,
+                (off_x + bar_w as u32).min(canvas_w),
+                (off_y + bar_h as u32).min(canvas_h),
+            );
+            let origin_px_bar = count_non_zero_alpha(&buf_bar, 0, 0, 120, 90);
+            assert!(
+                slot_px_bar > 3000,
+                "录屏悬浮条在 DComp 非零图集偏移槽位内必须绘制出完整像素, actual={slot_px_bar}"
+            );
+            assert_eq!(origin_px_bar, 0, "录屏悬浮条严禁抹除图集偏移向 (0,0) 泄漏绘制");
+        }
     }
 }
