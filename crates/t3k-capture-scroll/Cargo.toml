@@ -17,7 +17,6 @@ t3k-system = { path = "../t3k-system" }
 t3k-logging = { path = "../t3k-logging" }
 t3k-extension-sdk = { path = "../t3k-extension-sdk" }
 rustfft = "6"
-fast_image_resize = "6"
 tiny-skia = "0.12"
 png = "0.18"
 serde.workspace = true

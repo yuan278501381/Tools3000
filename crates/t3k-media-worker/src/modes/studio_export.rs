@@ -93,42 +93,9 @@ fn format_supports_srt_sidecar(fmt: StudioExportFormat) -> bool {
     format_supports_audio(fmt)
 }
 
-/// 判断两帧合成画面是否近乎静止（对齐 `v1.7.25::isFrameNearlyIdentical`：单通道差 <= 2 且均值差 < 0.14）。
+/// 判断两帧合成画面是否近乎静止（统一委派至 `t3k_graphics::ops::frames_nearly_identical_simd`，对齐单通道差 <= 2 且均值差 < 0.14）。
 pub(crate) fn is_frame_nearly_identical(a: &ImageBuf, b: &ImageBuf) -> bool {
-    if a.width() != b.width()
-        || a.height() != b.height()
-        || a.format() != b.format()
-        || a.width() == 0
-        || a.height() == 0
-    {
-        return false;
-    }
-    let w = a.width() as usize;
-    let h = a.height() as usize;
-    let bpp = a.format().bytes_per_pixel();
-    if bpp < 3 {
-        return false;
-    }
-    let step_y = (h / 180).max(1);
-    let step_x = (w / 240).max(1);
-    let mut diff_sum: u64 = 0;
-    let mut sample_count: u64 = 0;
-    for y in (0..h).step_by(step_y) {
-        let ra = a.row(y as u32);
-        let rb = b.row(y as u32);
-        for x in (0..w).step_by(step_x) {
-            let o = x * bpp;
-            let d0 = (ra[o] as i32 - rb[o] as i32).abs();
-            let d1 = (ra[o + 1] as i32 - rb[o + 1] as i32).abs();
-            let d2 = (ra[o + 2] as i32 - rb[o + 2] as i32).abs();
-            if d0 > 2 || d1 > 2 || d2 > 2 {
-                return false;
-            }
-            diff_sum += (d0 + d1 + d2) as u64;
-            sample_count += 3;
-        }
-    }
-    sample_count > 0 && ((diff_sum as f64) / (sample_count as f64)) < 0.14
+    t3k_graphics::ops::frames_nearly_identical_simd(a, b, 0.14)
 }
 
 /// 静态画面 VFR 抽帧去重状态机：

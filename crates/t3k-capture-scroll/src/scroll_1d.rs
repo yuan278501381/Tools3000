@@ -275,21 +275,34 @@ pub fn compute_absdiff_stats(a: &ImageBuf, b: &ImageBuf) -> FrameAbsDiffStats {
     let mut count = 0u64;
 
     let mut y = 0usize;
+    let x_begin = roi_x as usize;
+    let x_end = (roi_x + roi_w) as usize;
     while y < h as usize {
         let ra = ga.row(y as u32);
         let rb = gb.row(y as u32);
-        let mut x = roi_x as usize;
-        let x_end = (roi_x + roi_w) as usize;
-        while x < x_end {
-            let d = (i32::from(ra[x]) - i32::from(rb[x])).abs();
-            let df = f64::from(d);
-            sum += df;
-            sq += df * df;
-            if d >= 10 {
-                changed += 1;
+        if step_x == 1 {
+            let (r_sum, r_sq, r_changed) = t3k_graphics::ops::absdiff_gray_row_stats_simd(
+                &ra[x_begin..x_end],
+                &rb[x_begin..x_end],
+                10,
+            );
+            sum += r_sum as f64;
+            sq += r_sq as f64;
+            changed += r_changed;
+            count += (x_end - x_begin) as u64;
+        } else {
+            let mut x = x_begin;
+            while x < x_end {
+                let d = (i32::from(ra[x]) - i32::from(rb[x])).abs();
+                let df = f64::from(d);
+                sum += df;
+                sq += df * df;
+                if d >= 10 {
+                    changed += 1;
+                }
+                count += 1;
+                x += step_x;
             }
-            count += 1;
-            x += step_x;
         }
         y += step_y;
     }

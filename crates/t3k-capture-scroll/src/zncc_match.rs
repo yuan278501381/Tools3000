@@ -358,7 +358,7 @@ pub fn detect_self_repetition(
     }
 }
 
-/// 专用 1D 垂直滑窗互相关（`search_w == tpl_w`）：零大矩阵分配、连续行顺序访存便于 LLVM 自动向量化。
+/// 专用 1D 垂直滑窗互相关（`search_w == tpl_w`）：零大矩阵分配 + 统一通用层 AVX2+FMA / NEON 向量点积。
 fn compute_cross_correlation_spatial_1d_vertical(
     search: &[u8],
     width: usize,
@@ -373,11 +373,7 @@ fn compute_cross_correlation_spatial_1d_vertical(
         for v in 0..tpl_h {
             let s_row = &search[(y + v) * width..(y + v + 1) * width];
             let t_row = &tpl_zm[v * width..(v + 1) * width];
-            let mut row_acc = 0.0_f32;
-            for (&s, &t) in s_row.iter().zip(t_row.iter()) {
-                row_acc += f32::from(s) * t;
-            }
-            acc += f64::from(row_acc);
+            acc += t3k_graphics::ops::dot_u8_f32_simd(s_row, t_row);
         }
         *slot = acc;
     }
@@ -403,9 +399,7 @@ fn compute_cross_correlation_spatial(
             for v in 0..tpl_h {
                 let s_row = &search[(y + v) * search_w + x..(y + v) * search_w + x + tpl_w];
                 let t_row = &tpl_zm[v * tpl_w..(v + 1) * tpl_w];
-                for u in 0..tpl_w {
-                    acc += f64::from(s_row[u]) * f64::from(t_row[u]);
-                }
+                acc += t3k_graphics::ops::dot_u8_f32_simd(s_row, t_row);
             }
             out[out_row + x] = acc;
         }

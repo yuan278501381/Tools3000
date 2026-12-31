@@ -6882,7 +6882,6 @@ dependencies = [
 name = "t3k-capture-scroll"
 version = "1.7.26"
 dependencies = [
- "fast_image_resize",
  "png 0.18.1",
  "rustfft",
  "serde",
@@ -6981,6 +6980,7 @@ dependencies = [
 name = "t3k-graphics"
 version = "1.7.26"
 dependencies = [
+ "fast_image_resize",
  "serde",
  "serde_json",
  "t3k-logging",
@@ -7093,6 +7093,7 @@ dependencies = [
 name = "t3k-ocr"
 version = "1.7.26"
 dependencies = [
+ "fast_image_resize",
  "regex",
  "rxing",
  "serde",
@@ -7630,11 +7631,11 @@ dependencies = [
 
 [[package]]
 name = "tools3000_clipboard_rs"
-version = "1.7.26"
+version = "0.1.0"
 
 [[package]]
 name = "tools3000_content_rs"
-version = "1.7.26"
+version = "0.1.0"
 
 [[package]]
 name = "tools3000_design_tokens"
@@ -7677,7 +7678,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_kbd_remap_rs"
-version = "1.7.26"
+version = "0.2.0"
 
 [[package]]
 name = "tools3000_picasa_viewer"

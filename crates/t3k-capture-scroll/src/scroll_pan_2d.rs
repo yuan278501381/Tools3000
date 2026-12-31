@@ -12,8 +12,6 @@
 
 use std::collections::VecDeque;
 
-use fast_image_resize::images::Image as FirImage;
-use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use serde::{Deserialize, Serialize};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 
@@ -380,41 +378,9 @@ impl ScrollPanCanvas {
     }
 }
 
-/// 基于 `fast_image_resize` 的 SIMD 加速高质量图像缩放（自动兼容 x64 与 ARM64 NEON）。
+/// 基于统一通用层 `t3k_graphics::ops` 的 SIMD 加速高质量图像缩放（自动兼容 x64 AVX2 与 ARM64 NEON）。
 pub fn resize_image_high_quality(src: &ImageBuf, dst_w: u32, dst_h: u32) -> Option<ImageBuf> {
-    if src.width() == 0 || src.height() == 0 || dst_w == 0 || dst_h == 0 {
-        return None;
-    }
-    if src.width() == dst_w && src.height() == dst_h {
-        return Some(src.to_tight());
-    }
-
-    let tight = src.to_tight();
-    let pixel_type = match tight.format() {
-        PixelFormat::Gray8 => PixelType::U8,
-        PixelFormat::Bgr8 => PixelType::U8x3,
-        PixelFormat::Bgra8Straight | PixelFormat::Bgra8Premul => PixelType::U8x4,
-    };
-
-    let src_img = FirImage::from_vec_u8(
-        tight.width(),
-        tight.height(),
-        tight.as_bytes().to_vec(),
-        pixel_type,
-    )
-    .ok()?;
-    let mut dst_img = FirImage::new(dst_w, dst_h, pixel_type);
-    let mut resizer = Resizer::new();
-    let filter = if dst_w < tight.width() || dst_h < tight.height() {
-        FilterType::Box
-    } else {
-        FilterType::CatmullRom
-    };
-    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
-    resizer.resize(&src_img, &mut dst_img, Some(&options)).ok()?;
-
-    let stride = (dst_w as usize) * tight.format().bytes_per_pixel();
-    ImageBuf::from_vec(dst_w, dst_h, stride, tight.format(), dst_img.into_vec())
+    t3k_graphics::ops::resize_high_quality_simd(src, dst_w, dst_h)
 }
 
 /// 粗匹配（多路 2D FFT 相位相关 + 去边缘核心区 FFT + 活跃块兜底）+ 精匹配（多块 ZNCC + 静态UI自屏蔽重叠验真）联合位移估计。
