@@ -74,26 +74,36 @@ struct WinRtSizeInt32 {
     height: i32,
 }
 
-struct WinRtComPtr(*mut c_void);
+struct WinRtComPtr(std::ptr::NonNull<c_void>);
 
 unsafe impl Send for WinRtComPtr {}
 
 impl WinRtComPtr {
+    #[inline]
+    fn from_raw(ptr: *mut c_void) -> Option<Self> {
+        std::ptr::NonNull::new(ptr).map(Self)
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
     unsafe fn vtbl(&self) -> *const *const c_void {
-        unsafe { *(self.0 as *const *const *const c_void) }
+        unsafe { *(self.0.as_ptr() as *const *const *const c_void) }
     }
 
     unsafe fn query_interface(&self, iid: &GUID) -> Option<WinRtComPtr> {
-        if self.0.is_null() {
-            return None;
-        }
         unsafe {
             let vtbl = self.vtbl();
+            if vtbl.is_null() {
+                return None;
+            }
             let f: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT =
                 std::mem::transmute(*vtbl.add(0));
             let mut out: *mut c_void = null_mut();
-            if f(self.0, iid, &mut out).is_ok() && !out.is_null() {
-                Some(WinRtComPtr(out))
+            if f(self.as_ptr(), iid, &mut out).is_ok() {
+                WinRtComPtr::from_raw(out)
             } else {
                 None
             }
@@ -103,14 +113,13 @@ impl WinRtComPtr {
 
 impl Drop for WinRtComPtr {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let vtbl = self.vtbl();
+        unsafe {
+            let vtbl = self.vtbl();
+            if !vtbl.is_null() {
                 let f: unsafe extern "system" fn(*mut c_void) -> u32 =
                     std::mem::transmute(*vtbl.add(2));
-                let _ = f(self.0);
+                let _ = f(self.as_ptr());
             }
-            self.0 = null_mut();
         }
     }
 }
@@ -368,8 +377,8 @@ pub(crate) fn is_wgc_window_capture_supported() -> bool {
             )
         };
         let ok = hr.is_ok() && !interop_raw.is_null();
-        if !interop_raw.is_null() {
-            drop(WinRtComPtr(interop_raw));
+        if let Some(interop) = WinRtComPtr::from_raw(interop_raw) {
+            drop(interop);
         }
         if need_uninit {
             unsafe { (apis.ro_uninit)() };
@@ -444,12 +453,10 @@ impl WgcWindowCapturer {
         let (device, context) = create_d3d11_bgra_device()?;
         let dxgi_dev: IDXGIDevice = device.cast().ok()?;
         let mut insp_raw: *mut c_void = null_mut();
-        if unsafe { (apis.create_d3d11_winrt)(dxgi_dev.as_raw(), &mut insp_raw) }.is_err()
-            || insp_raw.is_null()
-        {
+        if unsafe { (apis.create_d3d11_winrt)(dxgi_dev.as_raw(), &mut insp_raw) }.is_err() {
             return None;
         }
-        let insp = WinRtComPtr(insp_raw);
+        let insp = WinRtComPtr::from_raw(insp_raw)?;
         let winrt_dev = unsafe { insp.query_interface(&IID_IDIRECT3D_DEVICE) }?;
 
         let item_cls =
@@ -463,11 +470,10 @@ impl WgcWindowCapturer {
             )
         }
         .is_err()
-            || interop_raw.is_null()
         {
             return None;
         }
-        let interop = WinRtComPtr(interop_raw);
+        let interop = WinRtComPtr::from_raw(interop_raw)?;
         let mut item_raw: *mut c_void = null_mut();
         unsafe {
             let vtbl = interop.vtbl();
@@ -478,18 +484,17 @@ impl WgcWindowCapturer {
                 *mut *mut c_void,
             ) -> HRESULT = std::mem::transmute(*vtbl.add(3));
             if create_for_win(
-                interop.0,
+                interop.as_ptr(),
                 target_hwnd,
                 &IID_IGRAPHICS_CAPTURE_ITEM,
                 &mut item_raw,
             )
             .is_err()
-                || item_raw.is_null()
             {
                 return None;
             }
         }
-        let item = WinRtComPtr(item_raw);
+        let item = WinRtComPtr::from_raw(item_raw)?;
         let mut item_size = WinRtSizeInt32 {
             width: width as i32,
             height: height as i32,
@@ -499,7 +504,10 @@ impl WgcWindowCapturer {
             let get_size: unsafe extern "system" fn(*mut c_void, *mut WinRtSizeInt32) -> HRESULT =
                 std::mem::transmute(*vtbl.add(7));
             let mut queried = WinRtSizeInt32::default();
-            if get_size(item.0, &mut queried).is_ok() && queried.width > 0 && queried.height > 0 {
+            if get_size(item.as_ptr(), &mut queried).is_ok()
+                && queried.width > 0
+                && queried.height > 0
+            {
                 item_size = queried;
             }
         }
@@ -515,11 +523,10 @@ impl WgcWindowCapturer {
             )
         }
         .is_err()
-            || pool_statics_raw.is_null()
         {
             return None;
         }
-        let pool_statics = WinRtComPtr(pool_statics_raw);
+        let pool_statics = WinRtComPtr::from_raw(pool_statics_raw)?;
         let mut pool_raw: *mut c_void = null_mut();
         unsafe {
             let vtbl = pool_statics.vtbl();
@@ -532,20 +539,19 @@ impl WgcWindowCapturer {
                 *mut *mut c_void,
             ) -> HRESULT = std::mem::transmute(*vtbl.add(6));
             if create_free(
-                pool_statics.0,
-                winrt_dev.0,
+                pool_statics.as_ptr(),
+                winrt_dev.as_ptr(),
                 DIRECTX_PIXEL_FORMAT_B8G8R8A8_UINT_NORMALIZED,
                 2,
                 item_size,
                 &mut pool_raw,
             )
             .is_err()
-                || pool_raw.is_null()
             {
                 return None;
             }
         }
-        let frame_pool = WinRtComPtr(pool_raw);
+        let frame_pool = WinRtComPtr::from_raw(pool_raw)?;
 
         let mut sess_raw: *mut c_void = null_mut();
         unsafe {
@@ -555,18 +561,18 @@ impl WgcWindowCapturer {
                 *mut c_void,
                 *mut *mut c_void,
             ) -> HRESULT = std::mem::transmute(*vtbl.add(10));
-            if create_sess(frame_pool.0, item.0, &mut sess_raw).is_err() || sess_raw.is_null() {
+            if create_sess(frame_pool.as_ptr(), item.as_ptr(), &mut sess_raw).is_err() {
                 return None;
             }
         }
-        let session = WinRtComPtr(sess_raw);
+        let session = WinRtComPtr::from_raw(sess_raw)?;
 
         if let Some(sess2) = unsafe { session.query_interface(&IID_IGRAPHICS_CAPTURE_SESSION2) } {
             unsafe {
                 let vtbl = sess2.vtbl();
                 let put_cursor: unsafe extern "system" fn(*mut c_void, u8) -> HRESULT =
                     std::mem::transmute(*vtbl.add(7));
-                let _ = put_cursor(sess2.0, u8::from(include_cursor));
+                let _ = put_cursor(sess2.as_ptr(), u8::from(include_cursor));
             }
         }
         if let Some(sess3) = unsafe { session.query_interface(&IID_IGRAPHICS_CAPTURE_SESSION3) } {
@@ -574,7 +580,7 @@ impl WgcWindowCapturer {
                 let vtbl = sess3.vtbl();
                 let put_border: unsafe extern "system" fn(*mut c_void, u8) -> HRESULT =
                     std::mem::transmute(*vtbl.add(7));
-                let _ = put_border(sess3.0, 0);
+                let _ = put_border(sess3.as_ptr(), 0);
             }
         }
 
@@ -582,7 +588,7 @@ impl WgcWindowCapturer {
             let vtbl = session.vtbl();
             let start_cap: unsafe extern "system" fn(*mut c_void) -> HRESULT =
                 std::mem::transmute(*vtbl.add(6));
-            if start_cap(session.0).is_err() {
+            if start_cap(session.as_ptr()).is_err() {
                 return None;
             }
         }
@@ -620,12 +626,15 @@ impl WgcWindowCapturer {
                 let vtbl = self.frame_pool.vtbl();
                 let try_next: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
                     std::mem::transmute(*vtbl.add(7));
-                try_next(self.frame_pool.0, &mut f_raw)
+                try_next(self.frame_pool.as_ptr(), &mut f_raw)
             };
-            if hr.is_err() || f_raw.is_null() {
+            if hr.is_err() {
                 break;
             }
-            latest_frame = Some(WinRtComPtr(f_raw));
+            let Some(frame) = WinRtComPtr::from_raw(f_raw) else {
+                break;
+            };
+            latest_frame = Some(frame);
         }
 
         if let Some(frame) = latest_frame {
@@ -634,10 +643,9 @@ impl WgcWindowCapturer {
                 let vtbl = frame.vtbl();
                 let get_surf: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
                     std::mem::transmute(*vtbl.add(6));
-                get_surf(frame.0, &mut surf_raw).is_ok() && !surf_raw.is_null()
+                get_surf(frame.as_ptr(), &mut surf_raw).is_ok()
             };
-            if ok {
-                let surf = WinRtComPtr(surf_raw);
+            if ok && let Some(surf) = WinRtComPtr::from_raw(surf_raw) {
                 if let Some(access) =
                     unsafe { surf.query_interface(&IID_IDIRECT3D_DXGI_INTERFACE_ACCESS) }
                 {
@@ -649,7 +657,7 @@ impl WgcWindowCapturer {
                             *const GUID,
                             *mut *mut c_void,
                         ) -> HRESULT = std::mem::transmute(*vtbl.add(3));
-                        get_iface(access.0, &ID3D11Texture2D::IID, &mut tex_raw).is_ok()
+                        get_iface(access.as_ptr(), &ID3D11Texture2D::IID, &mut tex_raw).is_ok()
                             && !tex_raw.is_null()
                     };
                     if tex_ok {
@@ -750,7 +758,7 @@ impl Drop for WgcWindowCapturer {
                 let vtbl = closable.vtbl();
                 let close_fn: unsafe extern "system" fn(*mut c_void) -> HRESULT =
                     std::mem::transmute(*vtbl.add(6));
-                let _ = close_fn(closable.0);
+                let _ = close_fn(closable.as_ptr());
             }
         }
         if let Some(closable) = unsafe { self.frame_pool.query_interface(&IID_ICLOSABLE) } {
@@ -758,7 +766,7 @@ impl Drop for WgcWindowCapturer {
                 let vtbl = closable.vtbl();
                 let close_fn: unsafe extern "system" fn(*mut c_void) -> HRESULT =
                     std::mem::transmute(*vtbl.add(6));
-                let _ = close_fn(closable.0);
+                let _ = close_fn(closable.as_ptr());
             }
         }
     }

@@ -186,7 +186,7 @@ pub const fn is_safe_restorable_clipboard_format(
 pub struct PendingRestoreSchedule {
     pub active: bool,
     pub rule_id: String,
-    pub nonce: u64,
+    pub paste_seq: u64,
     pub paste_dispatched_ms: u64,
     pub consumed_by_target: bool,
     pub consumed_at_ms: u64,
@@ -215,7 +215,7 @@ impl PendingRestoreSchedule {
     ) {
         self.active = true;
         self.rule_id = next_rule_id.into();
-        self.nonce = next_paste_seq;
+        self.paste_seq = next_paste_seq;
         self.paste_dispatched_ms = now_ms;
         self.consumed_by_target = already_consumed;
         self.consumed_at_ms = if already_consumed {
@@ -276,7 +276,7 @@ impl PendingRestoreSchedule {
     pub fn reset(&mut self) {
         self.active = false;
         self.rule_id.clear();
-        self.nonce = 0;
+        self.paste_seq = 0;
         self.paste_dispatched_ms = 0;
         self.consumed_by_target = false;
         self.consumed_at_ms = 0;
@@ -292,7 +292,7 @@ pub enum HandshakeRestoreAction {
     Wait { remaining_ms: u64 },
     RestoreSnapshot {
         snapshot: ClipboardSnapshot,
-        expected_nonce: u64,
+        expected_paste_seq: u64,
         inherited_original: bool,
     },
     Cancelled(RestoreCancelReason),
@@ -360,7 +360,7 @@ impl DeferredClipboardHandshake {
         let mut inherited = false;
         let snapshot = if self.schedule.active
             && !self.external_overwrite_detected
-            && probe_nonce_on_clipboard(self.schedule.nonce)
+            && probe_nonce_on_clipboard(self.schedule.paste_seq)
             && PendingRestoreSchedule::should_inherit_original_snapshot(self.schedule.active, true)
         {
             inherited = true;
@@ -387,10 +387,7 @@ impl DeferredClipboardHandshake {
         self.render_format_count = 0;
         self.deferred_text = Some(expanded_text.into());
 
-        let mut seq = self.next_paste_seq.wrapping_add(1);
-        if seq == 0 {
-            seq = 1;
-        }
+        let seq = self.next_paste_seq.wrapping_add(1).max(1);
         self.next_paste_seq = seq;
         (seq, inherited)
     }
@@ -399,7 +396,7 @@ impl DeferredClipboardHandshake {
     pub fn on_paste_dispatched(
         &mut self,
         rule_id: impl Into<String>,
-        nonce: u64,
+        paste_seq: u64,
         now_ms: u64,
         inherited_original: bool,
     ) {
@@ -411,7 +408,7 @@ impl DeferredClipboardHandshake {
         }
         self.schedule.arm(
             rule_id,
-            nonce,
+            paste_seq,
             now_ms,
             self.consumed_after_paste,
             self.consumed_at_ms,
@@ -489,9 +486,9 @@ impl DeferredClipboardHandshake {
             };
         }
 
-        let expected_nonce = self.schedule.nonce;
+        let expected_paste_seq = self.schedule.paste_seq;
         let inherited = self.schedule.has_inherited_original_snapshot;
-        if !probe_nonce_on_clipboard(expected_nonce) {
+        if !probe_nonce_on_clipboard(expected_paste_seq) {
             self.schedule.reset();
             self.original_snapshot = None;
             return HandshakeRestoreAction::Cancelled(RestoreCancelReason::NonceMismatchAtRestore);
@@ -505,7 +502,7 @@ impl DeferredClipboardHandshake {
         self.deferred_text = None;
         HandshakeRestoreAction::RestoreSnapshot {
             snapshot,
-            expected_nonce,
+            expected_paste_seq,
             inherited_original: inherited,
         }
     }

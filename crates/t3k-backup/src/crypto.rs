@@ -94,6 +94,13 @@ pub fn generate_random_bytes(out: &mut [u8]) -> Result<(), &'static str> {
     getrandom::fill(out).map_err(|_| "rng_failed")
 }
 
+/// 直接由系统 CSPRNG 生成 128-bit（32 位小写十六进制）随机令牌，零中间零数组字面量。
+pub fn generate_random_hex_128() -> Result<String, &'static str> {
+    let hi = getrandom::u64().map_err(|_| "rng_failed")?;
+    let lo = getrandom::u64().map_err(|_| "rng_failed")?;
+    Ok(format!("{hi:016x}{lo:016x}"))
+}
+
 /// Windows DPAPI 当前登录用户加密（输出 `"dpapi:v1:<base64>"`）。
 #[cfg(windows)]
 pub fn dpapi_protect_utf8(plaintext: &str) -> Result<String, &'static str> {
