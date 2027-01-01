@@ -906,6 +906,9 @@ impl SettingsAppView {
                                 })
                                 // QuickLook 场景适配与右键预览入口芯片（默认折叠为单行摘要条，按需点击展开）
                                 .when(row.norm_id == "quick_look", |col| {
+                                    let wheel_navigates = self.quicklook_image_wheel_navigates;
+                                    let nav_keys = self.quicklook_navigation_keys.clone();
+                                    let zoom_keys = self.quicklook_zoom_keys.clone();
                                     let count_lbl = fmt_bilingual(
                                         "{{enabled}}/{{total}} 已启用",
                                         "{{enabled}}/{{total}} active",
@@ -980,6 +983,62 @@ impl SettingsAppView {
                                                                 .text_color(pal.text_muted),
                                                             ),
                                                     ),
+                                            )
+                                            .child(
+                                                crate::ui_primitives::neutral_checkbox_tile(
+                                                    SharedString::from("ql-image-wheel-nav"),
+                                                    SharedString::from(i18n::t_or_str("", "图片滚轮切换文件（Ctrl+滚轮缩放）", "Image wheel navigates files (Ctrl+wheel zooms)")),
+                                                    row_enabled && wheel_navigates,
+                                                    !row_enabled,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !row_enabled { return; }
+                                                    this.quicklook_image_wheel_navigates = !wheel_navigates;
+                                                    this.invoke_host_action_and_refresh(
+                                                        "quicklook.updateSettings",
+                                                        json!({ "imageWheelNavigates": !wheel_navigates }),
+                                                        i18n::t_or_str("", "已更新 QuickLook 滚轮设置", "Updated QuickLook wheel setting"),
+                                                        "plugins",
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                v_flex().gap(px(4.0))
+                                                    .children([
+                                                        ("navigationKeys", i18n::t_or_str("", "图片切换快捷键", "Image navigation keys"),
+                                                         nav_keys, vec![("default", i18n::t_or_str("", "默认", "Default")), ("left_right", "← / →".into()), ("up_down", "↑ / ↓".into()), ("page_keys", "PgUp / PgDn".into()), ("a_d", "A / D".into()), ("j_k", "J / K".into())]),
+                                                        ("zoomKeys", i18n::t_or_str("", "图片缩小 / 放大快捷键", "Image zoom out / in keys"),
+                                                         zoom_keys, vec![("default", i18n::t_or_str("", "默认", "Default")), ("brackets", "[ / ]".into()), ("f7_f8", "F7 / F8".into())]),
+                                                    ].into_iter().map(|(field, label, selected, choices)| {
+                                                        v_flex().gap(px(4.0))
+                                                            .child(div().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child(label))
+                                                            .child(h_dir().gap(px(5.0)).flex_wrap().children(
+                                                                choices.into_iter().map(|(value, label)| {
+                                                                    crate::ui_primitives::neutral_checkbox_tile(
+                                                                        SharedString::from(format!("ql-{field}-{value}")),
+                                                                        SharedString::from(label),
+                                                                        row_enabled && selected == value,
+                                                                        !row_enabled,
+                                                                        pal,
+                                                                    ).on_click(cx.listener(move |this, _, _, cx| {
+                                                                        if !row_enabled { return; }
+                                                                        if field == "navigationKeys" {
+                                                                            this.quicklook_navigation_keys = value.to_owned();
+                                                                        } else {
+                                                                            this.quicklook_zoom_keys = value.to_owned();
+                                                                        }
+                                                                        this.invoke_host_action_and_refresh(
+                                                                            "quicklook.updateSettings",
+                                                                            json!({ (field): value }),
+                                                                            i18n::t_or_str("", "已更新 QuickLook 快捷键", "Updated QuickLook keyboard preference"),
+                                                                            "plugins", cx,
+                                                                        );
+                                                                    }))
+                                                                })
+                                                            ))
+                                                    })),
                                             )
                                             .when(ql_adapters_open && !row_enabled, |box_c| {
                                                 box_c.child(

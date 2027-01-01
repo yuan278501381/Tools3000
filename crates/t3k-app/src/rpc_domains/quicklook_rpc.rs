@@ -8,7 +8,7 @@ use t3k_extension_sdk::{RpcError, RpcRequest};
 
 use crate::composition::HostCompositionRoot;
 use crate::managed_registry::{ResidentRole, WorkerMode};
-use crate::settings_compat_rpc::patch_domain_object;
+use crate::settings_compat_rpc::{patch_domain_object, validate_viewer_input_preferences};
 
 use super::{
     copy_unicode_text_safely, dispatch_p4_worker_job, encode_base64_bytes, monotonic_now_ms,
@@ -548,6 +548,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let comp_upd = root.compliance();
     let ns_upd = root.namespace().clone();
     root.register_host_fn("quicklook.updateSettings", move |req| {
+        validate_viewer_input_preferences(&req.payload, "imageWheelNavigates")?;
         let mut resp = patch_domain_object(&comp_upd, &cfg_upd, &sync_upd, "/quickLook", &req.payload)?;
         // 同时兼容顶层 `contextMenuPreview` 与嵌套 `/adapters/contextMenuPreview`
         let ctx_preview_req = req
@@ -702,6 +703,44 @@ mod tests {
         assert!(!s.desktop360);
         assert!(s.file_dialog);
         assert!(!s.xyplorer);
+    }
+
+    #[test]
+    fn image_input_preferences_roundtrip_and_reject_invalid_values() {
+        let root = crate::settings_compat_rpc::tests::make_test_root("QlImageInput");
+        let rpc = |method: &str, payload: Value| {
+            root.dispatch_rpc(RpcRequest {
+                method: method.to_string(),
+                trace_id: "ql-image-input".to_string(),
+                payload,
+            })
+        };
+        let defaults = rpc("quicklook.getSettings", json!({}));
+        assert!(defaults.ok);
+        assert_eq!(defaults.data.unwrap()["imageWheelNavigates"], json!(false));
+        let values = json!({
+            "imageWheelNavigates": true,
+            "navigationKeys": "up_down",
+            "zoomKeys": "brackets",
+            "dryRunForTest": true,
+        });
+        assert!(rpc("quicklook.updateSettings", values).ok);
+        let result = rpc("quicklook.getSettings", json!({})).data.unwrap();
+        assert_eq!(result["imageWheelNavigates"], json!(true));
+        assert_eq!(result["navigationKeys"], json!("up_down"));
+        assert_eq!(result["zoomKeys"], json!("brackets"));
+        assert!(!rpc("quicklook.updateSettings", json!({"navigationKeys": "invalid"})).ok);
+        assert!(!rpc("quicklook.updateSettings", json!({"imageWheelNavigates": "true"})).ok);
+        assert!(rpc("quicklook.updateSettings", json!({
+            "imageWheelNavigates": false,
+            "navigationKeys": "default",
+            "zoomKeys": "default",
+            "dryRunForTest": true,
+        })).ok);
+        let result = rpc("quicklook.getSettings", json!({})).data.unwrap();
+        assert_eq!(result["imageWheelNavigates"], json!(false));
+        assert_eq!(result["navigationKeys"], json!("default"));
+        assert_eq!(result["zoomKeys"], json!("default"));
     }
 
     #[test]

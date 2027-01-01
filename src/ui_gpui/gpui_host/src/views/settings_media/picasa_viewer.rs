@@ -140,6 +140,10 @@ impl SettingsAppView {
             .unwrap_or(!is_simple_mode);
 
         let pdom = self.domains.get("picasa");
+        let wheel_navigates = pdom
+            .and_then(|v| v.get("wheelNavigatesImages"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let installed = pdom
             .and_then(|v| v.get("installed"))
             .and_then(Value::as_bool)
@@ -582,7 +586,11 @@ impl SettingsAppView {
                                         div()
                                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
-                                            .child(i18n::tr_zh(desc)),
+                                            .child(if *keys == "鼠标滚轮" && wheel_navigates {
+                                                i18n::t_or_str("", "切换图片 · Ctrl+滚轮缩放", "Navigate images · Ctrl+wheel zooms")
+                                            } else {
+                                                i18n::tr_zh(desc).to_string()
+                                            }),
                                     )
                             })),
                     ),

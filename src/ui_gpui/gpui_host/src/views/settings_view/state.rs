@@ -93,6 +93,9 @@ pub struct SettingsAppView {
     pub(in crate::views) plugins_restart_required: bool,
     pub(in crate::views) plugins_filter: &'static str,
     pub(in crate::views) quicklook_adapters: Value,
+    pub(in crate::views) quicklook_image_wheel_navigates: bool,
+    pub(in crate::views) quicklook_navigation_keys: String,
+    pub(in crate::views) quicklook_zoom_keys: String,
 
     pub(in crate::views) domains: HashMap<String, Value>,
     pub(in crate::views) async_dirty: AsyncWakeFlag,
@@ -639,6 +642,9 @@ impl SettingsAppView {
             plugins_catalog: Vec::new(),
             plugins_restart_required: false,
             plugins_filter: "all",
+            quicklook_image_wheel_navigates: false,
+            quicklook_navigation_keys: "default".to_owned(),
+            quicklook_zoom_keys: "default".to_owned(),
             quicklook_adapters: json!({
                 "fileDialog": true,
                 "totalCommander": true,

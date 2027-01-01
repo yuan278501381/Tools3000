@@ -26,7 +26,9 @@ use crate::folder::{is_supported_image_path, normalize_full_path, scan_sibling_i
 use crate::i18n::ViewerLanguage;
 use crate::integration::{
     copy_frame_and_file_to_clipboard, copy_path_to_clipboard, load_default_window_mode,
-    load_default_zoom_mode, load_saved_window_rect, move_to_recycle_bin, ocr_image_via_tools3000,
+    load_default_zoom_mode, load_saved_window_rect, load_wheel_navigates_images,
+    load_viewer_key_preference,
+    move_to_recycle_bin, ocr_image_via_tools3000,
     open_viewer_settings_in_tools3000, open_with_system_dialog, pin_image_via_tools3000,
     reveal_in_explorer, save_default_window_mode, save_default_zoom_mode,
     save_window_rect, set_as_desktop_wallpaper, show_native_context_menu,
@@ -428,6 +430,34 @@ fn compute_detached_drag_outer_rect(
     clamp_rect_to_work_area(raw, work_area)
 }
 
+/// In the opt-in mode Ctrl always zooms; the normal mode keeps
+/// the original filmstrip/navigation and image/zoom split.
+fn wheel_should_navigate(opt_in: bool, ctrl_down: bool, over_filmstrip: bool) -> bool {
+    if opt_in { !ctrl_down } else { over_filmstrip }
+}
+
+/// Returns the local action for the selected optional unmodified key pair.
+fn custom_viewer_navigation(keys: &str, vk: u16) -> Option<i32> {
+    let pair = match keys {
+        "left_right" => (VK_LEFT.0, VK_RIGHT.0),
+        "up_down" => (VK_UP.0, VK_DOWN.0),
+        "page_keys" => (VK_PRIOR.0, VK_NEXT.0),
+        "a_d" => (b'A' as u16, b'D' as u16),
+        "j_k" => (b'J' as u16, b'K' as u16),
+        _ => return None,
+    };
+    if vk == pair.0 { Some(-1) } else if vk == pair.1 { Some(1) } else { None }
+}
+
+fn custom_viewer_zoom(keys: &str, vk: u16) -> Option<bool> {
+    let pair = match keys {
+        "brackets" => (0xDB, 0xDD), // [ reduces, ] increases
+        "f7_f8" => (0x76, 0x77),
+        _ => return None,
+    };
+    if vk == pair.0 { Some(false) } else if vk == pair.1 { Some(true) } else { None }
+}
+
 pub struct ViewerApp {
     hwnd: HWND,
     lang: ViewerLanguage,
@@ -436,6 +466,9 @@ pub struct ViewerApp {
     view_h: f32,
     window_mode: WindowMode,
     default_window_mode: DefaultWindowMode,
+    wheel_navigates_images: bool,
+    navigation_keys: String,
+    zoom_keys: String,
     is_fullscreen: bool,
     pre_slideshow_fullscreen: bool,
     pre_slideshow_window_mode: WindowMode,
@@ -585,6 +618,9 @@ impl ViewerApp {
             view_h: 720.0,
             window_mode: initial_window_mode,
             default_window_mode,
+            wheel_navigates_images: load_wheel_navigates_images(),
+            navigation_keys: load_viewer_key_preference("NavigationKeys"),
+            zoom_keys: load_viewer_key_preference("ZoomKeys"),
             // 常规看图态默认工作区贴合任务栏上沿（完全还原原版 Picasa），点播放进入幻灯片时自动全屏覆盖任务栏！
             is_fullscreen: false,
             pre_slideshow_fullscreen: false,
@@ -3526,6 +3562,9 @@ impl ViewerApp {
                     // 单实例复用切图时刷新偏好，确保在 Tools3000 设置中心刚调整的默认倍数与启动模式即时生效
                     self.camera.set_default_zoom_mode(load_default_zoom_mode());
                     self.default_window_mode = load_default_window_mode();
+                    self.wheel_navigates_images = load_wheel_navigates_images();
+                    self.navigation_keys = load_viewer_key_preference("NavigationKeys");
+                    self.zoom_keys = load_viewer_key_preference("ZoomKeys");
                     unsafe {
                         if IsIconic(hwnd).as_bool() {
                             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -4211,12 +4250,17 @@ impl ViewerApp {
                 let hit =
                     self.layout
                         .hit_test(dx, dy, self.image_screen_rect(), self.ui_opacity > 0.05);
-                if matches!(
+                let over_filmstrip = matches!(
                     hit,
                     HitTarget::FilmstripItem(_)
                         | HitTarget::FilmstripBackground
                         | HitTarget::ToolbarBackground
-                ) {
+                );
+                let ctrl_down = (wparam.0 & 0x0008) != 0; // MK_CONTROL
+                if wheel_delta == 0.0 {
+                    return Some(LRESULT(0));
+                }
+                if wheel_should_navigate(self.wheel_navigates_images, ctrl_down, over_filmstrip) {
                     let step = if wheel_delta > 0.0 { -1 } else { 1 };
                     self.step_image(step, self.is_slideshow());
                 } else if self.panorama_mode && !self.is_slideshow() {
@@ -4260,6 +4304,17 @@ impl ViewerApp {
                 let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
                 let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
                 let alt = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+                if !ctrl && !shift && !alt {
+                    if let Some(delta) = custom_viewer_navigation(&self.navigation_keys, vk) {
+                        let action = if delta < 0 { ToolbarAction::PrevImage } else { ToolbarAction::NextImage };
+                        self.execute_action(action);
+                        return Some(LRESULT(0));
+                    }
+                    if let Some(zoom_in) = custom_viewer_zoom(&self.zoom_keys, vk) {
+                        self.execute_action(if zoom_in { ToolbarAction::ZoomIn } else { ToolbarAction::ZoomOut });
+                        return Some(LRESULT(0));
+                    }
+                }
                 match vk {
                     // 严格两级 Esc 状态机：Slideshow -> Viewing -> Closing！
                     x if x == VK_ESCAPE.0 => {

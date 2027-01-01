@@ -103,12 +103,15 @@ use crate::window_shell::{
     set_own_window_topmost, should_auto_dismiss_quicklook, toggle_own_window_maximized,
 };
 
+mod input_preferences; use input_preferences::{custom_image_navigation, custom_image_zoom, image_wheel_should_navigate};
+
 pub const QUICKLOOK_WINDOW_TITLE: &str = "Tools3000 QuickLook";
 const SEARCH_WINDOW_TITLE_REF: &str = "Tools3000 搜索";
 const QUICKLOOK_HIDE_HEAVY_RELEASE_SECS: u64 = 10;
 
 #[allow(clippy::large_enum_variant)]
 enum AsyncQlMsg {
+    InputPreferences { wheel_navigates: bool, navigation_keys: String, zoom_keys: String },
     PayloadReady {
         seq: u64,
         payload: QuickLookPayload,
@@ -193,6 +196,9 @@ pub struct QuickLookAppView {
     // 图像交互态
     loaded_image: Option<LoadedImageFrame>,
     tall_image_scroll_mode: bool,
+    image_wheel_navigates: bool,
+    navigation_keys: String,
+    zoom_keys: String,
     image_scale: f32,
     image_pan_x: f32,
     image_pan_y: f32,
@@ -343,6 +349,9 @@ impl QuickLookAppView {
             last_known_win_size: (920.0, 660.0),
             loaded_image: None,
             tall_image_scroll_mode: false,
+            image_wheel_navigates: false,
+            navigation_keys: "default".to_owned(),
+            zoom_keys: "default".to_owned(),
             image_scale: 1.0,
             image_pan_x: 0.0,
             image_pan_y: 0.0,
@@ -405,6 +414,7 @@ impl QuickLookAppView {
             async_rx,
         };
 
+        view.refresh_image_input_preferences();
         if !initial_path.trim().is_empty() {
             view.load_file(initial_path, false, false, cx);
         }
@@ -428,6 +438,20 @@ impl QuickLookAppView {
         cx.notify();
     }
 
+    fn refresh_image_input_preferences(&self) {
+        if !is_ipc_connected() { return; }
+        let tx = self.async_tx.clone();
+        call_rpc("quicklook", "quicklook.getSettings", json!({}), move |val| {
+            if let Some(enabled) = val.get("imageWheelNavigates").and_then(Value::as_bool) {
+                let _ = tx.send(AsyncQlMsg::InputPreferences {
+                    wheel_navigates: enabled,
+                    navigation_keys: val.get("navigationKeys").and_then(Value::as_str).unwrap_or("default").to_owned(),
+                    zoom_keys: val.get("zoomKeys").and_then(Value::as_str).unwrap_or("default").to_owned(),
+                });
+            }
+        });
+    }
+
     pub fn show_file(
         &mut self,
         path: String,
@@ -435,6 +459,7 @@ impl QuickLookAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_image_input_preferences();
         self.visible = true;
         self.shown_at = Instant::now();
         self.hidden_at = None;
@@ -629,6 +654,12 @@ impl QuickLookAppView {
         let mut changed = false;
         while let Ok(msg) = self.async_rx.try_recv() {
             match msg {
+                AsyncQlMsg::InputPreferences { wheel_navigates, navigation_keys, zoom_keys } => {
+                    self.image_wheel_navigates = wheel_navigates;
+                    self.navigation_keys = navigation_keys;
+                    self.zoom_keys = zoom_keys;
+                    changed = true;
+                }
                 AsyncQlMsg::PayloadReady { seq, payload } => {
                     if seq != self.load_seq {
                         continue;
@@ -1547,6 +1578,21 @@ impl QuickLookAppView {
             return;
         }
 
+        // Optional image-only local keys; never hijack PDF/text/3D/typing.
+        if self.is_image_like() && !ctrl && !alt && !shift {
+            if let Some(delta) = custom_image_navigation(&self.navigation_keys, key) {
+                self.step_sibling(delta, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(zoom_delta) = custom_image_zoom(&self.zoom_keys, key) {
+                self.image_scale = (self.image_scale + zoom_delta).clamp(0.1, 8.0);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         // 9. 格式专属快捷键与统一键盘阅读滚动
         let ft = self.payload.file_type.as_str();
         match key {
@@ -2403,8 +2449,15 @@ impl QuickLookAppView {
                             &self.content_scroll,
                             pal,
                             cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                                let dy = ev.delta.pixel_delta(px(24.0)).y;
+                                if image_wheel_should_navigate(this.image_wheel_navigates, ev.modifiers.control) {
+                                    if dy != px(0.0) {
+                                        this.step_sibling(if dy > px(0.0) { -1 } else { 1 }, cx);
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 if ev.modifiers.control {
-                                    let dy = ev.delta.pixel_delta(px(24.0)).y;
                                     let factor = if dy > px(0.0) { 1.15 } else { 1.0 / 1.15 };
                                     this.image_scale = (this.image_scale * factor).clamp(0.25, 4.0);
                                     cx.notify();
@@ -2425,6 +2478,12 @@ impl QuickLookAppView {
                             pal,
                             cx.listener(|this, ev: &ScrollEvent, _, cx| {
                                 let dy = ev.delta.pixel_delta(px(24.0)).y;
+                                if dy == px(0.0) { return; }
+                                if image_wheel_should_navigate(this.image_wheel_navigates, ev.modifiers.control) {
+                                    this.step_sibling(if dy > px(0.0) { -1 } else { 1 }, cx);
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 let factor = if dy > px(0.0) { 1.15 } else { 1.0 / 1.15 };
                                 this.image_scale = (this.image_scale * factor).clamp(0.1, 8.0);
                                 if this.image_scale <= 1.02 {
