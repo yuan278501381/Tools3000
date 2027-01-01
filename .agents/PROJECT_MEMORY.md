@@ -28,6 +28,18 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-01] CNB (cnb.cool) 中国大陆官方发版镜像全链路接入与在野更新零断裂防回退加固 (`feat/cnb-china-release-mirror-and-updater-hardening`)
+- **在野老版本零断裂架构铁律（Control Plane vs Data Plane）**：
+  - `api.tools3000.org/v1/latest` 响应载荷中 `mirror_origin` (`https://dl.tools3000.org`) 与 `mirror_download_url` 严格保持原样不动（`v1.7.0~v1.7.25` 在野客户端硬编码校验 `mirror_origin == https://dl.tools3000.org`）；
+  - `dl.tools3000.org` Worker（`infra/update-worker/src/index.js` + `wrangler.toml`）新增中国大陆大文件（`.exe`/`.zip`）条件 302 跳转至 `https://cnb.cool/yuan278501381/Tools3000/-/releases/download/<tag>/<file>`：小文件 `SHA256SUMS.txt` / `.sig` 恒走 CF Edge Cache 200 直吐保老客户端 `3.5s` 验签稳健；大文件经 Edge Cache 记忆的 `HEAD` 探活（hit 24h / miss 60s / 超时回退）0ms 决策；内置 `CNB_REDIRECT_ENABLED` 一键回滚开关（默认先置 `false`，须待 `v1.7.25` 同步至 CNB 且真机 WinHTTP 实测两跳 302 + Range 206 + `<2.5s` 探针全绿后再切换 `"true"` 部署）。
+- **云端自动同步与运维补传 (`scripts/upload-cnb-release.mjs`, `.github/workflows/release.yml`, `.github/workflows/sync-cnb-mirror.yml`)**：
+  - 严格按 CNB OpenAPI (`https://api.cnb.cool/swagger.json`) 协议实现 3 步预签名上传（`asset_name`/`size`/`overwrite:true`/`ttl:0` -> 无 `Authorization` 头 `PUT upload_url` -> 带 Bearer `POST verify_url?ttl=0`）与无鉴权公网 `Range: bytes=0-0` 探活；
+  - `release.yml` 编排严格置于「GitHub 不可变正式版发布」之后、「通知 `api.tools3000.org` 刷新缓存」之前，消除客户端收到新版本通知时 CNB 404 竞态，且设为非阻断容错绝不连坐 GitHub 正式版；新增手动工作流 `sync-cnb-mirror.yml` 实现云端零明文 Token 校验 Ed25519+SHA-256 并补传任意正式版。
+- **排净纯 Rust 更新器 5 处潜伏地雷并升级 CNB 多活直连 (`crates/t3k-app/src/{update_authenticode.rs,update_gateway.rs,rpc_domains/update_ops.rs}`)**：
+  - 修复 `select_release_asset` 因强判 `contains("x64")` 导致 x64 安装版漏选真实产物 `Tools3000-vX.Y.Z-Setup.exe` 而误落回 `.zip` 的 P0 缺陷，对齐 `synthesize_release_json_from_tag`、`SCOOP_MANIFEST_URL` 与 `X-Tools3000-Utc-Buckets` 响应头；
+  - 新增纯动态加载 `wintrust.dll` / `crypt32.dll` (`LOAD_LIBRARY_SEARCH_SYSTEM32`) 的 `update_authenticode.rs`（保 P1 冷启 0 重型 DLL 红线），接回完整 Windows Authenticode 单调防降级棘轮；
+  - `update_ops.rs` 接入 CNB 第一顺位中国大陆镜像（`China`: `cnb.cool` -> `dl.tools3000.org` -> `ghfast.top`；`Global`: `github.com`）并收口多源 `fetch_authoritative_manifest_multi_source`（CN 优先 `cnb.cool` -> `dl.tools3000.org` -> `github.com` 消除被墙 GitHub 24s 头阻塞，任意源取回均由硬编码官方 Ed25519 公钥本地验真，严格守护 `#420` 瞬态超时保留 `.part` 不变量）。
+
 ### [2027-01-01] 录屏演播室 1:1 复刻并超越 `v1.7.25` 高定视觉、雕刻声学山峦波形、硬件 3D 透视舞台与 Dependabot 高危清零 (`feat/studio-v1725-luxury-parity-and-deps`)
 - **1. Dependabot 2 条高危告警清零 (`infra/update-worker/package.json` & `package-lock.json`)**：
   - 针对 `wrangler -> miniflare -> ws@8.21.0` 的 `#48 CVE-2026-162251` 与 `#47 CVE-2026-162252`，注入 `"overrides": { "ws": ">=8.23.4" }` 并锁定 `ws@8.23.4`，实测 `npm audit --audit-level=high` 0 漏洞、`npm test` 41/41 PASS。

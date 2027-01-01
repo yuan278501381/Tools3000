@@ -115,7 +115,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
   scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000
   ```
 - **WinGet**: Official `Yy1.Tools3000` manifests live in [`packaging/winget/`](packaging/winget/) (`winget validate` verified on every release; once merged into `microsoft/winget-pkgs`, run `winget install Yy1.Tools3000`).
-- **GitHub Releases ([Latest Stable](https://github.com/yuan278501381/Tools3000/releases/latest))**:
+- **GitHub Releases ([Latest Stable](https://github.com/yuan278501381/Tools3000/releases/latest)) & Official Mainland China Mirror ([CNB Releases](https://cnb.cool/yuan278501381/Tools3000/-/releases))**:
   - `Tools3000-vX.Y.Z-Setup.exe` — Standard installer with component selection, auto-start, and seamless upgrades (automatically cleans legacy WebView2 files).
   - `Tools3000-vX.Y.Z-win-x64-portable.zip` — Extract-and-run portable archive storing all data in `data/`, with in-app hot updates via `Settings -> About`.
   - `SHA256SUMS.txt` — Cryptographic checksums for every artifact.
@@ -127,7 +127,7 @@ One native C++20 + Rust microkernel vs 8 separate utilities — measured across 
 
 Full audit policy in **[SECURITY.md](.github/SECURITY.md)**:
 
-1. **Official Channels & SHA-256**: Download only from **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**, **[tools3000.org](https://tools3000.org/)**, or **Scoop**, and verify via `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` against `SHA256SUMS.txt`.
+1. **Official Channels & SHA-256**: Download only from **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**, **[CNB China Mirror](https://cnb.cool/yuan278501381/Tools3000/-/releases)**, **[tools3000.org](https://tools3000.org/)**, or **Scoop**, and verify via `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` against `SHA256SUMS.txt` (signed by `SHA256SUMS.txt.sig`).
 2. **VirusTotal & SPDX SBOM**: Every artifact's SHA-256 can be inspected publicly on **[VirusTotal](https://www.virustotal.com/)**, and every release includes `SBOM.spdx.json` and `THIRD_PARTY_NOTICES.txt`.
 3. **Code Signing Policy (SignPath Foundation)**: Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**. Publicly signed releases are built transparently on GitHub-hosted Actions runners ([`.github/workflows/release.yml`](.github/workflows/release.yml)); Committers, Reviewers & Approvers: [Yy1 (@yuan278501381)](https://github.com/yuan278501381). While fresh releases build SmartScreen reputation, verify `SHA256SUMS.txt` and click **More info -> Run anyway**, or build from source.
 4. **Anti-Malware Comment Policy**: Maintainers will **never** ask you in Issues or Discussions to press `Win+R` or run an external PowerShell one-liner (`irm ... | iex`). Any such comment is automated malware spam — never run it and report it immediately.

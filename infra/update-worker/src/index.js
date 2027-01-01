@@ -236,9 +236,130 @@ export const ALLOWED_PREF_REGION = new Set([
 ]);
 
 export const DOWNLOAD_MIRROR_HOST = 'dl.tools3000.org';
+export const ALLOWED_CNB_MIRROR_REPOS = new Set(['yuan278501381/Tools3000']);
+const DEFAULT_CNB_PROBE_TIMEOUT_MS = 1200;
+const CNB_PROBE_HIT_TTL_SEC = 86400;
+const CNB_PROBE_MISS_TTL_SEC = 60;
 const MIRROR_TAG_RE = /^v\d{1,2}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9._-]{1,32})?$/;
 const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt(?:\.sig)?)$/;
 const SAFE_RANGE_HEADER_RE = /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/;
+
+/**
+ * 解析并白名单校验 CNB 中国大陆条件跳转配置（默认关闭，支持通过 CNB_REDIRECT_ENABLED 一键秒级回滚）。
+ */
+export function resolveCnbMirrorConfig(env) {
+  const rawEnabled = String((env && env.CNB_REDIRECT_ENABLED) || '').trim().toLowerCase();
+  const enabled = rawEnabled === 'true' || rawEnabled === '1';
+  const rawRepo = String((env && env.CNB_MIRROR_REPO) || `${DEFAULT_OWNER}/${DEFAULT_REPO}`).trim();
+  const repo = ALLOWED_CNB_MIRROR_REPOS.has(rawRepo) ? rawRepo : '';
+  const rawTimeout = Number.parseInt(String((env && env.CNB_PROBE_TIMEOUT_MS) || ''), 10);
+  const probeTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 300 && rawTimeout <= 5000
+    ? rawTimeout
+    : DEFAULT_CNB_PROBE_TIMEOUT_MS;
+  return {
+    enabled: enabled && Boolean(repo),
+    repo,
+    probeTimeoutMs,
+  };
+}
+
+/**
+ * 判定本次下载请求是否应尝试 CNB 中国大陆条件 302 跳转：
+ * - 仅对 .exe/.zip 大文件开启，小文件 SHA256SUMS.txt 与 .sig 恒走 CF Edge Cache 200 直吐（保老客户端 3.5s 验签稳健）；
+ * - 仅读取 Cloudflare 无状态国家码（零 IP 读取、零落盘）；支持 ?origin=github / ?mirror=cf 排障逃生口。
+ */
+export function shouldAttemptCnbRedirect(request, parsed, cnbConfig) {
+  if (!cnbConfig || !cnbConfig.enabled || !parsed || !parsed.isBinary) {
+    return false;
+  }
+  try {
+    const reqUrl = new URL(request.url);
+    const originParam = (reqUrl.searchParams.get('origin') || '').trim().toLowerCase();
+    const mirrorParam = (reqUrl.searchParams.get('mirror') || '').trim().toLowerCase();
+    if (originParam === 'github' || mirrorParam === 'cf') {
+      return false;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  const country = String(
+    (request && request.cf && request.cf.country)
+      || (request && request.headers && request.headers.get('cf-ipcountry'))
+      || ''
+  ).trim().toUpperCase();
+  return country === 'CN';
+}
+
+function getCnbProbeCacheRequest(repo, tag, fileName) {
+  return new Request(
+    `https://${DOWNLOAD_MIRROR_HOST}/__internal/cnb-probe/${encodeURIComponent(repo)}/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
+  );
+}
+
+/**
+ * 带 Edge Cache 记忆的 CNB 资产探活：
+ * - 热命中 0ms 直接决策，避免拖垮在野老版本客户端 2.5s 探测窗口；
+ * - 返回 200（非 HTML）或 HTTPS 302 时记录 24h hit 缓存，返回 404 时记录 60s miss 负缓存，超时/5xx 不缓存并无缝回退 CF 流式代理。
+ */
+async function probeCnbAssetAvailable(cnbUrl, repo, tag, fileName, timeoutMs, ctx, fetchImpl, edgeCache) {
+  const cacheReq = edgeCache ? getCnbProbeCacheRequest(repo, tag, fileName) : null;
+  if (edgeCache && cacheReq) {
+    try {
+      const cached = await edgeCache.match(cacheReq);
+      if (cached) {
+        const verdict = (await cached.text()).trim();
+        if (verdict === 'hit') return true;
+        if (verdict === 'miss') return false;
+      }
+    } catch {
+      // ignore cache read error
+    }
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let resp;
+  try {
+    resp = await fetchImpl(cnbUrl, {
+      method: 'HEAD',
+      headers: {
+        'user-agent': 'Tools3000-Download-Mirror-Probe/1.0',
+        accept: '*/*',
+      },
+      redirect: 'manual',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  const contentType = String((resp.headers && resp.headers.get('content-type')) || '').toLowerCase();
+  const location = String((resp.headers && resp.headers.get('location')) || '').trim();
+  const isHit =
+    (resp.status === 200 && !contentType.includes('text/html'))
+    || ((resp.status === 301 || resp.status === 302 || resp.status === 307 || resp.status === 308)
+      && location.toLowerCase().startsWith('https://'));
+
+  if (edgeCache && cacheReq && (isHit || resp.status === 404)) {
+    const ttl = isHit ? CNB_PROBE_HIT_TTL_SEC : CNB_PROBE_MISS_TTL_SEC;
+    const cacheResp = new Response(isHit ? 'hit' : 'miss', {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': `public, max-age=${ttl}`,
+      },
+    });
+    const putPromise = edgeCache.put(cacheReq, cacheResp).catch(() => undefined);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
+  }
+  return isHit;
+}
 
 /**
  * 严格解析并白名单校验下载加速镜像路径：仅放行本仓库官方发布资产
@@ -276,10 +397,17 @@ export function parseDownloadMirrorRequest(pathname, owner = DEFAULT_OWNER, repo
 }
 
 /**
- * 在 Cloudflare 边缘节点以零内存流式方式代理本仓库官方 Release 资产，
+ * 在 Cloudflare 边缘节点以零内存流式方式代理本仓库官方 Release 资产（并支持中国大陆大文件条件 302 跳转至 CNB），
  * 支持 HEAD 竞速探测、Range 断点续传、Edge Cache 热命中与零 IP 隐私契约。
  */
-export async function handleReleaseAssetMirror(request, pathname, env, ctx, fetchImpl = fetch) {
+export async function handleReleaseAssetMirror(
+  request,
+  pathname,
+  env,
+  ctx,
+  fetchImpl = fetch,
+  edgeCacheOverride = undefined
+) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
   }
@@ -288,6 +416,38 @@ export async function handleReleaseAssetMirror(request, pathname, env, ctx, fetc
   const parsed = parseDownloadMirrorRequest(pathname, owner, repo);
   if (!parsed) {
     return jsonResponse({ ok: false, error: 'not_found' }, 404);
+  }
+
+  // 中国大陆 .exe/.zip 大文件条件 302 至官方 CNB 腾讯镜像（带 Edge Cache 探活，未命中无缝回退 CF 流式代理）
+  const cnbConfig = resolveCnbMirrorConfig(env);
+  if (shouldAttemptCnbRedirect(request, parsed, cnbConfig)) {
+    const cnbUrl = `https://cnb.cool/${cnbConfig.repo}/-/releases/download/${parsed.tag}/${parsed.fileName}`;
+    const edgeCache = edgeCacheOverride !== undefined
+      ? edgeCacheOverride
+      : (typeof caches !== 'undefined' ? caches.default : null);
+    const available = await probeCnbAssetAvailable(
+      cnbUrl,
+      cnbConfig.repo,
+      parsed.tag,
+      parsed.fileName,
+      cnbConfig.probeTimeoutMs,
+      ctx,
+      fetchImpl,
+      edgeCache
+    );
+    if (available) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: cnbUrl,
+          'cache-control': 'public, max-age=300',
+          vary: 'CF-IPCountry',
+          'x-content-type-options': 'nosniff',
+          'x-tools3000-mirror': 'cnb-cn-redirect',
+          'x-tools3000-zero-pii': 'true',
+        },
+      });
+    }
   }
 
   const rawRange = (request.headers.get('range') || '').trim();
@@ -4172,10 +4332,12 @@ export default {
     // 专属下载加速域 (dl.tools3000.org) 严格与 API/统计/反馈路由物理隔离
     if (hostname === DOWNLOAD_MIRROR_HOST) {
       if (pathname === '/' || pathname === '/v1/health') {
+        const cnbConfig = resolveCnbMirrorConfig(env);
         return jsonResponse({
           ok: true,
           service: 'tools3000-download-mirror',
-          mode: 'cf-worker-stream',
+          mode: cnbConfig.enabled ? 'cnb-cn-redirect+cf-worker-stream' : 'cf-worker-stream',
+          cnb_redirect_enabled: cnbConfig.enabled,
           homepage: 'https://tools3000.org',
           zero_pii: true,
         }, 200, {

@@ -47,6 +47,7 @@ pub mod supervisor;
 pub mod todo_reminder_daemon;
 pub mod translate_gateway;
 pub mod tts_player;
+pub mod update_authenticode;
 pub mod update_gateway;
 pub mod window_manager_ctrl;
 

@@ -472,7 +472,7 @@
     "uiFontBundled": "Integrierte Noto Sans SC (Empfohlen)",
     "uiFontSystem": "Systemstandard (Windows)",
     "updateMirrorEnabled": "Offiziellen CDN-Spiegel für Updates aktivieren",
-    "updateMirrorEnabledDesc": "Wählt automatisch die schnellere Quelle zwischen dem offiziellen Cloudflare-R2-Spiegel und GitHub Releases; nach dem Download werden stets SHA-256-Prüfsumme und digitale Signatur lokal verifiziert"
+    "updateMirrorEnabledDesc": "Wählt automatisch die schnellste Quelle zwischen dem offiziellen CNB-Spiegel, Edge-CDN und GitHub Releases; nach dem Download werden stets offizielle Ed25519- und SHA-256-Signaturen lokal verifiziert"
   },
   "plugins": {
     "capabilities": "Modulfunktionen",

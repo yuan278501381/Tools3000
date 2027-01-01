@@ -40,11 +40,18 @@ use super::check_airgap;
 
 const GITHUB_RELEASE_DOWNLOAD_PREFIX: &str =
     "https://github.com/yuan278501381/tools3000/releases/download/";
+const GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX: &str =
+    "https://github.com/yuan278501381/Tools3000/releases/download/";
 const OFFICIAL_R2_RELEASES_PREFIX: &str = "https://dl.tools3000.org/releases/";
+const OFFICIAL_CNB_RELEASES_PREFIX: &str =
+    "https://cnb.cool/yuan278501381/tools3000/-/releases/download/";
+const OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX: &str =
+    "https://cnb.cool/yuan278501381/Tools3000/-/releases/download/";
 
 const TRUSTED_DOWNLOAD_PREFIXES: &[&str] = &[
     GITHUB_RELEASE_DOWNLOAD_PREFIX,
     OFFICIAL_R2_RELEASES_PREFIX,
+    OFFICIAL_CNB_RELEASES_PREFIX,
     "https://objects.githubusercontent.com/",
     "https://release-assets.githubusercontent.com/",
     "https://github-releases.githubusercontent.com/",
@@ -94,7 +101,37 @@ pub(crate) fn is_trusted_release_download_url(raw_url: &str) -> bool {
     false
 }
 
-/// 为官方 GitHub Release / `dl.tools3000.org` URL 生成双区域候选镜像列表（含 `dl.tools3000.org` 边缘加速 + GitHub 直连回退）。
+/// 提取官方 GitHub / `dl.tools3000.org` / `cnb.cool` 发布 URL 中的严格两段相对路径 `<tag>/<filename>`。
+pub(crate) fn extract_official_release_rel_path(raw_url: &str) -> Option<&str> {
+    let trimmed = raw_url.trim().split(['?', '#']).next().unwrap_or("").trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\r', '\n', ' ', '"', '\'', '@', '\\'])
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let suffix = if low.starts_with(GITHUB_RELEASE_DOWNLOAD_PREFIX) {
+        &trimmed[GITHUB_RELEASE_DOWNLOAD_PREFIX.len()..]
+    } else if low.starts_with(OFFICIAL_R2_RELEASES_PREFIX) {
+        &trimmed[OFFICIAL_R2_RELEASES_PREFIX.len()..]
+    } else if low.starts_with(OFFICIAL_CNB_RELEASES_PREFIX) {
+        &trimmed[OFFICIAL_CNB_RELEASES_PREFIX.len()..]
+    } else {
+        return None;
+    };
+    let (tag, file) = suffix.split_once('/')?;
+    if tag.is_empty() || file.is_empty() || file.contains('/') {
+        return None;
+    }
+    Some(suffix)
+}
+
+/// 为官方 GitHub / `dl.tools3000.org` / `cnb.cool` Release URL 生成双区域多活候选镜像列表。
+///
+/// - 中国大陆梯队 (`MirrorRegion::China`)：CNB 腾讯国内节点 -> `dl.tools3000.org` -> `ghfast.top`；
+/// - 海外梯队 (`MirrorRegion::Global`)：GitHub 官方直连。
+/// - 经 `ResilientModelDownloader` 3s Happy Eyeballs 并发轻探针自动择优，任一源失败无缝切下一源。
 pub(crate) fn build_update_download_mirrors(
     primary_url: &str,
     mirror_enabled: bool,
@@ -104,48 +141,82 @@ pub(crate) fn build_update_download_mirrors(
     if trimmed.is_empty() {
         return out;
     }
-    let low = trimmed.to_ascii_lowercase();
-    if mirror_enabled && low.starts_with(GITHUB_RELEASE_DOWNLOAD_PREFIX) {
-        let rel_suffix = &trimmed[GITHUB_RELEASE_DOWNLOAD_PREFIX.len()..];
-        if !rel_suffix.is_empty() {
+    if let Some(rel_suffix) = extract_official_release_rel_path(trimmed) {
+        let github_url = format!("{GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX}{rel_suffix}");
+        if mirror_enabled {
+            out.push(MirrorEndpoint::new(
+                format!("{OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX}{rel_suffix}"),
+                MirrorRegion::China,
+                "cnb-china-mirror",
+            ));
             out.push(MirrorEndpoint::new(
                 format!("{OFFICIAL_R2_RELEASES_PREFIX}{rel_suffix}"),
                 MirrorRegion::China,
                 "dl-tools3000-r2",
             ));
-        }
-        out.push(MirrorEndpoint::new(
-            format!("https://ghfast.top/{trimmed}"),
-            MirrorRegion::China,
-            "ghfast-mirror",
-        ));
-        out.push(MirrorEndpoint::new(
-            trimmed.to_string(),
-            MirrorRegion::Global,
-            "github-direct",
-        ));
-    } else if mirror_enabled && low.starts_with(OFFICIAL_R2_RELEASES_PREFIX) {
-        let rel_suffix = &trimmed[OFFICIAL_R2_RELEASES_PREFIX.len()..];
-        out.push(MirrorEndpoint::new(
-            trimmed.to_string(),
-            MirrorRegion::China,
-            "dl-tools3000-r2",
-        ));
-        if !rel_suffix.is_empty() {
             out.push(MirrorEndpoint::new(
-                format!("https://github.com/yuan278501381/Tools3000/releases/download/{rel_suffix}"),
+                format!("https://ghfast.top/{github_url}"),
+                MirrorRegion::China,
+                "ghfast-mirror",
+            ));
+            out.push(MirrorEndpoint::new(
+                github_url,
+                MirrorRegion::Global,
+                "github-direct",
+            ));
+        } else {
+            out.push(MirrorEndpoint::new(
+                github_url,
                 MirrorRegion::Global,
                 "github-direct",
             ));
         }
-    } else {
-        out.push(MirrorEndpoint::new(
-            trimmed.to_string(),
-            MirrorRegion::Auto,
-            "primary",
-        ));
+        return out;
     }
+    out.push(MirrorEndpoint::new(
+        trimmed.to_string(),
+        MirrorRegion::Auto,
+        "primary",
+    ));
     out
+}
+
+/// 构造 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig` 的多源零信任拉取候选对（任意源取回均强制 Ed25519 本地验真）。
+pub(crate) fn build_manifest_source_pairs(
+    sums_url: &str,
+    sig_url: &str,
+    mirror_enabled: bool,
+    preferred_region: MirrorRegion,
+) -> Vec<(String, String, bool)> {
+    let Some(sums_rel) = extract_official_release_rel_path(sums_url) else {
+        return vec![(sums_url.trim().to_string(), sig_url.trim().to_string(), false)];
+    };
+    let Some((tag, _)) = sums_rel.split_once('/') else {
+        return vec![(sums_url.trim().to_string(), sig_url.trim().to_string(), false)];
+    };
+    let gh_pair = (
+        format!("{GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX}{tag}/SHA256SUMS.txt"),
+        format!("{GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX}{tag}/SHA256SUMS.txt.sig"),
+        false,
+    );
+    if !mirror_enabled {
+        return vec![gh_pair];
+    }
+    let cnb_pair = (
+        format!("{OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX}{tag}/SHA256SUMS.txt"),
+        format!("{OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX}{tag}/SHA256SUMS.txt.sig"),
+        true,
+    );
+    let r2_pair = (
+        format!("{OFFICIAL_R2_RELEASES_PREFIX}{tag}/SHA256SUMS.txt"),
+        format!("{OFFICIAL_R2_RELEASES_PREFIX}{tag}/SHA256SUMS.txt.sig"),
+        true,
+    );
+    if preferred_region == MirrorRegion::Global {
+        vec![gh_pair, r2_pair, cnb_pair]
+    } else {
+        vec![cnb_pair, r2_pair, gh_pair]
+    }
 }
 
 /// 推导同批次发布清单 (`SHA256SUMS.txt`) 与签名 (`SHA256SUMS.txt.sig`) URL。
@@ -176,58 +247,158 @@ fn verify_manifest_ed25519(manifest_bytes: &[u8], sig_text: &str) -> Result<Stri
     }
 }
 
-fn fetch_manifest_and_sig(
+/// 单一事实源：按区域竞速结果多源拉取 `SHA256SUMS.txt` + `.sig` 并用硬编码官方 Ed25519 公钥本地零信任验真。
+///
+/// - 彻底消除被墙 GitHub 24s 头阻塞（CN 优先 `cnb.cool` -> `dl.tools3000.org` -> `github.com`）；
+/// - 任何非官方镜像若返回篡改或失效 `.sig`，绝不直接判死刑，继续回退尝试其余源；
+/// - 严格守住 `#420` 瞬态超时语义：仅当全部已探测源明确返回 404/410 时才置 `ed25519_sig_not_found = true`。
+pub(crate) fn fetch_authoritative_manifest_multi_source(
     sums_url: &str,
     sig_url: &str,
     asset_name: &str,
+    mirror_enabled: bool,
+    proxy_url: Option<&str>,
     state: &mut AuthoritativeManifestState,
 ) {
-    if state.expected_sha256.is_empty()
-        && is_trusted_release_download_url(sums_url)
-        && let Ok(r) = http_client::http_request("GET", sums_url, &[], None, 8_000, 1024 * 1024)
-        && (200..300).contains(&r.status_code)
-        && let Ok(txt) = String::from_utf8(r.body)
-        && let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name)
-    {
-        state.sums_body = txt;
-        state.expected_sha256 = sha;
-    }
+    let preferred_region = super::resilient_downloader::session_preferred_region();
+    let pairs = build_manifest_source_pairs(sums_url, sig_url, mirror_enabled, preferred_region);
+    let req_opts = http_client::HttpRequestOptions {
+        timeout_ms: 4_500,
+        user_agent: Some("Tools3000/1.7 (UpdateManifest)".to_string()),
+        proxy_url: proxy_url.map(str::to_string),
+        max_response_bytes: 1024 * 1024,
+    };
 
-    if !state.ed25519_sig_present
-        && !state.ed25519_sig_not_found
-        && is_trusted_release_download_url(sig_url)
-    {
-        match http_client::http_request("GET", sig_url, &[], None, 8_000, 64 * 1024) {
-            Ok(r) => match classify_manifest_http_fetch(true, u32::from(r.status_code)) {
-                ManifestFetchStatus::Ok => {
-                    if let Ok(sig_txt) = String::from_utf8(r.body) {
-                        state.sig_body = sig_txt;
-                        state.ed25519_sig_present = true;
-                        state.ed25519_sig_fetch_transient_failure = false;
-                        if !state.sums_body.is_empty() {
-                            match verify_manifest_ed25519(state.sums_body.as_bytes(), &state.sig_body)
-                            {
+    let mut any_sig_attempted = false;
+    let mut all_sig_confirmed_not_found = true;
+    let mut saw_sig_transient_error = false;
+    let mut last_invalid_sig: Option<(String, String)> = None;
+
+    for (cand_sums, cand_sig, is_mirror) in pairs {
+        if !state.expected_sha256.is_empty() && state.ed25519_sig_valid {
+            return;
+        }
+
+        // 若尚未拿到清单文本，尝试从当前源拉取 SHA256SUMS.txt
+        let mut local_sums_body = if state.expected_sha256.is_empty() {
+            None
+        } else {
+            Some(state.sums_body.clone())
+        };
+        let mut local_expected_sha = if state.expected_sha256.is_empty() {
+            None
+        } else {
+            Some(state.expected_sha256.clone())
+        };
+
+        if local_expected_sha.is_none()
+            && is_trusted_release_download_url(&cand_sums)
+            && let Ok(r) = http_client::http_request_with_options(
+                "GET",
+                &cand_sums,
+                &[],
+                None,
+                &req_opts,
+            )
+            && (200..300).contains(&r.status_code)
+            && !http_client::is_html_content_type(&r.content_type)
+            && let Ok(txt) = String::from_utf8(r.body)
+            && let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name)
+        {
+            local_sums_body = Some(txt);
+            local_expected_sha = Some(sha);
+        }
+
+        let (Some(sums_body), Some(expected_sha)) = (local_sums_body, local_expected_sha) else {
+            continue;
+        };
+
+        // 官方源拉到的清单可直接锚定 SHA-256；镜像源清单需配合有效 Ed25519 签名才可无条件采信
+        if !is_mirror && state.expected_sha256.is_empty() {
+            state.sums_body = sums_body.clone();
+            state.expected_sha256 = expected_sha.clone();
+        }
+
+        if state.ed25519_sig_valid {
+            return;
+        }
+        if !is_trusted_release_download_url(&cand_sig) {
+            continue;
+        }
+
+        any_sig_attempted = true;
+        let sig_opts = http_client::HttpRequestOptions {
+            max_response_bytes: 64 * 1024,
+            ..req_opts.clone()
+        };
+        match http_client::http_request_with_options("GET", &cand_sig, &[], None, &sig_opts) {
+            Ok(r) => {
+                let effective_status = if http_client::is_html_content_type(&r.content_type)
+                    && (200..300).contains(&r.status_code)
+                {
+                    502
+                } else {
+                    u32::from(r.status_code)
+                };
+                match classify_manifest_http_fetch(true, effective_status) {
+                    ManifestFetchStatus::Ok => {
+                        if let Ok(sig_txt) = String::from_utf8(r.body)
+                            && !sig_txt.trim().is_empty()
+                        {
+                            match verify_manifest_ed25519(sums_body.as_bytes(), &sig_txt) {
                                 Ok(kid) => {
+                                    state.sums_body = sums_body;
+                                    state.expected_sha256 = expected_sha;
+                                    state.sig_body = sig_txt;
+                                    state.ed25519_sig_present = true;
                                     state.ed25519_sig_valid = true;
+                                    state.ed25519_sig_not_found = false;
+                                    state.ed25519_sig_fetch_transient_failure = false;
                                     state.ed25519_key_id = kid;
                                     state.ed25519_fail_reason.clear();
+                                    return;
                                 }
                                 Err(err) => {
-                                    state.ed25519_sig_valid = false;
-                                    state.ed25519_fail_reason = err;
+                                    all_sig_confirmed_not_found = false;
+                                    last_invalid_sig = Some((sig_txt, err));
+                                    if !is_mirror {
+                                        // 官方源直接返回坏签名：立即记录终止，防继续误采信
+                                        break;
+                                    }
+                                    // 镜像源签名异常/过期：继续回退尝试下一个源（含 GitHub 官方源）
                                 }
                             }
+                        } else {
+                            all_sig_confirmed_not_found = false;
+                            saw_sig_transient_error = true;
                         }
                     }
+                    ManifestFetchStatus::NotFound => {}
+                    ManifestFetchStatus::TransientError => {
+                        all_sig_confirmed_not_found = false;
+                        saw_sig_transient_error = true;
+                    }
                 }
-                ManifestFetchStatus::NotFound => {
-                    state.ed25519_sig_not_found = true;
-                }
-                ManifestFetchStatus::TransientError => {
-                    state.ed25519_sig_fetch_transient_failure = true;
-                }
-            },
+            }
             Err(_) => {
+                all_sig_confirmed_not_found = false;
+                saw_sig_transient_error = true;
+            }
+        }
+    }
+
+    if !state.ed25519_sig_valid {
+        if let Some((sig_txt, err)) = last_invalid_sig {
+            state.sig_body = sig_txt;
+            state.ed25519_sig_present = true;
+            state.ed25519_sig_valid = false;
+            state.ed25519_sig_fetch_transient_failure = false;
+            state.ed25519_fail_reason = err;
+        } else if any_sig_attempted {
+            if all_sig_confirmed_not_found && !saw_sig_transient_error {
+                state.ed25519_sig_not_found = true;
+                state.ed25519_sig_fetch_transient_failure = false;
+            } else if saw_sig_transient_error {
                 state.ed25519_sig_fetch_transient_failure = true;
             }
         }
@@ -1109,11 +1280,28 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             }
         }
 
+        let mirror_enabled = cfg_dl.get_or("/general/updateMirrorEnabled", true);
+        let proxy_url = cfg_dl
+            .get_value("/network/proxyUrl")
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+
         let derived_manifest_urls = derive_release_manifest_urls(&dl_url);
         if needs_manifest_or_signature_fetch(&manifest_state)
             && let Some((ref sums_url, ref sig_url)) = derived_manifest_urls
         {
-            fetch_manifest_and_sig(sums_url, sig_url, &raw_name, &mut manifest_state);
+            fetch_authoritative_manifest_multi_source(
+                sums_url,
+                sig_url,
+                &raw_name,
+                mirror_enabled,
+                proxy_url.as_deref(),
+                &mut manifest_state,
+            );
         }
 
         // 若已经拿到 .sig 且 Ed25519 验签失败，下载前直接熔断拒绝
@@ -1134,14 +1322,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             ));
         }
 
-        // 走统一韧性续传下载器（Range 断点续传 + 双镜像 + 看门狗）
-        let mirror_enabled = cfg_dl.get_or("/general/updateMirrorEnabled", true);
+        // 走统一韧性续传下载器（Range 断点续传 + CNB/R2/GitHub 双区竞速 + 看门狗）
         let mirrors = build_update_download_mirrors(&dl_url, mirror_enabled);
         let dl_opts = ResilientDownloadOptions {
             user_agent: "Tools3000/1.7 (UpdateDownloader)".to_string(),
-            proxy_url: cfg_dl
-                .get_value("/network/proxyUrl")
-                .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)),
+            proxy_url: proxy_url.clone(),
             max_file_bytes: 512 * 1024 * 1024,
             ..Default::default()
         };
@@ -1152,11 +1337,18 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             return Err(RpcError::new("UPDATE_DOWNLOAD_FAILED", outcome.error));
         }
 
-        // #420 二次补拉不变量：下载完成后若尚未拿到 `.sig` 且远端未明确 404，再次尝试补拉
+        // #420 二次补拉不变量：下载完成后若尚未拿到 `.sig` 且远端未明确 404，再次尝试多源补拉
         if needs_manifest_or_signature_fetch(&manifest_state)
             && let Some((ref sums_url, ref sig_url)) = derived_manifest_urls
         {
-            fetch_manifest_and_sig(sums_url, sig_url, &raw_name, &mut manifest_state);
+            fetch_authoritative_manifest_multi_source(
+                sums_url,
+                sig_url,
+                &raw_name,
+                mirror_enabled,
+                proxy_url.as_deref(),
+                &mut manifest_state,
+            );
         }
 
         let actual_sha = compute_file_sha256_hex(&part_path)
@@ -1167,8 +1359,17 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             && manifest_state
                 .expected_sha256
                 .eq_ignore_ascii_case(&actual_sha);
+        let auth_insp = if is_exe {
+            crate::update_authenticode::inspect_authenticode_for_update_policy(&part_path, None)
+        } else {
+            crate::update_authenticode::AuthenticodePolicyInspection {
+                host_tier: HostAuthenticodeTier::Unsigned,
+                target_state: TargetAuthenticodeState::NotApplicable,
+                ..Default::default()
+            }
+        };
 
-        // 强制 Ed25519 + SHA-256 单调信任棘轮裁决（严禁通过漏传 manifest 绕过验签）
+        // 强制 Ed25519 + SHA-256 + Windows Authenticode 单调信任棘轮裁决（严禁通过漏传 manifest 绕过验签）
         let trust_decision = evaluate_update_trust_policy(&UpdateTrustPolicyInput {
             is_exe,
             require_signature: true,
@@ -1178,17 +1379,16 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             ed25519_sig_valid: manifest_state.ed25519_sig_valid,
             ed25519_sig_fetch_transient_failure: manifest_state.ed25519_sig_fetch_transient_failure,
             ed25519_fail_reason: manifest_state.ed25519_fail_reason.clone(),
-            host_tier: HostAuthenticodeTier::Unsigned,
-            target_auth_state: if is_exe {
-                TargetAuthenticodeState::Unsigned
-            } else {
-                TargetAuthenticodeState::NotApplicable
-            },
-            target_auth_reason: String::new(),
+            host_tier: auth_insp.host_tier,
+            target_auth_state: auth_insp.target_state,
+            target_auth_reason: auth_insp.reason,
         });
 
-        let signature_enforced_ok =
-            trust_decision.allowed && manifest_state.ed25519_sig_valid && sha_matched;
+        let signature_enforced_ok = trust_decision.allowed
+            && sha_matched
+            && (manifest_state.ed25519_sig_valid
+                || trust_decision.trust_mode == "public_ca_only"
+                || trust_decision.trust_mode == "matched_host_signer");
         if !signature_enforced_ok {
             let _ = cfg_dl.set_value("/update/lastErrorUnix", json!(unix_now_secs()));
             if !trust_decision.preserve_downloaded_asset {
@@ -1383,16 +1583,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dl_tools3000_org_mirror_is_trusted_and_scheduled_in_dual_source_mirrors() {
+    fn cnb_and_dl_tools3000_org_mirrors_are_trusted_and_scheduled_in_multi_region_order() {
         let gh_url =
-            "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/Tools3000-v1.7.26-Setup-x64.exe";
+            "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/Tools3000-v1.7.26-Setup.exe";
         let dl_url =
-            "https://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup-x64.exe";
+            "https://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup.exe";
+        let cnb_url =
+            "https://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.26/Tools3000-v1.7.26-Setup.exe";
 
         assert!(is_trusted_release_download_url(gh_url));
         assert!(is_trusted_release_download_url(dl_url));
+        assert!(is_trusted_release_download_url(cnb_url));
         assert!(!is_trusted_release_download_url(
-            "http://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup-x64.exe"
+            "http://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.26/Tools3000-v1.7.26-Setup.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "https://cnb.cool/other-org/Tools3000/-/releases/download/v1.7.26/Tools3000-v1.7.26-Setup.exe"
+        ));
+        assert!(!is_trusted_release_download_url(
+            "http://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup.exe"
         ));
         assert!(!is_trusted_release_download_url(
             "https://dl.tools3000.org.evil.example/releases/v1.7.26/a.exe"
@@ -1402,20 +1611,47 @@ mod tests {
         ));
 
         let mirrors = build_update_download_mirrors(gh_url, true);
-        assert_eq!(mirrors.len(), 3);
-        assert_eq!(mirrors[0].url, dl_url);
-        assert_eq!(mirrors[0].label, "dl-tools3000-r2");
-        assert_eq!(mirrors[1].label, "ghfast-mirror");
-        assert_eq!(mirrors[2].url, gh_url);
-        assert_eq!(mirrors[2].label, "github-direct");
+        assert_eq!(mirrors.len(), 4);
+        assert_eq!(mirrors[0].url, cnb_url);
+        assert_eq!(mirrors[0].region, MirrorRegion::China);
+        assert_eq!(mirrors[0].label, "cnb-china-mirror");
+        assert_eq!(mirrors[1].url, dl_url);
+        assert_eq!(mirrors[1].region, MirrorRegion::China);
+        assert_eq!(mirrors[1].label, "dl-tools3000-r2");
+        assert_eq!(mirrors[2].label, "ghfast-mirror");
+        assert_eq!(mirrors[3].url, gh_url);
+        assert_eq!(mirrors[3].region, MirrorRegion::Global);
+        assert_eq!(mirrors[3].label, "github-direct");
 
+        // 从 dl.tools3000.org 或 cnb.cool 触发时都能还原完整 4 源多活列表
         let from_r2 = build_update_download_mirrors(dl_url, true);
-        assert_eq!(from_r2.len(), 2);
-        assert_eq!(from_r2[0].url, dl_url);
-        assert_eq!(from_r2[1].url, gh_url);
+        assert_eq!(from_r2.len(), 4);
+        assert_eq!(from_r2[0].url, cnb_url);
+        assert_eq!(from_r2[3].url, gh_url);
+
+        let from_cnb = build_update_download_mirrors(cnb_url, true);
+        assert_eq!(from_cnb.len(), 4);
+        assert_eq!(from_cnb[0].url, cnb_url);
+        assert_eq!(from_cnb[1].url, dl_url);
+        assert_eq!(from_cnb[3].url, gh_url);
 
         let disabled = build_update_download_mirrors(gh_url, false);
         assert_eq!(disabled.len(), 1);
         assert_eq!(disabled[0].url, gh_url);
+
+        // 清单与签名多源顺序：中国区优先 cnb.cool -> dl.tools3000.org -> github.com，海外优先 github.com
+        let sums_gh = "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/SHA256SUMS.txt";
+        let sig_gh = "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/SHA256SUMS.txt.sig";
+        let cn_pairs = build_manifest_source_pairs(sums_gh, sig_gh, true, MirrorRegion::China);
+        assert_eq!(cn_pairs.len(), 3);
+        assert!(cn_pairs[0].0.starts_with(OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX));
+        assert!(cn_pairs[1].0.starts_with(OFFICIAL_R2_RELEASES_PREFIX));
+        assert!(cn_pairs[2].0.starts_with(GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX));
+
+        let gl_pairs = build_manifest_source_pairs(sums_gh, sig_gh, true, MirrorRegion::Global);
+        assert_eq!(gl_pairs.len(), 3);
+        assert!(gl_pairs[0].0.starts_with(GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX));
+        assert!(gl_pairs[1].0.starts_with(OFFICIAL_R2_RELEASES_PREFIX));
+        assert!(gl_pairs[2].0.starts_with(OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX));
     }
 }

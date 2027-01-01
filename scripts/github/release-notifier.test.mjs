@@ -107,6 +107,7 @@ test('processReleasePublished skips draft/prerelease, skips PRs and not_planned 
   assert.deepEqual(res.notified, [372]);
   assert.equal(postedComments.length, 1);
   assert.equal(postedComments[0].id, 372);
+  assert.ok(postedComments[0].body.includes('https://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.10/Tools3000-v1.7.10-Setup.exe'));
   assert.ok(postedComments[0].body.includes('https://dl.tools3000.org/releases/v1.7.10/Tools3000-v1.7.10-Setup.exe'));
   assert.ok(addedLabels.some((x) => x.id === 372 && x.labels.includes('released')));
 });

@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC tích hợp (Khuyên dùng)",
     "uiFontSystem": "Mặc định hệ thống (Windows)",
     "updateMirrorEnabled": "Bật máy chủ gương CDN chính thức để tăng tốc cập nhật",
-    "updateMirrorEnabledDesc": "Tự động chọn nguồn nhanh hơn giữa máy chủ gương Cloudflare R2 chính thức và GitHub Releases, luôn kiểm tra cục bộ mã SHA-256 chính thức và chữ ký số sau khi tải"
+    "updateMirrorEnabledDesc": "Tự động chọn nguồn nhanh nhất giữa máy chủ gương CNB chính thức, CDN biên và GitHub Releases, luôn xác minh cục bộ chữ ký Ed25519 và mã SHA-256 chính thức sau khi tải"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",

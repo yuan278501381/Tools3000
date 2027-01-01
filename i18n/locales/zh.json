@@ -472,7 +472,7 @@
     "uiFontBundled": "内置思源黑体（推荐）",
     "uiFontSystem": "系统默认字体（微软雅黑）",
     "updateMirrorEnabled": "启用国内官方镜像加速更新下载",
-    "updateMirrorEnabledDesc": "自动在 Cloudflare R2 官方加速源与 GitHub Releases 间智能竞速择优，下载后仍强制本地校验官方 SHA-256 与数字签名"
+    "updateMirrorEnabledDesc": "自动在 CNB 中国大陆官方镜像、边缘加速源与 GitHub Releases 间智能竞速择优，下载后仍强制本地校验官方 Ed25519 与 SHA-256 签名"
   },
   "plugins": {
     "capabilities": "模块能力",

@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC Bawaan (Disarankan)",
     "uiFontSystem": "Default Sistem (Windows)",
     "updateMirrorEnabled": "Aktifkan mirror CDN resmi untuk pembaruan",
-    "updateMirrorEnabledDesc": "Secara otomatis memilih sumber tercepat antara mirror resmi Cloudflare R2 dan GitHub Releases, serta selalu memverifikasi SHA-256 resmi dan tanda tangan digital secara lokal"
+    "updateMirrorEnabledDesc": "Secara otomatis memilih sumber tercepat antara mirror resmi CNB, edge CDN, dan GitHub Releases, serta selalu memverifikasi tanda tangan resmi Ed25519 dan SHA-256 secara lokal"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",
