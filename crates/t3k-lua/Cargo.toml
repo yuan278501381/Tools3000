@@ -1,0 +1,23 @@
+[package]
+name = "t3k-lua"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 本地可信 Lua 5.4 自动化脚本运行时（11 维权限位图、精简安全标准库、64 条 FNV-1a 字节码 LRU 与指令超时/取消熔断）"
+
+[lib]
+name = "t3k_lua"
+crate-type = ["rlib"]
+
+[features]
+default = ["lua-runtime"]
+lua-runtime = ["dep:mlua"]
+
+[dependencies]
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+serde.workspace = true
+serde_json.workspace = true
+mlua = { version = "0.12.3", optional = true, features = ["lua54", "vendored", "send"] }

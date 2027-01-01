@@ -17,7 +17,9 @@ deploy_logs/
 release_assets/
 .tools3000-test-cache/
 .tools3000-pipeline.lock.json
+.sandbox/
 /target/
+crates/**/target/
 src/**/target/
 src/service/rust_content/target/
 src/cli/target/

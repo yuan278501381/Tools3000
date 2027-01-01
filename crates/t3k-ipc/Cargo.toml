@@ -1,0 +1,32 @@
+[package]
+name = "t3k-ipc"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 统一全双工通信平面（4B LE 分帧、HostEnvelope、MessageBridge、隔离 Named Pipe 服务端、搜索管道客户端、WindowKit 控制器与自启防覆写策略）"
+
+[lib]
+name = "t3k_ipc"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-protocol = { path = "../t3k-protocol", features = ["serde"] }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

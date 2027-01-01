@@ -1,0 +1,20 @@
+[package]
+name = "t3k-color"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 全局现代宝石强调色、WCAG 对比度数学与 Per-Monitor ICC / ACM / HDR 色彩转换底座 (SSOT)"
+
+[lib]
+name = "t3k_color"
+crate-type = ["rlib"]
+
+[dependencies]
+serde.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_ColorSystem",
+] }

@@ -84,10 +84,10 @@ pub fn fold_u16_case(ch: u16) -> u16 {
         return ch;
     }
     // High-frequency Latin diacritics & Turkish İ/ı folding (O(1) table, zero alloc)
-    if (0x00C0..=0x024F).contains(&ch) || (0x1E00..=0x1EFF).contains(&ch) {
-        if let Some(folded) = fold_latin_diacritic_u16(ch) {
-            return folded;
-        }
+    if ((0x00C0..=0x024F).contains(&ch) || (0x1E00..=0x1EFF).contains(&ch))
+        && let Some(folded) = fold_latin_diacritic_u16(ch)
+    {
+        return folded;
     }
     // Fullwidth Latin capital letters (FF21..=FF3A -> FF41..=FF5A)
     if (0xFF21..=0xFF3A).contains(&ch) {
@@ -95,10 +95,11 @@ pub fn fold_u16_case(ch: u16) -> u16 {
     }
     if let Some(c) = char::from_u32(ch as u32) {
         let mut lower = c.to_lowercase();
-        if let Some(first) = lower.next() {
-            if lower.next().is_none() && (first as u32) <= 0xFFFF {
-                return first as u16;
-            }
+        if let Some(first) = lower.next()
+            && lower.next().is_none()
+            && (first as u32) <= 0xFFFF
+        {
+            return first as u16;
         }
     }
     ch
@@ -184,7 +185,7 @@ fn find_u16_subslice(haystack: &[u16], needle: &[u16]) -> Option<usize> {
                 return Some(idx);
             }
         }
-        return None;
+        None
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -226,7 +227,7 @@ fn find_u16_subslice(haystack: &[u16], needle: &[u16]) -> Option<usize> {
                 return Some(idx);
             }
         }
-        return None;
+        None
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -356,7 +357,7 @@ fn find_u16_ascii_caseless_simd(haystack: &[u16], needle_folded: &[u16]) -> Opti
                 return Some(idx);
             }
         }
-        return None;
+        None
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -415,7 +416,7 @@ fn find_u16_ascii_caseless_simd(haystack: &[u16], needle_folded: &[u16]) -> Opti
                 return Some(idx);
             }
         }
-        return None;
+        None
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -648,12 +649,11 @@ impl RustMultiTermMatcher {
             {
                 self.primary_snippets.push(snip);
             }
-        } else if (self.primary_snippets.len() + self.extra_snippets.len()) < self.max_snippets {
-            if let Some(snip) =
+        } else if (self.primary_snippets.len() + self.extra_snippets.len()) < self.max_snippets
+            && let Some(snip) =
                 build_aligned_snippet(line_number, clean_view, hit_pos, first_hit_len)
-            {
-                self.extra_snippets.push(snip);
-            }
+        {
+            self.extra_snippets.push(snip);
         }
     }
 
@@ -917,32 +917,32 @@ impl<'a> RegexParser<'a> {
             if let Some(start_raw) = start_char_opt {
                 if self.peek() == Some(b'-' as u16) {
                     let after_dash = self.pat.get(self.pos + 1).copied();
-                    if let Some(next_c) = after_dash {
-                        if next_c != (b']' as u16) {
-                            self.pos += 1; // consume '-'
-                            let end_raw = if self.next() == Some(b'\\' as u16) {
-                                match self.parse_escape_in_class()? {
-                                    Ok(lit) => lit,
-                                    Err(_) => return Err(RegexCompileStatus::InvalidSyntax),
-                                }
-                            } else {
-                                next_c
-                            };
-                            if start_raw > end_raw {
-                                return Err(RegexCompileStatus::InvalidSyntax);
+                    if let Some(next_c) = after_dash
+                        && next_c != (b']' as u16)
+                    {
+                        self.pos += 1; // consume '-'
+                        let end_raw = if self.next() == Some(b'\\' as u16) {
+                            match self.parse_escape_in_class()? {
+                                Ok(lit) => lit,
+                                Err(_) => return Err(RegexCompileStatus::InvalidSyntax),
                             }
-                            if self.case_sensitive {
-                                ranges.push((start_raw, end_raw));
-                            } else if end_raw.saturating_sub(start_raw) <= 256 {
-                                for code in start_raw..=end_raw {
-                                    let fc = fold_u16_case(code);
-                                    ranges.push((fc, fc));
-                                }
-                            } else {
-                                ranges.push((start_raw, end_raw));
-                            }
-                            continue;
+                        } else {
+                            next_c
+                        };
+                        if start_raw > end_raw {
+                            return Err(RegexCompileStatus::InvalidSyntax);
                         }
+                        if self.case_sensitive {
+                            ranges.push((start_raw, end_raw));
+                        } else if end_raw.saturating_sub(start_raw) <= 256 {
+                            for code in start_raw..=end_raw {
+                                let fc = fold_u16_case(code);
+                                ranges.push((fc, fc));
+                            }
+                        } else {
+                            ranges.push((start_raw, end_raw));
+                        }
+                        continue;
                     }
                 }
                 let norm = self.normalize_char(start_raw);
@@ -954,11 +954,11 @@ impl<'a> RegexParser<'a> {
             ranges.sort_unstable_by_key(|r| r.0);
             let mut merged: Vec<(u16, u16)> = Vec::with_capacity(ranges.len());
             for (lo, hi) in ranges {
-                if let Some(last) = merged.last_mut() {
-                    if lo <= last.1.saturating_add(1) {
-                        last.1 = last.1.max(hi);
-                        continue;
-                    }
+                if let Some(last) = merged.last_mut()
+                    && lo <= last.1.saturating_add(1)
+                {
+                    last.1 = last.1.max(hi);
+                    continue;
                 }
                 merged.push((lo, hi));
             }
@@ -1209,12 +1209,11 @@ impl<'a> RegexParser<'a> {
             };
 
             // Reject invalid double quantifiers like a** or a+*
-            if matches!(quantified, RegexAst::Repeat { .. }) {
-                if let Some(next_q) = self.peek() {
-                    if next_q == (b'*' as u16) || next_q == (b'+' as u16) || next_q == (b'?' as u16) {
-                        return Err(RegexCompileStatus::InvalidSyntax);
-                    }
-                }
+            if matches!(quantified, RegexAst::Repeat { .. })
+                && let Some(next_q) = self.peek()
+                && (next_q == (b'*' as u16) || next_q == (b'+' as u16) || next_q == (b'?' as u16))
+            {
+                return Err(RegexCompileStatus::InvalidSyntax);
             }
 
             seq.push(quantified);
@@ -1449,8 +1448,8 @@ impl LinearUtf16Regex {
                 fold_u16_case(raw_ch)
             };
 
-            for w in 0..active_words {
-                let mut bits = curr[w];
+            for (w, slot) in curr.iter_mut().enumerate().take(active_words) {
+                let mut bits = *slot;
                 while bits != 0 {
                     let tz = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
@@ -1501,7 +1500,7 @@ impl LinearUtf16Regex {
                         self.add_epsilon_closure(target, pos + 1, text, &mut next);
                     }
                 }
-                curr[w] = 0;
+                *slot = 0;
             }
 
             core::mem::swap(&mut curr, &mut next);

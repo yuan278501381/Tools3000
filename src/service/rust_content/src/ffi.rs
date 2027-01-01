@@ -68,7 +68,7 @@ pub type T3kEmitSnippetFn = Option<
 >;
 
 #[inline]
-unsafe fn safe_u8_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+unsafe fn safe_u8_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> { unsafe {
     if ptr.is_null() || len > (isize::MAX as usize) {
         return None;
     }
@@ -76,10 +76,10 @@ unsafe fn safe_u8_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
         return Some(&[]);
     }
     Some(slice::from_raw_parts(ptr, len))
-}
+}}
 
 #[inline]
-unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<'a, [T]>> {
+unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<'a, [T]>> { unsafe {
     if ptr.is_null() {
         return None;
     }
@@ -90,7 +90,7 @@ unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<
     if byte_len > (isize::MAX as usize) {
         return None;
     }
-    if (ptr as usize) % align_of::<T>() == 0 {
+    if (ptr as usize).is_multiple_of(align_of::<T>()) {
         Some(Cow::Borrowed(slice::from_raw_parts(ptr, len)))
     } else {
         let mut owned = Vec::with_capacity(len);
@@ -99,15 +99,15 @@ unsafe fn safe_copy_slice<'a, T: Copy>(ptr: *const T, len: usize) -> Option<Cow<
         }
         Some(Cow::Owned(owned))
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_detect_encoding(
     data_ptr: *const u8,
     len: usize,
     out_bom_offset: *mut usize,
-) -> u32 {
-    if !out_bom_offset.is_null() && (out_bom_offset as usize) % align_of::<usize>() == 0 {
+) -> u32 { unsafe {
+    if !out_bom_offset.is_null() && (out_bom_offset as usize).is_multiple_of(align_of::<usize>()) {
         *out_bom_offset = 0;
     } else if !out_bom_offset.is_null() {
         ptr::write_unaligned(out_bom_offset, 0);
@@ -120,23 +120,23 @@ pub unsafe extern "C" fn t3k_rs_detect_encoding(
     }
     let (enc, bom) = detect_encoding_slice(slice);
     if !out_bom_offset.is_null() {
-        if (out_bom_offset as usize) % align_of::<usize>() == 0 {
+        if (out_bom_offset as usize).is_multiple_of(align_of::<usize>()) {
             *out_bom_offset = bom;
         } else {
             ptr::write_unaligned(out_bom_offset, bom);
         }
     }
     enc as u32
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_find_ascii_pattern(
     data_ptr: *const u8,
     data_len: usize,
     pat_ptr: *const u8,
     pat_len: usize,
     case_sensitive: u8,
-) -> usize {
+) -> usize { unsafe {
     if data_len == 0 || pat_len == 0 || data_len < pat_len {
         return usize::MAX;
     }
@@ -147,15 +147,15 @@ pub unsafe extern "C" fn t3k_rs_find_ascii_pattern(
         return usize::MAX;
     };
     find_ascii_bytes_simd(hay, needle, case_sensitive != 0).unwrap_or(usize::MAX)
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_find_exact_bytes(
     data_ptr: *const u8,
     data_len: usize,
     pat_ptr: *const u8,
     pat_len: usize,
-) -> usize {
+) -> usize { unsafe {
     if data_len == 0 || pat_len == 0 || data_len < pat_len {
         return usize::MAX;
     }
@@ -166,9 +166,9 @@ pub unsafe extern "C" fn t3k_rs_find_exact_bytes(
         return usize::MAX;
     };
     find_exact_bytes_simd(hay, needle).unwrap_or(usize::MAX)
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     text_ptr: *const u16,
     text_len: usize,
@@ -180,7 +180,7 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     cancel_ctx: *const std::ffi::c_void,
     emit_fn: T3kEmitSnippetFn,
     emit_ctx: *mut std::ffi::c_void,
-) -> u8 {
+) -> u8 { unsafe {
     if text_len == 0 || terms_count == 0 {
         return 0;
     }
@@ -194,10 +194,10 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
 
     let mut owned_terms: Vec<Cow<'_, [u16]>> = Vec::with_capacity(terms_count);
     for ts in raw_term_structs.iter() {
-        if ts.len > 0 {
-            if let Some(t_cow) = safe_copy_slice(ts.ptr, ts.len) {
-                owned_terms.push(t_cow);
-            }
+        if ts.len > 0
+            && let Some(t_cow) = safe_copy_slice(ts.ptr, ts.len)
+        {
+            owned_terms.push(t_cow);
         }
     }
     if owned_terms.is_empty() {
@@ -216,19 +216,18 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
 
     for i in 0..=full_text.len() {
         if i == full_text.len() || full_text[i] == nl {
-            if (line_number & CANCEL_CHECK_DOC_LINE_MASK) == 0 {
-                if let Some(chk) = cancel_fn {
-                    if chk(cancel_ctx) != 0 {
-                        return 0;
-                    }
-                }
+            if (line_number & CANCEL_CHECK_DOC_LINE_MASK) == 0
+                && let Some(chk) = cancel_fn
+                && chk(cancel_ctx) != 0
+            {
+                return 0;
             }
-            if let Some(line_view) = full_text.get(line_start..i) {
-                if !line_view.is_empty() {
-                    matcher.process_line(line_number, line_view);
-                    if matcher.can_stop_early() {
-                        break;
-                    }
+            if let Some(line_view) = full_text.get(line_start..i)
+                && !line_view.is_empty()
+            {
+                matcher.process_line(line_number, line_view);
+                if matcher.can_stop_early() {
+                    break;
                 }
             }
             line_start = i.saturating_add(1);
@@ -237,7 +236,7 @@ pub unsafe extern "C" fn t3k_rs_match_utf16_document(
     }
 
     u8::from(matcher.finalize(emit_fn, emit_ctx))
-}
+}}
 
 /// Checks whether a UTF-8 byte slice may contain Latin diacritics (Latin-1/Ext-A/Ext-B,
 /// Turkish İ/ı, Polish, German, French, Vietnamese precomposed/NFD marks). Pure ASCII and
@@ -269,7 +268,7 @@ unsafe fn line_find_term_byte_offset(
     line_bytes: &[u8],
     term_byte_info: &T3kByteTermVariants,
     case_sensitive: bool,
-) -> Option<usize> {
+) -> Option<usize> { unsafe {
     if term_byte_info.is_ascii != 0 {
         if term_byte_info.ascii_len == 0 {
             return None;
@@ -298,7 +297,7 @@ unsafe fn line_find_term_byte_offset(
         }
     }
     best
-}
+}}
 
 fn decode_bytes_to_u16_with_fallback(
     bytes: &[u8],
@@ -319,13 +318,12 @@ fn decode_bytes_to_u16_with_fallback(
     }
 
     // 2. Native Rust UTF-8 fast-path for Utf8 and MixedText
-    if encoding == (T3kDetectedEncoding::Utf8 as u32)
-        || encoding == (T3kDetectedEncoding::MixedText as u32)
+    if (encoding == (T3kDetectedEncoding::Utf8 as u32)
+        || encoding == (T3kDetectedEncoding::MixedText as u32))
+        && let Ok(s) = core::str::from_utf8(bytes)
     {
-        if let Ok(s) = core::str::from_utf8(bytes) {
-            out_buf.extend(s.encode_utf16());
-            return;
-        }
+        out_buf.extend(s.encode_utf16());
+        return;
     }
 
     // 3. Fallback to Win32 MultiByteToWideChar (CP936 / ACP) for GBK or mixed non-UTF8 lines
@@ -349,7 +347,7 @@ fn decode_bytes_to_u16_with_fallback(
 
 /// Scans a byte buffer (UTF-8 / GBK / MixedText / UTF-16LE / UTF-16BE)
 /// with SIMD newline leapfrogging and zero line-by-line heap allocations for non-matching lines.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     body_ptr: *const u8,
     body_len: usize,
@@ -365,7 +363,7 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     fallback_ctx: *const std::ffi::c_void,
     emit_fn: T3kEmitSnippetFn,
     emit_ctx: *mut std::ffi::c_void,
-) -> u8 {
+) -> u8 { unsafe {
     if body_len == 0 || terms_count == 0 {
         return 0;
     }
@@ -379,10 +377,10 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
 
     let mut owned_terms: Vec<Cow<'_, [u16]>> = Vec::with_capacity(terms_count);
     for ts in raw_u16_terms.iter() {
-        if ts.len > 0 {
-            if let Some(t_cow) = safe_copy_slice(ts.ptr, ts.len) {
-                owned_terms.push(t_cow);
-            }
+        if ts.len > 0
+            && let Some(t_cow) = safe_copy_slice(ts.ptr, ts.len)
+        {
+            owned_terms.push(t_cow);
         }
     }
     if owned_terms.is_empty() {
@@ -411,21 +409,19 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
         let mut line_start: usize = 0;
 
         for i in 0..w_count {
-            if (i & CANCEL_CHECK_UTF16_UNIT_MASK) == 0 {
-                if let Some(chk) = cancel_fn {
-                    if chk(cancel_ctx) != 0 {
-                        return 0;
-                    }
-                }
+            if (i & CANCEL_CHECK_UTF16_UNIT_MASK) == 0
+                && let Some(chk) = cancel_fn
+                && chk(cancel_ctx) != 0
+            {
+                return 0;
             }
             let ch = read_utf16_unit(body, i, is_be);
             if ch == (b'\n' as u16) || i == w_count - 1 {
-                if (line_number & CANCEL_CHECK_LINE_MASK) == 0 {
-                    if let Some(chk) = cancel_fn {
-                        if chk(cancel_ctx) != 0 {
-                            return 0;
-                        }
-                    }
+                if (line_number & CANCEL_CHECK_LINE_MASK) == 0
+                    && let Some(chk) = cancel_fn
+                    && chk(cancel_ctx) != 0
+                {
+                    return 0;
                 }
                 let line_end = if ch == (b'\n' as u16) { i } else { i + 1 };
                 if line_end > line_start {
@@ -504,18 +500,17 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     while line_start < body_len {
         if line_start.saturating_sub(last_cancel_check_offset) >= CANCEL_CHECK_BYTE_INTERVAL {
             last_cancel_check_offset = line_start;
-            if let Some(chk) = cancel_fn {
-                if chk(cancel_ctx) != 0 {
-                    return 0;
-                }
+            if let Some(chk) = cancel_fn
+                && chk(cancel_ctx) != 0
+            {
+                return 0;
             }
         }
-        if (line_number & CANCEL_CHECK_LINE_MASK) == 0 {
-            if let Some(chk) = cancel_fn {
-                if chk(cancel_ctx) != 0 {
-                    return 0;
-                }
-            }
+        if (line_number & CANCEL_CHECK_LINE_MASK) == 0
+            && let Some(chk) = cancel_fn
+            && chk(cancel_ctx) != 0
+        {
+            return 0;
         }
 
         let Some(tail_slice) = body.get(line_start..) else {
@@ -531,53 +526,54 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
         };
 
         let line_len = line_end.saturating_sub(line_start);
-        if line_len > 0 {
-            if let Some(line_bytes) = body.get(line_start..line_end) {
-                if line_len > HUGE_LINE_BYTE_THRESHOLD {
-                    if let Some(b_terms) = byte_terms {
-                        for (t_idx, bt) in b_terms.iter().enumerate() {
-                            if let Some(hit_off) = line_find_term_byte_offset(line_bytes, bt, cs) {
-                                let term_u16_len =
-                                    raw_u16_terms.get(t_idx).map_or(0, |s| s.len);
-                                let mut win_start =
-                                    hit_off.saturating_sub(HUGE_LINE_WINDOW_RADIUS);
-                                let mut win_end = hit_off
-                                    .saturating_add(term_u16_len.saturating_mul(4))
-                                    .saturating_add(HUGE_LINE_WINDOW_RADIUS)
-                                    .min(line_len);
+        if line_len > 0
+            && let Some(line_bytes) = body.get(line_start..line_end)
+        {
+            if line_len > HUGE_LINE_BYTE_THRESHOLD {
+                if let Some(b_terms) = byte_terms {
+                    for (t_idx, bt) in b_terms.iter().enumerate() {
+                        if let Some(hit_off) = line_find_term_byte_offset(line_bytes, bt, cs) {
+                            let term_u16_len =
+                                raw_u16_terms.get(t_idx).map_or(0, |s| s.len);
+                            let mut win_start =
+                                hit_off.saturating_sub(HUGE_LINE_WINDOW_RADIUS);
+                            let mut win_end = hit_off
+                                .saturating_add(term_u16_len.saturating_mul(4))
+                                .saturating_add(HUGE_LINE_WINDOW_RADIUS)
+                                .min(line_len);
 
-                                if encoding == (T3kDetectedEncoding::Utf8 as u32)
-                                    || encoding == (T3kDetectedEncoding::MixedText as u32)
+                            if encoding == (T3kDetectedEncoding::Utf8 as u32)
+                                || encoding == (T3kDetectedEncoding::MixedText as u32)
+                            {
+                                let mut step = 0;
+                                while step < 3
+                                    && win_start < hit_off
+                                    && line_bytes
+                                        .get(win_start)
+                                        .is_some_and(|&b| (b & 0xC0) == 0x80)
                                 {
-                                    let mut step = 0;
-                                    while step < 3
-                                        && win_start < hit_off
-                                        && line_bytes
-                                            .get(win_start)
-                                            .map_or(false, |&b| (b & 0xC0) == 0x80)
-                                    {
-                                        win_start += 1;
-                                        step += 1;
-                                    }
-                                    while win_end < line_len
-                                        && line_bytes
-                                            .get(win_end)
-                                            .map_or(false, |&b| (b & 0xC0) == 0x80)
-                                    {
-                                        win_end += 1;
-                                    }
-                                } else if encoding == (T3kDetectedEncoding::Gbk as u32)
-                                    && win_start > 0
-                                {
-                                    let mut back = 0;
-                                    while back < 16 && win_start > 0 {
-                                        if line_bytes.get(win_start).map_or(true, |&b| b < 0x80) {
-                                            break;
-                                        }
-                                        win_start -= 1;
-                                        back += 1;
-                                    }
+                                    win_start += 1;
+                                    step += 1;
                                 }
+                                while win_end < line_len
+                                    && line_bytes
+                                        .get(win_end)
+                                        .is_some_and(|&b| (b & 0xC0) == 0x80)
+                                {
+                                    win_end += 1;
+                                }
+                            } else if encoding == (T3kDetectedEncoding::Gbk as u32)
+                                && win_start > 0
+                            {
+                                let mut back = 0;
+                                while back < 16 && win_start > 0 {
+                                    if line_bytes.get(win_start).is_none_or(|&b| b < 0x80) {
+                                        break;
+                                    }
+                                    win_start -= 1;
+                                    back += 1;
+                                }
+                            }
 
                                 if let Some(window_slice) = line_bytes.get(win_start..win_end) {
                                     decode_bytes_to_u16_with_fallback(
@@ -642,7 +638,6 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
                 if matcher.can_stop_early() {
                     break;
                 }
-            }
         }
 
         line_start = next_start;
@@ -650,23 +645,23 @@ pub unsafe extern "C" fn t3k_rs_scan_mapped_text(
     }
 
     u8::from(matcher.finalize(emit_fn, emit_ctx))
-}
+}}
 
 /// Compiles a UTF-16 regular expression into a linear-time O(N) Thompson NFA automaton.
 /// Status written to `out_status`:
 /// - 1: Compiled into `out_handle` (must be freed via `t3k_rs_regex_free`)
 /// - 2: Valid or complex syntax requiring non-regular feature (e.g. backreference/lookaround)
 /// - 0: Invalid regular expression syntax or null input
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_regex_compile(
     pat_ptr: *const u16,
     pat_len: usize,
     case_sensitive: u8,
     out_status: *mut u32,
-) -> *mut T3kRegexHandle {
+) -> *mut T3kRegexHandle { unsafe {
     let write_status = |code: u32| {
         if !out_status.is_null() {
-            if (out_status as usize) % align_of::<u32>() == 0 {
+            if (out_status as usize).is_multiple_of(align_of::<u32>()) {
                 *out_status = code;
             } else {
                 ptr::write_unaligned(out_status, code);
@@ -699,29 +694,29 @@ pub unsafe extern "C" fn t3k_rs_regex_compile(
             ptr::null_mut()
         }
     }
-}
+}}
 
-#[no_mangle]
-pub unsafe extern "C" fn t3k_rs_regex_free(handle: *mut T3kRegexHandle) {
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn t3k_rs_regex_free(handle: *mut T3kRegexHandle) { unsafe {
     if !handle.is_null() {
         drop(Box::from_raw(handle));
     }
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn t3k_rs_regex_is_match(
     handle: *const T3kRegexHandle,
     text_ptr: *const u16,
     text_len: usize,
-) -> u8 {
+) -> u8 { unsafe {
     if handle.is_null() {
         return 0;
     }
     if text_len == 0 {
-        return u8::from((&(*handle).inner).is_match(&[]));
+        return u8::from((*handle).inner.is_match(&[]));
     }
     let Some(text_cow) = safe_copy_slice(text_ptr, text_len) else {
         return 0;
     };
-    u8::from((&(*handle).inner).is_match(&text_cow))
-}
+    u8::from((*handle).inner.is_match(&text_cow))
+}}
