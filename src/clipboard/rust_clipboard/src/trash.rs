@@ -130,6 +130,7 @@ impl StoreInner {
     /// 回收站过期 & 条数上限物理清理：
     ///   - retention_days == 0 时物理清理全部回收站条目；
     ///   - 否则先按 TTL 淘汰超时项，再按 deleted_at_ms 倒序仅保留最新 trash_max_items 条；
+    ///
     /// 返回 `(物理清理条数, 是否包含待 GC 的 Blob)`。
     pub(crate) fn enforce_trash_limits(&mut self, now_ms: i64) -> (u32, bool) {
         let before = self.entries.len();
@@ -511,8 +512,8 @@ impl StoreInner {
                 None
             };
 
-            if let Some(active_id) = dup_active_id {
-                if let Some(active_pos) = self
+            if let Some(active_id) = dup_active_id
+                && let Some(active_pos) = self
                     .entries
                     .iter()
                     .position(|e| e.id == active_id && !e.is_trashed())
@@ -579,7 +580,6 @@ impl StoreInner {
                     restored_count += 1;
                     continue;
                 }
-            }
 
             // 无重复冲突：直接原地复活并置顶
             let entry = &mut self.entries[cand_pos];

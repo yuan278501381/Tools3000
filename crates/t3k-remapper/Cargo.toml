@@ -1,0 +1,27 @@
+[package]
+name = "t3k-remapper"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 键鼠统一映射纯 Rust 2024 引擎（rlib 直连 tools3000_kbd_remap_rs 零 FFI、#537 全屏单条精准豁免 4 铁律、MouseRemapper 状态机与 T3RO 分层产物标记）"
+
+[lib]
+name = "t3k_remapper"
+crate-type = ["rlib"]
+
+[dependencies]
+tools3000_kbd_remap_rs = { path = "../../src/keyboard_remapper/rust_engine" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-hooks = { path = "../t3k-hooks" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

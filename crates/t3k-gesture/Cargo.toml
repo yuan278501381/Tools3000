@@ -1,0 +1,22 @@
+[package]
+name = "t3k-gesture"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 鼠标手势与屏幕触发角领域引擎（DPI 尺度不变轨迹与 $1 形状识别、1000Hz–8000Hz 零堆分配步调、防重放自环、#524 电源恢复门控、多态作用域与局部最小包围盒）"
+
+[lib]
+name = "t3k_gesture"
+crate-type = ["rlib"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_System_Performance",
+] }

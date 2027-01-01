@@ -1,0 +1,27 @@
+[package]
+name = "t3k-clipboard"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 剪贴板历史与粘贴队列纯 Rust 2024 协调层（rlib 直连 tools3000_clipboard_rs 零 FFI、全进程互斥 ScopedClipboardSession、safe_path 防云盘水化、EventBus 联动清理与 PasteQueueEngine）"
+
+[lib]
+name = "t3k_clipboard"
+crate-type = ["rlib"]
+
+[dependencies]
+tools3000_clipboard_rs = { path = "../../src/clipboard/rust_clipboard" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+serde.workspace = true
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }

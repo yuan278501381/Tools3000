@@ -26,24 +26,20 @@ fn active_store_slot() -> &'static Mutex<Weak<Mutex<StoreInner>>> {
 
 pub fn set_global_dedup_enabled(enabled: bool) {
     GLOBAL_DEDUP_ENABLED.store(enabled, Ordering::Release);
-    if let Ok(guard) = active_store_slot().lock() {
-        if let Some(arc) = guard.upgrade() {
-            if let Ok(mut inner) = arc.lock() {
+    if let Ok(guard) = active_store_slot().lock()
+        && let Some(arc) = guard.upgrade()
+            && let Ok(mut inner) = arc.lock() {
                 inner.dedup_enabled = enabled;
             }
-        }
-    }
 }
 
 pub fn set_global_trash_policy(retention_days: u32, max_items: usize) {
     let (d, m) = crate::trash::store_global_trash_policy(retention_days, max_items);
-    if let Ok(guard) = active_store_slot().lock() {
-        if let Some(arc) = guard.upgrade() {
-            if let Ok(mut inner) = arc.lock() {
+    if let Ok(guard) = active_store_slot().lock()
+        && let Some(arc) = guard.upgrade()
+            && let Ok(mut inner) = arc.lock() {
                 inner.set_trash_policy(d, m);
             }
-        }
-    }
 }
 
 pub fn touch_active_store_item(id: u64, now_ms: u64) -> bool {
@@ -51,11 +47,10 @@ pub fn touch_active_store_item(id: u64, now_ms: u64) -> bool {
         .lock()
         .ok()
         .and_then(|weak| weak.upgrade());
-    if let Some(arc) = upgraded {
-        if let Ok(mut inner) = arc.lock() {
+    if let Some(arc) = upgraded
+        && let Ok(mut inner) = arc.lock() {
             return inner.touch_item(id, now_ms);
         }
-    }
     false
 }
 
@@ -1071,7 +1066,7 @@ impl StoreInner {
             if idx > 0 {
                 out.push(',');
             }
-            out.push_str(&item.to_json(false));
+            append_list_item_json(item, &mut out);
         }
         out.push_str("]}");
         out
@@ -1789,11 +1784,10 @@ impl StoreInner {
             match kind {
                 ClipKind::Image => {
                     // 严格路径穿越防御：拒绝任何包含路径分隔符/.. 或非白名单扩展名的恶意图片元数据
-                    if let Some(raw_img_file) = item.get("imageFile").and_then(|v| v.as_str()) {
-                        if has_path_traversal_or_invalid_blob_name(raw_img_file) {
+                    if let Some(raw_img_file) = item.get("imageFile").and_then(|v| v.as_str())
+                        && has_path_traversal_or_invalid_blob_name(raw_img_file) {
                             continue;
                         }
-                    }
                     let raw_ext = item
                         .get("imageExt")
                         .and_then(|v| v.as_str())
@@ -1975,28 +1969,24 @@ impl StoreInner {
                     let mut html_rel_path = String::new();
                     let mut rtf_rel_path = String::new();
                     if kind == ClipKind::Text {
-                        if let Some(html_b64) = item.get("htmlBase64").and_then(|v| v.as_str()) {
-                            if let Ok(bytes) = base64_decode(html_b64, MAX_TEXT_BYTES) {
-                                if !bytes.is_empty() {
+                        if let Some(html_b64) = item.get("htmlBase64").and_then(|v| v.as_str())
+                            && let Ok(bytes) = base64_decode(html_b64, MAX_TEXT_BYTES)
+                                && !bytes.is_empty() {
                                     let h = fnv1a_128_hex(&bytes);
                                     let fname = format!("h_imp_{}.html", &h[..16]);
                                     if write_safe_blob(&blobs, &fname, &bytes).is_ok() {
                                         html_rel_path = fname;
                                     }
                                 }
-                            }
-                        }
-                        if let Some(rtf_b64) = item.get("rtfBase64").and_then(|v| v.as_str()) {
-                            if let Ok(bytes) = base64_decode(rtf_b64, MAX_TEXT_BYTES) {
-                                if !bytes.is_empty() {
+                        if let Some(rtf_b64) = item.get("rtfBase64").and_then(|v| v.as_str())
+                            && let Ok(bytes) = base64_decode(rtf_b64, MAX_TEXT_BYTES)
+                                && !bytes.is_empty() {
                                     let h = fnv1a_128_hex(&bytes);
                                     let fname = format!("r_imp_{}.rtf", &h[..16]);
                                     if write_safe_blob(&blobs, &fname, &bytes).is_ok() {
                                         rtf_rel_path = fname;
                                     }
                                 }
-                            }
-                        }
                     }
 
                     let byte_size = text.len() as u64;
@@ -2121,6 +2111,30 @@ fn append_backup_entry_json(
         out.push_str(",\"rtfBase64\":");
         push_json_str(rb, out);
     }
+    out.push('}');
+}
+
+/// 列表快照起拖保真内联上限：常规文本/长 URL/多文件路径直接随列表下发，杜绝起拖命中 320 字截断预览
+/// （保持 `query_json` 省略 `htmlFile` 契约，富文本哈希文件名由宿主桥接与起拖快查按需注入）
+const LIST_INLINE_TEXT_MAX_BYTES: usize = 16 * 1024;
+const LIST_INLINE_FILES_MAX_BYTES: usize = 64 * 1024;
+
+fn append_list_item_json(item: &ClipboardEntry, out: &mut String) {
+    let base = item.to_json(false);
+    let inline_text = match item.kind {
+        ClipKind::Files => !item.text.is_empty() && item.text.len() <= LIST_INLINE_FILES_MAX_BYTES,
+        ClipKind::Text | ClipKind::Color => {
+            !item.text.is_empty() && item.text.len() <= LIST_INLINE_TEXT_MAX_BYTES
+        }
+        ClipKind::Image => false,
+    };
+    if !inline_text || !base.ends_with('}') {
+        out.push_str(&base);
+        return;
+    }
+    out.push_str(&base[..base.len() - 1]);
+    out.push_str(",\"text\":");
+    push_json_str(&item.text, out);
     out.push('}');
 }
 

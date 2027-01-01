@@ -1,0 +1,34 @@
+[package]
+name = "t3k-text-expander"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 文本扩展器纯 Rust 2024 引擎（触发词匹配与 $| 光标定位、#523 AppScopeMode 多态分发与 11 敏感进程一票否决、#522 非阻塞 WM_RENDERFORMAT 剪贴板握手）"
+
+[lib]
+name = "t3k_text_expander"
+crate-type = ["rlib"]
+
+[features]
+default = []
+# 可选启用本地 Lua 5.4 脚本求值；默认关闭以保障 ARM64 交叉编译零 C 依赖通过
+lua-scripting = ["t3k-lua/lua-runtime"]
+
+[dependencies]
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-lua = { path = "../t3k-lua", default-features = false }
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }
