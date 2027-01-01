@@ -6,37 +6,36 @@
 
 ---
 
-## 技术栈与纯原生系统架构 (v1.7.0+)
+## 技术栈与纯原生系统架构 (100% 纯 Rust 2024)
 
-自 **v1.7.0** 起，Tools3000 已全面淘汰 Microsoft Edge WebView2 及历史 React 前端工程，定型为 **100% 纯原生 C++20 微内核 + Rust 原生 UI 与高性能引擎（GPUI 0.3 / Slint / Direct2D）** 的多进程隔离架构：
+Tools3000 已全面淘汰 Microsoft Edge WebView2、旧版 React 前端工程以及历史 C++/CMake/Slint 组件，定型为 **100% 纯 Rust 2024（50 个 Workspace Crate · 7 个原生可执行产物 · GPUI 0.3 + Direct2D/DComp）** 的多进程隔离架构：
 
-- **C++20 原生宿主与动态插件 (`Tools3000.exe` / `Tools3000Core.dll` / `plugins/Plugin_*.dll`)**：
-  - 负责全局热键、1000Hz 低级鼠标钩子与三键摇杆/划动手势、Direct2D / DirectComposition 高帧率硬件加速浮层（截图、全景滚动长截屏、精准标注、120Hz 桌面贴图与多帧 GIF 播放、录屏与自动运镜演播室、按键回显 Keycast、双击 Ctrl 演示放大与聚光灯）、文件对话框助手、文件占用解锁、`.t3kpack` 加密备份同步、Windows Server 多会话隔离与 IPC 总线。
-  - 全链路原生兼容 16 语种非 ASCII Unicode 安装路径与 Windows 用户名。
+- **主宿主微内核 (`Tools3000.exe` — `crates/t3k-app/` 及核心业务域 Crate)**：
+  - 负责全局热键、1000Hz 低级键鼠钩子（`t3k-hooks`）与三键摇杆/划动手势（`t3k-gesture`）、动作流 2.0（`t3k-actions`）、文本扩展器（`t3k-text-expander`）、键鼠映射（`t3k-remapper`）、文件对话框助手（`t3k-dialog`）、`.t3kpack` 加密备份同步（`t3k-backup`）、Ed25519 更新校验（`t3k-update`）、Windows Server 多会话隔离（`t3k-isolation`）与 IPC 总线（`t3k-ipc` / `t3k-protocol`）。
+  - 主宿主通过 `client` 特性消费视觉域逻辑，在 `Cargo.lock` 传递闭包中保持 **0 图形/D2D/D3D11/ORT/OpenCV 重型依赖**，全链路原生兼容 16 语种非 ASCII Unicode 安装路径与 Windows 用户名。
 - **Rust GPUI 0.3 原生桌面 UI 宿主 (`Tools3000_GpuiHost.exe` — `src/ui_gpui/` + `src/ui_shared/`)**：
-  - 承载全部交互式桌面窗口：设置中心与新手向导、全局秒搜、QuickLook 空格文件预览、托盘 Bento 菜单、上下文超级面板、原生待办清单 To Do（基于 `src/ui_shared/todo_engine/`）以及独立多引擎翻译窗。
-  - 共享 `src/ui_shared/` 下的 `design_tokens`、`ipc_client`、`settings_model`、`todo_engine`、`win32_shell`，支持 5 档 Windows 11 原生材质、16 语种与阿拉伯语 (`ar`) 原生 RTL 镜像。
-- **Rust Slint 原生子系统 (`Tools3000_ClipboardUi.dll` & `Tools3000_WindowKit.exe`)**：
-  - `src/clipboard_ui/` + `src/clipboard/rust_clipboard/`：纯 Rust 原子持久化剪贴板历史引擎（5,000 条保留、重命名零失焦原位直填、简洁分组栏）与 Slint 原生面板；
-  - `src/window_kit/`：独立按需窗口管理进程（磁吸分屏 SnapZones、工作区快照 Workspaces、Fluent `Alt+Tab` / `Alt+``），默认关闭时零进程、零内存。
-- **按需索引服务 (`Tools3000_Service.exe` + `src/service/rust_content/`)**：
-  - 严格遵循 `DEMAND_START`（开机绝不自启）契约，负责 NTFS MFT/USN 百万级索引、Live Watch 增量刷新、3 档可配置内存策略与 Rust SIMD 多格式文档正文检索。
-- **独立零依赖 Rust 引擎与副产物**：
+  - 承载全部交互式桌面窗口：设置中心与新手向导、全局秒搜、QuickLook 空格文件预览、托盘 Bento 菜单、上下文超级面板、原生待办清单 To Do（基于 `src/ui_shared/todo_engine/`）、持久化剪贴板历史面板（基于 `src/clipboard/rust_clipboard/`）以及独立多引擎翻译窗。
+  - 共享 `src/ui_shared/` 下的 `design_tokens`、`ipc_client`、`settings_model`、`todo_engine`、`win32_shell` 及底座 `t3k-color` / `t3k-i18n`，支持 5 档 Windows 11 原生材质、16 语种与阿拉伯语 (`ar`) 原生 RTL 镜像，以最小权限 Medium-IL 运行兼顾全局原生拖放。
+- **Direct2D / DComp 原生浮层与窗口管理宿主 (`Tools3000_Overlay.exe` — `crates/t3k-overlay-host/`)**：
+  - 负责 Direct2D / DirectComposition 高帧率硬件加速浮层（`t3k-capture-grab` 截图与控件吸附、`t3k-capture-scroll` 滚动长截屏与拼图、`t3k-capture-markup` 精准标注、`t3k-capture-pin` 120Hz 桌面贴图与 GIF 播放、`t3k-capture-record` 录屏与自动运镜演播室、按键回显 `t3k-keycast`、双击 Ctrl 演示放大与聚光灯 `t3k-overlays`）以及按需启停的窗口管理套件（`crates/t3k-window-manager/`：磁吸分屏 SnapZones、工作区快照 Workspaces、增强 `Alt+Tab` / `Alt+``，关闭时零占用）。
+- **短命隔离 Worker (`Tools3000_Worker.exe` — `crates/t3k-media-worker/`)**：
+  - 隔离执行离线 PP-OCRv6（`t3k-ocr`）、FFmpeg 视频导出与高危第三方 Shell/COM 调用，任务完成立即退出归还全部 RAM/VRAM（闲置 0 MB）。
+- **按需索引服务 (`Tools3000_Service.exe` — `crates/t3k-service/` + `src/service/rust_content/`)**：
+  - 严格遵循 `DEMAND_START`（开机绝不自启）契约，负责 NTFS MFT/USN + SMB/NAS/UNC 与挂载卷索引、Live Watch 增量刷新、3 档可配置内存策略与 Rust SIMD 多格式文档正文检索。
+- **独立零依赖 Rust 工具与副产物**：
   - `src/keyboard_remapper/rust_engine/`：低延迟键盘映射与 CapsLayer 引擎；
   - `tools3000-cli.exe`（`src/cli/`）：约 350 KB 单文件命令行工具与只读本地 AI MCP (`stdio`) Server；
-  - `Tools3000_Picasa_Viewer.exe`（`src/viewer/`）：不足 2 MB、零外部运行库依赖的 Rust + Direct2D 独立 Picasa 风格图片查看器（支持 41 种格式与一键 OCR）。
+  - `Tools3000_Picasa_Viewer.exe`（`src/viewer/`）：不足 2 MB、零外部运行库依赖的 Rust + Direct2D 独立 Picasa 风格图片查看器（支持 41 种格式、原生打印与一键 OCR）。
 
 ```mermaid
 flowchart TB
-    User["全局热键 / 鼠标手势 / 托盘入口 / CLI & MCP"] --> Host["Tools3000.exe (C++20 核心微内核宿主)"]
-    Host --> Core["Tools3000Core.dll (配置 / 事件总线 / IPC / 文件解锁 / 会话隔离 / 备份 / 内存回收)"]
-    Host --> Plugins["原生 C++ 动态插件 (Capture / Search / Gesture / Keycast / DialogEnhancer)"]
-    Host --> D2D["Direct2D / DComp 硬件浮层 (截图 / 滚动长截屏 / 贴图 / 录屏 / 手势轨迹 / Keycast / 放大镜)"]
-    Host <--> Gpui["Tools3000_GpuiHost.exe (Rust GPUI 0.3: 设置 / 搜索 / QuickLook / 托盘 / 超级面板 / To Do / 翻译窗)"]
-    Host <--> Clip["Tools3000_ClipboardUi.dll (Rust + Slint 剪贴板面板 & 原子持久化引擎)"]
-    Host <--> WinKit["Tools3000_WindowKit.exe (Rust + Slint 窗口管理套件 · 默认关闭 0 进程)"]
-    Plugins <--> Service["Tools3000_Service.exe (DEMAND_START: NTFS MFT / USN + Rust SIMD 正文引擎)"]
-    Cli["tools3000-cli.exe (CLI / AI MCP)"] <--> Service
+    User["全局热键 / 鼠标手势 / 托盘入口 / CLI & MCP"] --> Host["Tools3000.exe (t3k-app 纯 Rust 核心微内核宿主)"]
+    Host <--> Gpui["Tools3000_GpuiHost.exe (Rust GPUI 0.3 Medium-IL: 设置 / 搜索 / QuickLook / 剪贴板 / 托盘 / 超级面板 / To Do / 翻译窗)"]
+    Host <--> Overlay["Tools3000_Overlay.exe (Rust D2D / DComp 浮层宿主: 截图 / 长截屏 / 贴图 / 录屏演播室 / 手势轨迹 / Keycast / 放大镜 / 窗口管理)"]
+    Host <--> Worker["Tools3000_Worker.exe (短命隔离 Worker: 离线 OCR / 视频导出 / 进程外 Shell & COM)"]
+    Host <--> Service["Tools3000_Service.exe (DEMAND_START: NTFS MFT / USN + SMB / NAS + Rust SIMD 正文引擎)"]
+    Cli["tools3000-cli.exe (CLI / AI MCP)"] <--> Host
+    Cli <--> Service
 ```
 
 ---
@@ -45,19 +44,19 @@ flowchart TB
 
 | 目录 | 职责说明 |
 | :--- | :--- |
-| `src/core/` | C++20 核心共享库（`Tools3000Core.dll`）：配置管理、IPC 桥接、事件总线、备份加密、文件解锁、更新检查、多会话隔离与内存修剪 |
-| `src/capture/` `src/ocr/` `src/gesture/` `src/keycast/` `src/dialog/` `src/search/` `src/text_expander/` `src/tray/` | 原生 C++ 插件与 Direct2D 浮层、截图/长截屏/标注/录屏演播室、离线 OCR 与自定义多模态识图、鼠标与摇杆手势、文本扩展与托盘交互 |
-| `src/ui_gpui/` | Rust GPUI 0.3 桌面 UI 宿主（`Tools3000_GpuiHost.exe`），承载设置中心、全局搜索、QuickLook、托盘菜单、超级面板、To Do 与独立翻译窗 |
-| `src/ui_shared/` | Rust UI 共享工作区：`design_tokens`、`ipc_client`、`settings_model`、`todo_engine`（待办核心引擎）、`win32_shell` |
-| `src/clipboard/` `src/clipboard_ui/` | 剪贴板 C++ 桥接、Rust 原子持久化引擎（`rust_clipboard/`）与 Slint 原生面板（`Tools3000_ClipboardUi.dll`） |
-| `src/window_kit/` | 独立按需窗口管理套件（`Tools3000_WindowKit.exe`）：SnapZones、Workspaces 与增强 `Alt+Tab` |
-| `src/keyboard_remapper/` | 键盘映射与 CapsLayer 引导层（含 `rust_engine/`） |
-| `src/service/` | 按需搜索服务（`Tools3000_Service.exe`）与 Rust SIMD 文档正文检索库（`rust_content/`） |
+| `crates/t3k-app/` | 主程序入口与核心编排宿主（`Tools3000.exe`），聚合配置、RPC 域、合规门卫、监督器与 IPC 路由，保持零图形重依赖 |
+| `crates/t3k-{isolation,logging,system,color,i18n,config,protocol,extension-sdk}/` | 底层纯净底座 Crate：多会话与令牌降权隔离、结构化日志、系统路径/原子落盘/几何基础、跨屏 ICC 色彩与主题配方、16 语种词典底座、配置存储、线协议与扩展 SDK |
+| `crates/t3k-{hooks,ipc,lua,actions,gesture,keycast,remapper,text-expander,dialog,search,clipboard,backup,update,translate,diagnostics,tray}/` | 核心效率域 Crate：1000Hz 低级钩子、命名管道/SHM 环、可信 Lua 通道、动作流 2.0、鼠标手势、按键回显、键鼠映射、文本扩展、对话框快跳、搜索、剪贴板、加密备份、Ed25519 更新与翻译 |
+| `crates/t3k-{graphics,screen-selector,overlays,ocr,capture-*}/` | 图形与视觉域 Crate：`t3k-graphics`（D2D/D3D11/DComp 渲染管线）、6 个支持轻量 `client` 特性的视觉域 Crate（截图/标注/贴图/长截屏/录屏/演示浮层）与离线 OCR |
+| `crates/t3k-overlay-host/` `crates/t3k-window-manager/` | 原生 D2D 浮层与桌面展示宿主（`Tools3000_Overlay.exe`）及按需窗口管理套件（SnapZones / Workspaces / Alt+Tab） |
+| `crates/t3k-media-worker/` `crates/t3k-service/` | 短命重型隔离 Worker（`Tools3000_Worker.exe`）与按需搜索索引服务（`Tools3000_Service.exe`） |
+| `src/ui_gpui/` `src/ui_shared/` | Rust GPUI 0.3 桌面 UI 宿主（`Tools3000_GpuiHost.exe`）与共享前端底座（`design_tokens`、`ipc_client`、`settings_model`、`todo_engine`、`win32_shell`） |
+| `src/clipboard/rust_clipboard/` `src/keyboard_remapper/rust_engine/` `src/service/rust_content/` | Rust 高性能专项核心库：原子持久化剪贴板、低延迟键盘映射与 SIMD 文档正文搜索引擎 |
 | `src/cli/` `src/viewer/` | 独立零依赖副产物：`tools3000-cli.exe`（CLI / MCP）与 `Tools3000_Picasa_Viewer.exe`（Rust + D2D 看图器） |
 | `i18n/locales/` | 全仓 **16 语种**单一事实源词典（`zh.json`、`zh-TW.json`、`en.json`、`ja.json`、`ko.json`、`ru.json`、`pt-BR.json`、`es.json`、`de.json`、`fr.json`、`pl.json`、`tr.json`、`vi.json`、`it.json`、`id.json`、`ar.json`），支持阿拉伯语 RTL 布局镜像 |
-| `scripts/` `scripts/gates/` | CAT-TIA 智能测试总控（`test.ps1`）、Build-Once 发版总控（`release.ps1`）、多 Provider 签名脚本与静态门禁（i18n、日志、工作集修剪、路径编码校验） |
-| `tests/` | C++ 7 大高内聚领域测试集（`Tools3000Tests_<Domain>.exe`）与生命周期 / 实机打包 E2E 测试 |
-| `packaging/` | Inno Setup 安装脚本（`installer/installer.iss`）、PowerShell 卸载脚本与 Winget 清单（`winget/`） |
+| `scripts/` `scripts/gates/` | CAT-TIA 智能测试总控（`test.ps1`）、Build-Once 发版总控（`release.ps1`）、多 Provider 签名脚本与 **16 重并发静态门禁**（`run-static-gates.mjs`） |
+| `tests/` | CAT-TIA 引擎与资源卫生单元测试（`tests/cat-tia/*.test.mjs`）、性能/内存基准注册表（`tests/benchmark/`）及受控 OCR 样本（`tests/fixtures/ocr/`） |
+| `packaging/` | Inno Setup 安装脚本（`installer/installer.iss`）、PowerShell 安装/卸载脚本与 Winget 16 语种清单（`winget/`） |
 
 ---
 
@@ -65,7 +64,7 @@ flowchart TB
 
 | 类别 | 标准安装模式路径 | 绿色便携模式路径 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **主程序与独立工具** | `C:\Program Files\Tools3000\` | `<解压目录>\` | 包含 `Tools3000.exe`、`Tools3000_GpuiHost.exe`、`Tools3000_ClipboardUi.dll`、`Tools3000_WindowKit.exe`、`Tools3000_Service.exe`、`tools3000-cli.exe`、`Tools3000_Picasa_Viewer.exe` 与 `plugins\Plugin_*.dll` |
+| **主程序与独立工具** | `C:\Program Files\Tools3000\` | `<解压目录>\` | 包含 7 大纯 Rust 终局产物：`Tools3000.exe`、`Tools3000_GpuiHost.exe`、`Tools3000_Overlay.exe`、`Tools3000_Worker.exe`、`Tools3000_Service.exe`、`Tools3000_Picasa_Viewer.exe`、`tools3000-cli.exe` |
 | **配置文件** | `%LOCALAPPDATA%\Tools3000\config\config.json` | `<解压目录>\data\config\config.json` | 全局设置、快捷键、手势与模块开关单一事实源 |
 | **剪贴板与待办存储** | `%LOCALAPPDATA%\Tools3000\clipboard\` & `todo\` | `<解压目录>\data\clipboard\` & `todo\` | Rust 原子持久化剪贴板索引/媒体目录与 To Do 数据库 |
 | **离线 OCR 模型目录** | `%LOCALAPPDATA%\Tools3000\models\ocr\` | `<解压目录>\data\models\ocr\` | 50 语种离线 OCR 基础包及按需下载语言包 |
@@ -79,19 +78,18 @@ flowchart TB
 ### 环境要求
 
 - **操作系统**：Windows 10（1809+）/ Windows 11 / Windows Server 2019–2025（原生支持 `x64` 与 `ARM64`，无 WebView2 SDK 依赖）
-- **C++ 工具链**：Visual Studio 2022 或 Build Tools（勾选「使用 C++ 的桌面开发」工作负载，支持 C++20）
-- **Rust 工具链**：`rustc` / `cargo` 1.85+（用于编译 GPUI 宿主、Slint 面板、WindowKit、正文 SIMD、剪贴板、键盘映射、CLI/MCP 与看图器）
-- **构建与脚本工具**：CMake 3.25+、PowerShell 7+ (`pwsh`)、Git 2.40+
-- **Node.js 20+（仅用于静态规范门禁）**：全仓已无前端框架构建，Node.js 仅用于执行 `scripts/gates/` 下的静态校验脚本（16 语种 i18n 7 重门禁、日志国际化、工作集修剪与编码门禁）
+- **Rust 工具链**：`rustc` / `cargo` 1.95+（2024 Edition，含 `x86_64-pc-windows-msvc` / `aarch64-pc-windows-msvc` MSVC 链接工具）
+- **脚本与运行时**：PowerShell 7+ (`pwsh`)、Git 2.40+
+- **Node.js 20+（静态门禁与 Workers 测试）**：用于执行 `scripts/gates/run-static-gates.mjs` 16 重静态门禁、CAT-TIA 引擎与全部 12 套 `*.test.mjs` 测试（含 `infra/update-worker`）
 
 ### 一键编译与打包
 
 ```powershell
 # 1. 克隆仓库
-git clone https://github.com/yuan278501381/tools3000.git
-cd tools3000
+git clone https://github.com/yuan278501381/Tools3000.git
+cd Tools3000
 
-# 2. 编译 Rust 全部原生 Crate、C++ 核心与插件，执行门禁并产出安装版与便携包
+# 2. 编译全仓 50 个 Rust Workspace Crate（产出 7 大终局可执行文件），执行 16 重门禁并产出安装版与便携包
 pwsh -NoProfile -File .\deploy.ps1
 ```
 
@@ -102,7 +100,7 @@ pwsh -NoProfile -File .\deploy.ps1
 
 ### CAT-TIA 统一智能测试 (`scripts/test.ps1`)
 
-全仓 7 大 C++ 领域单测、全部 Rust Workspace 单测、静态规范门禁与 E2E 统一收敛至 `scripts/test.ps1`（支持基于真实依赖图与内容指纹的增量校验）：
+全仓 50 Crate Rust 测试、16 重静态规范门禁、12 套 Node 测试与 E2E 统一收敛至 `scripts/test.ps1`（支持基于真实依赖图与内容指纹的增量校验）：
 
 ```powershell
 pwsh scripts/test.ps1 -Mode smart         # L0 编码微循环：仅跑改动受影响的测试与静态门禁

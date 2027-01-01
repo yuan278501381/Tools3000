@@ -1,69 +1,68 @@
-# Tools3000 纯原生架构定型与演进实录 (v1.7.0 -> v1.7.18 Pure-Native Zero-WebView2 Architecture)
+# Tools3000 纯原生架构定型与演进实录 (v1.7.0 -> 100% Pure Rust 2024 Architecture)
 
 > **版权声明**：Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors | GNU GPL-3.0 License  
-> **状态**：**自 `v1.7.0` 正式定型纯原生零 WebView2 架构，并在 `v1.7.11 ~ v1.7.18` 持续演进至最小权限 Medium-IL UI 宿主、进程外高危 Shell/COM 隔离、WAL 崩溃自愈、SMB/NAS 离线快照、合作式冷修剪与全仓零僵尸线程治理**
+> **状态**：**自 `v1.7.0` 彻底去除 WebView2 后，已完成向 100% 纯 Rust 2024（50 个 Workspace Crate · 7 个原生可执行产物 · GPUI 0.3 + Direct2D/DComp）全面收敛，彻底移除 C++/CMake/Slint 历史债，并实装 `t3k-app` 零图形传递依赖瘦身、最小权限 Medium-IL UI 宿主、进程外高危 Shell/COM 隔离、WAL 崩溃自愈、SMB/NAS 离线快照与合作式冷修剪**
 
 ---
 
 ## 1. 架构定型总结与六大工程红线
 
-在早期演进探索中，团队曾评估过「单共享 Slint DLL」方案；经过高信息密度设置页、全局秒搜多类别排版、QuickLook 多格式富交互预览、阿拉伯语 RTL 逻辑镜像及 Windows 11 原生材质的实机压测权衡后，最终在 **v1.7.0** 定型为 **C++20 原生微内核 + Rust GPUI 0.3（主桌面 UI 宿主）+ Rust Slint（剪贴板与窗口套件）+ Direct2D / DirectComposition（高帧率硬件浮层）** 的分层多进程零连坐架构：
+在早期演进探索中，团队曾先后迭代过 WebView2、C++20 插件微内核以及 Slint 面板方案；经过高信息密度设置页、全局秒搜多类别排版、QuickLook 多格式富交互预览、阿拉伯语 RTL 逻辑镜像及跨进程稳定性压测权衡后，最终全面收敛至 **100% 纯 Rust 2024（GPUI 0.3 主桌面 UI 宿主 + Direct2D / DirectComposition 高帧率硬件浮层 + 多进程零连坐微内核）**：
 
-1. **100% 彻底物理去除 WebView2**：历史上全部 4 个 WebView2 宿主窗口（设置中心含新手向导、全局秒搜、QuickLook 文件预览、托盘右键菜单）已 100% 重构为纯原生 **Rust GPUI 0.3 (`Tools3000_GpuiHost.exe`)**；源码、CMake、打包脚本与安装程序中所有 WebView2 运行时依赖与旧版 React `ui/` 工程已物理清除，安装包 `[InstallDelete]` 会在覆盖升级时自动清扫旧版 `{app}\ui` 与 `WebView2Loader.dll` 残留。
-2. **多进程职责隔离、零连坐与按需启停**：核心输入钩子、UI 渲染、窗口管理、全盘索引与重型 AI/编解码任务分别运行在隔离进程与短命 Worker 中；任何未启用模块严格保持 **0 进程、0 钩子、0 内存**（如 `Tools3000_WindowKit.exe` 默认关闭）。
+1. **100% 彻底物理去除 WebView2 与 C++/Slint 历史债**：历史上全部 4 个 WebView2 宿主窗口、旧版 React `ui/` 工程、以及早期 C++/CMake/Slint 组件已物理清除；安装包 `[InstallDelete]` 会在覆盖升级时自动清扫历史残留目录与 DLL。
+2. **多进程职责隔离、零连坐与按需启停**：核心守护主宿主（`Tools3000.exe` 通过 `client` 特性彻底切断对 `t3k-graphics` 等重型图形库的 6 路传递依赖）、桌面 UI 宿主（`Tools3000_GpuiHost.exe`）、D2D 浮层与窗口管理宿主（`Tools3000_Overlay.exe`）、全盘索引服务（`Tools3000_Service.exe`）与重型短命 Worker（`Tools3000_Worker.exe`）各自运行在独立进程边界内；未启用模块严格保持 **0 进程、0 钩子、0 内存**。
 3. **全环境硬兼容底线**：原生适配 Windows 10（1809+）/ Windows 11 / Windows Server 2019–2025、VMware / VirtualBox / Hyper-V 虚拟机、远程桌面 (RDP)、独显与核显、SSD 与 HDD、16 语种（含阿拉伯语原生 RTL 镜像）、混合多屏 High-DPI（100% ~ 250%+）以及 `x64` / `ARM64` 双架构。
-4. **原生材质与纯矢量视觉体系**：GPUI 桌面窗口统一支持 5 档 Windows 11 原生材质（云母轻透 / 深层云母 / 磨砂亚克力 / 护眼暖纸 / 纯净瓷纸）、6 色宝石主题色、跨多屏 ICC 色彩管理与 100% 纯矢量 Lucide SVG 图标体系（全仓零原生 Unicode Emoji）。
-5. **统一触发 × 自由动作流（超级面板与快捷键总线）**：将全局快捷键、键盘映射（单键/组合键/CapsLock 引导层）、多键与三键摇杆鼠标手势、触发角与上下文超级面板统一收敛至动作注册表与动作流引擎，并支持独立热键绑定与零剪贴板污染的实时试炼沙盒。
+4. **原生材质与纯矢量视觉体系**：色彩管理与 6 色宝石主题令牌统一收敛至 `crates/t3k-color` 与 `design_tokens`，GPUI 桌面窗口支持 5 档 Windows 11 原生材质、跨多屏 ICC 色彩管理与 100% 纯矢量 Lucide SVG 图标体系（全仓零原生 Unicode Emoji）。
+5. **统一触发 × 自由动作流（超级面板与快捷键总线）**：将全局快捷键、键盘映射（单键/组合键/CapsLock 引导层）、多键与三键摇杆鼠标手势、触发角与上下文超级面板统一收敛至 `t3k-actions` 动作流引擎，并支持独立热键绑定与零剪贴板污染的实时试炼沙盒。
 6. **高内聚新增原生能力闭环**：在纯原生 GPUI 底座上交付原生**待办清单（To Do，含 Microsoft To Do 同步）**、**独立多引擎翻译窗口**、**全景滚动长截屏胶片舱**，并将持久化剪贴板默认保留上限提升至 **5,000 条**。
 
 ---
 
-## 2. v1.7.18 实装多进程零连坐拓扑
+## 2. 现行 7 大纯 Rust 终局进程拓扑
 
 ```text
-[Tools3000 v1.7.18 纯原生零 WebView2 多进程隔离拓扑]
+[Tools3000 纯 Rust 2024 多进程隔离拓扑 (50 Workspace Crates · 7 Native Binaries)]
   │
-  ├── 1. Tools3000.exe + Tools3000Core.dll + plugins/Plugin_*.dll（C++20 核心守护微内核）
-  │      职责：全局热键与强证据/结构双轨自愈键钩、1000Hz 鼠标钩子与三键摇杆/包围盒手势、8 热区多屏触发角、
-  │            鼠标与键盘多应用分组映射（含 F13–F24）、Direct2D/DComp 双主题真毛玻璃浮层
-  │            （F1 截图/标注/滚动长截图 2.0/原生拼图/120Hz 无边框与分组贴图/GIF 播放/无缝演播室/Keycast/演示放大）、
-  │            文件对话框助手（含 WPS）、文件占用解锁、.t3kpack 加密备份、WAL 崩溃自愈快照与 ReapableThreadSlot 零僵尸线程回收。
-  │      隔离保证：核心热路径零阻塞，主进程 OpenCV 并发上限收敛，外部高危 Shell/COM 彻底迁出，任何子进程异常均绝不中断宿主。
+  ├── 1. Tools3000.exe（crates/t3k-app 主守护微内核 · 零图形重依赖）
+  │      职责：全局热键与无锁输入仲裁（t3k-hooks）、三键摇杆/包围盒手势（t3k-gesture）、8 热区多屏触发角、
+  │            鼠标与键盘多应用分组映射（t3k-remapper，含 F13–F24）、动作流 2.0（t3k-actions）、
+  │            文本扩展（t3k-text-expander）、文件对话框助手（t3k-dialog）、.t3kpack 加密备份（t3k-backup）、
+  │            Ed25519 抗 TOCTOU 更新器（t3k-update）与 IPC 总线（t3k-ipc / t3k-protocol）。
+  │      隔离保证：通过 `client` 特性切断 6 路图形依赖，冷启动 0 重型 DLL 预载，热路径无锁无阻塞。
   │
   ├── 2. Tools3000_GpuiHost.exe（最小权限 Medium-IL Rust GPUI 0.3 原生 UI 宿主，panic = "unwind"）
-  │      模块共享：src/ui_shared/{design_tokens, ipc_client, settings_model, todo_engine, win32_shell}
+  │      模块共享：src/ui_shared/{design_tokens, ipc_client, settings_model, todo_engine, win32_shell} + t3k-color + t3k-i18n
   │      职责：设置中心与新手向导、全局融合秒搜（含快捷启动台）、QuickLook 空格预览（资源管理器 / DOpus 13 / 360 桌面）、
-  │            托盘 Bento 菜单、应用专属上下文超级面板与动作流 2.0、原生待办清单 To Do (Alt+Shift+D) 与独立多引擎翻译窗 (Alt+Shift+T)。
-  │      权限与内存策略：降权以 Medium-IL 运行，既兼顾核心高权限操作又 100% 恢复全局原生拖放；支持 4 级按需挂起与自动归零。
+  │            持久化剪贴板历史（5,000 条原子落盘）、托盘 Bento 菜单、应用专属上下文超级面板与动作流 2.0、
+  │            原生待办清单 To Do (Alt+Shift+D) 与独立多引擎翻译窗 (Alt+Shift+T)。
+  │      权限与内存策略：降权以 Medium-IL 运行，既兼顾核心高权限操作又 100% 恢复全局原生拖放；支持息屏安全隐藏与 4 级按需内存治理。
   │
-  ├── 3. Tools3000_ClipboardUi.dll + rust_clipboard（Rust + Slint 原生剪贴板子系统）
-  │      职责：Alt+V / Win+V 持久化剪贴板历史（5,000 条原子落盘）、双层去重、回收站软删后悔药、
-  │            分分类密度记忆、简洁分组栏、重命名零失焦原位直填与跨应用智能拖贴。
+  ├── 3. Tools3000_Overlay.exe（crates/t3k-overlay-host · Direct2D / DComp 硬件浮层 + 按需窗口管理）
+  │      职责：F1 截图/标注/滚动长截图 2.0/原生拼图/120Hz 无边框与分组贴图/GIF 播放/无缝演播室/Keycast/演示放大，
+  │            以及按需启停的窗口管理套件（t3k-window-manager：磁吸分屏 SnapZones、工作区快照 Workspaces、增强 Alt+Tab）。
+  │      隔离保证：所有 D2D/D3D11/DXGI 与窗口管理隔离于本进程；未启用模块零钩子零显存占用。
   │
-  ├── 4. Tools3000_WindowKit.exe（Rust + Slint 独立窗口管理进程 · 默认关闭 0 进程）
-  │      职责：磁吸分屏 SnapZones（支持拖拽滚轮切布局）、工作区快照 Workspaces（+350ms/+850ms 稳态校验）、
-  │            增强 Alt+Tab / Alt+` 窗口速切与置顶/透明/焦点边框。
-  │      隔离保证：独立进程运行，未启用时零进程零显存，异常退出可自动还原托管窗口。
+  ├── 4. Tools3000_Worker.exe（crates/t3k-media-worker · 短命隔离 Worker · 闲置 0 MB）
+  │      职责：进程外高危第三方 Shell/COM 扩展、50 语种离线 PP-OCRv6（t3k-ocr）、FFmpeg 编码与演播室导出，
+  │            跑完立即销毁归还全部 RAM/VRAM，绝不连坐宿主。
   │
-  ├── 5. Tools3000_Service.exe + rust_content（Windows 服务 Tools3000_SearchService · DEMAND_START）
+  ├── 5. Tools3000_Service.exe（crates/t3k-service + src/service/rust_content · DEMAND_START）
   │      职责：NTFS MFT / USN + 无盘符挂载卷 + SMB/NAS/UNC 共享与自定义目录离线快照监控、
   │            Directory Opus 13 Everything 1.4 IPC 桥接、Live Watch Single-Flight 合并刷新、
-  │            合作式让权冷修剪（不抢占活跃查询）与三层快慢车道 Rust SIMD 文档正文检索（含舱壁限流与慢文件熔断）。
-  │      契约保证：开机绝不自启，仅在用户首次主动呼出搜索时按需启动。
+  │            合作式让权冷修剪（不抢占活跃查询）与三层快慢车道 Rust SIMD 文档正文检索。
+  │      契约保证：开机绝不自启，仅在用户首次主动呼出搜索时按需启动，具备多租户 SID 隔离。
   │
-  └── 6. 独立零依赖副产物 & 短命隔离 Worker（闲置 0 MB 占用）
-         ├── tools3000-cli.exe（~350 KB 纯 Rust 命令行与只读本地 AI MCP Server）
-         ├── Tools3000_Picasa_Viewer.exe（<2 MB 零依赖 Rust + Direct2D 独立看图器，支持原生打印）
-         ├── 进程外高危 Shell / COM Worker（隔离三方右键菜单、属性页与 Shell 扩展，纯二进制解析本地 .lnk，防卡死连坐）
-         └── OCR（支持慢 GPU 自动降级与驻留时间控制）/ 录屏编码 / 演播室导出短命 Worker（跑完销毁归还全部 RAM/VRAM）
+  └── 6. 独立零依赖副产物
+         ├── tools3000-cli.exe（src/cli · ~350 KB 纯 Rust 命令行与只读本地 AI MCP Server）
+         └── Tools3000_Picasa_Viewer.exe（src/viewer · <2 MB 零依赖 Rust + Direct2D 独立看图器，支持原生打印）
 ```
 
 ### 防阻塞四铁律（全链路落地）
 
-1. **宿主热路径零阻塞**：`Tools3000.exe` 的键盘/鼠标低级钩子严禁执行同步磁盘 I/O 或等待 UI 渲染帧，仅通过异步 IPC 投递轻量指令。
-2. **UI 线程严禁同步重 I/O**：`Tools3000_GpuiHost.exe` 与 Slint 面板仅处理输入与视图渲染，文件预览解码、搜索查询、网络翻译、SQLite 读写与图标提取全部卸载至后台线程池并通过请求序号淘汰过期响应。
-3. **重型任务短命隔离**：DirectML GPU OCR、FFmpeg 编码与演播室渲染运行在隔离 Worker 生命周期内，冷退场时自动销毁回收句柄与显存，绝不污染常驻工作集。
-4. **冷路径修剪纪律**：仅在重任务结束、窗口退场或闲置冷却等冷路径触发 `WinUtils::trimWorkingSet()`，严禁在 1000Hz 钩子或 60~240Hz 渲染循环中修剪。
+1. **宿主热路径零阻塞**：`Tools3000.exe` 的键盘/鼠标低级钩子严禁执行同步磁盘 I/O、阻塞锁或等待 UI 渲染帧，仅通过 Wait-Free SPSC 环形缓冲与异步工作线程投递指令。
+2. **UI 线程严禁同步重 I/O**：`Tools3000_GpuiHost.exe` 仅处理输入与视图渲染，文件预览解码、搜索查询、网络翻译、SQLite 读写与图标提取全部卸载至后台线程池并通过请求序号淘汰过期响应。
+3. **重型任务短命隔离**：DirectML GPU OCR、FFmpeg 编码、演播室渲染与高危 Shell/COM 运行在隔离 Worker（`Tools3000_Worker.exe`）生命周期内，冷退场时自动销毁回收句柄与显存，绝不污染常驻工作集。
+4. **冷路径修剪纪律**：仅在重任务结束、窗口退场或闲置冷却等冷路径触发 `trim_working_set()`，严禁在 1000Hz 钩子或 60~240Hz 渲染循环中修剪。
 
 ---
 

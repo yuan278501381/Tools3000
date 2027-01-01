@@ -1,51 +1,12 @@
-# Tools3000 plugin contract
+# Tools3000 Module & Extension Contract (Pure Rust 2024)
 
-Tools3000 discovers plugins as `Plugin_*.dll` files in the `plugins` directory. Every DLL must have a same-stem sidecar manifest, for example:
+> **Historical Note**: Prior to the pure-Rust migration, Tools3000 loaded C++ dynamic plugins as `plugins/Plugin_*.dll` alongside `*.plugin.json` sidecar manifests. Those C++ dynamic plugin binaries and `.plugin.json.in` templates have been retired.
 
-```text
-Plugin_Example.dll
-Plugin_Example.plugin.json
-```
+Today, all built-in Tools3000 capability domains are implemented as workspace crates under `crates/t3k-*` implementing the `t3k-extension-sdk` module contract (`FeatureModule` trait + typed RPC registration + `crates/t3k-app/src/rpc_domains/`).
 
-The host validates the manifest before mapping the DLL. Disabled, malformed, incompatible, and too-new plugins therefore do not load their transitive dependencies.
+## Built-in Workspace Module Rules
 
-## Manifest schema 1
-
-```json
-{
-  "schemaVersion": 1,
-  "abiVersion": 1,
-  "id": "example",
-  "name": "Example Plugin",
-  "version": "1.0.0",
-  "minimumHostVersion": "1.0.0",
-  "entryPoint": "CreatePlugin",
-  "capabilities": ["example-action"],
-  "permissions": ["clipboard"]
-}
-```
-
-- `id` must match the DLL stem after removing `Plugin_` and normalizing it to lowercase.
-- Versions are numeric `major.minor.patch` values. Missing minor or patch components are treated as zero.
-- Capabilities describe user-facing features. Permissions disclose sensitive operating-system access.
-- Lists contain at most 64 unique tokens. Tokens may contain ASCII letters, digits, `.`, `_`, and `-`.
-
-## Binary ABI handshake
-
-ABI 1 plugins export both functions with C linkage:
-
-```cpp
-extern "C" __declspec(dllexport) std::uint32_t GetPluginAbiVersion() {
-    return tools3000::core::CurrentPluginAbiVersion;
-}
-
-extern "C" __declspec(dllexport) tools3000::core::IPlugin* CreatePlugin();
-```
-
-The ABI export must match the sidecar before `CreatePlugin` is called. Plugin metadata returned by `IPlugin` must also match the manifest.
-
-## Lifetime rules
-
-`shutdown()` must stop and join plugin workers, destroy plugin windows, unregister every hotkey and IPC method, and use the blocking EventBus unsubscribe path for callbacks that may already be running. No function object whose code belongs to the plugin may remain stored in a core singleton when the DLL is unloaded.
-
-Plugin setting changes intentionally take effect after restart. This keeps the runtime boundary deterministic while still avoiding the memory and startup cost of disabled modules.
+1. **Zero Reverse Dependencies**: Foundation crates (`t3k-isolation`, `t3k-extension-sdk`, `t3k-logging`, `t3k-system`, `t3k-color`, `t3k-i18n`, `t3k-config`, `t3k-protocol`) must never depend on domain or host crates.
+2. **Client-Thin Split for Visual Crates**: Visual domains (`t3k-overlays`, `t3k-capture-{grab,markup,pin,scroll,record}`) expose a graphics-free `client` feature for `t3k-app` so `Tools3000.exe` stays free of `t3k-graphics`, D2D/D3D11, and heavy rendering dependencies (`default = ["full"]` remains enabled for `t3k-overlay-host` and `t3k-media-worker`).
+3. **Deterministic Lifecycle & Shutdown**: Modules must join background workers, unregister hotkeys/hooks, and release IPC/SHM handles cleanly on disable/shutdown, keeping disabled modules at zero background hooks and zero active worker RAM.
+4. **16-Language & Settings Contract Compliance**: Every built-in module registered in `crates/t3k-app/src/rpc_domains/system_ops.rs` must provide matching `plugins.items.<id>.{name,description}` entries across all 16 files in `i18n/locales/` and pass `node scripts/gates/run-static-gates.mjs`.

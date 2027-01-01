@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "Suite fenêtres native : SnapZones, Espaces de travail & Alt+Tab",
-      "desc": "Moteur Rust + Slint Fluent à la demande (0 VRAM, 0 RAM désactivé) : mosaïque double couche SnapZones, hub d'Espaces de travail contextuel par projet et Alt+Tab Fluent (saut 1–9) + Alt+`.",
+      "desc": "Moteur pur Rust + Direct2D/DComp activable à la demande (0 VRAM, 0 RAM désactivé) : mosaïque double couche SnapZones, hub d'Espaces de travail contextuel par projet et Alt+Tab Fluent (saut 1–9) + Alt+`.",
       "tags": [
         "SnapZones",
         "Espaces de travail",

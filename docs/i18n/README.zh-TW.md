@@ -4,7 +4,7 @@
 
 # Tools3000
 
-**輕量、100% 純原生的 Windows 多合一桌面效率工具集 —— 基於 C++20 & Rust（GPUI 0.3 / Slint / Direct2D），零 Electron、零 WebView2**
+**輕量、100% 純原生的 Windows 多合一桌面效率工具集 —— 基於純 Rust 2024（GPUI 0.3 + Direct2D/DComp），零 Electron、零 WebView2**
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · **繁體中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)<br />
 [Deutsch](README.de.md) · [Français](README.fr.md) · [Polski](README.pl.md) · [Türkçe](README.tr.md) · [Tiếng Việt](README.vi.md) · [Italiano](README.it.md) · [Bahasa Indonesia](README.id.md) · [العربية](README.ar.md)
@@ -25,7 +25,7 @@
 
 <br />
 
-Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、Directory Opus 13 Everything IPC、快捷啟動台、檔案總管直接打字搜尋、應用/指令/原站圖示書籤/網頁搜尋與 CLI & 本機 AI MCP）、文件內文檢索、純原生空白鍵預覽（支援檔案總管 / DOpus 13 / 360 桌面助手）、附資源回收筒還原的歷史剪貼簿、結合 AI 規劃的原生待辦清單（To Do）、獨立多引擎翻譯窗、動作流 2.0 與應用專屬超級面板（框選放手一步直達 + `Alt + 左鍵拖曳` 透明觸發）、支援萬用字元/正規表示式與腳本執行的文字擴展器、按需啟用的視窗管理套件（磁吸分割/工作區/增強 Alt+Tab）、滑鼠與鍵盤多應用分組映射（含 `F13–F24`）、檔案對話框快跳（含 WPS）、零常駐檔案佔用解鎖、捲動長擷圖 2.0（雙向/全向回頭補幀）與原生拼圖工作台、精準標註與 120Hz 貼圖（支援原地二次標註、GIF 播放與當機復原）、50 語種離線識字與 1:1 原位譯圖、無縫重塑的自動運鏡錄影演播室、全域滑鼠/搖桿手勢與 8 熱區多螢幕觸發角，以及選配 `<2 MB` 獨立 Rust Picasa 看圖器**整合為單一高內聚原生套件。全套介面 100% 基於 **C++20 + Rust（GPUI 0.3 / Slint / Direct2D）純原生架構**，零 Electron、零 WebView2 執行期負擔，具備最小權限 Medium-IL UI 宿主、處理程序外高危 Shell/COM 隔離防連坐、貼圖/演播室當機自動復原、零洩漏真可攜模式、16 國語言介面（含阿拉伯語 RTL 鏡像）、`x64` / `ARM64` 雙架構與 Windows Server 多使用者併發支援。
+Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、Directory Opus 13 Everything IPC、快捷啟動台、檔案總管直接打字搜尋、應用/指令/原站圖示書籤/網頁搜尋與 CLI & 本機 AI MCP）、文件內文檢索、純原生空白鍵預覽（支援檔案總管 / DOpus 13 / 360 桌面助手）、附資源回收筒還原的歷史剪貼簿、結合 AI 規劃的原生待辦清單（To Do）、獨立多引擎翻譯窗、動作流 2.0 與應用專屬超級面板（框選放手一步直達 + `Alt + 左鍵拖曳` 透明觸發）、支援萬用字元/正規表示式與腳本執行的文字擴展器、按需啟用的視窗管理套件（磁吸分割/工作區/增強 Alt+Tab）、滑鼠與鍵盤多應用分組映射（含 `F13–F24`）、檔案對話框快跳（含 WPS）、零常駐檔案佔用解鎖、捲動長擷圖 2.0（雙向/全向回頭補幀）與原生拼圖工作台、精準標註與 120Hz 貼圖（支援原地二次標註、GIF 播放與當機復原）、50 語種離線識字與 1:1 原位譯圖、無縫重塑的自動運鏡錄影演播室、全域滑鼠/搖桿手勢與 8 熱區多螢幕觸發角，以及選配 `<2 MB` 獨立 Rust Picasa 看圖器**整合為單一高內聚原生套件。全套介面與核心 100% 基於 **純 Rust 2024（GPUI 0.3 + Direct2D/DComp）純原生架構**，零 Electron、零 WebView2 執行期負擔，具備最小權限 Medium-IL UI 宿主、處理程序外高危 Shell/COM 隔離防連坐、貼圖/演播室當機自動復原、零洩漏真可攜模式、16 國語言介面（含阿拉伯語 RTL 鏡像）、`x64` / `ARM64` 雙架構與 Windows Server 多使用者併發支援。
 
 > **快速下載與一鍵安裝** — 直接取得 **[標準安裝程式 `.exe` / 免安裝可攜包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或透過 **Scoop** 一鍵安裝（WinGet 官方清單位於 [`packaging/winget/`](../../packaging/winget/)）：
 > ```powershell
@@ -48,7 +48,7 @@ Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、D
 | **擷圖、貼圖與演播室** | `F1` 控制項吸附標註（實心/空心錐形箭頭、智慧橡皮擦、細線/撕裂邊緣美化外殼、毛玻璃 UI）、**捲動長擷圖 2.0**（縱向/橫向/全向回頭補幀 + 迷你視口雷達）與**原生拼圖工作台**、`F3` 120Hz 無邊框/分組貼圖（原地二次標註、`Alt+滾輪` 1% 精調、GIF 播放、當機復原與 `Shift+F3` 資源回收筒）、無浮水印自動運鏡錄影演播室（MP4 / GIF / WebP） |
 | **離線識字與翻譯** | 50 語種本機 PP-OCRv6 離線識字（慢速 GPU 自動降級、表格 Markdown/CSV、文字區一鍵譯文切換 + 選配多模態視覺 OCR）、乾淨 1:1 原位擷圖翻譯，以及獨立多引擎 GPUI 翻譯窗（`Alt + Shift + T`：Claude / BYOK / Ollama / 術語表 / Anki） |
 | **動作流、剪貼簿與輸入** | **動作流 2.0** 與**應用專屬超級面板**（框選放手一步直達、`Alt + 左鍵拖曳` 透明觸發與即時沙盒）、`Alt + V` / `Win + V` 5,000 筆 Rust 剪貼簿（資源回收筒還原與分分類密度）、原生待辦（`Alt + Shift + D`，AI 規劃與同步 MS To Do）、**文字擴展器**（15 動態巨集、萬用字元/正規表示式與腳本執行）、全域滑鼠/搖桿手勢、**8 熱區多螢幕觸發角**、**滑鼠與鍵盤映射**（多應用分組與 `F13–F24`） |
-| **視窗、隔離與看圖器** | 按需啟用 Rust + Slint 視窗管理套件（SnapZones 滾輪切換版面、校驗工作區、Fluent `Alt+Tab` / ``Alt+` `` —— 關閉零記憶體）、**Medium-IL UI + 處理程序外 Shell/COM 隔離 + 真可攜模式**、零常駐檔案佔用解鎖、雙擊 `Ctrl` 2.2x 簡報互動放大與 Keycast、`<2 MB` 獨立 Rust Picasa 看圖器（支援原生列印） |
+| **視窗、隔離與看圖器** | 按需啟用純原生 Rust + Direct2D/DComp 視窗管理套件（SnapZones 滾輪切換版面、校驗工作區、Fluent `Alt+Tab` / ``Alt+` `` —— 關閉零掛鉤零記憶體）、**Medium-IL UI + 處理程序外 Shell/COM 隔離 + 真可攜模式**、零常駐檔案佔用解鎖、雙擊 `Ctrl` 2.2x 簡報互動放大與 Keycast、`<2 MB` 獨立 Rust Picasa 看圖器（支援原生列印） |
 
 <table>
   <tr>
@@ -89,7 +89,7 @@ Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、D
 | **Picasa / FastStone** | 選配 `<2 MB` 獨立 Rust+D2D 看圖器（41 格式、4K HiDPI、**原生列印**、`Ctrl+Shift+O` 一鍵識字） | 完整相簿目錄管理、人臉辨識或批次 RAW 後製編修 |
 | **Listary / File Locksmith** | `Ctrl+G` / `Ctrl+Shift+G` 開啟/另存、**WPS** 及 WinRAR 對話框快跳、**檔案總管直接打字搜尋**與快捷啟動台；零常駐檔案佔用解鎖 | Listary 完整外部外掛生態或核心驅動層級控制代碼鑑識 |
 | **Espanso / AHK 片語** | 視覺化 GUI 文字擴展器（15 動態巨集、**萬用字元/正規表示式觸發與腳本 stdout 執行**、中日韓標點等價、密碼管理器自動跳過） | YAML 互動表單彈窗或 Linux/macOS 跨系統設定同步 |
-| **PowerToys（視窗/預覽）** | 按需啟用 Rust+Slint SnapZones（滾輪切換版面）、校驗工作區、Fluent `Alt+Tab` 與 GPUI QuickLook（**檔案總管 / DOpus 13 / 360 桌面助手**） | PowerToys 長尾維運小工具（MWB、Hosts/環境變數）或 i3 類動態平鋪視窗管理器 |
+| **PowerToys（視窗/預覽）** | 按需啟用純原生 Rust+D2D SnapZones（滾輪切換版面）、校驗工作區、Fluent `Alt+Tab` 與 GPUI QuickLook（**檔案總管 / DOpus 13 / 360 桌面助手**） | PowerToys 長尾維運小工具（MWB、Hosts/環境變數）或 i3 類動態平鋪視窗管理器 |
 | **AutoHotkey / CapsLock+** | 按需視覺化**滑鼠與鍵盤映射**（**多應用分組**、`F13–F24`、`Caps+IJKL` 引導層）與**放手一步直達 `Alt+左鍵拖曳` 動作流**（關閉零掛鉤） | 完整程式化巨集語言或 QMK/VIA 鍵盤韌體改鍵 |
 
 </details>
@@ -98,13 +98,13 @@ Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、D
 
 ## 同類軟體實機對比
 
-1 款原生 C++20 + Rust 微核心 vs 8 款獨立效率軟體 —— 基於 Windows 11 實機、**308.5 萬真實 NTFS 檔案**與 **40 組單軟體實體隔離實測**，Private WS、Private Commit 與 GPU 顯存零隱藏完整揭露：
+1 款純原生 Rust 微核心 vs 8 款獨立效率軟體 —— 基於 Windows 11 實機、**308.5 萬真實 NTFS 檔案**與 **40 組單軟體實體隔離實測**，Private WS、Private Commit 與 GPU 顯存零隱藏完整揭露：
 
 <p align="center">
   <img src="https://assets.tools3000.org/images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率軟體：實機隔離記憶體基準對比" width="100%" />
 </p>
 
-> **v1.7.0 純原生架構說明**：上方 40 組隔離實測數據嚴格保留自 **v1.5.7 / v1.6.x** 硬體稽核時期（當時仍含治理版 WebView2），絕不捏造未實測的數字。而在 **v1.7.0** 中，所有 WebView2 / Edge 執行期皆已徹底實體移除並全面轉向純原生 **Rust GPUI 0.3 + Slint + Direct2D**，歷史約 ~312 MB 的隱藏 WebView2 Commit 佔用與 155 秒冷毀等待已完全歸零。歡迎前往 **[tools3000.org/compare.html](https://tools3000.org/compare.html?lang=zh)** 互動探索，或稽核 **[完整 40 組硬體實測報告](../BENCHMARK_AND_COMPARISON.md)**。
+> **純原生架構說明**：上方 40 組隔離實測數據嚴格保留自 **v1.5.7 / v1.6.x** 硬體稽核時期（當時仍含治理版 WebView2），絕不捏造未實測的數字。在現行版本中，所有 WebView2 / Edge 執行期與歷史 C++ / Slint 層皆已徹底實體移除並全面轉向 **100% 純 Rust 2024（GPUI 0.3 + Direct2D/DComp）**，歷史約 ~312 MB 的隱藏 WebView2 Commit 佔用與 155 秒冷毀等待已完全歸零。歡迎前往 **[tools3000.org/compare.html](https://tools3000.org/compare.html?lang=zh)** 互動探索，或稽核 **[完整 40 組硬體實測報告](../BENCHMARK_AND_COMPARISON.md)**。
 
 ---
 
@@ -121,7 +121,7 @@ Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、D
   - `SHA256SUMS.txt` — 每項發佈產物的加密雜湊校驗清單。
   - **Pre-release / Beta 測試通道**：嘗鮮測試版以 GitHub Pre-release（`vX.Y.Z-beta.N`）形式發佈，可於 `設定 -> 關於 -> 更新通道` 自由選擇切換，不干擾穩定版使用者。
 
-> **系統需求**：Windows 10（1809+）/ Windows 11 / Windows Server 2019–2025；原始碼原生支援 `x64` 與 `ARM64`（GitHub Releases 目前提供預編譯 `x64`；ARM64 裝置可依 [開發者指南](../DEVELOPER.md) 原生編譯或直接執行 `x64`）。**100% 純原生 C++20 + Rust（GPUI 0.3 / Slint / Direct2D）—— 零 Electron、零 WebView2 執行期依賴。** 內建 16 國語言介面（`zh-CN`、`zh-TW`、`en-US`、`ja-JP`、`ko-KR`、`ru-RU`、`pt-BR`、`es-ES`、`de-DE`、`fr-FR`、`pl-PL`、`tr-TR`、`vi-VN`、`it-IT`、`id-ID`、`ar-SA`），預設自動對應 Windows 系統語系。
+> **系統需求**：Windows 10（1809+）/ Windows 11 / Windows Server 2019–2025；原始碼與發佈產物原生支援 `x64` 與 `ARM64`（也可依 [開發者指南](../DEVELOPER.md) 原生編譯）。**100% 純 Rust 2024（GPUI 0.3 + Direct2D/DComp）—— 零 Electron、零 WebView2 執行期依賴。** 內建 16 國語言介面（`zh-CN`、`zh-TW`、`en-US`、`ja-JP`、`ko-KR`、`ru-RU`、`pt-BR`、`es-ES`、`de-DE`、`fr-FR`、`pl-PL`、`tr-TR`、`vi-VN`、`it-IT`、`id-ID`、`ar-SA`），預設自動對應 Windows 系統語系。
 
 ### 安全校驗與信任說明
 
@@ -138,8 +138,8 @@ Tools3000 將**全磁碟毫秒搜尋（NTFS + SMB/NAS/UNC 共享與掛載點、D
 
 ### 1. 內建這麼多功能，會不會互相拖慢、記憶體暴漲，或一個模組當機就拖垮整個軟體？
 不會。Tools3000 從底層圍繞**嚴格模組隔離與零閒置負擔**打造：
-- **關閉即零成本**：每個模組皆設獨立開關，停用的模組產生 **0 個處理程序、0 個掛鉤與 0 MB 記憶體**（例如視窗管理套件 / `Tools3000_WindowKit.exe` 預設完全關閉，開啟前零背景處理程序）。
-- **處理程序隔離、當機防連坐與 WAL 復原**：重型或高風險子系統與核心 `Tools3000.exe` 微核心實體解耦 —— UI 介面執行於最小權限 Medium-IL 的 `Tools3000_GpuiHost.exe`（即使核心提權執行，仍完整保留全域原生拖放）、視窗管理位於 `Tools3000_WindowKit.exe`、NTFS/SMB 索引位於 `Tools3000_Service.exe`，而高風險第三方 Shell/COM 呼叫以及離線 OCR / 錄影 / 編碼任務均於隔離的短命 Worker 中執行（閒置 0 MB），絕不會凍結或拖垮主程式。桌面貼圖與螢幕演播室均會持久化 WAL 當機復原快照，意外結束亦能自動還原工作成果。
+- **關閉即零成本**：每個模組皆設獨立開關，停用的模組產生 **0 個處理程序、0 個掛鉤與 0 MB 記憶體**（例如按需視窗管理套件預設完全關閉，開啟前零掛鉤零背景佔用）。
+- **處理程序隔離、當機防連坐與 WAL 復原**：重型或高風險子系統與核心 `Tools3000.exe` 微核心實體解耦 —— UI 介面執行於最小權限 Medium-IL 的 `Tools3000_GpuiHost.exe`（即使核心提權執行，仍完整保留全域原生拖放）、硬體浮層與按需視窗管理位於 `Tools3000_Overlay.exe`、NTFS/SMB 索引位於 `Tools3000_Service.exe`，而高風險第三方 Shell/COM 呼叫以及離線 OCR / 錄影 / 編碼任務均於隔離的短命 `Tools3000_Worker.exe` 中執行（閒置 0 MB），絕不會凍結或拖垮主程式。桌面貼圖與螢幕演播室均會持久化 WAL 當機復原快照，意外結束亦能自動還原工作成果。
 - **純原生零 WebView2、Ed25519 驗簽與冷路徑記憶體回收**：自 v1.7.0 起零 Electron 且零 WebView2 執行期；應用內更新採用官方 Ed25519 清單簽章驗證，真可攜模式 100% 零洩漏封裝於 `data/` 內，並透過冷路徑 `trimWorkingSet` 機制在重型任務結束後將閒置實體記憶體歸還 Windows。
 
 ### 2. 為什麼建議以系統管理員身分執行？沒有系統管理員權限也能用嗎？
@@ -167,12 +167,12 @@ Tools3000 遵守嚴格非侵入原則：**絕不寫入 `C:\Windows\Fonts`、絕�
 <details>
 <summary><b>為什麼我打造了 Tools3000</b> —— 以單一高內聚原生套件取代雜亂的系統匣工具群</summary>
 <br />
-身為 Everything 十多年重度使用者，過去在 Snipaste、FastStone、ShareX、Ditto、WGestures、AutoHotkey、PowerToys 與 Picasa 之間反覆切換，飽受系統匣雜亂、掛鉤衝突、看圖廣告與 Electron 膨脹所苦。從零以 C++20 + Rust 親手打造並每日深度自用至今，現在我的系統匣裡只剩下 Tools3000 這一款效率工具。隨時歡迎提交錯誤回報與 Pull Request（無論人工或 AI 協作）。
+身為 Everything 十多年重度使用者，過去在 Snipaste、FastStone、ShareX、Ditto、WGestures、AutoHotkey、PowerToys 與 Picasa 之間反覆切換，飽受系統匣雜亂、掛鉤衝突、看圖廣告與 Electron 膨脹所苦。從零以純原生 Rust 親手打造並每日深度自用至今，現在我的系統匣裡只剩下 Tools3000 這一款效率工具。隨時歡迎提交錯誤回報與 Pull Request（無論人工或 AI 協作）。
 </details>
 
 - **回饋與共創**：點擊設定視窗左下角 **`問題回饋`** 即可體驗雙通道回報（**GitHub Issue** 或 **免登入即時送出**），具備 10 項本機隱私自動脫敏規則與 `Ctrl+V` 多圖附件；或直接提交 **[Bug Report](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)** / **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)** / **[Discussion](https://github.com/yuan278501381/Tools3000/discussions)**。
 - **支持與贊助**：Tools3000 堅持 100% 免費、GPL-3.0 開源、無廣告且離線優先。若它每天為您省下時間，歡迎自願於 **[愛發電 (Afdian)](https://ifdian.net/a/tools3000)** 協助負擔網域、基礎設施與 AI 開發成本（支援微信支付、支付寶、國際信用卡與 PayPal）。
-- **開源致謝**：Free code signing provided by **[SignPath.io](https://signpath.io/)** / **[SignPath Foundation](https://signpath.org/)**. 感謝 **[GPUI](https://www.gpui.rs/)**、**[Slint](https://slint.dev/)**、**[FFmpeg](https://ffmpeg.org/)**、**[OpenCV](https://opencv.org/)**、**[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 帶來的互動靈感。
+- **開源致謝**：Free code signing provided by **[SignPath.io](https://signpath.io/)** / **[SignPath Foundation](https://signpath.org/)**. 感謝 **[GPUI](https://www.gpui.rs/)**、**[FFmpeg](https://ffmpeg.org/)**、**[Lua](https://www.lua.org/)**、**[ONNX Runtime](https://onnxruntime.ai/)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 帶來的互動靈感。
 - **文件與授權**：**[全功能目錄](../FEATURES.md)** · **[開發者指南](../DEVELOPER.md)** · **[純原生架構](../ARCHITECTURE_V2_NATIVE.md)** · **[PRIVACY.md](../PRIVACY.md)** · **[SECURITY.md](../../.github/SECURITY.md)** · **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)** · 採 **[GNU GPL v3.0](../../LICENSE)** 授權釋出（附 [Windows 系統連結豁免](../../LICENSE-EXCEPTION.md)）。
 
 <p align="center">

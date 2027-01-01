@@ -6,9 +6,9 @@
     "navMcp": "MCP e Kernel",
     "navCompare": "Comparar",
     "navReleases": "Versões",
-    "heroBadge": "v1.7.18 Lançada · C++20 e Rust 100% nativos · Zero Electron / WebView2 · GPL-3.0",
+    "heroBadge": "v1.7.26 Lançada · Rust 2024 100% nativo (GPUI & Direct2D) · Zero Electron / WebView2 · GPL-3.0",
     "heroTitle": "28 ferramentas avançadas e granulares para Windows.<br /><span class=\"grad\">Um microkernel nativo de ~7.6 MB.</span>",
-    "heroSub": "Substitua utilitários espalhados sem inchaço — 100% nativo em C++20 e Rust (zero Electron, zero WebView2), com cada módulo alternável de forma independente (0 RAM quando desligado). Escolha apenas o que precisa: busca instantânea em NTFS e SMB/NAS/UNC (+ DOpus 13 IPC, GPUI QuickLook e MCP de 350 KB), Fluxos de ação 2.0 e Super Painel por aplicativo (execução ao soltar + Alt+Arraste esquerdo), remapeador de mouse e teclado em grupos multi-app (incl. F13–F24), Captura com rolagem 2.0 omnidirecional e bancada de colagem, Expansor de texto (curingas/regex e execução de scripts), OCR offline de 50 idiomas e Tradutor independente, fixações e Estúdio com recuperação contra travamentos, lixeira da área de transferência, salto Ctrl+G (incl. WPS), isolamento Shell/COM fora de processo com host Medium-IL e modo portátil sem vazamentos.",
+    "heroSub": "Substitua utilitários espalhados sem inchaço — 100% Rust 2024 nativo (zero Electron, zero WebView2), com cada módulo alternável de forma independente (0 RAM quando desligado). Escolha apenas o que precisa: busca instantânea em NTFS e SMB/NAS/UNC (+ DOpus 13 IPC, GPUI QuickLook e MCP de 350 KB), Fluxos de ação 2.0 e Super Painel por aplicativo (execução ao soltar + Alt+Arraste esquerdo), remapeador de mouse e teclado em grupos multi-app (incl. F13–F24), Captura com rolagem 2.0 omnidirecional e bancada de colagem, Expansor de texto (curingas/regex e execução de scripts), OCR offline de 50 idiomas e Tradutor independente, fixações e Estúdio com recuperação contra travamentos, lixeira da área de transferência, salto Ctrl+G (incl. WPS), isolamento Shell/COM fora de processo com host Medium-IL e modo portátil sem vazamentos.",
     "dlInstaller": "Baixar instalador (v1.7.18)",
     "dlPortable": "ZIP portátil (sem instalação)",
     "viewSource": "Favoritar no GitHub",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones e Espaços de trabalho",
-      "cap": "Motor opcional Rust + Slint Fluent (0 VRAM, 0 RAM quando desligado): ladrilhamento magnético SnapZones, central de Espaços de trabalho para pastas/IDEs e Alt+Tab Fluent (salto 1–9)."
+      "cap": "Motor opcional em Rust puro + Direct2D/DComp (0 VRAM, 0 RAM quando desligado): ladrilhamento magnético SnapZones, central de Espaços de trabalho para pastas/IDEs e Alt+Tab Fluent (salto 1–9)."
     },
     "gesture": {
       "title": "Gestos do mouse e scripts Lua",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "Suíte nativa de janelas: SnapZones, Espaços de trabalho e Alt+Tab",
-      "desc": "Motor opcional Rust + Slint Fluent (0 VRAM, 0 RAM quando desligado): ladrilhamento SnapZones em camada dupla, central de Espaços de trabalho sensível a projetos e Alt+Tab Fluent (salto 1–9) + Alt+`.",
+      "desc": "Motor opcional em Rust puro + Direct2D/DComp (0 VRAM, 0 RAM quando desligado): ladrilhamento SnapZones em camada dupla, central de Espaços de trabalho sensível a projetos e Alt+Tab Fluent (salto 1–9) + Alt+`.",
       "tags": [
         "SnapZones",
         "Central de Espaços",

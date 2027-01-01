@@ -6,9 +6,9 @@
     "navMcp": "MCP 및 커널",
     "navCompare": "비교",
     "navReleases": "릴리스",
-    "heroBadge": "v1.7.18 출시 · 100% 네이티브 C++20 & Rust · Electron / WebView2 미사용 · GPL-3.0",
+    "heroBadge": "v1.7.26 출시 · 100% 순수 Rust 2024 (GPUI & Direct2D) · Electron / WebView2 미사용 · GPL-3.0",
     "heroTitle": "28가지 세분화된 Windows 파워 도구.<br /><span class=\"grad\">단 ~7.6 MB의 네이티브 마이크로커널.</span>",
-    "heroSub": "무거운 올인원 없이 흩어진 유틸리티를 대체하세요 — 100% 순수 네이티브 C++20 & Rust(Electron/WebView2 제로)로 모든 모듈을 개별 전환할 수 있습니다(끄면 RAM 0). 필요한 기능만 선택하세요: NTFS 및 SMB/NAS/UNC 즉시 검색(+ DOpus 13 IPC, GPUI QuickLook, 350 KB MCP), 액션 워크플로 2.0 및 앱별 슈퍼 패널(영역 해제 즉시 실행 + Alt+좌클릭 드래그), 다중 앱 그룹 마우스·키보드 리매핑(F13–F24 포함), 스크롤 캡처 2.0(전방향 되돌아가기 보완) 및 콜라주 작업대, 텍스트 확장기(와일드카드/정규식 및 스크립트 실행), 50개 언어 오프라인 OCR 및 독립 멀티 엔진 번역기, 충돌 자동 복구 핀·스튜디오, 클립보드 휴지통, WPS 지원 Ctrl+G 대화상자 이동, Medium-IL 및 외부 프로세스 Shell/COM 격리, 무누출 포터블 모드.",
+    "heroSub": "무거운 올인원 없이 흩어진 유틸리티를 대체하세요 — 100% 순수 Rust 2024(Electron/WebView2 제로)로 모든 모듈을 개별 전환할 수 있습니다(끄면 RAM 0). 필요한 기능만 선택하세요: NTFS 및 SMB/NAS/UNC 즉시 검색(+ DOpus 13 IPC, GPUI QuickLook, 350 KB MCP), 액션 워크플로 2.0 및 앱별 슈퍼 패널(영역 해제 즉시 실행 + Alt+좌클릭 드래그), 다중 앱 그룹 마우스·키보드 리매핑(F13–F24 포함), 스크롤 캡처 2.0(전방향 되돌아가기 보완) 및 콜라주 작업대, 텍스트 확장기(와일드카드/정규식 및 스크립트 실행), 50개 언어 오프라인 OCR 및 독립 멀티 엔진 번역기, 충돌 자동 복구 핀·스튜디오, 클립보드 휴지통, WPS 지원 Ctrl+G 대화상자 이동, Medium-IL 및 외부 프로세스 Shell/COM 격리, 무누출 포터블 모드.",
     "dlInstaller": "설치 파일 다운로드 (v1.7.18)",
     "dlPortable": "포터블 ZIP (무설치)",
     "viewSource": "GitHub에서 Star 누르기",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones 및 작업 공간",
-      "cap": "선택형(Opt-in) Rust + Slint Fluent 엔진(VRAM 0, 꺼짐 시 RAM 0): SnapZones 자석 타일링, 폴더/IDE 작업 공간 허브 및 Fluent Alt+Tab(1–9 빠른 이동)."
+      "cap": "선택형(Opt-in) 순수 Rust + Direct2D/DComp 엔진(VRAM 0, 꺼짐 시 RAM 0): SnapZones 자석 타일링, 폴더/IDE 작업 공간 허브 및 Fluent Alt+Tab(1–9 빠른 이동)."
     },
     "gesture": {
       "title": "마우스 제스처 및 Lua 스크립트",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "네이티브 창 관리자 스위트: SnapZones, 작업 공간 및 Alt+Tab",
-      "desc": "선택형 Rust + Slint Fluent 엔진(VRAM 0, 꺼짐 시 RAM 0): 이중 레이어 SnapZones 타일링, 프로젝트 인식 작업 공간 허브 및 Fluent Alt+Tab(1–9 이동) + Alt+`.",
+      "desc": "선택형 순수 Rust + Direct2D/DComp 엔진(VRAM 0, 꺼짐 시 RAM 0): 이중 레이어 SnapZones 타일링, 프로젝트 인식 작업 공간 허브 및 Fluent Alt+Tab(1–9 이동) + Alt+`.",
       "tags": [
         "SnapZones",
         "작업 공간 허브",

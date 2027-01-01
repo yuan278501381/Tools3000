@@ -6,7 +6,7 @@
 
 ## 一、Windows Server 多管理员并发会话隔离架构
 
-在 Windows Server 上，常存在本地物理控制台（Session 1）与多个远程桌面（RDP Session 2/3）甚至同一 `Administrator` 账号同时登录的场景。自 **v1.7.0 彻底物理移除 WebView2** 后，Tools3000 全套界面均运行在纯原生进程（`Tools3000.exe`、`Tools3000_GpuiHost.exe`、`Tools3000_WindowKit.exe`）中，天然彻底消除历史 Chromium/WebView2 用户数据目录互斥锁冲突，依托 **三层轻量会话隔离与原子持久化架构** 实现零冲突、零僵尸锁、零磁盘膨胀的多会话并发。
+在 Windows Server 上，常存在本地物理控制台（Session 1）与多个远程桌面（RDP Session 2/3）甚至同一 `Administrator` 账号同时登录的场景。自 **v1.7.0 彻底物理移除 WebView2** 后，Tools3000 全套界面均运行在纯原生 Rust 进程（`Tools3000.exe`、`Tools3000_GpuiHost.exe`、`Tools3000_Overlay.exe`）中，天然彻底消除历史 Chromium/WebView2 用户数据目录互斥锁冲突，依托 **三层轻量会话隔离与原子持久化架构** 实现零冲突、零僵尸锁、零磁盘膨胀的多会话并发。
 
 ```mermaid
 flowchart TD
@@ -18,16 +18,16 @@ flowchart TD
     UI2 --> Shared
 ```
 
-### 核心设计要点 (`src/core/utils/SessionIsolation.{h,cpp}`)
+### 核心设计要点 (`crates/t3k-isolation/src/`, `crates/t3k-config/src/`)
 
 1. **会话级单实例互斥体 (`Local\Tools3000_SingleInstance_Mutex`)**：
    - 同一个登录会话内严格保持 100% 单实例，并支持 UAC 提权/降权场景下的 `--restart-pid` 互斥体交接（杜绝双托盘图标）；
-   - 不同登录会话之间在 Windows 内核命名空间 `\Sessions\<SessionId>\BaseNamedObjects` 中天然物理隔离，各自拥有独立托盘、全局热键、截图录屏与 GPUI/Slint 原生界面，互不阻塞。
+   - 不同登录会话之间在 Windows 内核命名空间 `\Sessions\<SessionId>\BaseNamedObjects` 中天然物理隔离，各自拥有独立托盘、全局热键、截图录屏与 GPUI + Direct2D/DComp 纯原生界面，互不阻塞。
 2. **零浏览器 Profile 锁冲突（纯原生优势）**：
-   - `Tools3000_GpuiHost.exe`（Rust GPUI 0.3）、`Tools3000_ClipboardUi.dll` 与 `Tools3000_WindowKit.exe`（Rust Slint）均为纯原生进程，不依赖 `msedgewebview2.exe` 单例数据目录锁，同一账号跨 Console + 多路 RDP 并发启动可直接瞬开、零副槽位磁盘复制开销；
+   - `Tools3000_GpuiHost.exe`（Rust GPUI 0.3）、`Tools3000_Overlay.exe` 与 `Tools3000_Worker.exe`（Rust Direct2D/DComp）均为纯原生进程，不依赖 `msedgewebview2.exe` 单例数据目录锁，同一账号跨 Console + 多路 RDP 并发启动可直接瞬开、零副槽位磁盘复制开销；
    - *v1.6.x 历史归档*：旧版本曾通过 `acquireWebViewProfileSlot` 维护最多 15 个 `webview2_data_slot_*` 内核租约以绕过 WebView2 数据目录独占锁；该历史机制已随 v1.7.0 彻底移除 WebView2 而自然退役。
-3. **跨进程共享配置与统计防踩踏 (`AtomicFile.h`, `ConfigManager.cpp`, `StatsManager.cpp`)**：
-   - 统一收敛至 `WinUtils::atomicWriteFileWithFlush`（PID + TID 唯一临时文件名 + `FlushFileBuffers` + `MoveFileExW` 针对 `ERROR_SHARING_VIOLATION` 的短退避重试）；
+3. **跨进程共享配置与统计防踩踏 (`crates/t3k-config/src/`, `crates/t3k-stats/src/`)**：
+   - 统一收敛至 `t3k-config` / `t3k-system` 原子落盘原语（PID + TID 唯一临时文件名 + 刷盘与 `ERROR_SHARING_VIOLATION` 短退避重试）；
    - 诊断日志 `tools3000.log` 采用 `FILE_APPEND_DATA` + 全共享模式安全追加，并在启动日志中显式记录 `sessionId` 方便排障。
 
 ---

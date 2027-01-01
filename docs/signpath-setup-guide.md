@@ -24,7 +24,7 @@
    * **License**: `GPL-3.0 License`
    * **Maintainer / Organization**: `Yy1 (yuan278501381)`
    * **Project Description**:
-     > Tools3000 is an open-source, lightweight Windows productivity toolkit built with modern C++20 and React. It provides system-wide mouse gestures, screen capture/recording with real-time keycast overlays, and high-performance file indexing services.
+     > Tools3000 is an open-source, lightweight Windows productivity toolkit built with pure Rust 2024 (GPUI 0.3 + Direct2D/DComp). It provides system-wide mouse gestures, screen capture/recording with real-time keycast overlays, and high-performance file indexing services.
    * **Artifacts to be signed**: `Windows Inno Setup Installers (*.exe) and standalone PE binaries (*.exe, *.dll)`
 3. **审核周期**：
    SignPath 基金会团队通常在 **3 ~ 7 个工作日** 内完成人工审核，并通过邮件发送批准通知与邀请链接。
@@ -60,7 +60,7 @@
 | `SIGNPATH_API_TOKEN` | 在 SignPath 控制台生成的 CI/CD API 访问密钥 | `sp_token_xxxxxxxxxxxx` |
 | `SIGNPATH_ORGANIZATION_ID` | 您的 SignPath 组织唯一 UUID | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` |
 
-> 🔒 **安全性保障**：GitHub Secrets 仅在受保护的工作流中作为内存环境变量解密传递，绝不会被输出到构建日志或公开给分支 PR。
+> **[安全保障]**：GitHub Secrets 仅在受保护的工作流中作为内存环境变量解密传递，绝不会被输出到构建日志或公开给分支 PR。
 
 ---
 
@@ -75,7 +75,7 @@
    ```
 2. **云端全自动流水线流转**：
    - GitHub Actions 启动全新的 `windows-latest` 纯净虚拟机；
-   - 自动拉取依赖、编译 C++ 核心与前端、跑通 284+ 项单元测试；
+   - 自动拉取依赖、编译纯 Rust 2024 工作区并跑通全量单元/门禁测试；
    - 自动生成初始安装包 `Tools3000-Setup.exe`；
    - 调用 `signpath/github-action-submit-signing-request@v2` 将安装包安全提交至 SignPath 云端 HSM；
    - SignPath 在硬件安全模块中为安装包盖上权威 CA 的正规商业数字签名，并打上 DigiCert RFC 3161 时间戳；

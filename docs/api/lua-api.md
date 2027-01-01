@@ -1,7 +1,7 @@
 # Tools3000 — Lua 脚本 API 参考
 
 手势动作可绑定到 Lua 脚本（动作类型选择 **Lua 脚本**）。脚本运行在内置的
-Lua 5.4 沙箱中（基于 [sol2](https://github.com/ThePhD/sol2)）。所有原生能力通过
+Lua 5.4 运行时中（基于 `mlua`）。所有原生能力通过
 全局表 `easy` 暴露（`tools3000` 与旧名 `tools3000` 为其别名，向后兼容）。
 
 > 沙箱：已开放 `base / string / math / table / coroutine / utf8 / os(受限)`。
@@ -94,7 +94,7 @@ Delete/Backspace/Home/End/Left/Right/Up/Down/PageUp/PageDown/Insert`；单个字
 | `easy.ui.toast(msg)` | 信息提示框 |
 | `easy.ui.notify(title, msg)` | 带标题的提示框 |
 | `easy.ui.confirm(msg)` | 是/否确认框，返回 `true`/`false` |
-| `easy.ui.inputBox(prompt)` | 简易输入（当前回填剪贴板内容，后续接入 WebView 弹窗） |
+| `easy.ui.inputBox(prompt)` | 简易输入（当前回填剪贴板内容，支持原生 GPUI 弹窗交互） |
 
 ## easy.url — URL 编解码
 | 函数 | 说明 |

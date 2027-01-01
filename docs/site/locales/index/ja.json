@@ -6,9 +6,9 @@
     "navMcp": "MCP とカーネル",
     "navCompare": "比較",
     "navReleases": "リリース",
-    "heroBadge": "v1.7.18 リリース · 純ネイティブ C++20 & Rust · Electron / WebView2 不使用 · GPL-3.0",
+    "heroBadge": "v1.7.26 リリース · 100% 純 Rust 2024 (GPUI & Direct2D) · Electron / WebView2 不使用 · GPL-3.0",
     "heroTitle": "28 種の緻密な Windows パワーツール。<br /><span class=\"grad\">1 つの ~7.6 MB ネイティブマイクロカーネル。</span>",
-    "heroSub": "肥大化なしで乱立したユーティリティを置き換え — 100% 純ネイティブ C++20 & Rust（Electron / WebView2 ゼロ）、各モジュールを個別に切り替え可能（オフ時は 0 RAM）。必要なものだけを選択：高速 NTFS ＆ SMB/NAS/UNC 検索（+ DOpus 13 IPC・GPUI QuickLook・350 KB MCP）、アクションフロー 2.0 ＆ アプリ別スーパーパネル（範囲選択リリース即実行 + Alt+左ドラッグ）、マルチアプリ対応マウス・キーボードリマップ（F13–F24 対応）、スクロールキャプチャ 2.0（全方向バックトラック補完）＆ コラージュ作業台、テキスト展開（ワイルドカード/正規表現 ＆ スクリプト実行）、50 言語オフライン OCR ＆ 単体マルチエンジン翻訳、ピン・録画スタジオのクラッシュ自動復旧、クリップボードごみ箱、WPS 対応 Ctrl+G ダイアログジャンプ、Medium-IL ＆ プロセス外 Shell/COM 隔離、完全ポータブルモード。",
+    "heroSub": "肥大化なしで乱立したユーティリティを置き換え — 100% 純 Rust 2024（Electron / WebView2 ゼロ）、各モジュールを個別に切り替え可能（オフ時は 0 RAM）。必要なものだけを選択：高速 NTFS ＆ SMB/NAS/UNC 検索（+ DOpus 13 IPC・GPUI QuickLook・350 KB MCP）、アクションフロー 2.0 ＆ アプリ別スーパーパネル（範囲選択リリース即実行 + Alt+左ドラッグ）、マルチアプリ対応マウス・キーボードリマップ（F13–F24 対応）、スクロールキャプチャ 2.0（全方向バックトラック補完）＆ コラージュ作業台、テキスト展開（ワイルドカード/正規表現 ＆ スクリプト実行）、50 言語オフライン OCR ＆ 単体マルチエンジン翻訳、ピン・録画スタジオのクラッシュ自動復旧、クリップボードごみ箱、WPS 対応 Ctrl+G ダイアログジャンプ、Medium-IL ＆ プロセス外 Shell/COM 隔離、完全ポータブルモード。",
     "dlInstaller": "インストーラーをダウンロード (v1.7.18)",
     "dlPortable": "ポータブル ZIP (インストール不要)",
     "viewSource": "GitHub で Star を付ける",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones ＆ ワークスペース",
-      "cap": "オプトイン式 Rust + Slint Fluent エンジン（オフ時 0 VRAM、0 RAM）：SnapZones 磁気タイリング、フォルダ/IDE 対応ワークスペースハブ、Fluent Alt+Tab（1–9 ジャンプ）。"
+      "cap": "オプトイン式純 Rust + Direct2D/DComp エンジン（オフ時 0 VRAM、0 RAM）：SnapZones 磁気タイリング、フォルダ/IDE 対応ワークスペースハブ、Fluent Alt+Tab（1–9 ジャンプ）。"
     },
     "gesture": {
       "title": "マウスジェスチャー ＆ Lua スクリプト",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "ネイティブウィンドウ管理スイート：SnapZones、ワークスペース ＆ Alt+Tab",
-      "desc": "オプトイン式 Rust + Slint Fluent エンジン（オフ時 0 VRAM、0 RAM）：2 層 SnapZones タイリング、プロジェクト認識ワークスペースハブ、Fluent Alt+Tab（1–9 ジャンプ）+ Alt+`。",
+      "desc": "オプトイン式純 Rust + Direct2D/DComp エンジン（オフ時 0 VRAM、0 RAM）：2 層 SnapZones タイリング、プロジェクト認識ワークスペースハブ、Fluent Alt+Tab（1–9 ジャンプ）+ Alt+`。",
       "tags": [
         "SnapZones",
         "ワークスペースハブ",

@@ -25,7 +25,7 @@ $env:TOOLS3000_SIGNING_PASSWORD = "由CI密钥存储注入"
 
 ## 随包材料
 
-每次打包会从当前构建的 vcpkg 状态文件、固定版本 WebView2 SDK 和 `ui/package-lock.json` 生成：
+每次打包会从当前构建的 Cargo 工作区依赖（`Cargo.lock`）生成：
 
 - `THIRD_PARTY_NOTICES.txt`：第三方许可证和通知正文；
 - `SBOM.spdx.json`：SPDX 2.3 软件物料清单；

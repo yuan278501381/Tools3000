@@ -4,7 +4,7 @@
 
 # Tools3000
 
-**가볍고 100% 순수 네이티브 Windows 올인원 데스크톱 생산성 스위트 — C++20 & Rust(GPUI 0.3 / Slint / Direct2D) 기반, Electron 및 WebView2 제로**
+**가볍고 100% 순수 Rust 네이티브 Windows 올인원 데스크톱 생산성 스위트 — Rust 2024(GPUI 0.3 + Direct2D/DComp) 기반, Electron 및 WebView2 제로**
 
 [English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **한국어** · [Русский](README.ru.md) · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)<br />
 [Deutsch](README.de.md) · [Français](README.fr.md) · [Polski](README.pl.md) · [Türkçe](README.tr.md) · [Tiếng Việt](README.vi.md) · [Italiano](README.it.md) · [Bahasa Indonesia](README.id.md) · [العربية](README.ar.md)
@@ -25,7 +25,7 @@
 
 <br />
 
-Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·앱·명령·북마크·웹 검색 및 퀵 런치 허브(Directory Opus 13 Everything IPC, 탐색기 바로 입력 검색, CLI & 로컬 AI MCP 포함), 문서 본문 검색, 네이티브 QuickLook 미리보기(탐색기 / DOpus 13 / 360 데스크톱 지원), 휴지통 복구가 포함된 영구 클립보드 기록, AI 플래닝 지원 네이티브 To Do, 독립 멀티 엔진 번역기, 액션 워크플로 2.0 및 앱별 슈퍼 패널(영역 선택 후 놓는 즉시 실행 및 `Alt + 좌클릭 드래그` 투명 트리거), 와일드카드/정규식 및 스크립트 실행 지원 텍스트 확장기, 선택형 창 관리자(SnapZones / 워크스페이스 / Fluent Alt+Tab), 마우스 및 키보드 리매퍼(다중 앱 그룹 및 `F13–F24` 지원), 파일 대화상자 빠른 이동(WPS 포함), 비상주 파일 잠금 해제기, 스크롤 캡처 2.0(양방향/전방향 되돌아가기 보완) 및 콜라주 워크벤치, 정밀 주석 및 120Hz 화면 고정 핀(GIF 재생 및 제자리 재주석 지원), 50개 언어 오프라인 OCR 및 1:1 원위치 번역, 자동 줌 화면 녹화 스튜디오, 전역 마우스/로커 제스처 및 8구역 다중 모니터 핫 코너, 선택형 `<2 MB` 단독 실행 Rust Picasa 사진 뷰어**를 하나의 일관된 Windows 네이티브 스위트로 통합했습니다. 모든 화면을 **C++20 + Rust(GPUI 0.3 / Slint / Direct2D)**로 100% 네이티브 구현해 **Electron과 WebView2 런타임 오버헤드가 전혀 없으며**, 최소 권한 Medium-IL UI 호스팅, 프로세스 외부 Shell/COM 충돌 격리, 핀/스튜디오 자동 충돌 복구, 완전 무누수 포터블 모드, 16개 언어 UI(아랍어 RTL 포함), `x64` / `ARM64` 및 Windows Server 다중 세션 환경을 완벽히 지원합니다.
+Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·앱·명령·북마크·웹 검색 및 퀵 런치 허브(Directory Opus 13 Everything IPC, 탐색기 바로 입력 검색, CLI & 로컬 AI MCP 포함), 문서 본문 검색, 네이티브 QuickLook 미리보기(탐색기 / DOpus 13 / 360 데스크톱 지원), 휴지통 복구가 포함된 영구 클립보드 기록, AI 플래닝 지원 네이티브 To Do, 독립 멀티 엔진 번역기, 액션 워크플로 2.0 및 앱별 슈퍼 패널(영역 선택 후 놓는 즉시 실행 및 `Alt + 좌클릭 드래그` 투명 트리거), 와일드카드/정규식 및 스크립트 실행 지원 텍스트 확장기, 선택형 창 관리자(SnapZones / 워크스페이스 / Fluent Alt+Tab), 마우스 및 키보드 리매퍼(다중 앱 그룹 및 `F13–F24` 지원), 파일 대화상자 빠른 이동(WPS 포함), 비상주 파일 잠금 해제기, 스크롤 캡처 2.0(양방향/전방향 되돌아가기 보완) 및 콜라주 워크벤치, 정밀 주석 및 120Hz 화면 고정 핀(GIF 재생 및 제자리 재주석 지원), 50개 언어 오프라인 OCR 및 1:1 원위치 번역, 자동 줌 화면 녹화 스튜디오, 전역 마우스/로커 제스처 및 8구역 다중 모니터 핫 코너, 선택형 `<2 MB` 단독 실행 Rust Picasa 사진 뷰어**를 하나의 일관된 Windows 네이티브 스위트로 통합했습니다. 모든 화면과 코어를 **순수 Rust 2024(GPUI 0.3 + Direct2D/DComp)**로 100% 네이티브 구현해 **Electron과 WebView2 런타임 오버헤드가 전혀 없으며**, 최소 권한 Medium-IL UI 호스팅, 프로세스 외부 Shell/COM 충돌 격리, 핀/스튜디오 자동 충돌 복구, 완전 무누수 포터블 모드, 16개 언어 UI(아랍어 RTL 포함), `x64` / `ARM64` 및 Windows Server 다중 세션 환경을 완벽히 지원합니다.
 
 > **빠른 설치** — **[설치 프로그램 `.exe` / 포터블 `.zip` (최신 릴리스)](https://github.com/yuan278501381/Tools3000/releases/latest)**를 내려받거나 **Scoop**으로 설치하세요 (`winget install Yy1.Tools3000` 매니페스트는 [`packaging/winget/`](../../packaging/winget/)에 포함):
 > ```powershell
@@ -48,7 +48,7 @@ Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·�
 | **캡처, 핀 및 스튜디오** | `F1` 스마트 스냅 주석(채움/속빈 테이퍼 화살표, 스마트 지우개, 가는 선/찢어진 가장자리 뷰티 셸, 반투명 유리 UI), **스크롤 캡처 2.0**(세로/가로/전방향 되돌아가기 보완 + 뷰포트 레이더) 및 **콜라주 워크벤치**, `F3` 120Hz 테두리 없음/그룹화 핀(제자리 재주석, `Alt+휠` 1% 줌, GIF 재생, 충돌 복구 및 `Shift+F3` 휴지통), 워터마크 없는 자동 줌 스튜디오(MP4 / GIF / WebP) |
 | **OCR 및 번역** | 50개 언어 로컬 PP-OCRv6 오프라인 OCR(저속 GPU 자동 강등, 표 Markdown/CSV, 텍스트 창 원클릭 번역 + 선택형 멀티모달 Vision OCR), 깔끔한 1:1 스크린샷 원위치 번역, 독립 멀티 엔진 GPUI 번역기(`Alt + Shift + T`: Claude / BYOK / Ollama / 용어집 / Anki) |
 | **워크플로, 클립보드 및 입력** | **액션 워크플로 2.0** 및 **앱별 슈퍼 패널**(영역 선택 후 놓는 즉시 실행, `Alt + 좌클릭 드래그` 투명 트리거 및 실시간 샌드박스), `Alt + V` / `Win + V` 5,000개 Rust 클립보드(휴지통 및 카테고리별 밀도), 네이티브 To Do(`Alt + Shift + D`, AI 플래닝 및 MS To Do 동기화), **텍스트 확장기**(15종 매크로, 와일드카드/정규식 및 스크립트 실행), 전역 마우스/로커 제스처, **8구역 핫 코너**, **마우스 및 키보드 리매퍼**(다중 앱 그룹 및 `F13–F24`) |
-| **창 관리, 복원력 및 뷰어** | 선택형 Rust + Slint 창 관리자(SnapZones + 휠 레이아웃 전환, 검증된 워크스페이스, Fluent `Alt+Tab` / ``Alt+` `` — 끄면 RAM 0), **Medium-IL UI + 프로세스 외부 Shell/COM 격리 + 진정한 포터블 모드**, 비상주 파일 잠금 해제기, `Ctrl` 두 번 누르기 2.2x 실시간 발표 확대 및 Keycast, `<2 MB` 단독 Rust Picasa 뷰어(네이티브 인쇄 지원) |
+| **창 관리, 복원력 및 뷰어** | 선택형 순수 Rust + Direct2D/DComp 창 관리자(SnapZones + 휠 레이아웃 전환, 검증된 워크스페이스, Fluent `Alt+Tab` / ``Alt+` `` — 끄면 훅/RAM 0), **Medium-IL UI + 프로세스 외부 Shell/COM 격리 + 진정한 포터블 모드**, 비상주 파일 잠금 해제기, `Ctrl` 두 번 누르기 2.2x 실시간 발표 확대 및 Keycast, `<2 MB` 단독 Rust Picasa 뷰어(네이티브 인쇄 지원) |
 
 <table>
   <tr>
@@ -89,7 +89,7 @@ Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·�
 | **Picasa / FastStone** | 선택형 `<2 MB` 단독 Rust+D2D 뷰어(41종 포맷, 4K HiDPI, **네이티브 인쇄**, `Ctrl+Shift+O` OCR) | 전체 앨범 카탈로그 관리, 얼굴 인식 또는 일괄 RAW 편집 |
 | **Listary / File Locksmith** | `Ctrl+G` / `Ctrl+Shift+G` 열기/저장, **WPS** 및 WinRAR 대화상자 이동, **탐색기 바로 입력 검색** 및 퀵 런치 허브; RAM 0 파일 잠금 해제기 | Listary 외부 플러그인 생태계 전체 또는 커널 드라이버 수준 핸들 포렌식 |
 | **Espanso / AHK 상용구** | 시각적 GUI 텍스트 확장기(15종 매크로, **와일드카드/정규식 트리거 및 스크립트 stdout 실행**, CJK 문장부호 일치, 비밀번호 관리자 건너뛰기) | 대화형 YAML 폼 또는 Linux/macOS 크로스 OS 설정 동기화 |
-| **PowerToys (창 관리/Peek)** | 선택형 Rust+Slint SnapZones(휠 전환), 검증된 워크스페이스, Fluent `Alt+Tab` 및 GPUI QuickLook(**탐색기 / DOpus 13 / 360 데스크톱**) | 틈새 PowerToys 운영 도구(MWB, Hosts/환경변수) 또는 i3 스타일 타일링 WM |
+| **PowerToys (창 관리/Peek)** | 선택형 순수 Rust+D2D SnapZones(휠 전환), 검증된 워크스페이스, Fluent `Alt+Tab` 및 GPUI QuickLook(**탐색기 / DOpus 13 / 360 데스크톱**) | 틈새 PowerToys 운영 도구(MWB, Hosts/환경변수) 또는 i3 스타일 타일링 WM |
 | **AutoHotkey / CapsLock+** | 선택형 시각적 **마우스 및 키보드 리매퍼**(**다중 앱 그룹**, `F13–F24`, `Caps+IJKL` 리더) 및 **원샷 `Alt+드래그` 워크플로**(끄면 훅 0) | 본격적인 프로그래밍 매크로 언어 또는 QMK/VIA 펌웨어 리매핑 |
 
 </details>
@@ -98,13 +98,13 @@ Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·�
 
 ## 실기 벤치마크
 
-네이티브 C++20 + Rust 마이크로커널 1개 vs 개별 유틸리티 8종 — **308만 개 실제 NTFS 파일** 환경에서 **Windows 11 하드웨어 40회 격리 실측** (Private WS, Private Commit, GPU VRAM 전면 공개):
+순수 네이티브 Rust 마이크로커널 1개 vs 개별 유틸리티 8종 — **308만 개 실제 NTFS 파일** 환경에서 **Windows 11 하드웨어 40회 격리 실측** (Private WS, Private Commit, GPU VRAM 전면 공개):
 
 <p align="center">
   <img src="https://assets.tools3000.org/images/compare/memory-showdown-en.svg" alt="Tools3000 vs 8 Separate Utilities: Real-Machine Isolated Memory Benchmark" width="100%" />
 </p>
 
-> **v1.7.0 순수 네이티브 아키텍처 안내**: 위 40회 격리 측정 결과는 Tools3000이 관리형 WebView2 호스트를 사용하던 **v1.5.7 / v1.6.x** 하드웨어 감사 수치를 그대로 보존한 것입니다 — 측정하지 않은 수치를 결코 지어내지 않습니다. **v1.7.0**에서는 모든 WebView2 / Edge 런타임을 물리적으로 제거하고 순수 네이티브 **Rust GPUI 0.3 + Slint + Direct2D**로 전환하여 과거 약 312 MB의 숨겨진 WebView2 커밋 점유와 155초 종료 대기를 완전히 없앴습니다. **[tools3000.org/compare.html](https://tools3000.org/compare.html?lang=en)**에서 인터랙티브하게 비교하거나 **[전체 40회 하드웨어 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
+> **순수 네이티브 아키텍처 안내**: 위 40회 격리 측정 결과는 Tools3000이 관리형 WebView2 호스트를 사용하던 **v1.5.7 / v1.6.x** 하드웨어 감사 수치를 그대로 보존한 것입니다 — 측정하지 않은 수치를 결코 지어내지 않습니다. 현재는 모든 WebView2 / Edge 런타임과 구형 C++/Slint 계층을 물리적으로 제거하고 **100% 순수 Rust 2024(GPUI 0.3 + Direct2D/DComp)**로 완전히 전환하여 과거 약 312 MB의 숨겨진 WebView2 커밋 점유와 155초 종료 대기를 완전히 없앴습니다. **[tools3000.org/compare.html](https://tools3000.org/compare.html?lang=en)**에서 인터랙티브하게 비교하거나 **[전체 40회 하드웨어 보고서](../BENCHMARK_AND_COMPARISON.md)**를 확인하세요.
 
 ---
 
@@ -121,7 +121,7 @@ Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·�
   - `SHA256SUMS.txt` — 모든 릴리스 파일의 암호화 체크섬.
   - **Pre-release / Beta 채널**: 조기 테스트 빌드는 GitHub Pre-release(`vX.Y.Z-beta.N`)로 배포되며 안정 버전 사용자에게 영향을 주지 않고 `설정 -> 정보 -> 업데이트 채널`에서 선택 전환할 수 있습니다.
 
-> **시스템 요구 사항**: Windows 10(1809+) / Windows 11 / Windows Server 2019–2025; `x64` 및 `ARM64` 소스 네이티브 지원 (GitHub Releases는 사전 빌드된 `x64` 제공; ARM64 기기는 [개발자 가이드](../DEVELOPER.md)에 따라 네이티브 빌드하거나 `x64` 실행 가능). **100% 순수 네이티브 C++20 + Rust(GPUI 0.3 / Slint / Direct2D) — Electron 및 WebView2 런타임이 전혀 필요하지 않습니다.** 16개 UI 언어(`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `ru-RU`, `pt-BR`, `es-ES`, `de-DE`, `fr-FR`, `pl-PL`, `tr-TR`, `vi-VN`, `it-IT`, `id-ID`, `ar-SA`)를 내장해 Windows 로캘에 자동 맞춤됩니다.
+> **시스템 요구 사항**: Windows 10(1809+) / Windows 11 / Windows Server 2019–2025; `x64` 및 `ARM64` 네이티브 빌드 지원 ([개발자 가이드](../DEVELOPER.md)에 따라 직접 빌드 가능). **100% 순수 Rust 2024(GPUI 0.3 + Direct2D/DComp) — Electron 및 WebView2 런타임이 전혀 필요하지 않습니다.** 16개 UI 언어(`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `ru-RU`, `pt-BR`, `es-ES`, `de-DE`, `fr-FR`, `pl-PL`, `tr-TR`, `vi-VN`, `it-IT`, `id-ID`, `ar-SA`)를 내장해 Windows 로캘에 자동 맞춤됩니다.
 
 ### 보안 검증 및 신뢰 안내
 
@@ -138,8 +138,8 @@ Tools3000은 **NTFS 및 SMB/NAS/UNC 공유·마운트 지점 초고속 파일·�
 
 ### 1. 내장 기능이 이렇게 많은데 서로 느려지거나 RAM이 부풀어 오르거나 함께 충돌하지 않나요?
 아니요. Tools3000은 **엄격한 모듈 격리와 유휴 부하 제로**를 중심으로 설계되었습니다:
-- **끄면 비용 제로**: 모든 모듈은 독립 토글을 가지며, 비활성화된 모듈은 **프로세스 0개, 훅 0개, RAM 0 MB**입니다 (예: 창 관리자 / `Tools3000_WindowKit.exe`는 기본으로 완전히 꺼져 있으며 사용자가 켜기 전까지 프로세스를 전혀 띄우지 않습니다).
-- **프로세스 격리, 충돌 봉쇄 및 WAL 복구**: 무겁거나 위험도가 높은 하위 시스템은 핵심 `Tools3000.exe` 마이크로커널과 물리적으로 분리됩니다 — UI 화면은 최소 권한 Medium-IL `Tools3000_GpuiHost.exe`에서 실행되며(코어가 관리자 권한으로 실행되어도 전역 드래그 앤 드롭 유지), 창 관리는 `Tools3000_WindowKit.exe`, NTFS/SMB 인덱싱은 `Tools3000_Service.exe`에서 실행되고, 고위험 서드파티 Shell/COM 호출과 오프라인 OCR / 녹화 / 인코딩 작업은 격리된 단명 워커(유휴 시 0 MB)에서 수행되어 핵심 앱을 멈추거나 함께 종료시키지 않습니다. 데스크톱 핀과 화면 녹화 스튜디오는 충돌 복구용 스냅샷을 저장해 예기치 않은 종료 후에도 작업을 복원합니다.
+- **끄면 비용 제로**: 모든 모듈은 독립 토글을 가지며, 비활성화된 모듈은 **프로세스 0개, 훅 0개, RAM 0 MB**입니다 (예: 선택형 창 관리자는 기본으로 완전히 꺼져 있으며 사용자가 켜기 전까지 훅이나 유휴 메모리를 전혀 사용하지 않습니다).
+- **프로세스 격리, 충돌 봉쇄 및 WAL 복구**: 무겁거나 위험도가 높은 하위 시스템은 핵심 `Tools3000.exe` 마이크로커널과 물리적으로 분리됩니다 — UI 화면은 최소 권한 Medium-IL `Tools3000_GpuiHost.exe`에서 실행되며(코어가 관리자 권한으로 실행되어도 전역 드래그 앤 드롭 유지), 하드웨어 오버레이와 선택형 창 관리는 `Tools3000_Overlay.exe`, NTFS/SMB 인덱싱은 `Tools3000_Service.exe`에서 실행되고, 고위험 서드파티 Shell/COM 호출과 오프라인 OCR / 녹화 / 인코딩 작업은 격리된 단명 `Tools3000_Worker.exe`(유휴 시 0 MB)에서 수행되어 핵심 앱을 멈추거나 함께 종료시키지 않습니다. 데스크톱 핀과 화면 녹화 스튜디오는 충돌 복구용 스냅샷을 저장해 예기치 않은 종료 후에도 작업을 복원합니다.
 - **순수 네이티브 WebView2 제로, Ed25519 서명 검증 및 콜드 경로 메모리 회수**: v1.7.0부터 Electron과 WebView2 런타임이 완전히 제거되었으며, 공식 Ed25519 매니페스트 서명으로 앱 내 업데이트를 검증하고, 포터블 모드는 `data/` 내부에서 100% 무누수로 유지되며, 무거운 작업 완료 후 콜드 경로 `trimWorkingSet` 회수로 유휴 물리 메모리를 Windows에 반환합니다.
 
 ### 2. 왜 관리자 권한 실행을 권장하나요? 관리자 권한 없이도 사용할 수 있나요?
@@ -167,12 +167,12 @@ Tools3000은 엄격한 비침습 정책을 따릅니다: **`C:\Windows\Fonts`에
 <details>
 <summary><b>Tools3000을 만든 이유</b> — 복잡한 트레이 유틸리티들을 하나의 일관된 네이티브 스위트로</summary>
 <br />
-10년 넘게 Everything을 쓰면서 Snipaste, FastStone, ShareX, Ditto, WGestures, AutoHotkey, PowerToys, Picasa를 오가다 보니 트레이 혼잡, 훅 충돌, 광고 뷰어, Electron 비대화에 지쳤습니다. C++20 + Rust로 처음부터 직접 만들고 매일 실사용하며 다듬은 결과 이제 제 시스템 트레이에 남은 생산성 유틸리티는 Tools3000 하나뿐입니다. 버그 제보와 Pull Request(직접 작성 및 AI 지원 모두)를 언제나 환영합니다.
+10년 넘게 Everything을 쓰면서 Snipaste, FastStone, ShareX, Ditto, WGestures, AutoHotkey, PowerToys, Picasa를 오가다 보니 트레이 혼잡, 훅 충돌, 광고 뷰어, Electron 비대화에 지쳤습니다. 순수 네이티브 Rust로 처음부터 직접 만들고 매일 실사용하며 다듬은 결과 이제 제 시스템 트레이에 남은 생산성 유틸리티는 Tools3000 하나뿐입니다. 버그 제보와 Pull Request(직접 작성 및 AI 지원 모두)를 언제나 환영합니다.
 </details>
 
 - **피드백 및 공동 제작**: 설정 왼쪽 하단의 **`피드백 보내기`**를 클릭하면 이중 채널 보고(**GitHub Issue** 또는 **비로그인 즉시 제출**)와 10개 규칙 자동 로컬 개인정보 마스킹 및 `Ctrl+V` 다중 이미지 첨부를 이용할 수 있으며, **[Bug Report](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)** / **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)** / **[Discussion](https://github.com/yuan278501381/Tools3000/discussions)**도 열 수 있습니다.
 - **후원 및 지원**: Tools3000은 100% 무료, GPL-3.0 오픈소스, 광고 없음, 오프라인 우선 원칙을 지킵니다. 매일 시간을 아껴 주고 있다면 **[Afdian](https://ifdian.net/a/tools3000)**에서 도메인, 인프라 및 AI 개발 비용을 자발적으로 후원할 수 있습니다 (WeChat Pay, Alipay, 해외 카드 및 PayPal 지원).
-- **감사 인사**: Free code signing provided by **[SignPath.io](https://signpath.io/)** / **[SignPath Foundation](https://signpath.org/)**. **[GPUI](https://www.gpui.rs/)**, **[Slint](https://slint.dev/)**, **[FFmpeg](https://ffmpeg.org/)**, **[OpenCV](https://opencv.org/)**, **[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**, **[spdlog](https://github.com/gabime/spdlog)**, **[fmt](https://github.com/fmtlib/fmt)**, **[nlohmann/json](https://github.com/nlohmann/json)**, **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**, **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**, **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** 및 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**의 영감에 감사드립니다.
+- **감사 인사**: Free code signing provided by **[SignPath.io](https://signpath.io/)** / **[SignPath Foundation](https://signpath.org/)**. **[GPUI](https://www.gpui.rs/)**, **[FFmpeg](https://ffmpeg.org/)**, **[Lua](https://www.lua.org/)**, **[ONNX Runtime](https://onnxruntime.ai/)**, **[Lucide Icons](https://lucide.dev/)**, **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**, **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**, **[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)** 및 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**의 영감에 감사드립니다.
 - **문서 및 라이선스**: **[전체 기능](../FEATURES.md)** · **[개발자 가이드](../DEVELOPER.md)** · **[순수 네이티브 아키텍처](../ARCHITECTURE_V2_NATIVE.md)** · **[PRIVACY.md](../PRIVACY.md)** · **[SECURITY.md](../../.github/SECURITY.md)** · **[CONTRIBUTING.md](../../.github/CONTRIBUTING.md)** · **[GNU GPL v3.0](../../LICENSE)** 배포 ([Windows 시스템 링크 예외](../../LICENSE-EXCEPTION.md) 포함).
 
 <p align="center">

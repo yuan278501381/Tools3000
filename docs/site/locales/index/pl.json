@@ -6,9 +6,9 @@
     "navMcp": "MCP i mikrojądro",
     "navCompare": "Porównanie",
     "navReleases": "Wydania",
-    "heroBadge": "Wydano v1.7.18 · 100% natywny C++20 i Rust · Zero Electron / WebView2 · GPL-3.0",
+    "heroBadge": "Wydano v1.7.26 · 100% czysty Rust 2024 (GPUI & Direct2D) · Zero Electron / WebView2 · GPL-3.0",
     "heroTitle": "28 precyzyjnych narzędzi dla Windows.<br /><span class=\"grad\">Jedno natywne mikrojądro ~7.6 MB.</span>",
-    "heroSub": "Zastąp rozproszone programy bez ociężałych kombajnów — w 100% natywny C++20 i Rust (zero Electron, zero WebView2) z niezależnym przełączaniem modułów (0 RAM po wyłączeniu). Wybierz tylko to, czego potrzebujesz: błyskawiczne wyszukiwanie NTFS i SMB/NAS/UNC (+ DOpus 13 IPC, GPUI QuickLook i 350 KB MCP), Przepływy akcji 2.0 i Super Panel dla aplikacji (wykonanie po puszczeniu + Alt+Przeciągnięcie LPM), wieloaplikacyjne mapowanie myszy i klawiatury (w tym F13–F24), Zrzut z przewijaniem 2.0 (wielokierunkowe uzupełnianie) i stół kolaży, Rozwijanie tekstu (wzorce/regex i uruchamianie skryptów), offline OCR w 50 językach i osobny Tłumacz, przypięcia i Studio z odzyskiwaniem po awarii, kosz schowka, skok Ctrl+G (także WPS), izolacja Shell/COM poza procesem z hostem Medium-IL oraz tryb przenośny bez śladów.",
+    "heroSub": "Zastąp rozproszone programy bez ociężałych kombajnów — w 100% czysty Rust 2024 (zero Electron, zero WebView2) z niezależnym przełączaniem modułów (0 RAM po wyłączeniu). Wybierz tylko to, czego potrzebujesz: błyskawiczne wyszukiwanie NTFS i SMB/NAS/UNC (+ DOpus 13 IPC, GPUI QuickLook i 350 KB MCP), Przepływy akcji 2.0 i Super Panel dla aplikacji (wykonanie po puszczeniu + Alt+Przeciągnięcie LPM), wieloaplikacyjne mapowanie myszy i klawiatury (w tym F13–F24), Zrzut z przewijaniem 2.0 (wielokierunkowe uzupełnianie) i stół kolaży, Rozwijanie tekstu (wzorce/regex i uruchamianie skryptów), offline OCR w 50 językach i osobny Tłumacz, przypięcia i Studio z odzyskiwaniem po awarii, kosz schowka, skok Ctrl+G (także WPS), izolacja Shell/COM poza procesem z hostem Medium-IL oraz tryb przenośny bez śladów.",
     "dlInstaller": "Pobierz instalator (v1.7.18)",
     "dlPortable": "Wersja przenośna ZIP (bez instalacji)",
     "viewSource": "Gwiazdka na GitHubie",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones i Obszary robocze",
-      "cap": "Opcjonalny silnik Rust + Slint Fluent (0 VRAM, 0 RAM po wyłączeniu): magnetyczne kafelkowanie SnapZones, centrum Obszarów roboczych dla folderów/IDE oraz Fluent Alt+Tab (skok 1–9)."
+      "cap": "Opcjonalny silnik w czystym Rust + Direct2D/DComp (0 VRAM, 0 RAM po wyłączeniu): magnetyczne kafelkowanie SnapZones, centrum Obszarów roboczych dla folderów/IDE oraz Fluent Alt+Tab (skok 1–9)."
     },
     "gesture": {
       "title": "Gesty myszy i skrypty Lua",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "Natywny Menedżer okien: SnapZones, Obszary robocze i Alt+Tab",
-      "desc": "Opcjonalny silnik Rust + Slint Fluent (0 VRAM, 0 RAM po wyłączeniu): dwuwarstwowe kafelkowanie SnapZones, centrum Obszarów roboczych rozpoznające projekty oraz Fluent Alt+Tab (skok 1–9) + Alt+`.",
+      "desc": "Opcjonalny silnik w czystym Rust + Direct2D/DComp (0 VRAM, 0 RAM po wyłączeniu): dwuwarstwowe kafelkowanie SnapZones, centrum Obszarów roboczych rozpoznające projekty oraz Fluent Alt+Tab (skok 1–9) + Alt+`.",
       "tags": [
         "SnapZones",
         "Obszary robocze",

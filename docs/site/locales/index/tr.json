@@ -6,9 +6,9 @@
     "navMcp": "MCP ve Çekirdek",
     "navCompare": "Karşılaştır",
     "navReleases": "Sürümler",
-    "heroBadge": "v1.7.18 Yayınlandı · %100 Yerel C++20 & Rust · Sıfır Electron / WebView2 · GPL-3.0",
+    "heroBadge": "v1.7.26 Yayınlandı · %100 Saf Rust 2024 (GPUI & Direct2D) · Sıfır Electron / WebView2 · GPL-3.0",
     "heroTitle": "28 İnce Ayrıntılı Windows Güçlü Aracı.<br /><span class=\"grad\">Tek ~7.6 MB Yerel Mikro Çekirdek.</span>",
-    "heroSub": "Şişkinlik olmadan dağınık yardımcı programları değiştirin — %100 yerel C++20 & Rust (sıfır Electron, sıfır WebView2) ve bağımsız açılıp kapanan modüller (kapalıyken 0 RAM). Yalnızca ihtiyacınız olanı seçin: anında NTFS ve SMB/NAS/UNC arama (+ DOpus 13 IPC, GPUI QuickLook ve 350 KB MCP), Eylem Akışları 2.0 ve uygulamaya özel Süper Panel (bırakınca anında çalıştırma + Alt+Sol Sürükle), çoklu uygulama gruplu fare/klavye eşleme (F13–F24 dahil), çok yönlü Kaydırmalı Yakalama 2.0 ve Kolaj Masası, Metin Genişletici (joker/regex ve betik çalıştırma), 50 dilli çevrimdışı OCR ve bağımsız Çevirmen, çökme kurtarmalı sabitlemeler ve Stüdyo, pano geri dönüşüm kutusu, WPS destekli Ctrl+G atlama, Medium-IL ve işlem dışı Shell/COM yalıtımı ile sızıntısız Taşınabilir Mod.",
+    "heroSub": "Şişkinlik olmadan dağınık yardımcı programları değiştirin — %100 saf Rust 2024 (sıfır Electron, sıfır WebView2) ve bağımsız açılıp kapanan modüller (kapalıyken 0 RAM). Yalnızca ihtiyacınız olanı seçin: anında NTFS ve SMB/NAS/UNC arama (+ DOpus 13 IPC, GPUI QuickLook ve 350 KB MCP), Eylem Akışları 2.0 ve uygulamaya özel Süper Panel (bırakınca anında çalıştırma + Alt+Sol Sürükle), çoklu uygulama gruplu fare/klavye eşleme (F13–F24 dahil), çok yönlü Kaydırmalı Yakalama 2.0 ve Kolaj Masası, Metin Genişletici (joker/regex ve betik çalıştırma), 50 dilli çevrimdışı OCR ve bağımsız Çevirmen, çökme kurtarmalı sabitlemeler ve Stüdyo, pano geri dönüşüm kutusu, WPS destekli Ctrl+G atlama, Medium-IL ve işlem dışı Shell/COM yalıtımı ile sızıntısız Taşınabilir Mod.",
     "dlInstaller": "Yükleyiciyi İndir (v1.7.18)",
     "dlPortable": "Taşınabilir ZIP (Kurulumsuz)",
     "viewSource": "GitHub'da Yıldızla",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones ve Çalışma Alanları",
-      "cap": "İsteğe bağlı Rust + Slint Fluent motoru (0 VRAM, kapalıyken 0 RAM): SnapZones manyetik döşeme, klasör/IDE Çalışma Alanları merkezi ve Fluent Alt+Tab (1–9 atlama)."
+      "cap": "İsteğe bağlı saf Rust + Direct2D/DComp motoru (0 VRAM, kapalıyken 0 RAM): SnapZones manyetik döşeme, klasör/IDE Çalışma Alanları merkezi ve Fluent Alt+Tab (1–9 atlama)."
     },
     "gesture": {
       "title": "Fare Hareketleri ve Lua Betikleri",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "Yerel Pencere Paketi: SnapZones, Çalışma Alanları ve Alt+Tab",
-      "desc": "İsteğe bağlı Rust + Slint Fluent motoru (0 VRAM, kapalıyken 0 RAM): çift katmanlı SnapZones döşeme, proje odaklı Çalışma Alanları merkezi ve Fluent Alt+Tab (1–9 atlama) + Alt+`.",
+      "desc": "İsteğe bağlı saf Rust + Direct2D/DComp motoru (0 VRAM, kapalıyken 0 RAM): çift katmanlı SnapZones döşeme, proje odaklı Çalışma Alanları merkezi ve Fluent Alt+Tab (1–9 atlama) + Alt+`.",
       "tags": [
         "SnapZones",
         "Çalışma Alanları Merkezi",

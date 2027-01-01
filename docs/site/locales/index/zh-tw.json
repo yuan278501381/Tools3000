@@ -6,9 +6,9 @@
     "navMcp": "MCP 與微核心",
     "navCompare": "同類比較",
     "navReleases": "版本下載",
-    "heroBadge": "v1.7.18 正式發布 · 100% 純原生 C++20 & Rust · 零 Electron / 零 WebView2 · GPL-3.0",
+    "heroBadge": "v1.7.26 正式發布 · 100% 純 Rust 2024（GPUI & Direct2D）· 零 Electron / 零 WebView2 · GPL-3.0",
     "heroTitle": "28 項精細 Windows 效率工具。<br /><span class=\"grad\">單一 ~7.6 MB 純原生微核心。</span>",
-    "heroSub": "100% 純原生 C++20 & Rust（零 Electron、零 WebView2），每個模組皆可獨立開關（停用即 0 背景佔用）。只選你真正需要的功能：NTFS 與 SMB/NAS/UNC 共享及掛載磁碟秒搜（含 DOpus 13 IPC、GPUI 空白鍵預覽與 350 KB MCP）、WPS / Windows 對話方塊 Ctrl+G 快跳、動作流 2.0 與應用專屬超級面板（框選放開一步直達 + Alt+左鍵直框）、滑鼠與鍵盤多應用分組對應（含 F13–F24）、捲動長截圖 2.0（全向回頭補幀）與原生拼圖工作台、文字擴展器萬用字元／正規表示式與腳本執行、50 語系離線 OCR 與獨立多引擎翻譯視窗、當機自動復原貼圖與自動運鏡錄影工作坊、8 熱區多螢幕觸發角、剪貼簿資源回收筒、原生待辦、Picasa 原生列印看圖，以及 Medium-IL 宿主、跨處理程序 Shell/COM 防連坐隔離與零外洩真可攜模式。",
+    "heroSub": "100% 純 Rust 2024 原生架構（零 Electron、零 WebView2），每個模組皆可獨立開關（停用即 0 背景佔用）。只選你真正需要的功能：NTFS 與 SMB/NAS/UNC 共享及掛載磁碟秒搜（含 DOpus 13 IPC、GPUI 空白鍵預覽與 350 KB MCP）、WPS / Windows 對話方塊 Ctrl+G 快跳、動作流 2.0 與應用專屬超級面板（框選放開一步直達 + Alt+左鍵直框）、滑鼠與鍵盤多應用分組對應（含 F13–F24）、捲動長截圖 2.0（全向回頭補幀）與原生拼圖工作台、文字擴展器萬用字元／正規表示式與腳本執行、50 語系離線 OCR 與獨立多引擎翻譯視窗、當機自動復原貼圖與自動運鏡錄影工作坊、8 熱區多螢幕觸發角、剪貼簿資源回收筒、原生待辦、Picasa 原生列印看圖，以及 Medium-IL 宿主、跨處理程序 Shell/COM 防連坐隔離與零外洩真可攜模式。",
     "dlInstaller": "下載安裝程式 (v1.7.18)",
     "dlPortable": "綠色免安裝 ZIP（免安裝）",
     "viewSource": "前往 GitHub 點 Star",
@@ -121,7 +121,7 @@
     },
     "window_manager": {
       "title": "SnapZones 與工作區快照",
-      "cap": "選擇性啟用的 Rust + Slint Fluent 引擎（0 VRAM、關閉時 0 RAM）：SnapZones 磁吸分屏、資料夾／IDE 工作區快照中樞與 Fluent Alt+Tab（1–9 快跳）。"
+      "cap": "選擇性啟用的純 Rust + Direct2D/DComp 引擎（0 VRAM、關閉時 0 RAM）：SnapZones 磁吸分屏、資料夾／IDE 工作區快照中樞與 Fluent Alt+Tab（1–9 快跳）。"
     },
     "gesture": {
       "title": "滑鼠手勢與 Lua 指令碼",
@@ -277,7 +277,7 @@
     {
       "idx": 12,
       "title": "原生視窗套件：SnapZones、工作區快照與 Alt+Tab",
-      "desc": "選用 Rust + Slint Fluent 引擎（0 VRAM、關閉 0 RAM）：雙層 SnapZones 磁吸分屏、感知專案目錄／IDE 的工作區快照中樞與 Fluent Alt+Tab（1–9 快跳）+ Alt+`。",
+      "desc": "選用純 Rust + Direct2D/DComp 引擎（0 VRAM、關閉 0 RAM）：雙層 SnapZones 磁吸分屏、感知專案目錄／IDE 的工作區快照中樞與 Fluent Alt+Tab（1–9 快跳）+ Alt+`。",
       "tags": [
         "SnapZones",
         "工作區快照中樞",

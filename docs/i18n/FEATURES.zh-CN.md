@@ -157,7 +157,7 @@
 | **Picasa 看图器 / FastStone / Windows 照片** | 可选内置不足 2 MB 的 Rust 复刻 Picasa 轻量看图器（可零依赖独立运行），极速开图、经典跟手动效，支持 4K High-DPI、41 格式（RAW/PSD/AVIF/SVG）、**原生打印**、无损翻转与一键识字 | 需要原版 Google Picasa 相册库管理、人脸识别，或专业批量 RAW 后期修图软件 |
 | **Listary 对话框跳转 / PowerToys File Locksmith** | 在 Windows「打开 / 另存为」、**WPS** 与 WinRAR 弹窗直接输入搜目录一键跳转（严守另存文件名不覆盖）+ **资源管理器直接打字直搜**；零常驻「文件占用解锁」右键或页内直选一键安全解锁 | 需要 Listary 完整外部动作流插件生态，或极深度内核驱动级强制拆锁分析 |
 | **Espanso / Beeftext / AutoHotkey 短语** | 内置原生文本扩展器（关闭零驻留），支持即时/边界双模式、15 动态宏、**通配/正则动态触发**、**外部脚本/命令 stdout 注入**、中日韩全半角标点等价、密码管理器避让、实时沙盒与 JSON 导入导出 | 需要复杂 YAML 交互表单弹窗或跨 Linux/macOS 同步 |
-| **PowerToys FancyZones & Workspaces / AltTab** | 按需开启的纯 Rust + Slint Fluent 窗口管理套件（零显存、关闭零进程）：磁吸分屏与滚轮切布局、校验防复位工作区快照、可拖缩增强 `Alt+Tab`（拼音搜 + `1–9` 直达）与独立 `Alt+``，以及 GPUI 空格预览（**资源管理器 / DOpus 13 / 360 桌面助手**） | 需要 PowerToys 系统长尾工具（无界鼠标/Hosts/环境变量）或 i3 风格动态平铺 WM（GlazeWM / Komorebi） |
+| **PowerToys FancyZones & Workspaces / AltTab** | 按需开启的纯原生 Rust + Direct2D/DComp 窗口管理套件（集成于 `Tools3000_Overlay.exe`，零显存、关闭零钩子零内存）：磁吸分屏与滚轮切布局、校验防复位工作区快照、可拖缩增强 `Alt+Tab`（拼音搜 + `1–9` 直达）与独立 `Alt+``，以及 GPUI 空格预览（**资源管理器 / DOpus 13 / 360 桌面助手**） | 需要 PowerToys 系统长尾工具（无界鼠标/Hosts/环境变量）或 i3 风格动态平铺 WM（GlazeWM / Komorebi） |
 | **CapsLock+ / AutoHotkey 改键** | 按需开启的可视化**鼠标与键盘映射**（单键/鼠标键/组合键、`F13–F24`、静默带参启动与 `Caps+IJKL` 引导层）及**多应用分组方案** + **松手一步直达 `Alt+左键` 动作流**（关闭零钩子） | 需要复杂条件宏脚本语言或键盘固件级 QMK/VIA 刷写 |
 
 ---
@@ -190,7 +190,7 @@
 | 手势与输入 | **20. 重启不丢的历史剪贴板 (`Alt+V`)** | Ditto / EcoPaste / CopyQ / Win+V | 纯 Rust 5,000 条持久化、双层去重、**回收站后悔药**、分分类密度记忆、接管 `Win+V` 不弹开始菜单、重命名零失焦直填与图片 OCR；需局域网多机同步留 Ditto |
 | 手势与输入 | **21. 全局文本扩展器（宏 / 正则 / 脚本）** | Espanso / Beeftext / AutoHotkey | 可视化 GUI + 15 动态宏 + **通配/正则动态触发与脚本 stdout 注入** + 中日韩标点等价 + 避让密码管理器；需 YAML 交互表单或跨系统同步留 Espanso |
 | 手势与输入 | **22. 鼠标与键盘映射 + 动作流 2.0（按需）** | CapsLock+ / AutoHotkey / PowerToys | 可视化**鼠标与键盘映射**（**多应用分组**、`F13–F24`、`Caps+IJKL`）、**应用专属超级面板**与**松手一步直达 `Alt+左键` 动作流**，关闭零钩子（直接平替） |
-| 窗口与多屏 | **23. 磁吸分屏 (`SnapZones`)** | PowerToys FancyZones | Rust+Slint（0 显存、关闭 0 进程）：双层共视分屏、拖拽滚轮切布局与 1:1 磁吸画布，退场 30.2M（低 8.2x）（直接平替） |
+| 窗口与多屏 | **23. 磁吸分屏 (`SnapZones`)** | PowerToys FancyZones | 纯原生 Rust+D2D（0 显存、关闭 0 内存）：双层共视分屏、拖拽滚轮切布局与 1:1 磁吸画布，退场 30.2M（低 8.2x）（直接平替） |
 | 窗口与多屏 | **24. 工作区快照 (`Workspaces`)** | PowerToys Workspaces | 识别目录/IDE 项目 + 正红细边一键恢复 + 二次稳态校验防自复位 + 置顶快捷面板（直接平替） |
 | 窗口与多屏 | **25. 增强 `Alt+Tab` & 同应用 `Alt+``** | AltTab / PowerToys Window Hopper | 双栏 DWM 实时缩略图、拼音搜窗、`1–9` 瞬跳、UWP 全兼容（直接平替） |
 | 看图与系统 | **26. 独立 `<2 MB` 图片查看器** | Google Picasa / FastStone / Windows 照片 | Rust+D2D 复刻 Picasa 动效，单文件零依赖独立用，4K 锐度、41 格式与 `Ctrl+Shift+O` 一键识字，零广告（直接平替） |

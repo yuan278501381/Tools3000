@@ -6,9 +6,9 @@
     "navMcp": "MCP & Vi nhân",
     "navCompare": "So sánh",
     "navReleases": "Phiên bản",
-    "heroBadge": "Đã phát hành v1.7.18 · 100% C++20 & Rust gốc · Không Electron / WebView2 · GPL-3.0",
+    "heroBadge": "Đã phát hành v1.7.26 · 100% Rust 2024 thuần gốc (GPUI & Direct2D) · Không Electron / WebView2 · GPL-3.0",
     "heroTitle": "28 công cụ Windows chuyên sâu.<br /><span class=\"grad\">Một vi nhân gốc chỉ ~7.6 MB.</span>",
-    "heroSub": "Thay thế các tiện ích rời rạc mà không cồng kềnh — 100% C++20 & Rust gốc (không Electron, không WebView2) với từng mô-đun bật/tắt độc lập (0 RAM khi tắt). Chỉ chọn thứ bạn cần: tìm kiếm tức thì NTFS & SMB/NAS/UNC (+ DOpus 13 IPC, GPUI QuickLook & 350 KB MCP), Luồng hành động 2.0 & Siêu bảng theo ứng dụng (chạy ngay khi thả chuột + Alt+Kéo trái), ánh xạ chuột và bàn phím theo nhóm đa ứng dụng (hỗ trợ F13–F24), Chụp cuộn trang 2.0 đa hướng & bàn ghép ảnh, Mở rộng văn bản (ký tự đại diện/regex & chạy tập lệnh), OCR ngoại tuyến 50 ngôn ngữ & Trình dịch độc lập, ghim màn hình & Studio tự khôi phục khi sự cố, thùng rác bảng nhớ tạm, nhảy hộp thoại Ctrl+G (gồm cả WPS), cách ly Shell/COM ngoài tiến trình với Medium-IL và Chế độ Portable không rò rỉ.",
+    "heroSub": "Thay thế các tiện ích rời rạc mà không cồng kềnh — 100% Rust 2024 thuần gốc (không Electron, không WebView2) với từng mô-đun bật/tắt độc lập (0 RAM khi tắt). Chỉ chọn thứ bạn cần: tìm kiếm tức thì NTFS & SMB/NAS/UNC (+ DOpus 13 IPC, GPUI QuickLook & 350 KB MCP), Luồng hành động 2.0 & Siêu bảng theo ứng dụng (chạy ngay khi thả chuột + Alt+Kéo trái), ánh xạ chuột và bàn phím theo nhóm đa ứng dụng (hỗ trợ F13–F24), Chụp cuộn trang 2.0 đa hướng & bàn ghép ảnh, Mở rộng văn bản (ký tự đại diện/regex & chạy tập lệnh), OCR ngoại tuyến 50 ngôn ngữ & Trình dịch độc lập, ghim màn hình & Studio tự khôi phục khi sự cố, thùng rác bảng nhớ tạm, nhảy hộp thoại Ctrl+G (gồm cả WPS), cách ly Shell/COM ngoài tiến trình với Medium-IL và Chế độ Portable không rò rỉ.",
     "dlInstaller": "Tải bộ cài đặt (v1.7.18)",
     "dlPortable": "Bản Portable ZIP (Không cần cài)",
     "viewSource": "Tặng Star trên GitHub",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones & Không gian làm việc",
-      "cap": "Động cơ Rust + Slint Fluent chọn bật (0 VRAM, 0 RAM khi tắt): chia ô từ tính SnapZones, trung tâm Không gian làm việc nhận diện thư mục/IDE & Fluent Alt+Tab (nhảy 1–9)."
+      "cap": "Động cơ thuần Rust + Direct2D/DComp chọn bật (0 VRAM, 0 RAM khi tắt): chia ô từ tính SnapZones, trung tâm Không gian làm việc nhận diện thư mục/IDE & Fluent Alt+Tab (nhảy 1–9)."
     },
     "gesture": {
       "title": "Cử chỉ chuột & Tập lệnh Lua",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "Bộ quản lý cửa sổ gốc: SnapZones, Không gian làm việc & Alt+Tab",
-      "desc": "Động cơ Rust + Slint Fluent chọn bật (0 VRAM, 0 RAM khi tắt): chia ô hai lớp SnapZones, trung tâm Không gian làm việc nhận diện dự án & Fluent Alt+Tab (nhảy 1–9) + Alt+`.",
+      "desc": "Động cơ thuần Rust + Direct2D/DComp chọn bật (0 VRAM, 0 RAM khi tắt): chia ô hai lớp SnapZones, trung tâm Không gian làm việc nhận diện dự án & Fluent Alt+Tab (nhảy 1–9) + Alt+`.",
       "tags": [
         "SnapZones",
         "Không gian làm việc",

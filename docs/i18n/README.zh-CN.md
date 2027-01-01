@@ -4,7 +4,7 @@
 
 # Tools3000
 
-**轻量、100% 纯原生的 Windows 多合一桌面效率工具集 —— 基于 C++20 & Rust（GPUI 0.3 / Slint / Direct2D），零 Electron、零 WebView2**
+**轻量、100% 纯原生的 Windows 多合一桌面效率工具集 —— 基于纯 Rust 2024（GPUI 0.3 + Direct2D/DComp），零 Electron、零 WebView2**
 
 [English](../../README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)<br />
 [Deutsch](README.de.md) · [Français](README.fr.md) · [Polski](README.pl.md) · [Türkçe](README.tr.md) · [Tiếng Việt](README.vi.md) · [Italiano](README.it.md) · [Bahasa Indonesia](README.id.md) · [العربية](README.ar.md)
@@ -25,7 +25,7 @@
 
 <br />
 
-Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Directory Opus 13 Everything IPC、快捷启动台、资源管理器直搜、应用/命令/原站图标书签/网页搜索与 CLI & 本地 AI MCP）、文档正文检索、纯原生空格预览（支持资源管理器 / DOpus 13 / 360 桌面助手）、带回收站后悔药的历史剪贴板、带 AI 规划的原生待办清单（To Do）、独立多引擎翻译窗、动作流 2.0 与应用专属超级面板（框选松手一步直达 + `Alt + 左键` 透明直框触发）、支持通配/正则与脚本执行的文本扩展器、按需窗口管理套件（磁吸分屏/工作区/增强 Alt+Tab）、鼠标与键盘多应用分组映射（含 `F13–F24`）、文件对话框快跳（含 WPS）、零常驻文件占用解锁、滚动长截图 2.0（纵向/横向/全向回头补帧）与原生拼图工作台、精准标注与 120Hz 贴图（支持原地二次标注、GIF 播放与崩溃恢复）、50 语种离线识字与 1:1 原位译图、无缝重塑的自动运镜录屏演播室、全局鼠标/摇杆手势与 8 热区多屏触发角，以及独立 `<2 MB` Rust Picasa 看图器**整合为单一高内聚原生套件。全套界面 100% 基于 **C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构**，零 Electron、零 WebView2 依赖，具备最小权限 Medium-IL 宿主、外部短命高危 Shell/COM 防连坐隔离、贴图/演播室崩溃自动恢复、零泄漏真绿色便携模式、16 国语言（含阿拉伯语 RTL 镜像）、`x64` / `ARM64` 架构与 Windows Server 多用户并发支持。
+Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Directory Opus 13 Everything IPC、快捷启动台、资源管理器直搜、应用/命令/原站图标书签/网页搜索与 CLI & 本地 AI MCP）、文档正文检索、纯原生空格预览（支持资源管理器 / DOpus 13 / 360 桌面助手）、带回收站后悔药的历史剪贴板、带 AI 规划的原生待办清单（To Do）、独立多引擎翻译窗、动作流 2.0 与应用专属超级面板（框选松手一步直达 + `Alt + 左键` 透明直框触发）、支持通配/正则与脚本执行的文本扩展器、按需窗口管理套件（磁吸分屏/工作区/增强 Alt+Tab）、鼠标与键盘多应用分组映射（含 `F13–F24`）、文件对话框快跳（含 WPS）、零常驻文件占用解锁、滚动长截图 2.0（纵向/横向/全向回头补帧）与原生拼图工作台、精准标注与 120Hz 贴图（支持原地二次标注、GIF 播放与崩溃恢复）、50 语种离线识字与 1:1 原位译图、无缝重塑的自动运镜录屏演播室、全局鼠标/摇杆手势与 8 热区多屏触发角，以及独立 `<2 MB` Rust Picasa 看图器**整合为单一高内聚原生套件。全套界面与内核 100% 基于 **纯 Rust 2024（GPUI 0.3 + Direct2D/DComp）纯原生架构**，零 Electron、零 WebView2 依赖，具备最小权限 Medium-IL 宿主、外部短命高危 Shell/COM 防连坐隔离、贴图/演播室崩溃自动恢复、零泄漏真绿色便携模式、16 国语言（含阿拉伯语 RTL 镜像）、`x64` / `ARM64` 架构与 Windows Server 多用户并发支持。
 
 > **快速下载与一键安装** — 直接获取 **[标准安装包 `.exe` / 绿色便携包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或通过 **Scoop** 一键安装（WinGet 官方清单位于 [`packaging/winget/`](../../packaging/winget/)）：
 > ```powershell
@@ -48,7 +48,7 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
 | **截图、贴图与演播室** | `F1` 控件吸附标注（实心/空心锥形箭头、智能橡皮擦、细线/撕裂边缘美化外壳、双主题真毛玻璃）、**滚动长截图 2.0**（纵向/横向/全向回头补帧 + 迷你视口雷达）与**原生拼图工作台**、`F3` 120Hz 无边框/分组贴图（原地二次标注、`Alt+滚轮` 1% 精调、GIF 播放、崩溃恢复与 `Shift+F3` 回收站）、无水印自动运镜录屏演播室（MP4 / 微信 GIF / WebP） |
 | **离线识字与翻译** | 50 语种 PP-OCRv6 本地离线识字（慢 GPU 自动降级、表格 Markdown/CSV、文本区一键译文切换 + 可选多模态识图）、1:1 原位截图翻译，以及独立多引擎 GPUI 翻译窗（`Alt + Shift + T`，支持 Claude / BYOK / Ollama / 术语表 / Anki） |
 | **动作流、剪贴板与输入** | **动作流 2.0** 与**应用专属超级面板**（全部框选松手一步直达、`Alt + 左键` 透明直框触发与实时沙盒）、`Alt + V` / `Win + V` 5,000 条 Rust 剪贴板（回收站后悔药与分分类密度）、原生待办（`Alt + Shift + D`，AI 规划与同步 MS To Do）、**文本扩展器**（15 动态宏 + 通配/正则 + 脚本执行）、全局手势与三键摇杆、**8 热区多屏触发角**、**鼠标与键盘多应用分组映射（含 `F13–F24`）** |
-| **窗口、隔离与系统工具** | 按需 Rust + Slint 窗口管理套件（磁吸分屏滚轮切布局、防复位工作区、增强 `Alt+Tab` / `Alt+``，关闭零进程）、**Medium-IL 宿主 + 进程外 Shell/COM 防连坐隔离 + 零泄漏真便携**、零常驻文件占用解锁、双击 `Ctrl` 2.2x 演示放大与 Keycast、`<2 MB` 独立 Rust 看图器（支持原生打印） |
+| **窗口、隔离与系统工具** | 按需纯原生 Rust + Direct2D/DComp 窗口管理套件（磁吸分屏滚轮切布局、防复位工作区、增强 `Alt+Tab` / `Alt+``，关闭零钩子零内存）、**Medium-IL 宿主 + 进程外 Shell/COM 防连坐隔离 + 零泄漏真便携**、零常驻文件占用解锁、双击 `Ctrl` 2.2x 演示放大与 Keycast、`<2 MB` 独立 Rust 看图器（支持原生打印） |
 
 <table>
   <tr>
@@ -89,7 +89,7 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
 | **Picasa / FastStone** | 可选 `<2 MB` 独立 Rust+D2D 看图器（41 格式、4K 锐度、**原生打印**、`Ctrl+Shift+O` 一键识字） | 相册库人脸管理或专业批量 RAW 后期调色 |
 | **Listary / File Locksmith** | `Ctrl+G` / `Ctrl+Shift+G` 文件、**WPS** 及 WinRAR 对话框快跳、**资源管理器直接打字直搜**与快捷启动台；零常驻右键文件解锁 | Listary 全套外部动作流插件或内核驱动级拆锁 |
 | **Espanso / AHK 短语** | 可视化 GUI 文本扩展器（15 动态宏、**通配/正则动态触发与脚本 stdout 注入**、中日韩标点等价、密码管理器自动跳过） | YAML 交互表单弹窗或 Linux/macOS 跨系统同步 |
-| **PowerToys（窗口/预览）** | 按需 Rust+Slint 磁吸分屏（滚轮切布局）、校验工作区、增强 `Alt+Tab` 与 GPUI 预览（**资源管理器 / DOpus 13 / 360 桌面助手**） | 无界鼠标/Hosts/环境变量等长尾运维工具或 i3 动态平铺 WM |
+| **PowerToys（窗口/预览）** | 按需纯原生 Rust+D2D 磁吸分屏（滚轮切布局）、校验工作区、增强 `Alt+Tab` 与 GPUI 预览（**资源管理器 / DOpus 13 / 360 桌面助手**） | 无界鼠标/Hosts/环境变量等长尾运维工具或 i3 动态平铺 WM |
 | **CapsLock+ / AutoHotkey** | 按需可视化**鼠标与键盘映射**（**多应用分组**、`F13–F24` 扩展键、`Caps+IJKL` 引导层）与**松手一步直达 `Alt+左键` 动作流**（关闭零钩子） | 复杂可编程宏语言或 QMK/VIA 键盘固件改键 |
 
 </details>
@@ -98,13 +98,13 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
 
 ## 同类软件实机对比
 
-1 款原生 C++20 + Rust 微内核 vs 8 款分立效率软件 —— 基于 Windows 11 实机、**308.5 万真实 NTFS 文件**与 **40 组单软件物理隔离实测**，Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露：
+1 款纯原生 Rust 微内核 vs 8 款分立效率软件 —— 基于 Windows 11 实机、**308.5 万真实 NTFS 文件**与 **40 组单软件物理隔离实测**，Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露：
 
 <p align="center">
   <img src="https://assets.tools3000.org/images/compare/memory-showdown-zh.svg" alt="Tools3000 vs 8 款分立效率软件实机物理隔离内存基准对比" width="100%" />
 </p>
 
-> **v1.7.0 纯原生架构更新说明**：上方 40 组物理隔离实测数据严格保留自 **v1.5.7 / v1.6.x** 时期（当时仍含治理版 WebView2），绝不编造未实测的新跑分。而在现行 **v1.7.0** 中，全仓已物理移除所有 WebView2 / Edge 运行时并全面升级至 **C++20 + Rust GPUI 0.3 / Slint / Direct2D**，历史 ~312 MB WebView2 预热 Commit 与 155s 冷毁等待已彻底归零。欢迎访问 **[交互式同类对比与内存测算中心](https://tools3000.org/compare.html?lang=zh)** 或审计 **[完整 40 组实机测试报告](../BENCHMARK_AND_COMPARISON.md)**。
+> **纯原生架构更新说明**：上方 40 组物理隔离实测数据严格保留自 **v1.5.7 / v1.6.x** 时期（当时仍含治理版 WebView2），绝不编造未实测的新跑分。而在现行版本中，全仓已物理移除所有 WebView2 / Edge 运行时以及历史 C++/Slint 层，全面升级至 **100% 纯 Rust 2024（GPUI 0.3 + Direct2D/DComp）**，历史 ~312 MB WebView2 预热 Commit 与 155s 冷毁等待已彻底归零。欢迎访问 **[交互式同类对比与内存测算中心](https://tools3000.org/compare.html?lang=zh)** 或审计 **[完整 40 组实机测试报告](../BENCHMARK_AND_COMPARISON.md)**。
 
 ---
 
@@ -115,19 +115,19 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
   scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000
   ```
 - **WinGet**：规范清单位于 [`packaging/winget/`](../../packaging/winget/)（包 ID：`Yy1.Tools3000`，每次发版自动通过 `winget validate`；收录微软官方源后可直接 `winget install Yy1.Tools3000`）。
-- **GitHub Releases（[最新稳定版](https://github.com/yuan278501381/Tools3000/releases/latest)）**：
+- **GitHub Releases（[最新稳定版](https://github.com/yuan278501381/Tools3000/releases/latest)）与官方中国大陆镜像（[CNB 发行版](https://cnb.cool/yuan278501381/Tools3000/-/releases)）**：
   - `Tools3000-vX.Y.Z-Setup.exe` — 标准安装版，支持按需勾选组件、开机自启与无感覆盖升级（自动清理旧版 WebView2 残留）。
   - `Tools3000-vX.Y.Z-win-x64-portable.zip` — 绿色便携版，解压即用、配置存于 `data/`，支持在 `设置 -> 关于` 一键热更新。
   - `SHA256SUMS.txt` — 每次发版的 SHA-256 完整性校验清单。
   - **Pre-release 测试通道**：尝鲜测试构建通过 GitHub Pre-release（`vX.Y.Z-beta.N`）发布，可在 `设置 -> 关于 -> 更新通道` 按需切换，不影响稳定版用户。
 
-> **系统要求**：Windows 10（1809+）/ Windows 11 / Windows Server 2019–2025；源码原生支持 `x64` 与 `ARM64`（Releases 当前预编译提供 `x64`，ARM64 设备可按 [开发者指南](../DEVELOPER.md) 原生编译或直接运行 `x64`）。**100% 纯原生 C++20 + Rust（GPUI 0.3 / Slint / Direct2D），零 Electron、零 WebView2 运行时依赖。** 原生内置 16 国语言界面（默认自动跟随系统语言，含阿拉伯语 RTL 镜像）。
+> **系统要求**：Windows 10（1809+）/ Windows 11 / Windows Server 2019–2025；源码与发布包原生支持 `x64` 与 `ARM64`（也可按 [开发者指南](../DEVELOPER.md) 原生编译）。**100% 纯 Rust 2024（GPUI 0.3 + Direct2D/DComp），零 Electron、零 WebView2 运行时依赖。** 原生内置 16 国语言界面（默认自动跟随系统语言，含阿拉伯语 RTL 镜像）。
 
 ### 安全校验与信任说明
 
 完整安全策略见 **[SECURITY.md](../../.github/SECURITY.md)**：
 
-1. **官方渠道与 SHA-256 校验**：请仅从 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop** 下载，并使用 `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` 核对 `SHA256SUMS.txt`。
+1. **官方渠道与 SHA-256 校验**：请仅从 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[CNB 中国大陆镜像](https://cnb.cool/yuan278501381/Tools3000/-/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop** 下载，并使用 `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` 核对 `SHA256SUMS.txt`（附官方 Ed25519 签名 `SHA256SUMS.txt.sig`）。
 2. **VirusTotal 与内嵌 SPDX SBOM**：可将校验值粘贴至 **[VirusTotal](https://www.virustotal.com/)** 公开查毒；每个发布包均随附 `SBOM.spdx.json` 与 `THIRD_PARTY_NOTICES.txt`。
 3. **代码签名策略（SignPath Foundation）**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。公网签名包全部由 GitHub-hosted Actions Runner 基于公开源码透明构建（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）；Committers / Reviewers / Approvers：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)。新版本累积 SmartScreen 信誉初期如提示「未知发布者」，核对哈希后点击 **「更多信息 -> 仍要运行」** 或自行源码编译。
 4. **防评论区恶意脚本投毒声明**：官方**绝不会**在 Issue 或 Discussion 评论区要求您按 `Win+R` 或运行一行外部 PowerShell 脚本（如 `irm ... | iex`）；遇此类评论均为木马投毒，切勿执行并请立即举报。
@@ -138,8 +138,8 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
 
 ### 1. 功能这么多，会不会“连坐”导致卡顿、内存暴涨或崩溃互相拖累？
 不会。Tools3000 从底层坚持**模块化物理隔离与零闲置负担**：
-- **关闭即零占用**：全套功能均可独立开关，未启用的模块 **0 进程、0 钩子、0 MB 内存**（例如窗口管理套件 `Tools3000_WindowKit.exe` 默认完全关闭，未开启时绝不拉起任何后台进程）。
-- **多进程零连坐、高危 Shell/COM 隔离与崩溃自愈**：UI 界面运行在最小权限 Medium-IL `Tools3000_GpuiHost.exe`（兼顾全局原生拖放），窗口管理在 `Tools3000_WindowKit.exe`，NTFS/NAS 索引在 `Tools3000_Service.exe`；高危第三方 Shell/COM 调用与离线 OCR、录屏、转码均在隔离的短命 Worker 中执行（闲置 0 MB 占用），任何第三方插件或重任务异常绝不卡死连坐主程序。桌面贴图与录屏演播室均支持 WAL 状态快照崩溃自动恢复。
+- **关闭即零占用**：全套功能均可独立开关，未启用的模块 **0 进程、0 钩子、0 MB 内存**（例如按需窗口管理套件默认完全关闭，未开启时绝不占用钩子或后台内存）。
+- **多进程零连坐、高危 Shell/COM 隔离与崩溃自愈**：UI 界面运行在最小权限 Medium-IL `Tools3000_GpuiHost.exe`（兼顾全局原生拖放），硬件浮层与按需窗口管理位于 `Tools3000_Overlay.exe`，NTFS/NAS 索引在 `Tools3000_Service.exe`；高危第三方 Shell/COM 调用与离线 OCR、录屏、转码均在隔离的短命 `Tools3000_Worker.exe` 中执行（闲置 0 MB 占用），任何第三方插件或重任务异常绝不卡死连坐主程序。桌面贴图与录屏演播室均支持 WAL 状态快照崩溃自动恢复。
 - **纯原生零 WebView2、Ed25519 验签与冷路径收缩**：全仓已物理移除 WebView2 与任何浏览器子进程，应用内更新采用官方 Ed25519 清单签名校验，便携版 100% 零泄漏沉淀于 `data/`，并配合冷路径 `trimWorkingSet` 回收策略在重任务结束后自动将闲置物理内存归还系统。
 
 ### 2. 为什么建议/需要管理员身份运行？没有管理员权限能用吗？
@@ -167,7 +167,7 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
 <details>
 <summary><b>开发初衷</b> —— 用一个纯原生开源工具，让系统托盘回归清净</summary>
 <br />
-作为 Everything 十多年老用户，日常长期同时常驻截图/贴图、手势、剪贴板、录屏、看图器与 PowerToys 等多款工具，饱受托盘杂乱、热键冲突、弹窗广告与框架臃肿之苦。于是亲手用 C++20 + Rust 从零打造并重度自用打磨至今，如今自己的系统托盘里只剩下 Tools3000 这一个软件。欢迎每一位用户在 GitHub 提交 Issue 或参与 PR 共创。
+作为 Everything 十多年老用户，日常长期同时常驻截图/贴图、手势、剪贴板、录屏、看图器与 PowerToys 等多款工具，饱受托盘杂乱、热键冲突、弹窗广告与框架臃肿之苦。于是亲手用纯原生 Rust 从零打造并重度自用打磨至今，如今自己的系统托盘里只剩下 Tools3000 这一个软件。欢迎每一位用户在 GitHub 提交 Issue 或参与 PR 共创。
 </details>
 
 - **反馈与共创**：在设置窗口左下角点击 **「问题反馈」** 即可体验双通道上报（**GitHub Issue** 或 **免登录一键直提**），支持 10 规则自动本地隐私脱敏与 `Ctrl+V` 多图附件；也可直接提交 **[Bug Report](https://github.com/yuan278501381/Tools3000/issues/new?template=bug_report.yml)** / **[Feature Request](https://github.com/yuan278501381/Tools3000/issues/new?template=feature_request.yml)**、加入 **[GitHub Discussions](https://github.com/yuan278501381/Tools3000/discussions)** 或前往 **[LINUX DO](https://linux.do/)** 社区交流。
@@ -178,7 +178,7 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
   <img src="https://assets.tools3000.org/images/qq-group-1057244703.png" alt="Tools3000 交流群1（群号：1057244703）二维码" width="240" />
   </details>
 - **赞助支持**：Tools3000 坚持 GPL-3.0 免费开源、零广告、离线优先；如果它每天都在帮你省时间，欢迎自愿通过 **[爱发电 (Afdian)](https://ifdian.net/a/tools3000)** 请作者喝杯奶茶或给 AI 续点 Token（支持微信、支付宝、国际卡与 PayPal，不赞助同样可免费使用全部完整功能）。
-- **开源致谢**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。核心基座感谢 **[GPUI](https://www.gpui.rs/)**、**[Slint](https://slint.dev/)**、**[FFmpeg](https://ffmpeg.org/)**、**[OpenCV](https://opencv.org/)**、**[Lua](https://www.lua.org/)** / **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 的交互灵感。
+- **开源致谢**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。核心基座感谢 **[GPUI](https://www.gpui.rs/)**、**[FFmpeg](https://ffmpeg.org/)**、**[Lua](https://www.lua.org/)**、**[ONNX Runtime](https://onnxruntime.ai/)**、**[Lucide Icons](https://lucide.dev/)**、**[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**、**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** / **[RapidOCR](https://github.com/RapidAI/RapidOCR)**、**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**，以及 **[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)** 的交互灵感。
 - **文档与协议**：**[全功能目录](FEATURES.zh-CN.md)** · **[开发者指南](../DEVELOPER.md)** · **[纯原生架构实录](../ARCHITECTURE_V2_NATIVE.md)** · **[隐私声明](../PRIVACY.md)** · **[安全披露](../../.github/SECURITY.md)** · **[贡献指南](../../.github/CONTRIBUTING.md)** · 基于 **[GNU GPL v3.0](../../LICENSE)** 开源（附 [Windows 系统链接豁免](../../LICENSE-EXCEPTION.md)）。
 
 <p align="center">

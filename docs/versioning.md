@@ -6,12 +6,9 @@ Tools3000 的产品版本采用稳定 SemVer（`MAJOR.MINOR.PATCH`），唯一�
 
 版本由以下消费者自动读取或通过发版脚本同步：
 
-- CMake 生成 C++ 版本常量、Windows VERSIONINFO 和原生插件清单；
-- Rust Workspace (`Cargo.toml` 及各原生应用 `.rc` / `.manifest`)；
+- Rust Workspace（根目录 `Cargo.toml` `[workspace.package]`、50 个子 Crate 继承 `version.workspace = true` 及打包 `.manifest`）；
 - `deploy.ps1` 将版本传给 Inno Setup，并用于安装包、便携包与符号包产物命名；
-- `scripts/verify-version.ps1` 校验 `VERSION`、标签与编译产物版本单一事实源 100% 一致。
-
-`vcpkg.json` 是第三方依赖清单，不是 Tools3000 产品版本源，因此不复制产品版本。
+- `scripts/verify-version.ps1` 校验 `VERSION`、标签、全仓子 Crate 与 `.manifest` 版本单一事实源 100% 一致。
 
 发布步骤（本地试跑 + 云端正式发版双阶段）：
 

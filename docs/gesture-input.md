@@ -2,7 +2,7 @@
 
 本文记录鼠标手势在「关窗不生效 / 轨迹看不见 / 全屏误放行」上的类别策略。实现按窗口类与工具包判定，不写死具体应用名。
 
-策略纯函数在 `src/gesture/GestureInputPolicy.h`，动作投递在 `src/gesture/GestureAction.cpp`，按下热路径在 `src/gesture/GestureEngine.cpp`，轨迹层级在 `src/gesture/GestureTrailOverlay.cpp`。单测：`GestureInputPolicyTest`、`GestureActionTest`。
+策略纯函数与动作投递位于 `crates/t3k-gesture/src/`，按下热路径与状态机位于 `crates/t3k-app/src/`，轨迹绘制位于 `crates/t3k-overlay-host/src/`。单测：`cargo test -p t3k-gesture`。
 
 ## 四类问题
 
@@ -52,12 +52,11 @@ PostMessage SC_CLOSE + WM_CLOSE
 
 ## 测试红线
 
-`Tools3000Tests` 在开发机上跑，和用户桌面共用同一套输入栈。默认的 `BuiltinCommandDispatcher` 会把多媒体键、`Win+D`、`Win+Ctrl+Left/Right`、`LockWorkStation` 打进真实系统。
+`cargo test -p t3k-gesture` 在开发机上跑，和用户桌面共用同一套输入栈。默认的内置命令分发器会把多媒体键、`Win+D`、`Win+Ctrl+Left/Right`、`LockWorkStation` 打进真实系统。
 
-因此单测必须先 `registerHandler` 再 `execute`，或只测纯函数 / 向测试 HWND `PostMessage`。禁止对 `MediaPlayPause`、`VolumeMute`、虚拟桌面、锁屏、`Alt+F4` 走 `KeyStroke::send` / `SendInput`。
+因此单测必须注入 mock handler 或只测纯函数 / 向测试 HWND `PostMessage`。禁止在单测中对 `MediaPlayPause`、`VolumeMute`、虚拟桌面、锁屏、`Alt+F4` 走真实 `SendInput`。
 
-## 相关文件
+## 相关模块
 
-- `src/gesture/GestureInputPolicy.h` — `keyStrokeShouldCloseWindow`、`isProductivityToolkitClassName`、`shouldAutoBypassFullscreenGestures`、`overlayPresentShouldForceTopmost`、`closeShouldSendKeyFallback`、`classifyProcessIntegrityQuery`
-- `src/core/utils/WinUtils.h` — `isWindowFullscreen`（先 `GA_ROOT`）、`queryWindowProcessAccess`、`isWindowHigherIntegrity`
-- `src/gesture/GestureTrailOverlay.cpp` — `yieldZOrderForInput` / `raiseZOrderForDraw`
+- `crates/t3k-gesture/src/` — 手势状态机、窗口关闭策略、全屏豁免判定、动作分发与完整性探测
+- `crates/t3k-overlay-host/src/` — DirectComposition / 分层轨迹覆盖层 Z-Order 与热路径渲染

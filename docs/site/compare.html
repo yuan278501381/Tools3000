@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" id="metaThemeColor" content="#090d16" />
   <title>Tools3000 — 内存实测与 11 款全功能对比中心 | Benchmark &amp; Comparison</title>
-  <meta name="description" content="1 款原生 C++20/Rust 微内核 vs 8 款分立桌面效率工具：Windows 11 308.5 万真实文件物理隔离实测、交互式托盘账单计算器、双内存口径（Private WS + Commit）与 11 款软件全景功能矩阵。" />
+  <meta name="description" content="1 款纯 Rust 2024 原生微内核 vs 8 款分立桌面效率工具：Windows 11 308.5 万真实文件物理隔离实测、交互式托盘账单计算器、双内存口径（Private WS + Commit）与 11 款软件全景功能矩阵。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23F15B42' d='M3 11L48 3L61 15L43 23L39 56L23 62L27 27L5 30Z'/%3E%3Cpath fill='%23FF8B62' d='M3 11L48 3L61 15L16 23Z'/%3E%3Cpath fill='%23D64132' d='M27 27L43 23L39 56L23 62Z'/%3E%3C/svg%3E" />
   <style>
     :root {
@@ -1186,7 +1186,7 @@
 
       <div class="arch-notice" role="note">
         <span class="arch-notice__tag">v1.7.18 PURE NATIVE</span>
-        <div data-i18n-html="archNotice"><strong>架构升级诚实公告（现行 v1.7.18 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。自 <strong>v1.7.0</strong> 起至现行 <strong>Tools3000 v1.7.18</strong>，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，并具备 Medium-IL UI 宿主、进程外短命 Shell/COM 隔离、贴图/演播室崩溃自动恢复与零泄漏真便携模式，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。</div>
+        <div data-i18n-html="archNotice"><strong>架构升级诚实公告（现行版已完成 100% 纯 Rust 重构 · 零 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。现行 <strong>Tools3000</strong> 全套桌面界面与微内核已全面升级为 <strong>100% 纯 Rust 2024（GPUI 0.3 + Direct2D/DComp）架构</strong>，零 Electron、零 WebView2、零 C++/Slint，并具备 Medium-IL UI 宿主、进程外短命 Shell/COM 隔离、贴图/演播室崩溃自动恢复与零泄漏真便携模式，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。</div>
       </div>
     </section>
 
@@ -1803,7 +1803,7 @@
           {
             featZh: '底层技术栈（实证）', featEn: 'Verified Tech Stack', tag: '',
             cells: {
-              t3k: ['free', 'C++20 + Rust (GPUI 0.3 / Slint / D2D) · 0 WV2', 'C++20 + Rust (GPUI 0.3 / Slint / D2D) · 0 WV2'],
+              t3k: ['free', '纯 Rust (GPUI 0.3 + Direct2D/DComp) · 0 WV2', 'Pure Rust (GPUI 0.3 + Direct2D/DComp) · 0 WV2'],
               everything: ['free', '纯 C / Win32', 'Pure C / Win32'],
               snipaste: ['free', 'C++ / Qt', 'C++ / Qt'],
               pixpin: ['free', 'C++ / Qt + CPU OCR', 'C++ / Qt + CPU OCR'],
@@ -2429,7 +2429,7 @@
           {
             featZh: '磁吸分屏 (SnapZones)', featEn: 'SnapZones Magnetic Window Tiling', tag: 't3k_win',
             cells: {
-              t3k: ['free', 'Rust+Slint 默认关闭 0 RAM：双层共视分屏 + 1:1 磁吸画布 + 拖拽滚轮切布局，峰值 291.5M / 退场 30.2M', 'Opt-in Rust+Slint (0 RAM off): dual-layer SnapZones + wheel layout switching, 291.5M peak / 30.2M exit'],
+              t3k: ['free', '纯 Rust+D2D 默认关闭 0 RAM：双层共视分屏 + 1:1 磁吸画布 + 拖拽滚轮切布局，峰值 291.5M / 退场 30.2M', 'Opt-in Pure Rust+D2D (0 RAM off): dual-layer SnapZones + wheel layout switching, 291.5M peak / 30.2M exit'],
               espanso: ['none', '不做窗口管理', 'No window management'],
               powertoys: ['free', 'FancyZones 分屏鼻祖，但实测峰值 591.4M / 退场常驻 247.1M（高 8.2x）', 'Original FancyZones, but measured 591.4M peak / 247.1M resident (8.2x higher)']
             }
@@ -2549,7 +2549,7 @@
         kpi2Lbl: '安装目录总磁盘占用', kpi2Meta: '省 91.9% 空间（已含 AI OCR 模型与 FFmpeg）', kpi2Note: 'PowerToys 单款目录即占 1,012.9 MB',
         kpi3Lbl: '演播室录屏退场 GPU 显存残留', kpi3Meta: '演播室峰值 397.5M vs FocuSee 1,134.1M', kpi3Note: 'OCR DirectML 显存 698–826M 保活 120s 后自动归零',
         kpi4Lbl: '开源免费 vs 商业买断组合成本', kpi4Meta: 'GPL-3.0 全功能无水印 · 0 广告 0 账号 · 零隐私追踪', kpi4Note: '仅计入商业付费项（FocuSee + PixPin Pro + WGestures 2）',
-        archNotice: '<strong>架构升级诚实公告（现行 v1.7.18 已 100% 物理移除 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。自 <strong>v1.7.0</strong> 起至现行 <strong>Tools3000 v1.7.18</strong>，全套桌面界面已全面升级为 <strong>C++20 + Rust（GPUI 0.3 / Slint / Direct2D）纯原生架构</strong>，零 Electron、零 WebView2 运行时，并具备 Medium-IL UI 宿主、进程外短命 Shell/COM 隔离、贴图/演播室崩溃自动恢复与零泄漏真便携模式，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。',
+        archNotice: '<strong>架构升级诚实公告（现行版已完成 100% 纯 Rust 重构 · 零 WebView2）：</strong>本页 40 组实机隔离内存原账严格保留自 <strong>v1.5.7 / v1.6.x</strong> 治理版 WebView2 时期（绝不编造未实测的新跑分）。现行 <strong>Tools3000</strong> 全套桌面界面与微内核已全面升级为 <strong>100% 纯 Rust 2024（GPUI 0.3 + Direct2D/DComp）架构</strong>，零 Electron、零 WebView2、零 C++/Slint，并具备 Medium-IL UI 宿主、进程外短命 Shell/COM 隔离、贴图/演播室崩溃自动恢复与零泄漏真便携模式，当年实测披露的 ~312 MB 隐藏 WebView2 预热 Commit 与 155s 冷毁等待已彻底消除。',
         calcKicker: '交互式内存测算 · INTERACTIVE STACK RAM CALCULATOR', calcTitle: '自由组合内存测算：你的工具组合 vs Tools3000', calcSub: '勾选你目前同时常驻的同类效率软件（或一键切换常见组合），基于 40 组单软件物理隔离实测数据，即时对比活动物理内存、虚拟总账、安装体积与商业授权成本。',
         atomicKicker: '28 项具体原子能力逐条核对 · 28-FEATURE PARITY WORKBENCH', atomicTitle: '你手头的每一项具体工具，Tools3000 能不能平替？', atomicSub: '不打包糊弄，把 6 大高频场景拆成 28 项独立原子功能（含贴图分组、手势脚本、文档正文搜、书签启动、Ctrl+G 对话框快跳、鼠标演示放大、磁吸分屏、工作区快照、独立看图器等），支持关键词秒搜并如实标注每一项的专精边界。',
         avAll: '全部 28 项', avDirect: '直接平替', avPaywall: '免付费墙平替', avBounded: '覆盖 90%+ · 含边界',
@@ -2580,7 +2580,7 @@
         kpi2Lbl: 'Total Install Disk Footprint', kpi2Meta: '91.9% smaller (includes AI OCR models & FFmpeg)', kpi2Note: 'PowerToys alone occupies 1,012.9 MB on disk',
         kpi3Lbl: 'Post-Studio GPU VRAM Retained', kpi3Meta: 'Studio peak 397.5M vs FocuSee 1,134.1M', kpi3Note: 'DirectML OCR holds 698–826M VRAM for 120s then drops to 0 MB',
         kpi4Lbl: 'FOSS vs Paid Pro Licenses', kpi4Meta: 'GPL-3.0 watermark-free · 0 ads, 0 accounts, zero-PII', kpi4Note: 'Counts only paid commercial apps (FocuSee + PixPin Pro + WGestures 2)',
-        archNotice: '<strong>v1.7.18 Pure-Native Architecture Notice (Zero WebView2):</strong> All 40 isolated memory runs below are preserved verbatim from our <strong>v1.5.7 / v1.6.x</strong> audit (when Tools3000 still hosted a managed WebView2 runtime — we never fabricate unmeasured scores). Since <strong>v1.7.0</strong> through current <strong>Tools3000 v1.7.18</strong>, all WebView2 / Edge runtimes have been physically removed in favor of <strong>100% pure-native C++20 + Rust (GPUI 0.3 / Slint / Direct2D)</strong> with Medium-IL UI hosting, out-of-process Shell/COM crash isolation, automatic pin/Studio crash recovery, and true zero-leak Portable Mode — permanently eliminating the historical ~312 MB hidden WebView2 commit and 155s teardown wait.',
+        archNotice: '<strong>Pure-Native Rust Architecture Notice (Zero WebView2):</strong> All 40 isolated memory runs below are preserved verbatim from our <strong>v1.5.7 / v1.6.x</strong> audit (when Tools3000 still hosted a managed WebView2 runtime — we never fabricate unmeasured scores). Tools3000 has now fully converged to <strong>100% pure Rust 2024 (GPUI 0.3 + Direct2D/DComp)</strong> — zero Electron, zero WebView2, zero C++/Slint — with Medium-IL UI hosting, out-of-process Shell/COM crash isolation, automatic pin/Studio crash recovery, and true zero-leak Portable Mode, permanently eliminating the historical ~312 MB hidden WebView2 commit and 155s teardown wait.',
         calcKicker: 'INTERACTIVE STACK RAM CALCULATOR', calcTitle: 'Interactive Stack RAM Calculator: Your Stack vs Tools3000', calcSub: 'Toggle the utilities currently running in your tray (or pick a preset) to compare real isolated Private WS, Private Commit, disk size, and commercial license cost.',
         atomicKicker: '28-FEATURE PARITY WORKBENCH', atomicTitle: 'Which Specific Tools in Your Stack Can Tools3000 Replace?', atomicSub: 'No vague category bundles. Every single capability — from pin groups and Lua gesture scripts to Ctrl+G dialog jump, live presenter zoom, SnapZones, Workspaces, and our <2 MB photo viewer — mapped against popular Windows tools with honest boundaries.',
         avAll: 'All 28 Features', avDirect: 'Direct Replace', avPaywall: 'Free vs Paywall', avBounded: '90%+ Daily · Bounded',
@@ -2828,8 +2828,8 @@
         cat: 'window', verdict: 'direct', kbd: 'SnapZones', optIn: true,
         nameZh: '磁吸分屏 (SnapZones · 滚轮切布局)', nameEn: 'SnapZones Magnetic Window Tiling (Wheel Layout Switch)',
         rivalsZh: ['PowerToys FancyZones', 'AquaSnap'], rivalsEn: ['PowerToys FancyZones', 'DisplayFusion', 'AquaSnap'],
-        implZh: '纯 Rust + Slint Fluent 独立引擎（0 显存、关闭 0 进程）：双层共视分屏、1:1 磁吸画布与拖拽滚轮切布局，退场仅 30.2M（比 FancyZones 低 8.2x）。',
-        implEn: 'Opt-in Rust + Slint Fluent engine (0 VRAM, 0 RAM off): dual-layer SnapZones with 1:1 canvas & wheel layout switching; 30.2M exit vs FancyZones 247.1M (8.2x leaner).',
+        implZh: '纯原生 Rust + Direct2D/DComp 引擎（0 显存、关闭 0 钩子 0 内存）：双层共视分屏、1:1 磁吸画布与拖拽滚轮切布局，退场仅 30.2M（比 FancyZones 低 8.2x）。',
+        implEn: 'Opt-in pure Rust + Direct2D/DComp engine (0 VRAM, 0 hooks & 0 RAM off): dual-layer SnapZones with 1:1 canvas & wheel layout switching; 30.2M exit vs FancyZones 247.1M (8.2x leaner).',
         boundZh: '日常分屏直接平替 FancyZones；追求 i3 风格全自动动态平铺可搭配 GlazeWM / Komorebi。',
         boundEn: 'Direct ultra-lean replacement for FancyZones; pair with GlazeWM / Komorebi if you want automatic i3-style tiling.'
       },

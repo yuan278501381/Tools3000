@@ -6,9 +6,9 @@
     "navMcp": "MCP & Kernel",
     "navCompare": "Vergleich",
     "navReleases": "Releases",
-    "heroBadge": "v1.7.18 veröffentlicht · 100 % natives C++20 & Rust · Null Electron / WebView2 · GPL-3.0",
+    "heroBadge": "v1.7.26 veröffentlicht · 100 % reines Rust 2024 (GPUI & Direct2D) · Null Electron / WebView2 · GPL-3.0",
     "heroTitle": "28 granulare Windows-Power-Tools.<br /><span class=\"grad\">Ein ~7.6 MB nativer Mikrokernel.</span>",
-    "heroSub": "Ersetzen Sie verstreute Dienstprogramme ohne All-in-One-Ballast — 100 % natives C++20 & Rust (null Electron, null WebView2) mit unabhängig schaltbaren Modulen (0 RAM wenn aus). Wählen Sie genau, was Sie brauchen: sofortige NTFS- & SMB/NAS/UNC-Suche (+ DOpus 13 IPC, GPUI QuickLook & 350 KB MCP), Aktionsabläufe 2.0 & App-spezifisches Super-Panel (Ein-Schritt-Auslösung + Alt+Linksziehen), Maus- & Tastatur-Remapper mit Multi-App-Gruppen (inkl. F13–F24), Scroll-Screenshot 2.0 (omnidirektionales Nachfüllen) & Collage-Werkbank, Texterweiterung (Wildcard/Regex & Skriptausführung), Offline-OCR in 50 Sprachen & eigenständiger Übersetzer, absturzsichere Pins & Auto-Zoom-Studio, Zwischenablage-Papierkorb, WPS-Dialogsprung Ctrl+G, Medium-IL & Out-of-Process-Shell/COM-Isolation sowie leckfreier Portable-Modus.",
+    "heroSub": "Ersetzen Sie verstreute Dienstprogramme ohne All-in-One-Ballast — 100 % reines Rust 2024 (null Electron, null WebView2) mit unabhängig schaltbaren Modulen (0 RAM wenn aus). Wählen Sie genau, was Sie brauchen: sofortige NTFS- & SMB/NAS/UNC-Suche (+ DOpus 13 IPC, GPUI QuickLook & 350 KB MCP), Aktionsabläufe 2.0 & App-spezifisches Super-Panel (Ein-Schritt-Auslösung + Alt+Linksziehen), Maus- & Tastatur-Remapper mit Multi-App-Gruppen (inkl. F13–F24), Scroll-Screenshot 2.0 (omnidirektionales Nachfüllen) & Collage-Werkbank, Texterweiterung (Wildcard/Regex & Skriptausführung), Offline-OCR in 50 Sprachen & eigenständiger Übersetzer, absturzsichere Pins & Auto-Zoom-Studio, Zwischenablage-Papierkorb, WPS-Dialogsprung Ctrl+G, Medium-IL & Out-of-Process-Shell/COM-Isolation sowie leckfreier Portable-Modus.",
     "dlInstaller": "Installer herunterladen (v1.7.18)",
     "dlPortable": "Portable ZIP (Ohne Installation)",
     "viewSource": "Auf GitHub mit Star markieren",
@@ -112,7 +112,7 @@
     },
     "window_manager": {
       "title": "SnapZones & Arbeitsbereiche",
-      "cap": "Opt-in Rust + Slint Fluent-Engine (0 VRAM, 0 RAM im Aus-Zustand): magnetische SnapZones-Kachelung, Ordner/IDE-Arbeitsbereiche-Hub & Fluent Alt+Tab (1–9 Sprung)."
+      "cap": "Opt-in reines Rust + Direct2D/DComp-Engine (0 VRAM, 0 RAM im Aus-Zustand): magnetische SnapZones-Kachelung, Ordner/IDE-Arbeitsbereiche-Hub & Fluent Alt+Tab (1–9 Sprung)."
     },
     "gesture": {
       "title": "Mausgesten & Lua-Skripte",
@@ -268,7 +268,7 @@
     {
       "idx": 12,
       "title": "Native Fenster-Suite: SnapZones, Arbeitsbereiche & Alt+Tab",
-      "desc": "Opt-in Rust + Slint Fluent-Engine (0 VRAM, 0 RAM aus): zweischichtige SnapZones-Kachelung, projektbewusster Arbeitsbereiche-Hub & Fluent Alt+Tab (1–9 Sprung) + Alt+`.",
+      "desc": "Opt-in reines Rust + Direct2D/DComp-Engine (0 VRAM, 0 RAM aus): zweischichtige SnapZones-Kachelung, projektbewusster Arbeitsbereiche-Hub & Fluent Alt+Tab (1–9 Sprung) + Alt+`.",
       "tags": [
         "SnapZones",
         "Arbeitsbereiche-Hub",
