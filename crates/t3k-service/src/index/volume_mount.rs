@@ -69,7 +69,10 @@ pub fn to_upper_ascii_drive(ch: char) -> Option<char> {
 pub fn normalize_mount_root(raw: &str) -> Option<String> {
     let mut s = raw.trim();
     if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\\.\")) {
-        if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("volume{") {
+        if rest
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("volume{"))
+        {
             return None;
         }
         s = rest;
@@ -243,14 +246,17 @@ pub fn select_primary_mount_path(raw_paths: &[String]) -> Option<(String, Option
     None
 }
 
+/// 判断是否带 `\\?\UNC\` / `\\.\UNC\` 前缀（第 8 字节落在多字节字符中间时 `get` 返回 `None`，不会 panic）。
+fn has_verbatim_unc_prefix(s: &str) -> bool {
+    s.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case(r"\\.\UNC\"))
+}
+
 /// 判断是否为 UNC 网络路径。
 pub fn is_unc_path(raw: &str) -> bool {
     let s = raw.trim();
-    if s.len() >= 8 {
-        let pfx = &s[..8];
-        if pfx.eq_ignore_ascii_case(r"\\?\UNC\") || pfx.eq_ignore_ascii_case(r"\\.\UNC\") {
-            return true;
-        }
+    if has_verbatim_unc_prefix(s) {
+        return true;
     }
     let b = s.as_bytes();
     if b.len() >= 3 && ((b[0] == b'\\' && b[1] == b'\\') || (b[0] == b'/' && b[1] == b'/')) {
@@ -271,10 +277,7 @@ pub fn normalize_folder_root(raw: &str) -> Option<String> {
         return None;
     }
     if is_unc_path(s) {
-        let body = if s.len() >= 8
-            && (s[..8].eq_ignore_ascii_case(r"\\?\UNC\")
-                || s[..8].eq_ignore_ascii_case(r"\\.\UNC\"))
-        {
+        let body = if has_verbatim_unc_prefix(s) {
             &s[8..]
         } else {
             &s[2..]

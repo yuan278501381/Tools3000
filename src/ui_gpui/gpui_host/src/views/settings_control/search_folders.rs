@@ -33,9 +33,10 @@ pub(super) fn normalize_indexed_folder_path(raw: &str) -> Option<String> {
     if s.is_empty() {
         return None;
     }
-    // 处理 \\?\UNC\server\share
-    let is_unc = if s.len() >= 8
-        && (s[..8].eq_ignore_ascii_case(r"\\?\UNC\") || s[..8].eq_ignore_ascii_case(r"\\.\UNC\"))
+    // 处理 \\?\UNC\server\share（第 8 字节落在多字节字符中间时 `get` 返回 `None`，不会 panic）
+    let is_unc = if s
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case(r"\\.\UNC\"))
     {
         s = &s[8..];
         true
@@ -1209,5 +1210,30 @@ impl SettingsAppView {
                             )),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multibyte_folder_paths_normalize_without_panic() {
+        // 含第 8 字节落在多字节字符中间的路径
+        for (raw, expected) in [
+            (r"\\nas\中文共享", r"\\nas\中文共享"),
+            (r"\\服务器\共享\", r"\\服务器\共享"),
+            ("//nas/中文共享", r"\\nas\中文共享"),
+            (r"D:\资料", r"D:\资料"),
+            (r"C:\写真", r"C:\写真"),
+            (r"\\?\C:\日本語", r"C:\日本語"),
+            (r"\\?\unc\nas\中文", r"\\nas\中文"),
+        ] {
+            assert_eq!(
+                normalize_indexed_folder_path(raw).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
+        }
     }
 }

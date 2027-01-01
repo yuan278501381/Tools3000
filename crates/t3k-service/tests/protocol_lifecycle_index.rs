@@ -25,9 +25,9 @@ use t3k_service::index::snapshot_v3::{
 };
 use t3k_service::index::store::{FileIndexStore, FileRecordInit, StoredFileRecord};
 use t3k_service::index::volume_mount::{
-    format_mount_display_path, make_external_folder_volume_key, make_volume_key,
-    normalize_exclude_volume_token, normalize_mount_root, parse_volume_guid_bytes,
-    select_primary_mount_path,
+    format_mount_display_path, is_unc_path, make_external_folder_volume_key, make_volume_key,
+    normalize_exclude_volume_token, normalize_folder_root, normalize_mount_root,
+    parse_volume_guid_bytes, select_primary_mount_path,
 };
 use t3k_service::ipc::auth::{
     PipeClientAuthSession, is_action_allowed_for_external, is_external_client_source,
@@ -737,4 +737,25 @@ fn sensitive_path_guard_cross_account_acl_and_volume_mount_helpers() {
         select_primary_mount_path(&[r"C:\Mounts\Vol1\".to_string(), r"E:\".to_string()]),
         Some((r"E:\".to_string(), Some('E')))
     );
+}
+
+#[test]
+fn folder_roots_with_multibyte_names_do_not_panic() {
+    // 含固定字节偏移（第 7 / 8 字节）落在多字节字符中间的路径
+    for (raw, root, key) in [
+        (r"\\nas\中文共享", r"\\nas\中文共享\", r"ext:\\nas\中文共享"),
+        (r"\\服务器\共享", r"\\服务器\共享\", r"ext:\\服务器\共享"),
+        (r"D:\资料", r"D:\资料\", r"ext:d:\资料"),
+        (r"C:\写真", r"C:\写真\", r"ext:c:\写真"),
+        (r"\\?\C:\日本語", r"C:\日本語\", r"ext:c:\日本語"),
+        (r"\\?\unc\nas\中文", r"\\nas\中文\", r"ext:\\nas\中文"),
+    ] {
+        assert_eq!(normalize_folder_root(raw).as_deref(), Some(root), "{raw}");
+        assert_eq!(
+            make_external_folder_volume_key(raw).as_deref(),
+            Some(key),
+            "{raw}"
+        );
+        assert_eq!(is_unc_path(raw), root.starts_with(r"\\"), "{raw}");
+    }
 }
