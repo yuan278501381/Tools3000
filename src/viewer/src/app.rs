@@ -5,9 +5,7 @@
 //   - 自适应按需重绘调度：动画进行中 VSync 高刷推进，画面静止自动休眠定时器 (0% CPU)
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::assoc_dialog::{
-    detect_system_dark_theme, show_file_association_dialog, AssocDialogOutcome,
-};
+use crate::assoc_dialog::{show_file_association_dialog, AssocDialogOutcome};
 use crate::cache::{
     ImageCachePool, WM_VIEWER_IMAGE_READY, WM_VIEWER_SIBLINGS_READY, WM_VIEWER_THUMB_READY,
 };
@@ -16,11 +14,13 @@ use crate::constants::{
     AUTOREPEAT_INTERVAL_MS, BACKDROP_OPEN_DURATION_SEC, CLOSE_ANIM_DURATION_SEC,
     CLOSE_END_SCALE_RATIO, FILMSTRIP_ITEM_GAP_DIP, FILMSTRIP_ITEM_SIZE_DIP,
     FILMSTRIP_SCROLL_DAMPING, HOVER_ANIM_DAMPING, IPC_COPYDATA_OPEN_PATH,
-    LOADING_INDICATOR_DELAY_MS, OPEN_ANIM_DURATION_SEC, SLIDESHOW_CROSSFADE_DURATION_SEC,
+    LOADING_INDICATOR_DELAY_MS, OPEN_ANIM_DURATION_SEC, RES_ID_APP_ICON,
+    SLIDESHOW_CROSSFADE_DURATION_SEC,
     SLIDESHOW_ENTER_DIM_DURATION_SEC, SLIDESHOW_EXIT_DIM_DURATION_SEC, SLIDESHOW_INTERVAL_MS,
     SLIDE_FAST_REPEAT_DURATION_SEC, SLIDE_TRANSITION_DURATION_SEC, TOAST_DURATION_MS,
     WINDOWED_MAX_WORKAREA_RATIO, WINDOWED_MIN_CLIENT_H_DIP, WINDOWED_MIN_CLIENT_W_DIP,
     WINDOWED_TRACK_MIN_H_DIP, WINDOWED_TRACK_MIN_W_DIP, ZOOM_BADGE_FADE_MS, ZOOM_BADGE_HOLD_MS,
+    resource_int_pcwstr,
 };
 use crate::folder::{is_supported_image_path, normalize_full_path, scan_sibling_images};
 use crate::i18n::ViewerLanguage;
@@ -40,6 +40,10 @@ use crate::print::{
     PrintOutcome, WM_VIEWER_PRINT_DONE,
 };
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
+use crate::theme::{
+    apply_viewer_window_theme_and_corners, apply_window_dwm_theme, raise_viewer_window_on_launch,
+    sync_viewer_window_rounded_corners, ConfigDirWatch, ViewerThemeTracker,
+};
 use crate::types::{
     BackdropMode, CloseImplodeSnapshot, DecodeError, DefaultWindowMode, DefaultZoomMode,
     FitLayoutMode, LifecyclePhase, RectF, SharedImage, SlideshowPortalSnapshot, ToolbarAction,
@@ -53,15 +57,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -77,18 +80,19 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, FindWindowW,
     GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsZoomed, LoadCursorW, LoadImageW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW,
+    IsZoomed, LoadCursorW, LoadImageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_DBLCLKS,
     GWLP_USERDATA, GWL_STYLE, HICON, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MINMAXINFO, MSG, PM_REMOVE, QS_ALLINPUT,
-    SC_MAXIMIZE, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_NORMAL, SM_CXICON, SM_CXSMICON, SM_CYICON,
-    SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
-    SW_RESTORE, SW_SHOW, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COPYDATA,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP,
+    IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
+    PM_REMOVE, QS_ALLINPUT, SC_CONTEXTHELP, SC_KEYMENU, SC_MAXIMIZE, SIZE_MINIMIZED,
+    SMTO_ABORTIFHUNG, SMTO_NORMAL, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_RESTORE,
+    WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP,
     WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
@@ -211,11 +215,10 @@ fn compute_window_center_compensation_dip(old_rect: RECT, new_rect: RECT, dpi: f
 
 /// 生成标准窗口标题：`"{文件名} - Tools3000 Picasa Viewer"`
 fn format_window_title(path: Option<&Path>) -> String {
-    if let Some(name) = path.and_then(|p| p.file_name()).map(|s| s.to_string_lossy()) {
-        if !name.is_empty() {
+    if let Some(name) = path.and_then(|p| p.file_name()).map(|s| s.to_string_lossy())
+        && !name.is_empty() {
             return format!("{name} - {APP_WINDOW_TITLE}");
         }
-    }
     APP_WINDOW_TITLE.to_string()
 }
 
@@ -380,8 +383,8 @@ fn merge_scanned_siblings(
         {
             return Some((scanned, pos));
         }
-        if let Some(cur_name) = cur.file_name().map(|n| n.to_string_lossy().to_lowercase()) {
-            if let Some(pos) = scanned.iter().position(|p| {
+        if let Some(cur_name) = cur.file_name().map(|n| n.to_string_lossy().to_lowercase())
+            && let Some(pos) = scanned.iter().position(|p| {
                 p.file_name()
                     .map(|n| n.to_string_lossy().to_lowercase())
                     .as_deref()
@@ -389,7 +392,6 @@ fn merge_scanned_siblings(
             }) {
                 return Some((scanned, pos));
             }
-        }
         // 若扫描结果中因文件系统瞬态漏掉当前文件，保底保留当前文件于首位
         scanned.insert(0, cur.to_path_buf());
         return Some((scanned, 0));
@@ -465,6 +467,7 @@ pub struct ViewerApp {
     panorama_mode: bool,
     panorama_camera: PanoramaCamera,
     backdrop: BackdropMode,
+    theme: ViewerThemeTracker,
     layout: ViewerUiLayout,
 
     // 四态生命周期与原版 Picasa 灵魂物理动效状态
@@ -613,6 +616,7 @@ impl ViewerApp {
             panorama_mode: false,
             panorama_camera: PanoramaCamera::new(),
             backdrop: BackdropMode::PicasaGlass,
+            theme: ViewerThemeTracker::init(false),
             layout: ViewerUiLayout::default(),
             phase: if initial_window_mode == WindowMode::Windowed {
                 LifecyclePhase::Viewing
@@ -686,16 +690,13 @@ impl ViewerApp {
             toast: None,
         });
 
-        let hwnd = create_viewer_window(&mut *app, initial_window_mode, persisted_window_rect)?;
+        let hwnd = create_viewer_window(&mut app, initial_window_mode, persisted_window_rect)?;
         app.hwnd = hwnd;
         app.cache.set_notify_hwnd(hwnd);
         // 拿到窗口句柄后立即在后台线程异步扫描同目录兄弟图片，与首图解码/GPU 初始化完全并行
         app.spawn_async_sibling_scan(canonical_target);
 
         unsafe {
-            if initial_window_mode == WindowMode::Windowed {
-                app.apply_window_dark_titlebar(hwnd);
-            }
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             app.dpi = dpi;
             app.camera.set_dpi_scale(dpi / 96.0);
@@ -706,18 +707,24 @@ impl ViewerApp {
             let phys_h = (rc.bottom - rc.top).max(1) as u32;
             app.view_w = phys_w as f32 * 96.0 / dpi;
             app.view_h = phys_h as f32 * 96.0 / dpi;
-            app.renderer = Some(ViewerRenderer::new(hwnd, phys_w, phys_h, dpi, lang)?);
+            let mut renderer = ViewerRenderer::new(hwnd, phys_w, phys_h, dpi, lang)?;
+            let is_warp = renderer.is_warp();
+            let _ = app.theme.refresh(false, is_warp);
+            renderer.set_text_scale_factor(lang, app.theme.visual.text_scale_factor);
+            app.renderer = Some(renderer);
+            if initial_window_mode == WindowMode::Windowed {
+                app.apply_window_dark_titlebar(hwnd);
+            }
             DragAcceptFiles(hwnd, true);
         }
 
         // 给后台解码线程最多 30ms 超短快取窗口：绝大多数本地图片首帧直接高清命中
         let wait_deadline = Instant::now() + Duration::from_millis(30);
         while Instant::now() < wait_deadline {
-            if let Some(p) = app.current_path() {
-                if app.cache.get_cached_image(p).is_some() {
+            if let Some(p) = app.current_path()
+                && app.cache.get_cached_image(p).is_some() {
                     break;
                 }
-            }
             std::thread::sleep(Duration::from_millis(2));
         }
 
@@ -744,20 +751,19 @@ impl ViewerApp {
         app.recompute_layout();
         app.request_thumbs_for_visible_filmstrip();
 
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-        }
+        // 先向 DComp SwapChain 提交完整首帧内容再显现窗口，杜绝首帧透明/未合成闪烁，
+        // 并在 `--windowed` 独立窗口启动时显式提拉 Z 序置前（随后回落 HWND_NOTOPMOST 不霸占置顶），
+        // 防止非前景拉起时被既有前台窗遮挡！
+        app.render_now();
+        raise_viewer_window_on_launch(hwnd, initial_window_mode == WindowMode::Windowed);
         app.ensure_anim_timer();
         app.render_now();
 
+        let mut config_watch = ConfigDirWatch::open(app.theme.config_dir());
         let raw_ptr = Box::into_raw(app);
         unsafe {
             let mut msg = MSG::default();
-            // 双模态 VSync 满血消息循环：
-            // - 动画活跃期：PeekMessageW 排空输入消息后由硬件 VSync (Present(1)) 满血推进每一帧，
-            //   彻底消除 Windows 15.6ms SetTimer 抖动与吞帧，60/120/144/240Hz 全程丝绸顺滑！
-            // - 画面静止期：阻塞于 GetMessageW 实现 0.00% 静止 CPU 占用！
+            // 双模态 VSync 满血消息循环：动画活跃期满血 VSync，静止期零 CPU 并零轮询热响应 config.json 变更
             'main_loop: loop {
                 if (*raw_ptr).anim_timer_running {
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -769,6 +775,35 @@ impl ViewerApp {
                     }
                     if (*raw_ptr).anim_timer_running {
                         (*raw_ptr).on_tick();
+                    }
+                } else if let Some(watch_h) = config_watch.raw_handle() {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            break 'main_loop;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if (*raw_ptr).anim_timer_running {
+                        continue;
+                    }
+                    let wait = MsgWaitForMultipleObjectsEx(
+                        Some(&[watch_h]),
+                        INFINITE,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                    if wait == WAIT_OBJECT_0 {
+                        let _ = config_watch.arm_next();
+                        (*raw_ptr).refresh_theme_from_system_or_config(false);
+                        continue;
+                    }
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            break 'main_loop;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
                     }
                 } else {
                     let res = GetMessageW(&mut msg, None, 0, 0);
@@ -829,7 +864,7 @@ impl ViewerApp {
                 if hwnd_raw != 0 {
                     unsafe {
                         let _ = PostMessageW(
-                            HWND(hwnd_raw as *mut _),
+                            Some(HWND(hwnd_raw as *mut _)),
                             WM_VIEWER_SIBLINGS_READY,
                             WPARAM(generation as usize),
                             LPARAM(0),
@@ -922,7 +957,12 @@ impl ViewerApp {
         self.apply_windowed_style_and_rect(outer, false, false);
         unsafe {
             let _ = ReleaseCapture();
-            let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+            let _ = SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
         }
     }
 
@@ -970,9 +1010,7 @@ impl ViewerApp {
         if let Some(r) = self.renderer.as_ref() {
             r.trim_gpu_memory();
         }
-        unsafe {
-            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        }
+        t3k_system::memory::trim_working_set_guarded(false, false);
         self.memory_trim_dirty = false;
         self.last_memory_trim_at = Some(Instant::now());
     }
@@ -1012,18 +1050,25 @@ impl ViewerApp {
     }
 
     fn apply_window_dark_titlebar(&self, hwnd: HWND) {
-        if hwnd.is_invalid() {
+        apply_viewer_window_theme_and_corners(hwnd, self.is_windowed(), &self.theme);
+    }
+
+    fn sync_window_rounded_corners(&self, hwnd: HWND) {
+        sync_viewer_window_rounded_corners(hwnd, self.is_windowed(), &self.theme);
+    }
+
+    fn refresh_theme_from_system_or_config(&mut self, force_system_probe: bool) {
+        let is_warp = self.renderer.as_ref().map(|r| r.is_warp()).unwrap_or(false);
+        if !self.theme.refresh(force_system_probe, is_warp) {
             return;
         }
-        let dark_val: i32 = if detect_system_dark_theme() { 1 } else { 0 };
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_val as *const i32 as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_text_scale_factor(self.lang, self.theme.visual.text_scale_factor);
         }
+        if !self.hwnd.is_invalid() {
+            self.apply_window_dark_titlebar(self.hwnd);
+        }
+        self.render_now();
     }
 
     fn query_windowed_frame_insets(&self, dpi: u32) -> (i32, i32, i32, i32) {
@@ -1150,7 +1195,9 @@ impl ViewerApp {
         unsafe {
             self.suppress_size_render = true;
             SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
-            self.apply_window_dark_titlebar(hwnd);
+            // 先设置暗色标题栏与材质防止窗口帧闪烁，但圆角/RGN 必须延后至 SetWindowPos /
+            // ShowWindow(SW_MAXIMIZE) 确定最终尺寸与 IsZoomed 状态后再同步！
+            apply_window_dwm_theme(hwnd, &self.theme.visual, true);
             self.update_window_title();
             let flags = SWP_FRAMECHANGED
                 | if preserve_inactive {
@@ -1160,7 +1207,7 @@ impl ViewerApp {
                 };
             let _ = SetWindowPos(
                 hwnd,
-                HWND_NOTOPMOST,
+                Some(HWND_NOTOPMOST),
                 outer.left,
                 outer.top,
                 outer_w,
@@ -1170,6 +1217,7 @@ impl ViewerApp {
             if maximize && !preserve_inactive {
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
             }
+            self.sync_window_rounded_corners(hwnd);
             self.suppress_size_render = false;
 
             let cur_dpi = GetDpiForWindow(hwnd).max(96) as f32;
@@ -1183,11 +1231,10 @@ impl ViewerApp {
             let phys_h = (client_rc.bottom - client_rc.top).max(1) as u32;
             self.view_w = phys_w as f32 * 96.0 / self.dpi;
             self.view_h = phys_h as f32 * 96.0 / self.dpi;
-            if let Some(r) = self.renderer.as_mut() {
-                if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
+            if let Some(r) = self.renderer.as_mut()
+                && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
                     need_recreate = true;
                 }
-            }
         }
         if need_recreate {
             let _ = self.recreate_renderer();
@@ -1259,7 +1306,7 @@ impl ViewerApp {
                 };
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     r.left,
                     r.top,
                     w,
@@ -1268,6 +1315,7 @@ impl ViewerApp {
                 );
             }
             let _ = SetForegroundWindow(hwnd);
+            self.apply_window_dark_titlebar(hwnd);
             self.suppress_size_render = false;
 
             let cur_dpi = GetDpiForWindow(hwnd).max(96) as f32;
@@ -1279,11 +1327,10 @@ impl ViewerApp {
             let phys_h = (client_rc.bottom - client_rc.top).max(1) as u32;
             self.view_w = phys_w as f32 * 96.0 / self.dpi;
             self.view_h = phys_h as f32 * 96.0 / self.dpi;
-            if let Some(r) = self.renderer.as_mut() {
-                if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
+            if let Some(r) = self.renderer.as_mut()
+                && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi) {
                     need_recreate = true;
                 }
-            }
         }
         if need_recreate {
             let _ = self.recreate_renderer();
@@ -1547,7 +1594,7 @@ impl ViewerApp {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
                 let _ = SetWindowPos(
                     self.hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -1707,11 +1754,10 @@ impl ViewerApp {
         });
 
         let in_slideshow = self.is_slideshow();
-        if let Some(prev_img) = self.current_image.as_ref() {
-            if let Some(r) = self.renderer.as_mut() {
+        if let Some(prev_img) = self.current_image.as_ref()
+            && let Some(r) = self.renderer.as_mut() {
                 r.capture_outgoing_for_slide(&self.camera, prev_img);
             }
-        }
 
         self.current_index = target;
         self.user_adjusted_viewport_for_current = false;
@@ -1945,11 +1991,10 @@ impl ViewerApp {
                         r.ensure_thumb_uploaded(path, &thumb, &protected);
                         self.memory_trim_dirty = true;
                     }
-                } else if self.cache.is_thumb_failed(path) {
-                    if let Some(r) = self.renderer.as_mut() {
+                } else if self.cache.is_thumb_failed(path)
+                    && let Some(r) = self.renderer.as_mut() {
                         r.mark_thumb_failed(path);
                     }
-                }
             }
         }
     }
@@ -2243,22 +2288,20 @@ impl ViewerApp {
             }
             ToolbarAction::AnimPrevFrame => {
                 self.touch_activity();
-                if let Some(img) = self.current_image.as_ref() {
-                    if img.is_animated() {
+                if let Some(img) = self.current_image.as_ref()
+                    && img.is_animated() {
                         self.anim_playing = false;
                         self.frame_index =
                             (self.frame_index + img.frames.len() - 1) % img.frames.len();
                     }
-                }
             }
             ToolbarAction::AnimNextFrame => {
                 self.touch_activity();
-                if let Some(img) = self.current_image.as_ref() {
-                    if img.is_animated() {
+                if let Some(img) = self.current_image.as_ref()
+                    && img.is_animated() {
                         self.anim_playing = false;
                         self.frame_index = (self.frame_index + 1) % img.frames.len();
                     }
-                }
             }
             ToolbarAction::AnimCycleSpeed => {
                 self.touch_activity();
@@ -2342,11 +2385,10 @@ impl ViewerApp {
             }
             ToolbarAction::CopyPath => {
                 self.touch_activity();
-                if let Some(path) = self.current_path() {
-                    if copy_path_to_clipboard(self.hwnd, path) {
+                if let Some(path) = self.current_path()
+                    && copy_path_to_clipboard(self.hwnd, path) {
                         self.show_toast(s.toast_copied_path);
                     }
-                }
             }
             ToolbarAction::SetAsWallpaper => {
                 self.touch_activity();
@@ -2608,12 +2650,11 @@ impl ViewerApp {
             }
         }
 
-        if let Some(r) = self.renderer.as_ref() {
-            if self.open_anim_armed && r.has_active_thumb_growth(now, self.open_started_at) {
+        if let Some(r) = self.renderer.as_ref()
+            && self.open_anim_armed && r.has_active_thumb_growth(now, self.open_started_at) {
                 dirty = true;
                 keep_ticking = true;
             }
-        }
 
         // 3. 切图微位移 (165ms) / 幻灯片光学双图层交叉叠化 (1050ms)
         let waiting_for_slide = self.slide_is_crossfade
@@ -2710,12 +2751,11 @@ impl ViewerApp {
         }
 
         let vis_indices: Vec<usize> = self.layout.filmstrip_items.iter().map(|i| i.index).collect();
-        if let Some(r) = self.renderer.as_mut() {
-            if r.step_filmstrip_hover_anim(self.hovered, &vis_indices, dt) {
+        if let Some(r) = self.renderer.as_mut()
+            && r.step_filmstrip_hover_anim(self.hovered, &vis_indices, dt) {
                 dirty = true;
                 keep_ticking = true;
             }
-        }
 
         // 6. 按钮按住自动连发
         if let Some((act, pressed_at, last_rep)) = self.held_repeat_action {
@@ -2754,9 +2794,9 @@ impl ViewerApp {
         }
 
         // 9. 动图播放帧推进
-        if self.anim_playing && !self.dragging_anim_scrubber {
-            if let Some(img) = self.current_image.as_ref() {
-                if img.is_animated() {
+        if self.anim_playing && !self.dragging_anim_scrubber
+            && let Some(img) = self.current_image.as_ref()
+                && img.is_animated() {
                     keep_ticking = true;
                     let cur_delay = img.frames[self.frame_index % img.frames.len()].delay_ms;
                     let scaled_ms = ((cur_delay as f32) / self.anim_speed()).max(12.0) as u64;
@@ -2767,8 +2807,6 @@ impl ViewerApp {
                         dirty = true;
                     }
                 }
-            }
-        }
 
         // 10. 常规看图态底栏与右上角关闭扇形常驻可见；幻灯片放映态全屏纯黑绝对纯净（1:1 还原原版 Picasa）
         self.ui_opacity = if self.is_slideshow() { 0.0 } else { 1.0 };
@@ -2817,10 +2855,10 @@ impl ViewerApp {
             }
             self.render_now();
         } else if keep_ticking {
-            // 精准计算距下一次帧切换/轮播/连发/提示淡出的剩余时间，用 MsgWaitForMultipleObjects 实现 0 延迟输入唤醒与精准节拍
+            // 精准计算距下一次帧切换/轮播/连发/提示淡出的剩余时间，用 MsgWaitForMultipleObjectsEx(MWMO_INPUTAVAILABLE) 实现 0 延迟输入唤醒与精准节拍
             let wait_ms = self.compute_next_idle_wait_ms(now);
             unsafe {
-                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+                let _ = MsgWaitForMultipleObjectsEx(None, wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
 
@@ -2837,16 +2875,14 @@ impl ViewerApp {
         };
 
         // 1. 动图下一帧精确到期时间
-        if self.anim_playing && !self.dragging_anim_scrubber {
-            if let Some(img) = self.current_image.as_ref() {
-                if img.is_animated() {
+        if self.anim_playing && !self.dragging_anim_scrubber
+            && let Some(img) = self.current_image.as_ref()
+                && img.is_animated() {
                     let cur_delay = img.frames[self.frame_index % img.frames.len()].delay_ms;
                     let scaled_ms = ((cur_delay as f32) / self.anim_speed()).max(12.0) as u64;
                     let elapsed = now.duration_since(self.last_frame_step).as_millis() as u64;
                     consider(scaled_ms.saturating_sub(elapsed).max(1));
                 }
-            }
-        }
 
         // 2. 幻灯片自动切换精确到期时间
         if self.is_slideshow() && !self.slideshow_paused && self.siblings.len() > 1 {
@@ -2896,8 +2932,7 @@ impl ViewerApp {
 
     fn update_anim_scrubber_drag(&mut self, dip_x: f32) {
         if let (Some(sc), Some(img)) = (self.layout.anim_scrubber_rect, self.current_image.as_ref())
-        {
-            if img.frames.len() > 1 {
+            && img.frames.len() > 1 {
                 let x0 = sc.left + 4.0;
                 let span = (sc.width() - 8.0).max(1.0);
                 let frac = ((dip_x - x0) / span).clamp(0.0, 1.0);
@@ -2908,7 +2943,6 @@ impl ViewerApp {
                 self.recompute_layout();
                 self.render_now();
             }
-        }
     }
 
     fn update_minimap_drag(&mut self, dip_x: f32, dip_y: f32) {
@@ -2948,8 +2982,14 @@ impl ViewerApp {
             ViewerRenderer::new(self.hwnd, phys_w, phys_h, dpi, self.lang).ok()
         };
         self.recreating_renderer = false;
-        if let Some(r) = rebuilt {
+        if let Some(mut r) = rebuilt {
+            let is_warp = r.is_warp();
+            let theme_changed = self.theme.refresh(true, is_warp);
+            r.set_text_scale_factor(self.lang, self.theme.visual.text_scale_factor);
             self.renderer = Some(r);
+            if theme_changed && !self.hwnd.is_invalid() {
+                self.apply_window_dark_titlebar(self.hwnd);
+            }
             // 若当前静态图此前已在 GPU 上传后释放 CPU 像素缓冲，设备丢失重建后立即按需重解，绝不黑屏！
             let needs_reload = self
                 .current_image
@@ -2959,8 +2999,8 @@ impl ViewerApp {
                     !img.has_cpu_pixels(safe_idx)
                 })
                 .unwrap_or(false);
-            if needs_reload {
-                if let Some(path) = self.current_path().cloned() {
+            if needs_reload
+                && let Some(path) = self.current_path().cloned() {
                     if let Ok(redecoded) = crate::decode::decode_image_file(&path) {
                         self.current_image = Some(Arc::new(redecoded));
                     } else {
@@ -2969,7 +3009,6 @@ impl ViewerApp {
                             .request_image_and_neighbors(&self.siblings, self.current_index);
                     }
                 }
-            }
             self.memory_trim_dirty = true;
             self.recompute_layout();
             self.request_thumbs_for_visible_filmstrip();
@@ -3023,6 +3062,7 @@ impl ViewerApp {
                 close_hover_anim: self.close_hover_anim,
                 play_hover_anim: self.play_hover_anim,
                 backdrop: self.backdrop,
+                visual_theme: self.theme.visual,
                 simulated_desktop_bg: None,
                 camera: &self.camera,
                 image: self.current_image.as_ref(),
@@ -3093,6 +3133,7 @@ impl ViewerApp {
                 close_hover_anim: self.close_hover_anim,
                 play_hover_anim: self.play_hover_anim,
                 backdrop: self.backdrop,
+                visual_theme: self.theme.visual,
                 simulated_desktop_bg: None,
                 camera: &self.camera,
                 image: self.current_image.as_ref(),
@@ -3115,12 +3156,11 @@ impl ViewerApp {
                 panorama_mode: self.panorama_mode,
                 panorama_camera: &self.panorama_camera,
             };
-            if let Some(renderer) = self.renderer.as_mut() {
-                if renderer.render(&params).is_ok() {
+            if let Some(renderer) = self.renderer.as_mut()
+                && renderer.render(&params).is_ok() {
                     self.presented_frames = self.presented_frames.saturating_add(1);
                     rendered_ok = true;
                 }
-            }
         }
         if self.panorama_mode
             && self
@@ -3217,11 +3257,10 @@ impl ViewerApp {
                     }
                 }
             }
-            if let Some(r) = self.renderer.as_mut() {
-                if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, clamped_dpi) {
+            if let Some(r) = self.renderer.as_mut()
+                && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, clamped_dpi) {
                     need_recreate = true;
                 }
-            }
         }
         if need_recreate {
             let _ = self.recreate_renderer();
@@ -3259,9 +3298,13 @@ impl ViewerApp {
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match msg {
+            WM_ERASEBKGND => Some(LRESULT(1)),
             WM_PAINT => {
+                unsafe {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
                 self.render_now();
-                None
+                Some(LRESULT(0))
             }
             WM_VIEWER_IMAGE_READY => {
                 self.memory_trim_dirty = true;
@@ -3334,8 +3377,12 @@ impl ViewerApp {
                 }
                 None
             }
+            WM_HELP => Some(LRESULT(0)),
             WM_SYSCOMMAND => {
                 let cmd = (wparam.0 as u32) & 0xFFF0;
+                if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                    return Some(LRESULT(0));
+                }
                 if cmd == SC_MAXIMIZE
                     && should_restore_overlay_on_titlebar_maximize(
                         self.window_mode,
@@ -3350,10 +3397,8 @@ impl ViewerApp {
                 }
                 None
             }
-            WM_SETTINGCHANGE => {
-                if self.is_windowed() {
-                    self.apply_window_dark_titlebar(hwnd);
-                }
+            WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => {
+                self.refresh_theme_from_system_or_config(true);
                 None
             }
             WM_QUERYENDSESSION => Some(LRESULT(1)),
@@ -3418,13 +3463,13 @@ impl ViewerApp {
                             }
                         }
                     }
+                    self.sync_window_rounded_corners(hwnd);
                     let mut need_recreate = false;
-                    if let Some(r) = self.renderer.as_mut() {
-                        if let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi)
+                    if let Some(r) = self.renderer.as_mut()
+                        && let Err(RenderError::DeviceLost(_)) = r.resize(phys_w, phys_h, self.dpi)
                         {
                             need_recreate = true;
                         }
-                    }
                     if need_recreate {
                         let _ = self.recreate_renderer();
                     }
@@ -3526,6 +3571,7 @@ impl ViewerApp {
                             );
                         }
                     }
+                    self.sync_window_rounded_corners(hwnd);
                 } else {
                     if lparam.0 != 0 {
                         unsafe {
@@ -3542,6 +3588,7 @@ impl ViewerApp {
                         }
                     }
                     self.sync_monitor_bounds_and_dpi(hwnd, new_dpi, true);
+                    self.sync_window_rounded_corners(hwnd);
                 }
                 Some(LRESULT(0))
             }
@@ -3666,8 +3713,8 @@ impl ViewerApp {
                                 let _ = SendMessageW(
                                     hwnd,
                                     WM_NCLBUTTONDOWN,
-                                    WPARAM(HTCAPTION as usize),
-                                    LPARAM(0),
+                                    Some(WPARAM(HTCAPTION as usize)),
+                                    Some(LPARAM(0)),
                                 );
                             }
                         }
@@ -3684,8 +3731,8 @@ impl ViewerApp {
                             let _ = SendMessageW(
                                 hwnd,
                                 WM_NCLBUTTONDOWN,
-                                WPARAM(HTCAPTION as usize),
-                                LPARAM(0),
+                                Some(WPARAM(HTCAPTION as usize)),
+                                Some(LPARAM(0)),
                             );
                         }
                     }
@@ -3924,14 +3971,13 @@ impl ViewerApp {
                 if self.selecting_zoom_box {
                     self.selecting_zoom_box = false;
                     let (iw, ih) = self.current_image_dims();
-                    if let Some(sel) = self.selection_box.take() {
-                        if iw > 0.0 && ih > 0.0 {
+                    if let Some(sel) = self.selection_box.take()
+                        && iw > 0.0 && ih > 0.0 {
                             self.mark_user_viewport_adjusted();
                             self.camera
                                 .zoom_to_screen_rect(sel, iw, ih, self.view_w, self.view_h);
                             self.show_zoom_badge();
                         }
-                    }
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -4123,8 +4169,8 @@ impl ViewerApp {
                                 let _ = SendMessageW(
                                     hwnd,
                                     WM_NCLBUTTONDOWN,
-                                    WPARAM(HTCAPTION as usize),
-                                    LPARAM(0),
+                                    Some(WPARAM(HTCAPTION as usize)),
+                                    Some(LPARAM(0)),
                                 );
                             }
                         }
@@ -4141,16 +4187,16 @@ impl ViewerApp {
                             let _ = SendMessageW(
                                 hwnd,
                                 WM_NCLBUTTONDOWN,
-                                WPARAM(HTCAPTION as usize),
-                                LPARAM(0),
+                                Some(WPARAM(HTCAPTION as usize)),
+                                Some(LPARAM(0)),
                             );
                         }
                     }
                     return Some(LRESULT(0));
                 }
-                if self.dragging_image {
-                    if let Some(img) = self.current_image.as_ref() {
-                        if img.is_animated() {
+                if self.dragging_image
+                    && let Some(img) = self.current_image.as_ref()
+                        && img.is_animated() {
                             self.anim_playing = false;
                             let len = img.frames.len() as isize;
                             let step = if wheel_delta > 0.0 { -1 } else { 1 };
@@ -4161,8 +4207,6 @@ impl ViewerApp {
                             self.render_now();
                             return Some(LRESULT(0));
                         }
-                    }
-                }
 
                 let hit =
                     self.layout
@@ -4430,7 +4474,7 @@ impl ViewerApp {
         }
     }
 
-    unsafe fn apply_dpi_matched_icons(&mut self, hwnd: HWND, dpi: u32) {
+    unsafe fn apply_dpi_matched_icons(&mut self, hwnd: HWND, dpi: u32) { unsafe {
         let Ok(hmod) = GetModuleHandleW(None) else {
             return;
         };
@@ -4446,8 +4490,8 @@ impl ViewerApp {
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_BIG as usize),
-                LPARAM(new_big.0 as isize),
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(new_big.0 as isize)),
             );
             if !self.big_icon.is_invalid() && self.big_icon != new_big {
                 let _ = DestroyIcon(self.big_icon);
@@ -4459,25 +4503,35 @@ impl ViewerApp {
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_SMALL as usize),
-                LPARAM(new_sm.0 as isize),
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(new_sm.0 as isize)),
             );
             if !self.small_icon.is_invalid() && self.small_icon != new_sm {
                 let _ = DestroyIcon(self.small_icon);
             }
             self.small_icon = new_sm;
         }
-    }
+    }}
 
     fn destroy_owned_icons(&mut self, hwnd: HWND) {
         unsafe {
             if !self.big_icon.is_invalid() {
-                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(0));
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(0)),
+                );
                 let _ = DestroyIcon(self.big_icon);
                 self.big_icon = HICON::default();
             }
             if !self.small_icon.is_invalid() {
-                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(0));
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(0)),
+                );
                 let _ = DestroyIcon(self.small_icon);
                 self.small_icon = HICON::default();
             }
@@ -4485,17 +4539,17 @@ impl ViewerApp {
     }
 }
 
-unsafe fn load_embedded_icon(hinst: HINSTANCE, cx: i32, cy: i32, shared: bool) -> HICON {
+unsafe fn load_embedded_icon(hinst: HINSTANCE, cx: i32, cy: i32, shared: bool) -> HICON { unsafe {
     let flags = if shared {
         LR_DEFAULTCOLOR | LR_SHARED
     } else {
         LR_DEFAULTCOLOR
     };
-    let res_id = PCWSTR(1usize as *const u16);
-    LoadImageW(hinst, res_id, IMAGE_ICON, cx, cy, flags)
+    let res_id = resource_int_pcwstr(RES_ID_APP_ICON);
+    LoadImageW(Some(hinst), res_id, IMAGE_ICON, cx, cy, flags)
         .map(|h| HICON(h.0))
         .unwrap_or_default()
-}
+}}
 
 fn create_viewer_window(
     app: &mut ViewerApp,
@@ -4610,7 +4664,7 @@ fn create_viewer_window(
             h,
             None,
             None,
-            hinst,
+            Some(hinst),
             Some(app as *mut ViewerApp as *const _),
         )
         .map_err(|e| format!("CreateWindowExW 失败: {e}"))?;
@@ -4626,15 +4680,14 @@ unsafe extern "system" fn viewer_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ViewerApp;
-    if !ptr.is_null() {
-        if let Some(res) = (*ptr).handle_message(hwnd, msg, wparam, lparam) {
+    if !ptr.is_null()
+        && let Some(res) = (*ptr).handle_message(hwnd, msg, wparam, lparam) {
             return res;
         }
-    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+}}
 
 /// 统一裁决 OCR 识字 (`Ctrl+Shift+O` 或单键 `T`) 与打开文件 (`O` / `Ctrl+O`) 快捷键，杜绝 `O` 截胡 `Ctrl+Shift+O`
 pub(crate) fn resolve_ocr_or_open_shortcut(
@@ -4652,406 +4705,5 @@ pub(crate) fn resolve_ocr_or_open_shortcut(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        compute_next_filmstrip_offset, compute_window_center_compensation_dip,
-        compute_windowed_outer_rect, compute_zoom_badge_alpha, format_window_title,
-        next_index_after_delete, should_auto_window_on_deactivate,
-        should_restore_overlay_on_double_click, should_restore_overlay_on_titlebar_maximize,
-        should_skip_navigation,
-    };
-    use crate::constants::{
-        WINDOWED_MAX_WORKAREA_RATIO, WINDOWED_MIN_CLIENT_H_DIP, WINDOWED_MIN_CLIENT_W_DIP,
-        ZOOM_BADGE_FADE_MS, ZOOM_BADGE_HOLD_MS,
-    };
-    use crate::types::{LifecyclePhase, RectF, ToolbarAction, WindowMode};
-    use crate::ui_layout::HitTarget;
-    use std::path::Path;
-    use std::time::{Duration, Instant};
-    use windows::Win32::Foundation::RECT;
-
-    #[test]
-    fn zoom_badge_holds_then_fades_cleanly() {
-        let t0 = Instant::now();
-        assert!((compute_zoom_badge_alpha(None, t0) - 0.0).abs() < 1e-6);
-        assert!((compute_zoom_badge_alpha(Some(t0), t0 + Duration::from_millis(200)) - 1.0).abs() < 1e-6);
-        let mid = compute_zoom_badge_alpha(
-            Some(t0),
-            t0 + Duration::from_millis(ZOOM_BADGE_HOLD_MS + ZOOM_BADGE_FADE_MS / 2),
-        );
-        assert!(mid > 0.05 && mid < 0.95, "淡出中段应在 (0,1) 之间，实际 {mid}");
-        let done = compute_zoom_badge_alpha(
-            Some(t0),
-            t0 + Duration::from_millis(ZOOM_BADGE_HOLD_MS + ZOOM_BADGE_FADE_MS + 10),
-        );
-        assert!((done - 0.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn rapid_hold_left_or_right_never_flings_filmstrip_off_center() {
-        for len in [2usize, 4, 12] {
-            for step in [-1isize, 1] {
-                let mut cur = 0usize;
-                let mut offset = 0.0f32;
-                for _ in 0..40 {
-                    offset *= 0.65;
-                    let next = (cur as isize + step).rem_euclid(len as isize) as usize;
-                    offset = compute_next_filmstrip_offset(cur, offset, next, len);
-                    cur = next;
-                    let anchor = cur as f32 + offset;
-                    assert!(
-                        offset.abs() <= 1.5001,
-                        "len={len} step={step}: offset 漂移越界: {offset}"
-                    );
-                    assert!(
-                        anchor >= -0.0001 && anchor <= (len - 1) as f32 + 0.0001,
-                        "len={len} step={step}: 视觉锚点越出缩略图范围: anchor={anchor}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn delete_non_last_image_never_freezes_navigation() {
-        // 3 张图删除索引 0 或索引 1 后，目标索引不变，但已加载图像为空或路径已变化，绝不能跳过导航
-        let mut siblings = vec![
-            Path::new("a.png").to_path_buf(),
-            Path::new("b.png").to_path_buf(),
-            Path::new("c.png").to_path_buf(),
-        ];
-        // 删除首图 (index 0)
-        siblings.remove(0);
-        let next = next_index_after_delete(siblings.len(), 0).expect("仍有剩余图片");
-        assert_eq!(next, 0);
-        // 清空 current_image 后必不跳过
-        assert!(!should_skip_navigation(0, next, None, Some(siblings[next].as_path())));
-        // 即使历史 current_image 尚未清空（仍指向 a.png），因路径与新 siblings[0] (b.png) 不同也绝不跳过
-        assert!(!should_skip_navigation(
-            0,
-            next,
-            Some(Path::new("a.png")),
-            Some(siblings[next].as_path())
-        ));
-        // 仅当索引和路径双双匹配时才跳过重复加载
-        assert!(should_skip_navigation(
-            0,
-            0,
-            Some(Path::new("b.png")),
-            Some(siblings[0].as_path())
-        ));
-
-        // 删除末尾图 (index 1 -> 回退到 index 0)
-        siblings.remove(1);
-        assert_eq!(next_index_after_delete(siblings.len(), 1), Some(0));
-
-        // 删除唯一剩余图 -> None (关闭窗口)
-        siblings.remove(0);
-        assert_eq!(next_index_after_delete(siblings.len(), 0), None);
-    }
-
-    #[test]
-    fn window_center_compensation_handles_all_four_taskbar_edges() {
-        let full = RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        };
-        // 任务栏在底部 (高 48px)
-        let work_bottom = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
-        let (dx, dy) = compute_window_center_compensation_dip(work_bottom, full, 96.0);
-        assert!((dx - 0.0).abs() < 1e-3 && (dy - (-24.0)).abs() < 1e-3);
-
-        // 任务栏在顶部 (高 48px)
-        let work_top = RECT { left: 0, top: 48, right: 1920, bottom: 1080 };
-        let (dx, dy) = compute_window_center_compensation_dip(work_top, full, 96.0);
-        assert!((dx - 0.0).abs() < 1e-3 && (dy - 24.0).abs() < 1e-3);
-
-        // 任务栏在左侧 (宽 80px，150% DPI = 144)
-        let work_left = RECT { left: 80, top: 0, right: 1920, bottom: 1080 };
-        let (dx, dy) = compute_window_center_compensation_dip(work_left, full, 144.0);
-        assert!((dx - (40.0 / 1.5)).abs() < 1e-2 && (dy - 0.0).abs() < 1e-3);
-
-        // 任务栏在右侧 (宽 80px)
-        let work_right = RECT { left: 0, top: 0, right: 1840, bottom: 1080 };
-        let (dx, dy) = compute_window_center_compensation_dip(work_right, full, 96.0);
-        assert!((dx - (-40.0)).abs() < 1e-3 && (dy - 0.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn windowed_outer_rect_respects_min_max_aspect_and_workarea_clamp() {
-        let work = RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1032,
-        };
-        let insets = (8, 31, 8, 8);
-
-        // 1. 极小图片客户区应受 540x420 DIP 下限保护，防止底栏按钮裁切
-        let small_rc = RectF::new(860.0, 416.0, 1060.0, 616.0);
-        let out_small = compute_windowed_outer_rect(small_rc, (0, 0), work, 96.0, insets);
-        let client_w_small = (out_small.right - out_small.left) - (insets.0 + insets.2);
-        let client_h_small = (out_small.bottom - out_small.top) - (insets.1 + insets.3);
-        assert!(client_w_small >= WINDOWED_MIN_CLIENT_W_DIP as i32);
-        assert!(client_h_small >= WINDOWED_MIN_CLIENT_H_DIP as i32);
-
-        // 2. 超大图/放大图外框不得超过工作区 86%
-        let huge_rc = RectF::new(-500.0, -300.0, 2600.0, 1400.0);
-        let out_huge = compute_windowed_outer_rect(huge_rc, (0, 0), work, 96.0, insets);
-        let max_w = (1920.0 * WINDOWED_MAX_WORKAREA_RATIO).ceil() as i32 + 2;
-        let max_h = (1032.0 * WINDOWED_MAX_WORKAREA_RATIO).ceil() as i32 + 2;
-        assert!(out_huge.right - out_huge.left <= max_w);
-        assert!(out_huge.bottom - out_huge.top <= max_h);
-        assert!(out_huge.left >= work.left && out_huge.right <= work.right);
-        assert!(out_huge.top >= work.top && out_huge.bottom <= work.bottom);
-
-        // 3. 拖拽到屏幕极右侧后切小窗，应贴靠右侧且严格夹紧在工作区内不越屏
-        let dragged_right = RectF::new(1500.0, 200.0, 2200.0, 900.0);
-        let out_drag = compute_windowed_outer_rect(dragged_right, (0, 0), work, 96.0, insets);
-        assert!(out_drag.right <= work.right);
-        assert!(out_drag.left >= work.left);
-        assert!(out_drag.top >= work.top && out_drag.bottom <= work.bottom);
-    }
-
-    #[test]
-    fn auto_window_on_deactivate_state_machine_respects_all_guards() {
-        // 正常浮层态且已激活、非模态弹窗 -> 失焦自动切小窗
-        assert!(should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Viewing,
-            false,
-            true,
-            false,
-        ));
-        assert!(should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Opening,
-            false,
-            true,
-            false,
-        ));
-        // 模态菜单/对话框弹出期间绝不误触发切小窗
-        assert!(!should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Viewing,
-            true,
-            true,
-            false,
-        ));
-        // 幻灯片、关闭中、已在小窗口态、尚未首次激活、正在模式切换中 -> 一律不触发
-        assert!(!should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Slideshow,
-            false,
-            true,
-            false,
-        ));
-        assert!(!should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Closing,
-            false,
-            true,
-            false,
-        ));
-        assert!(!should_auto_window_on_deactivate(
-            WindowMode::Windowed,
-            LifecyclePhase::Viewing,
-            false,
-            true,
-            false,
-        ));
-        assert!(!should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Viewing,
-            false,
-            false,
-            false,
-        ));
-        assert!(!should_auto_window_on_deactivate(
-            WindowMode::Overlay,
-            LifecyclePhase::Viewing,
-            false,
-            true,
-            true,
-        ));
-    }
-
-    #[test]
-    fn windowed_double_click_restores_overlay_only_on_canvas_or_backdrop() {
-        assert!(should_restore_overlay_on_double_click(
-            WindowMode::Windowed,
-            HitTarget::ImageCanvas,
-            false,
-        ));
-        assert!(should_restore_overlay_on_double_click(
-            WindowMode::Windowed,
-            HitTarget::EmptyBackdrop,
-            false,
-        ));
-        // 连点底栏按钮或胶片缩略图绝不误切回浮层
-        assert!(!should_restore_overlay_on_double_click(
-            WindowMode::Windowed,
-            HitTarget::ToolbarButton(ToolbarAction::NextImage),
-            false,
-        ));
-        assert!(!should_restore_overlay_on_double_click(
-            WindowMode::Windowed,
-            HitTarget::FilmstripItem(0),
-            false,
-        ));
-        // 浮层态与幻灯片态由原有 1:1 缩放 / 退出放映接管
-        assert!(!should_restore_overlay_on_double_click(
-            WindowMode::Overlay,
-            HitTarget::ImageCanvas,
-            false,
-        ));
-        assert!(!should_restore_overlay_on_double_click(
-            WindowMode::Windowed,
-            HitTarget::ImageCanvas,
-            true,
-        ));
-    }
-
-    #[test]
-    fn windowed_titlebar_dblclk_and_maximize_restore_overlay() {
-        assert!(should_restore_overlay_on_titlebar_maximize(
-            WindowMode::Windowed,
-            false,
-            false,
-        ));
-        assert!(!should_restore_overlay_on_titlebar_maximize(
-            WindowMode::Overlay,
-            false,
-            false,
-        ));
-        assert!(!should_restore_overlay_on_titlebar_maximize(
-            WindowMode::Windowed,
-            true,
-            false,
-        ));
-        assert!(!should_restore_overlay_on_titlebar_maximize(
-            WindowMode::Windowed,
-            false,
-            true,
-        ));
-    }
-
-    #[test]
-    fn window_title_formats_filename_cleanly() {
-        assert_eq!(
-            format_window_title(Some(Path::new(r"C:\Photos\image3.png"))),
-            "image3.png - Tools3000 Picasa Viewer"
-        );
-        assert_eq!(format_window_title(None), "Tools3000 Picasa Viewer");
-    }
-
-    #[test]
-    fn async_sibling_scan_merge_preserves_current_image_and_order() {
-        let cur = Path::new(r"C:\Photos\img_2.png");
-        let scanned = vec![
-            Path::new(r"C:\Photos\img_1.png").to_path_buf(),
-            Path::new(r"C:\Photos\IMG_2.PNG").to_path_buf(),
-            Path::new(r"C:\Photos\img_10.png").to_path_buf(),
-        ];
-        let (merged, idx) = super::merge_scanned_siblings(Some(cur), scanned, 0)
-            .expect("应成功合并目录扫描结果");
-        assert_eq!(merged.len(), 3);
-        assert_eq!(idx, 1);
-
-        // 若目录扫描结果暂未包含当前打开图，保底将其保留在首位
-        let missing = vec![Path::new(r"C:\Photos\other.png").to_path_buf()];
-        let (merged2, idx2) = super::merge_scanned_siblings(Some(cur), missing, 0)
-            .expect("缺失当前图时应保底插入");
-        assert_eq!(idx2, 0);
-        assert_eq!(merged2[0], cur);
-    }
-
-    #[test]
-    fn windowed_drag_moves_window_only_when_image_does_not_overflow_viewport() {
-        assert!(super::should_drag_window_in_windowed_mode(
-            WindowMode::Windowed,
-            0.0,
-            0.0
-        ));
-        assert!(!super::should_drag_window_in_windowed_mode(
-            WindowMode::Windowed,
-            120.0,
-            0.0
-        ));
-        assert!(!super::should_drag_window_in_windowed_mode(
-            WindowMode::Windowed,
-            0.0,
-            40.0
-        ));
-        assert!(!super::should_drag_window_in_windowed_mode(
-            WindowMode::Overlay,
-            0.0,
-            0.0
-        ));
-    }
-
-    #[test]
-    fn overlay_drag_detach_rect_tracks_cursor_titlebar_and_clamps_to_workarea() {
-        let base = RECT {
-            left: 100,
-            top: 100,
-            right: 900,
-            bottom: 700,
-        };
-        let work = RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1032,
-        };
-        let detached = super::compute_detached_drag_outer_rect(
-            base,
-            windows::Win32::Foundation::POINT { x: 960, y: 20 },
-            work,
-            32,
-        );
-        assert_eq!(detached.right - detached.left, 800);
-        assert_eq!(detached.bottom - detached.top, 600);
-        assert!(((detached.left + detached.right) / 2 - 960).abs() <= 1);
-        assert!(detached.top >= work.top && detached.bottom <= work.bottom);
-        assert!(detached.left >= work.left && detached.right <= work.right);
-    }
-
-    #[test]
-    fn ocr_shortcuts_do_not_conflict_with_open_file_or_pin() {
-        // Ctrl+Shift+O 与单键 T 精准触发 OCR，绝不被 O (打开文件) 截胡
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'O' as u16, true, true),
-            Some(ToolbarAction::OcrImage)
-        );
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'T' as u16, false, false),
-            Some(ToolbarAction::OcrImage)
-        );
-        // 带修饰键的 T 不误触发
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'T' as u16, true, false),
-            None
-        );
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'T' as u16, false, true),
-            None
-        );
-        // 普通 O / Ctrl+O 仍保持打开本地图片
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'O' as u16, false, false),
-            Some(ToolbarAction::OpenImageFile)
-        );
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'O' as u16, true, false),
-            Some(ToolbarAction::OpenImageFile)
-        );
-        // P (PinToScreen) 与其他按键不受影响
-        assert_eq!(
-            super::resolve_ocr_or_open_shortcut(b'P' as u16, false, false),
-            None
-        );
-    }
-}
+#[path = "app_tests.rs"]
+mod tests;

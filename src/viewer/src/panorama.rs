@@ -334,6 +334,7 @@ fn wrap_signed_180(deg: f32) -> f32 {
 
 /// 纯数学针孔透视 -> 等距柱状球面 UV 投影（与 HLSL Pixel Shader 1:1 同源，供单测与校验共享）
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub fn project_screen_to_equirect_uv(
     ndc_x: f32,
     ndc_y: f32,
@@ -539,9 +540,9 @@ fn load_d3d_compile() -> Result<D3DCompileFn, String> {
     unsafe {
         let hmod: HMODULE = LoadLibraryW(PCWSTR(dll_w.as_ptr()))
             .map_err(|e| format!("LoadLibraryW(d3dcompiler_47.dll) failed: {e}"))?;
-        let proc = GetProcAddress(hmod, PCSTR(b"D3DCompile\0".as_ptr()))
+        let proc = GetProcAddress(hmod, PCSTR(c"D3DCompile".as_ptr().cast::<u8>()))
             .ok_or_else(|| "GetProcAddress(D3DCompile) failed".to_string())?;
-        Ok(std::mem::transmute::<_, D3DCompileFn>(proc))
+        Ok(std::mem::transmute::<unsafe extern "system" fn() -> isize, D3DCompileFn>(proc))
     }
 }
 
@@ -712,11 +713,10 @@ impl PanoramaGpuRenderer {
         src_tex: &ID3D11Texture2D,
         key: (&Path, usize, u64),
     ) -> Result<(), String> {
-        if let Some((ref p, f, rev)) = self.synced_key {
-            if p.as_path() == key.0 && f == key.1 && rev == key.2 && self.mip_srv.is_some() {
+        if let Some((ref p, f, rev)) = self.synced_key
+            && p.as_path() == key.0 && f == key.1 && rev == key.2 && self.mip_srv.is_some() {
                 return Ok(());
             }
-        }
 
         let mut src_desc = D3D11_TEXTURE2D_DESC::default();
         unsafe {
@@ -749,8 +749,8 @@ impl PanoramaGpuRenderer {
             let mut tex_opt = None;
             let created_mip =
                 unsafe { device.CreateTexture2D(&mip_desc, None, Some(&mut tex_opt)) };
-            if created_mip.is_ok() {
-                if let Some(tex) = tex_opt {
+            if created_mip.is_ok()
+                && let Some(tex) = tex_opt {
                     let srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
                         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                         ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
@@ -773,7 +773,6 @@ impl PanoramaGpuRenderer {
                     self.mip_w = w;
                     self.mip_h = h;
                 }
-            }
 
             // 极端驱动不支持 Mip Autogen 时的无损单级回退
             if self.mip_srv.is_none() {
@@ -793,11 +792,10 @@ impl PanoramaGpuRenderer {
         if let Some(dst_tex) = self.mip_tex.as_ref() {
             unsafe {
                 ctx.CopySubresourceRegion(dst_tex, 0, 0, 0, 0, src_tex, 0, None);
-                if self.mip_has_autogen {
-                    if let Some(srv) = self.mip_srv.as_ref() {
+                if self.mip_has_autogen
+                    && let Some(srv) = self.mip_srv.as_ref() {
                         ctx.GenerateMips(srv);
                     }
-                }
             }
         } else {
             // fallback 绑定的是 src_tex 本身的 SRV，纹理已就位

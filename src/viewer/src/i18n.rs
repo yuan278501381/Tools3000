@@ -15,11 +15,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::types::{BackdropMode, DecodeError, ExifField, ImageFormatKind};
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetUserDefaultUILanguage() -> u16;
-}
+use t3k_i18n::UiLanguage;
 
 /// 与 Tools3000 主程序 1:1 对齐的 16 大支持语种（自动跟随 Windows 系统显示语言）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,128 +59,80 @@ impl ViewerLanguage {
         Self::ArSA,
     ];
 
+    /// 映射至底层统一 `t3k_i18n::UiLanguage` 枚举。
+    #[inline]
+    pub const fn to_ui_language(self) -> UiLanguage {
+        match self {
+            Self::ZhCN => UiLanguage::ZhCN,
+            Self::ZhTW => UiLanguage::ZhTW,
+            Self::EnUS => UiLanguage::EnUS,
+            Self::JaJP => UiLanguage::JaJP,
+            Self::KoKR => UiLanguage::KoKR,
+            Self::RuRU => UiLanguage::RuRU,
+            Self::PtBR => UiLanguage::PtBR,
+            Self::EsES => UiLanguage::EsES,
+            Self::DeDE => UiLanguage::DeDE,
+            Self::FrFR => UiLanguage::FrFR,
+            Self::PlPL => UiLanguage::PlPL,
+            Self::TrTR => UiLanguage::TrTR,
+            Self::ViVN => UiLanguage::ViVN,
+            Self::ItIT => UiLanguage::ItIT,
+            Self::IdID => UiLanguage::IdID,
+            Self::ArSA => UiLanguage::ArSA,
+        }
+    }
+
+    /// 从统一 `t3k_i18n::UiLanguage` 转换回 `ViewerLanguage`。
+    #[inline]
+    pub const fn from_ui_language(lang: UiLanguage) -> Self {
+        match lang {
+            UiLanguage::ZhCN => Self::ZhCN,
+            UiLanguage::ZhTW => Self::ZhTW,
+            UiLanguage::EnUS => Self::EnUS,
+            UiLanguage::JaJP => Self::JaJP,
+            UiLanguage::KoKR => Self::KoKR,
+            UiLanguage::RuRU => Self::RuRU,
+            UiLanguage::PtBR => Self::PtBR,
+            UiLanguage::EsES => Self::EsES,
+            UiLanguage::DeDE => Self::DeDE,
+            UiLanguage::FrFR => Self::FrFR,
+            UiLanguage::PlPL => Self::PlPL,
+            UiLanguage::TrTR => Self::TrTR,
+            UiLanguage::ViVN => Self::ViVN,
+            UiLanguage::ItIT => Self::ItIT,
+            UiLanguage::IdID => Self::IdID,
+            UiLanguage::ArSA => Self::ArSA,
+        }
+    }
+
     /// 规范 BCP-47 标签（供 DirectWrite 本地化字形整形使用）
     pub const fn tag(self) -> &'static str {
-        match self {
-            Self::ZhCN => "zh-CN",
-            Self::ZhTW => "zh-TW",
-            Self::EnUS => "en-US",
-            Self::JaJP => "ja-JP",
-            Self::KoKR => "ko-KR",
-            Self::RuRU => "ru-RU",
-            Self::PtBR => "pt-BR",
-            Self::EsES => "es-ES",
-            Self::DeDE => "de-DE",
-            Self::FrFR => "fr-FR",
-            Self::PlPL => "pl-PL",
-            Self::TrTR => "tr-TR",
-            Self::ViVN => "vi-VN",
-            Self::ItIT => "it-IT",
-            Self::IdID => "id-ID",
-            Self::ArSA => "ar-SA",
-        }
+        self.to_ui_language().canonical_tag()
     }
 
     /// 是否为从右向左 (RTL) 书写方向语种（阿拉伯语等）
     pub const fn is_rtl(self) -> bool {
-        matches!(self, Self::ArSA)
+        self.to_ui_language().is_rtl()
     }
 
     /// 针对中日韩繁、拉丁、西里尔、越文与阿拉伯语优化的首选原生 Windows 无衬线字体回退名
     pub const fn preferred_cjk_fallback_font(self) -> &'static str {
-        match self {
-            Self::ZhCN => "Microsoft YaHei UI",
-            Self::ZhTW => "Microsoft JhengHei UI",
-            Self::JaJP => "Yu Gothic UI",
-            Self::KoKR => "Malgun Gothic",
-            Self::EnUS
-            | Self::RuRU
-            | Self::PtBR
-            | Self::EsES
-            | Self::DeDE
-            | Self::FrFR
-            | Self::PlPL
-            | Self::TrTR
-            | Self::ViVN
-            | Self::ItIT
-            | Self::IdID
-            | Self::ArSA => "Segoe UI",
-        }
+        self.to_ui_language().preferred_ui_font_family()
     }
 
     /// 解析任意 BCP-47 语言标签或区域变体简写（未知语种安全回退 EnUS）
     pub fn from_tag(raw: &str) -> Self {
-        let lower: String = raw
-            .trim()
-            .chars()
-            .map(|c| if c == '_' { '-' } else { c.to_ascii_lowercase() })
-            .collect();
-        let mut parts = lower.split('-').filter(|p| !p.is_empty());
-        let primary = parts.next().unwrap_or("");
-        match primary {
-            "zh" => {
-                let is_trad = parts.any(|sub| {
-                    matches!(sub, "tw" | "hk" | "mo" | "hant")
-                });
-                if is_trad {
-                    Self::ZhTW
-                } else {
-                    Self::ZhCN
-                }
-            }
-            "ja" | "jp" => Self::JaJP,
-            "ko" | "kr" => Self::KoKR,
-            "ru" => Self::RuRU,
-            "pt" => Self::PtBR,
-            "es" => Self::EsES,
-            "de" => Self::DeDE,
-            "fr" => Self::FrFR,
-            "pl" => Self::PlPL,
-            "tr" => Self::TrTR,
-            "vi" => Self::ViVN,
-            "it" => Self::ItIT,
-            "id" | "in" => Self::IdID,
-            "ar" => Self::ArSA,
-            "en" => Self::EnUS,
-            _ => Self::EnUS,
-        }
+        Self::from_ui_language(t3k_i18n::parse_language_tag(raw))
     }
 
-    /// 通过 Win32 `GetUserDefaultUILanguage()` 独立探测并自动跟随当前操作系统显示语言
+    /// 通过 `t3k_i18n` (`GetUserDefaultUILanguage()`) 独立探测并自动跟随当前操作系统显示语言
     pub fn detect_system() -> Self {
-        let lang_id = unsafe { GetUserDefaultUILanguage() };
-        Self::from_windows_langid(lang_id)
+        Self::from_ui_language(t3k_i18n::detect_system_ui_language())
     }
 
-    /// 将 Win32 LANGID 精准映射为 16 大支持语种（对齐 `winnt.h` PRIMARYLANGID）
-    pub fn from_windows_langid(lang_id: u16) -> Self {
-        let primary = lang_id & 0x03FF;
-        let sublang = (lang_id >> 10) & 0x003F;
-        match primary {
-            0x01 => Self::ArSA, // LANG_ARABIC
-            0x04 => {
-                // LANG_CHINESE: 简中 (0x02 大陆 / 0x04 新加坡) -> ZhCN，其余繁中 (台湾/香港/澳门) -> ZhTW
-                if sublang == 0x02 || sublang == 0x04 {
-                    Self::ZhCN
-                } else {
-                    Self::ZhTW
-                }
-            }
-            0x07 => Self::DeDE, // LANG_GERMAN
-            0x09 => Self::EnUS, // LANG_ENGLISH
-            0x0A => Self::EsES, // LANG_SPANISH
-            0x0C => Self::FrFR, // LANG_FRENCH
-            0x10 => Self::ItIT, // LANG_ITALIAN
-            0x11 => Self::JaJP, // LANG_JAPANESE
-            0x12 => Self::KoKR, // LANG_KOREAN
-            0x15 => Self::PlPL, // LANG_POLISH
-            0x16 => Self::PtBR, // LANG_PORTUGUESE
-            0x19 => Self::RuRU, // LANG_RUSSIAN
-            0x1F => Self::TrTR, // LANG_TURKISH
-            0x21 => Self::IdID, // LANG_INDONESIAN
-            0x2A => Self::ViVN, // LANG_VIETNAMESE
-            _ => Self::EnUS,
-        }
+    /// 将 Win32 LANGID 精准映射为 16 大支持语种（统一委托 `t3k_i18n`）
+    pub const fn from_windows_langid(lang_id: u16) -> Self {
+        Self::from_ui_language(UiLanguage::from_windows_langid(lang_id))
     }
 
     pub const fn strings(self) -> &'static ViewerStrings {

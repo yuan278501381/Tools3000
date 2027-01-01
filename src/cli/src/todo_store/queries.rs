@@ -366,15 +366,15 @@ impl CliTodoStore {
                 if !status_ok {
                     return false;
                 }
-                if let Some(ws) = filter.work_state {
-                    if t.work_state != ws {
-                        return false;
-                    }
+                if let Some(ws) = filter.work_state
+                    && t.work_state != ws
+                {
+                    return false;
                 }
-                if let Some(ref tag_q) = tag_lower {
-                    if !t.tags.iter().any(|tg| tg.eq_ignore_ascii_case(tag_q)) {
-                        return false;
-                    }
+                if let Some(ref tag_q) = tag_lower
+                    && !t.tags.iter().any(|tg| tg.eq_ignore_ascii_case(tag_q))
+                {
+                    return false;
                 }
                 if let Some(ref q) = query_lower {
                     let hit = t.title.to_ascii_lowercase().contains(q)

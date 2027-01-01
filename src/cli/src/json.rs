@@ -418,10 +418,8 @@ impl<'a> Parser<'a> {
 
         let num_str = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| self.err("invalid number bytes"))?;
-        if !is_float {
-            if let Ok(i) = num_str.parse::<i64>() {
-                return Ok(JsonValue::Int(i));
-            }
+        if !is_float && let Ok(i) = num_str.parse::<i64>() {
+            return Ok(JsonValue::Int(i));
         }
         let f = num_str.parse::<f64>().map_err(|_| self.err("number out of range"))?;
         Ok(JsonValue::Float(f))

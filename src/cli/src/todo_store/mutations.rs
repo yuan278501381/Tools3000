@@ -381,7 +381,9 @@ impl CliTodoStore {
                 last_report_actor: String::new(),
                 last_report_at: 0,
             };
-            let rec = WalRecord::UpsertTask { task: task.clone() };
+            let rec = WalRecord::UpsertTask {
+                task: Box::new(task.clone()),
+            };
             Self::apply_record_in_mem(&mut this.db, rec.clone());
             Ok((task, vec![rec]))
         })
@@ -444,7 +446,7 @@ impl CliTodoStore {
             if mutated {
                 this.db.tasks[idx].updated_at = now;
                 records.push(WalRecord::UpsertTask {
-                    task: this.db.tasks[idx].clone(),
+                    task: Box::new(this.db.tasks[idx].clone()),
                 });
             }
             let updated = this.db.tasks[idx].clone();
@@ -484,7 +486,7 @@ impl CliTodoStore {
                     next_task.last_report_actor.clear();
                     next_task.last_report_at = 0;
                     let next_rec = WalRecord::UpsertTask {
-                        task: next_task.clone(),
+                        task: Box::new(next_task.clone()),
                     };
                     Self::apply_record_in_mem(&mut this.db, next_rec.clone());
                     records.push(next_rec);
@@ -550,7 +552,7 @@ impl CliTodoStore {
             if mutated {
                 this.db.tasks[idx].updated_at = now_unix_ms();
                 records.push(WalRecord::UpsertTask {
-                    task: this.db.tasks[idx].clone(),
+                    task: Box::new(this.db.tasks[idx].clone()),
                 });
             }
             Ok((
@@ -600,7 +602,7 @@ impl CliTodoStore {
                 this.db.tasks[idx].note = next_note;
                 this.db.tasks[idx].updated_at = now_unix_ms();
                 records.push(WalRecord::UpsertTask {
-                    task: this.db.tasks[idx].clone(),
+                    task: Box::new(this.db.tasks[idx].clone()),
                 });
             }
             Ok((this.db.tasks[idx].clone(), records))
@@ -630,13 +632,13 @@ impl CliTodoStore {
             Some(None) => Some(None),
             None => None,
         };
-        if let Some(n) = patch.recurrence_interval {
-            if !(1..=99).contains(&n) {
-                return Err(TodoStoreError::InvalidInput(format!(
-                    "invalid --repeat-interval '{}' (expected 1..99)",
-                    n
-                )));
-            }
+        if let Some(n) = patch.recurrence_interval
+            && !(1..=99).contains(&n)
+        {
+            return Err(TodoStoreError::InvalidInput(format!(
+                "invalid --repeat-interval '{}' (expected 1..99)",
+                n
+            )));
         }
         let new_attachments: Vec<TodoAttachment> = patch
             .attach_paths
@@ -742,10 +744,10 @@ impl CliTodoStore {
                     task.recurrence_weekdays.clear();
                 }
             }
-            if let Some(interval) = patch.recurrence_interval {
-                if task.recurrence != RecurrenceRule::None {
-                    task.recurrence_interval = interval;
-                }
+            if let Some(interval) = patch.recurrence_interval
+                && task.recurrence != RecurrenceRule::None
+            {
+                task.recurrence_interval = interval;
             }
             if let Some(ref days) = patch.recurrence_weekdays {
                 if task.recurrence == RecurrenceRule::None && patch.recurrence.is_none() {
@@ -771,7 +773,12 @@ impl CliTodoStore {
 
             task.updated_at = now_unix_ms();
             let cloned = task.clone();
-            Ok((cloned.clone(), vec![WalRecord::UpsertTask { task: cloned }]))
+            Ok((
+                cloned.clone(),
+                vec![WalRecord::UpsertTask {
+                    task: Box::new(cloned),
+                }],
+            ))
         })
     }
 
@@ -812,7 +819,9 @@ impl CliTodoStore {
             let cloned = this.db.tasks[idx].clone();
             Ok((
                 (cloned.clone(), step),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::UpsertTask {
+                    task: Box::new(cloned),
+                }],
             ))
         })
     }
@@ -903,7 +912,7 @@ impl CliTodoStore {
                 this.db.tasks[idx].recompute_rollup();
                 this.db.tasks[idx].updated_at = now;
                 records.push(WalRecord::UpsertTask {
-                    task: this.db.tasks[idx].clone(),
+                    task: Box::new(this.db.tasks[idx].clone()),
                 });
             }
             let step = this.db.tasks[idx].steps[sidx].clone();
@@ -942,7 +951,9 @@ impl CliTodoStore {
             let task = this.db.tasks[idx].clone();
             Ok((
                 (task.clone(), step),
-                vec![WalRecord::UpsertTask { task }],
+                vec![WalRecord::UpsertTask {
+                    task: Box::new(task),
+                }],
             ))
         })
     }
@@ -969,7 +980,9 @@ impl CliTodoStore {
             let task = this.db.tasks[idx].clone();
             Ok((
                 (task.clone(), removed),
-                vec![WalRecord::UpsertTask { task }],
+                vec![WalRecord::UpsertTask {
+                    task: Box::new(task),
+                }],
             ))
         })
     }
@@ -1150,7 +1163,9 @@ impl CliTodoStore {
                     entry,
                     resolved_entry_id,
                 },
-                vec![WalRecord::UpsertTask { task }],
+                vec![WalRecord::UpsertTask {
+                    task: Box::new(task),
+                }],
             ))
         })
     }

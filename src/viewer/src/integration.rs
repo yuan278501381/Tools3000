@@ -302,7 +302,7 @@ pub fn copy_frame_and_file_to_clipboard(
     let oriented = apply_transform_to_frame(raw_frame, rotation, flip_x, flip_y);
     let frame = oriented.as_ref();
     unsafe {
-        if OpenClipboard(hwnd).is_err() {
+        if OpenClipboard((!hwnd.0.is_null()).then_some(hwnd)).is_err() {
             return false;
         }
         let _ = EmptyClipboard();
@@ -313,19 +313,21 @@ pub fn copy_frame_and_file_to_clipboard(
         if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, header_size + pixel_bytes) {
             let ptr = GlobalLock(hmem) as *mut u8;
             if !ptr.is_null() {
-                let mut hdr = BITMAPV5HEADER::default();
-                hdr.bV5Size = header_size as u32;
-                hdr.bV5Width = frame.width as i32;
-                hdr.bV5Height = -(frame.height as i32);
-                hdr.bV5Planes = 1;
-                hdr.bV5BitCount = 32;
-                hdr.bV5Compression = BI_BITFIELDS;
-                hdr.bV5SizeImage = pixel_bytes as u32;
-                hdr.bV5RedMask = 0x00FF_0000;
-                hdr.bV5GreenMask = 0x0000_FF00;
-                hdr.bV5BlueMask = 0x0000_00FF;
-                hdr.bV5AlphaMask = 0xFF00_0000;
-                hdr.bV5CSType = LCS_SRGB;
+                let hdr = BITMAPV5HEADER {
+                    bV5Size: header_size as u32,
+                    bV5Width: frame.width as i32,
+                    bV5Height: -(frame.height as i32),
+                    bV5Planes: 1,
+                    bV5BitCount: 32,
+                    bV5Compression: BI_BITFIELDS,
+                    bV5SizeImage: pixel_bytes as u32,
+                    bV5RedMask: 0x00FF_0000,
+                    bV5GreenMask: 0x0000_FF00,
+                    bV5BlueMask: 0x0000_00FF,
+                    bV5AlphaMask: 0xFF00_0000,
+                    bV5CSType: LCS_SRGB,
+                    ..Default::default()
+                };
                 std::ptr::copy_nonoverlapping(
                     &hdr as *const BITMAPV5HEADER as *const u8,
                     ptr,
@@ -334,8 +336,10 @@ pub fn copy_frame_and_file_to_clipboard(
                 let dst = std::slice::from_raw_parts_mut(ptr.add(header_size), pixel_bytes);
                 for (s, d) in frame
                     .bgra_premul
-                    .chunks_exact(4)
-                    .zip(dst.chunks_exact_mut(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0.iter_mut())
                 {
                     let a = s[3];
                     if a == 0 {
@@ -351,15 +355,18 @@ pub fn copy_frame_and_file_to_clipboard(
                     }
                 }
                 let _ = GlobalUnlock(hmem);
-                if SetClipboardData(CF_DIBV5.0 as u32, windows::Win32::Foundation::HANDLE(hmem.0))
-                    .is_ok()
+                if SetClipboardData(
+                    CF_DIBV5.0 as u32,
+                    Some(windows::Win32::Foundation::HANDLE(hmem.0)),
+                )
+                .is_ok()
                 {
                     ok = true;
                 } else {
-                    let _ = GlobalFree(HGLOBAL(hmem.0));
+                    let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
                 }
             } else {
-                let _ = GlobalFree(HGLOBAL(hmem.0));
+                let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
             }
         }
 
@@ -393,14 +400,14 @@ pub fn copy_frame_and_file_to_clipboard(
                     let _ = GlobalUnlock(hdrop);
                     if SetClipboardData(
                         CF_HDROP.0 as u32,
-                        windows::Win32::Foundation::HANDLE(hdrop.0),
+                        Some(windows::Win32::Foundation::HANDLE(hdrop.0)),
                     )
                     .is_err()
                     {
-                        let _ = GlobalFree(HGLOBAL(hdrop.0));
+                        let _ = GlobalFree(Some(HGLOBAL(hdrop.0)));
                     }
                 } else {
-                    let _ = GlobalFree(HGLOBAL(hdrop.0));
+                    let _ = GlobalFree(Some(HGLOBAL(hdrop.0)));
                 }
             }
         }
@@ -415,7 +422,7 @@ pub fn copy_path_to_clipboard(hwnd: HWND, path: &Path) -> bool {
     let wide = to_wide_null(path.as_os_str());
     let byte_len = wide.len() * 2;
     unsafe {
-        if OpenClipboard(hwnd).is_err() {
+        if OpenClipboard((!hwnd.0.is_null()).then_some(hwnd)).is_err() {
             return false;
         }
         let _ = EmptyClipboard();
@@ -427,16 +434,16 @@ pub fn copy_path_to_clipboard(hwnd: HWND, path: &Path) -> bool {
                 let _ = GlobalUnlock(hmem);
                 if SetClipboardData(
                     CF_UNICODETEXT.0 as u32,
-                    windows::Win32::Foundation::HANDLE(hmem.0),
+                    Some(windows::Win32::Foundation::HANDLE(hmem.0)),
                 )
                 .is_ok()
                 {
                     ok = true;
                 } else {
-                    let _ = GlobalFree(HGLOBAL(hmem.0));
+                    let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
                 }
             } else {
-                let _ = GlobalFree(HGLOBAL(hmem.0));
+                let _ = GlobalFree(Some(HGLOBAL(hmem.0)));
             }
         }
         let _ = CloseClipboard();
@@ -487,7 +494,7 @@ pub fn save_frame_as_png_dialog(
                 let _ = dlg.SetFileName(PCWSTR(fn_w.as_ptr()));
                 let title_w = str_wide(s.save_png_title);
                 let _ = dlg.SetTitle(PCWSTR(title_w.as_ptr()));
-                dlg.Show(hwnd).ok()?;
+                dlg.Show((!hwnd.0.is_null()).then_some(hwnd)).ok()?;
                 let item = dlg.GetResult().ok()?;
                 let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
                 let p_str = pwstr.to_string().ok();
@@ -509,7 +516,13 @@ pub fn save_frame_as_png_dialog(
 /// 将预乘 BGRA8 缓冲无损编码保存为 PNG 文件（供导出功能与 `--dump-ui` 离线自检共用）
 pub fn save_premul_bgra_as_png(frame: &ImageFrame, out_path: &Path) -> Result<(), String> {
     let mut rgba = vec![0u8; (frame.width as usize) * (frame.height as usize) * 4];
-    for (s, d) in frame.bgra_premul.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+    for (s, d) in frame
+        .bgra_premul
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
         let a = s[3];
         if a == 0 {
             d.copy_from_slice(&[0, 0, 0, 0]);
@@ -564,7 +577,7 @@ pub fn open_with_system_dialog(hwnd: HWND, path: &Path) {
         oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
     };
     unsafe {
-        let _ = SHOpenWithDialog(hwnd, &info);
+        let _ = SHOpenWithDialog((!hwnd.0.is_null()).then_some(hwnd), &info);
     }
 }
 
@@ -574,8 +587,9 @@ pub fn open_windows_default_apps_settings(hwnd: HWND) {
         let op = str_wide("open");
         let uri_specific =
             str_wide("ms-settings:defaultapps?registeredAppUser=Tools3000%20Picasa%20Viewer");
+        let owner = (!hwnd.0.is_null()).then_some(hwnd);
         let res = ShellExecuteW(
-            hwnd,
+            owner,
             PCWSTR(op.as_ptr()),
             PCWSTR(uri_specific.as_ptr()),
             PCWSTR::null(),
@@ -585,7 +599,7 @@ pub fn open_windows_default_apps_settings(hwnd: HWND) {
         if (res.0 as isize) <= 32 {
             let uri_fallback = str_wide("ms-settings:defaultapps");
             let _ = ShellExecuteW(
-                hwnd,
+                owner,
                 PCWSTR(op.as_ptr()),
                 PCWSTR(uri_fallback.as_ptr()),
                 PCWSTR::null(),
@@ -895,7 +909,7 @@ fn reg_write_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<()
         let status = RegCreateKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(wide_sub.as_ptr()),
-            0,
+            None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
             KEY_WRITE,
@@ -914,7 +928,7 @@ fn reg_write_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<()
             .as_ref()
             .map(|v| PCWSTR(v.as_ptr()))
             .unwrap_or(PCWSTR::null());
-        let res = RegSetValueExW(hkey, name_ptr, 0, REG_SZ, Some(bytes));
+        let res = RegSetValueExW(hkey, name_ptr, None, REG_SZ, Some(bytes));
         let _ = RegCloseKey(hkey);
         if res.is_err() {
             return Err(format!("RegSetValueExW failed: {subkey}"));
@@ -930,7 +944,7 @@ fn reg_read_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(wide_sub.as_ptr()),
-            0,
+            None,
             KEY_READ,
             &mut hkey,
         )
@@ -946,7 +960,7 @@ fn reg_read_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
         let mut byte_len: u32 = 0;
         let query_sz_ok =
             RegQueryValueExW(hkey, name_ptr, None, None, None, Some(&mut byte_len)).is_ok();
-        if !query_sz_ok || byte_len < 2 || byte_len > 65536 {
+        if !query_sz_ok || !(2..=65536).contains(&byte_len) {
             let _ = RegCloseKey(hkey);
             return None;
         }
@@ -980,7 +994,7 @@ fn reg_delete_value(subkey: &str, value_name: Option<&str>) {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(wide_sub.as_ptr()),
-            0,
+            None,
             KEY_WRITE,
             &mut hkey,
         )
@@ -1079,11 +1093,10 @@ pub fn query_registered_extensions() -> HashSet<String> {
     let assoc_key = format!("{VIEWER_REG_ROOT}\\Capabilities\\FileAssociations");
     for &ext in SUPPORTED_EXTENSIONS {
         let dot_ext = format!(".{ext}");
-        if let Some(val) = reg_read_sz(&assoc_key, Some(&dot_ext)) {
-            if val == APP_PROG_ID {
+        if let Some(val) = reg_read_sz(&assoc_key, Some(&dot_ext))
+            && val == APP_PROG_ID {
                 set.insert(ext.to_string());
             }
-        }
     }
     set
 }
@@ -1112,11 +1125,10 @@ pub fn register_selected_file_associations(selected_exts: &[&str]) -> Result<(),
 
     // 2. 应用程序实体（动态使用当前 EXE 文件名，100% 兼容独立改名运行）
     let prev_exe_name = reg_read_sz(VIEWER_REG_ROOT, Some("RegisteredExeName"));
-    if let Some(old_name) = prev_exe_name.as_deref() {
-        if !old_name.eq_ignore_ascii_case(&exe_name) && !old_name.is_empty() {
+    if let Some(old_name) = prev_exe_name.as_deref()
+        && !old_name.eq_ignore_ascii_case(&exe_name) && !old_name.is_empty() {
             reg_delete_tree(&format!("Software\\Classes\\Applications\\{old_name}"));
         }
-    }
     let app_key = format!("Software\\Classes\\Applications\\{exe_name}");
     reg_write_sz(&app_key, Some("FriendlyAppName"), "Tools3000 Picasa Viewer")?;
     reg_write_sz(&format!("{app_key}\\DefaultIcon"), None, &app_icon_val)?;
@@ -1148,14 +1160,13 @@ pub fn register_selected_file_associations(selected_exts: &[&str]) -> Result<(),
         let backup_key = format!("{BACKUP_ASSOC_ROOT}\\{dot_ext}");
         if selected_set.contains(ext) {
             // 注册前若 HKCU\Software\Classes\.ext 已存在非本程序的默认值，先无损备份到 BackupAssoc\.ext
-            if let Some(existing) = reg_read_sz(&ext_class_key, None) {
-                if !existing.is_empty()
+            if let Some(existing) = reg_read_sz(&ext_class_key, None)
+                && !existing.is_empty()
                     && !existing.eq_ignore_ascii_case(APP_PROG_ID)
                     && reg_read_sz(&backup_key, None).is_none()
                 {
                     let _ = reg_write_sz(&backup_key, None, &existing);
                 }
-            }
             reg_write_sz(&fa_key, Some(&dot_ext), APP_PROG_ID)?;
             reg_write_sz(&owp_key, Some(APP_PROG_ID), "")?;
             let _ = reg_write_sz(&ext_class_key, None, APP_PROG_ID);
@@ -1198,11 +1209,10 @@ pub fn unregister_user_file_associations() -> Result<(), String> {
         let cur_name = current_exe_file_name(&exe);
         app_keys.push(format!("Software\\Classes\\Applications\\{cur_name}"));
     }
-    if let Some(reg_name) = reg_read_sz(VIEWER_REG_ROOT, Some("RegisteredExeName")) {
-        if !reg_name.is_empty() {
+    if let Some(reg_name) = reg_read_sz(VIEWER_REG_ROOT, Some("RegisteredExeName"))
+        && !reg_name.is_empty() {
             app_keys.push(format!("Software\\Classes\\Applications\\{reg_name}"));
         }
-    }
     // 仅清理文件关联子树（Capabilities / BackupAssoc）与登记文件名，完整保留 Preferences 用户看图偏好
     app_keys.push(format!("{VIEWER_REG_ROOT}\\Capabilities"));
     app_keys.push(BACKUP_ASSOC_ROOT.to_string());

@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows::core::{PCWSTR, PROPVARIANT};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode,
@@ -21,8 +21,13 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapTransformOptions, WICBitmapTransformRotate180, WICBitmapTransformRotate270,
     WICBitmapTransformRotate90, WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Variant::{
+    VARENUM, VT_BSTR, VT_EMPTY, VT_I2, VT_I4, VT_I8, VT_INT, VT_LPSTR, VT_LPWSTR, VT_NULL, VT_R4,
+    VT_R8, VT_UI1, VT_UI2, VT_UI4, VT_UI8, VT_UINT,
 };
 
 /// 线程级 WIC 工厂与 COM 生命周期 RAII 守卫：
@@ -75,13 +80,124 @@ fn get_thread_wic_factory() -> Result<IWICImagingFactory, DecodeError> {
     THREAD_WIC.with(|cell| cell.borrow_mut().get_or_create_factory())
 }
 
-unsafe fn query_prop(reader: &IWICMetadataQueryReader, queries: &[&str]) -> Option<PROPVARIANT> {
+/// COM `PROPVARIANT` RAII 守卫：在作用域结束时自动调用 `PropVariantClear` 防止堆内存泄漏
+struct OwnedPropVariant(PROPVARIANT);
+
+impl OwnedPropVariant {
+    fn vt(&self) -> VARENUM {
+        unsafe { self.0.Anonymous.Anonymous.vt }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self.vt(), VT_EMPTY | VT_NULL)
+    }
+
+    fn as_u16(&self) -> Option<u16> {
+        unsafe {
+            let u = &self.0.Anonymous.Anonymous.Anonymous;
+            match self.vt() {
+                VT_UI1 => Some(u.bVal as u16),
+                VT_UI2 => Some(u.uiVal),
+                VT_UI4 => u16::try_from(u.ulVal).ok(),
+                VT_UINT => u16::try_from(u.uintVal).ok(),
+                VT_I2 => u16::try_from(u.iVal).ok(),
+                VT_I4 => u16::try_from(u.lVal).ok(),
+                VT_INT => u16::try_from(u.intVal).ok(),
+                _ => None,
+            }
+        }
+    }
+
+    fn as_u32(&self) -> Option<u32> {
+        unsafe {
+            let u = &self.0.Anonymous.Anonymous.Anonymous;
+            match self.vt() {
+                VT_UI1 => Some(u.bVal as u32),
+                VT_UI2 => Some(u.uiVal as u32),
+                VT_UI4 => Some(u.ulVal),
+                VT_UINT => Some(u.uintVal),
+                VT_I2 => u32::try_from(u.iVal).ok(),
+                VT_I4 => u32::try_from(u.lVal).ok(),
+                VT_INT => u32::try_from(u.intVal).ok(),
+                _ => None,
+            }
+        }
+    }
+
+    fn as_u64_exact(&self) -> Option<u64> {
+        unsafe {
+            let u = &self.0.Anonymous.Anonymous.Anonymous;
+            match self.vt() {
+                VT_UI8 => Some(u.uhVal),
+                _ => None,
+            }
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        unsafe {
+            let u = &self.0.Anonymous.Anonymous.Anonymous;
+            match self.vt() {
+                VT_R8 => Some(u.dblVal),
+                VT_R4 => Some(u.fltVal as f64),
+                _ => None,
+            }
+        }
+    }
+
+    fn to_display_string(&self) -> Option<String> {
+        unsafe {
+            let u = &self.0.Anonymous.Anonymous.Anonymous;
+            match self.vt() {
+                VT_LPWSTR => {
+                    if u.pwszVal.is_null() {
+                        None
+                    } else {
+                        u.pwszVal.to_string().ok()
+                    }
+                }
+                VT_LPSTR => {
+                    if u.pszVal.is_null() {
+                        None
+                    } else {
+                        Some(
+                            std::ffi::CStr::from_ptr(u.pszVal.0 as *const std::ffi::c_char)
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    }
+                }
+                VT_BSTR => Some(u.bstrVal.display().to_string()),
+                VT_UI1 => Some(u.bVal.to_string()),
+                VT_UI2 => Some(u.uiVal.to_string()),
+                VT_UI4 => Some(u.ulVal.to_string()),
+                VT_UINT => Some(u.uintVal.to_string()),
+                VT_UI8 => Some(u.uhVal.to_string()),
+                VT_I2 => Some(u.iVal.to_string()),
+                VT_I4 => Some(u.lVal.to_string()),
+                VT_INT => Some(u.intVal.to_string()),
+                VT_I8 => Some(u.hVal.to_string()),
+                VT_R4 => Some(u.fltVal.to_string()),
+                VT_R8 => Some(u.dblVal.to_string()),
+                _ => None,
+            }
+        }
+    }
+}
+
+impl Drop for OwnedPropVariant {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PropVariantClear(&mut self.0);
+        }
+    }
+}
+
+unsafe fn query_prop(reader: &IWICMetadataQueryReader, queries: &[&str]) -> Option<OwnedPropVariant> {
     for q in queries {
         let wide: Vec<u16> = q.encode_utf16().chain(Some(0)).collect();
-        let mut val = PROPVARIANT::default();
-        if reader
-            .GetMetadataByName(PCWSTR(wide.as_ptr()), &mut val)
-            .is_ok()
+        let mut val = OwnedPropVariant(PROPVARIANT::default());
+        if unsafe { reader.GetMetadataByName(PCWSTR(wide.as_ptr()), &mut val.0) }.is_ok()
             && !val.is_empty()
         {
             return Some(val);
@@ -91,8 +207,8 @@ unsafe fn query_prop(reader: &IWICMetadataQueryReader, queries: &[&str]) -> Opti
 }
 
 unsafe fn query_string(reader: &IWICMetadataQueryReader, queries: &[&str]) -> Option<String> {
-    let val = query_prop(reader, queries)?;
-    let s = val.to_string();
+    let val = unsafe { query_prop(reader, queries) }?;
+    let s = val.to_display_string()?;
     let trimmed = s.trim().trim_end_matches('\0').trim();
     if trimmed.is_empty() {
         None
@@ -101,10 +217,10 @@ unsafe fn query_string(reader: &IWICMetadataQueryReader, queries: &[&str]) -> Op
     }
 }
 
-/// 解析 WIC EXIF 有理数（VT_UI8 = 低32位分子 / 高32位分母，或 VT_R8 / VT_R4 / VT_UI4）
+/// 解析 WIC EXIF 有理数（VT_UI8 = 低32位分子 / 高32位分母，或 VT_R8 / VT_R4 / VT_UI4 / VT_UI2）
 unsafe fn query_rational_f64(reader: &IWICMetadataQueryReader, queries: &[&str]) -> Option<f64> {
-    let val = query_prop(reader, queries)?;
-    if let Ok(raw) = u64::try_from(&val) {
+    let val = unsafe { query_prop(reader, queries) }?;
+    if let Some(raw) = val.as_u64_exact() {
         let num = (raw & 0xFFFF_FFFF) as u32 as f64;
         let den = ((raw >> 32) & 0xFFFF_FFFF) as u32 as f64;
         if den > 0.0 {
@@ -112,13 +228,13 @@ unsafe fn query_rational_f64(reader: &IWICMetadataQueryReader, queries: &[&str])
         }
         return Some(num);
     }
-    if let Ok(f) = f64::try_from(&val) {
+    if let Some(f) = val.as_f64() {
         return Some(f);
     }
-    if let Ok(n) = u32::try_from(&val) {
+    if let Some(n) = val.as_u32() {
         return Some(n as f64);
     }
-    if let Ok(n) = u16::try_from(&val) {
+    if let Some(n) = val.as_u16() {
         return Some(n as f64);
     }
     None
@@ -135,13 +251,11 @@ fn read_exif_orientation(frame: &IWICBitmapFrameDecode) -> u16 {
             "/ifd/{ushort=274}",
             "System.Photo.Orientation",
         ];
-        if let Some(val) = query_prop(&reader, &queries) {
-            if let Ok(v) = u16::try_from(&val) {
-                if (1..=8).contains(&v) {
+        if let Some(val) = query_prop(&reader, &queries)
+            && let Some(v) = val.as_u16()
+                && (1..=8).contains(&v) {
                     return v;
                 }
-            }
-        }
     }
     1
 }
@@ -217,11 +331,10 @@ fn read_camera_exif_fields(frame: &IWICBitmapFrameDecode) -> Vec<ExifField> {
                 "/ifd/exif/{ushort=33437}",
                 "System.Photo.FNumber",
             ],
-        ) {
-            if fnum > 0.1 && fnum < 128.0 {
+        )
+            && fnum > 0.1 && fnum < 128.0 {
                 exposure_parts.push(format!("f/{fnum:.1}"));
             }
-        }
         if let Some(exp) = query_rational_f64(
             &reader,
             &[
@@ -229,8 +342,8 @@ fn read_camera_exif_fields(frame: &IWICBitmapFrameDecode) -> Vec<ExifField> {
                 "/ifd/exif/{ushort=33434}",
                 "System.Photo.ExposureTime",
             ],
-        ) {
-            if exp > 0.0 {
+        )
+            && exp > 0.0 {
                 if exp < 0.5 {
                     let denom = (1.0 / exp).round() as u32;
                     exposure_parts.push(format!("1/{denom}s"));
@@ -238,7 +351,6 @@ fn read_camera_exif_fields(frame: &IWICBitmapFrameDecode) -> Vec<ExifField> {
                     exposure_parts.push(format!("{exp:.1}s"));
                 }
             }
-        }
         if let Some(iso) = query_rational_f64(
             &reader,
             &[
@@ -246,11 +358,10 @@ fn read_camera_exif_fields(frame: &IWICBitmapFrameDecode) -> Vec<ExifField> {
                 "/ifd/exif/{ushort=34855}",
                 "System.Photo.ISOSpeed",
             ],
-        ) {
-            if (10.0..=1_000_000.0).contains(&iso) {
+        )
+            && (10.0..=1_000_000.0).contains(&iso) {
                 exposure_parts.push(format!("ISO {}", iso.round() as u32));
             }
-        }
         if !exposure_parts.is_empty() {
             out.push(ExifField::Exposure(exposure_parts.join(" · ")));
         }
@@ -262,11 +373,10 @@ fn read_camera_exif_fields(frame: &IWICBitmapFrameDecode) -> Vec<ExifField> {
                 "/ifd/exif/{ushort=37386}",
                 "System.Photo.FocalLength",
             ],
-        ) {
-            if fl > 0.5 && fl < 5000.0 {
+        )
+            && fl > 0.5 && fl < 5000.0 {
                 out.push(ExifField::FocalLengthMm(fl));
             }
-        }
     }
     out
 }
@@ -298,13 +408,11 @@ fn apply_orientation(
         return source;
     }
     unsafe {
-        if let Ok(rotator) = factory.CreateBitmapFlipRotator() {
-            if rotator.Initialize(&source, opt).is_ok() {
-                if let Ok(as_src) = windows::core::Interface::cast::<IWICBitmapSource>(&rotator) {
+        if let Ok(rotator) = factory.CreateBitmapFlipRotator()
+            && rotator.Initialize(&source, opt).is_ok()
+                && let Ok(as_src) = windows::core::Interface::cast::<IWICBitmapSource>(&rotator) {
                     return as_src;
                 }
-            }
-        }
     }
     source
 }
@@ -349,7 +457,7 @@ fn convert_source_to_pbgra(
             .CopyPixels(std::ptr::null(), stride, &mut pixels)
             .map_err(|e| DecodeError::WicFailure(e.to_string()))?;
 
-        let has_alpha = pixels.chunks_exact(4).any(|px| px[3] < 255);
+        let has_alpha = pixels.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
         Ok((w, h, pixels, has_alpha))
     }
 }
@@ -519,5 +627,98 @@ pub fn decode_thumbnail_via_wic(
             orig_height: orig_h,
             bgra_premul,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::ManuallyDrop;
+    use windows::core::{BSTR, PSTR, PWSTR};
+    use windows::Win32::System::Com::StructuredStorage::{
+        PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use windows::Win32::System::Com::CoTaskMemAlloc;
+
+    fn make_owned_pv(vt: VARENUM, payload: PROPVARIANT_0_0_0) -> OwnedPropVariant {
+        OwnedPropVariant(PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt,
+                    Anonymous: payload,
+                    ..Default::default()
+                }),
+            },
+        })
+    }
+
+    #[test]
+    fn owned_propvariant_extracts_scalars_rationals_and_strings_safely() {
+        // 1. VT_EMPTY / VT_NULL
+        let empty = OwnedPropVariant(PROPVARIANT::default());
+        assert!(empty.is_empty());
+        assert_eq!(empty.as_u16(), None);
+        assert_eq!(empty.to_display_string(), None);
+
+        assert!(make_owned_pv(VT_NULL, PROPVARIANT_0_0_0::default()).is_empty());
+
+        // 2. VT_UI2 (EXIF Orientation = 6)
+        let orient = make_owned_pv(VT_UI2, PROPVARIANT_0_0_0 { uiVal: 6 });
+        assert!(!orient.is_empty());
+        assert_eq!(orient.as_u16(), Some(6));
+        assert_eq!(orient.as_u32(), Some(6));
+        assert_eq!(orient.as_u64_exact(), None);
+        assert_eq!(orient.to_display_string().as_deref(), Some("6"));
+
+        // 3. VT_UI8 (EXIF Rational: 28/10 = f/2.8)
+        let rat = make_owned_pv(
+            VT_UI8,
+            PROPVARIANT_0_0_0 {
+                uhVal: 28u64 | (10u64 << 32),
+            },
+        );
+        let raw = rat.as_u64_exact().expect("VT_UI8 should return exact u64");
+        let num = (raw & 0xFFFF_FFFF) as u32 as f64;
+        let den = ((raw >> 32) & 0xFFFF_FFFF) as u32 as f64;
+        assert!((num / den - 2.8).abs() < 1e-9);
+
+        // 4. VT_R8
+        let f64_pv = make_owned_pv(VT_R8, PROPVARIANT_0_0_0 { dblVal: 50.0 });
+        assert_eq!(f64_pv.as_f64(), Some(50.0));
+
+        // 5. VT_BSTR (owned COM BSTR freed by PropVariantClear on Drop)
+        let bstr_owned = make_owned_pv(
+            VT_BSTR,
+            PROPVARIANT_0_0_0 {
+                bstrVal: ManuallyDrop::new(BSTR::from("Canon EOS R5")),
+            },
+        );
+        assert_eq!(bstr_owned.to_display_string().as_deref(), Some("Canon EOS R5"));
+        drop(bstr_owned);
+
+        // 6. VT_LPWSTR (CoTaskMemAlloc freed by PropVariantClear on Drop)
+        let wide: Vec<u16> = "RF 50mm F1.2L".encode_utf16().chain(Some(0)).collect();
+        let lpwstr_owned = unsafe {
+            let mem = CoTaskMemAlloc(wide.len() * 2) as *mut u16;
+            assert!(!mem.is_null());
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), mem, wide.len());
+            make_owned_pv(VT_LPWSTR, PROPVARIANT_0_0_0 { pwszVal: PWSTR(mem) })
+        };
+        assert_eq!(lpwstr_owned.to_display_string().as_deref(), Some("RF 50mm F1.2L"));
+        drop(lpwstr_owned);
+
+        // 7. VT_LPSTR (CoTaskMemAlloc freed by PropVariantClear on Drop)
+        let ascii = b"2026:10:01 12:34:56\0";
+        let lpstr_owned = unsafe {
+            let mem = CoTaskMemAlloc(ascii.len()) as *mut u8;
+            assert!(!mem.is_null());
+            std::ptr::copy_nonoverlapping(ascii.as_ptr(), mem, ascii.len());
+            make_owned_pv(VT_LPSTR, PROPVARIANT_0_0_0 { pszVal: PSTR(mem) })
+        };
+        assert_eq!(
+            lpstr_owned.to_display_string().as_deref(),
+            Some("2026:10:01 12:34:56")
+        );
+        drop(lpstr_owned);
     }
 }

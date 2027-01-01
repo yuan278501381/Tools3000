@@ -486,6 +486,7 @@ impl ViewportCamera {
     ///   均严格锁定鼠标指针正下方的图像像素点零漂移，仅用宽松可见安全包络防止图像滑出视野；
     /// - 缩小 (`wheel_steps < 0`)：若用户通过自由拖拽放置过照片 (`free_drag_pan`)，缩小同样保持光标像素锚点零漂移；
     ///   否则大于 Fit 倍率时沿光标平滑回缩，到达 Fit 倍率时精准归回屏幕正中。
+    #[allow(clippy::too_many_arguments)]
     pub fn zoom_at_point(
         &mut self,
         wheel_steps: f32,

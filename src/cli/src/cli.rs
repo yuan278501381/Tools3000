@@ -12,7 +12,9 @@ use crate::constants::{
     CLI_NAME, CLI_VERSION, DEFAULT_CONTENT_LIMIT, DEFAULT_FILE_LIMIT, DEFAULT_MAX_SNIPPET_CHARS,
     EXIT_API_DISABLED, EXIT_OK, EXIT_SERVICE_ERROR, EXIT_USAGE,
 };
-use crate::json::JsonValue;
+use crate::control_policy::{execute_domain_tool, make_protocol_error_json};
+use crate::control_transport::HostControlTransport;
+use crate::json::{parse_json, JsonValue};
 use crate::mcp::run_mcp_stdio;
 use crate::pipe_client::WinPipeBackend;
 use crate::service_api::{
@@ -20,8 +22,9 @@ use crate::service_api::{
     ContentSearchParams, FileSearchParams,
 };
 use crate::todo_cli::run_todo_cli;
+use t3k_protocol::{ProtocolError, ProtocolErrorCode};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Help,
     Version,
@@ -52,6 +55,12 @@ pub enum Command {
     },
     Todo {
         args: Vec<String>,
+    },
+    Control {
+        tool_name: String,
+        args: JsonValue,
+        launch: bool,
+        json: bool,
     },
 }
 
@@ -207,7 +216,405 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                 json,
             })
         }
+        "schema" => parse_schema_cmd(&args[1..]),
+        "system" => parse_system_cmd(&args[1..]),
+        "config" => parse_config_cmd(&args[1..]),
+        "clipboard" => parse_clipboard_cmd(&args[1..]),
+        "ocr" => parse_ocr_cmd(&args[1..]),
+        "capture" => parse_capture_cmd(&args[1..]),
+        "window" => parse_window_cmd(&args[1..]),
+        "workflow" => parse_workflow_cmd(&args[1..]),
         other => Err(format!("unknown subcommand '{}' (run '{} --help')", other, CLI_NAME)),
+    }
+}
+
+fn parse_schema_cmd(rest: &[String]) -> Result<Command, String> {
+    let mut domain: Option<String> = None;
+    let mut json = true;
+    for arg in rest {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--json" => json = true,
+            flag if flag.starts_with('-') => return Err(format!("unknown option for schema: {flag}")),
+            pos => {
+                if domain.is_none() {
+                    domain = Some(pos.to_string());
+                } else {
+                    return Err(format!("unexpected argument '{pos}' for schema"));
+                }
+            }
+        }
+    }
+    let dom = domain.ok_or("schema requires <domain> (e.g. search, config, workflow)")?;
+    let mut obj = JsonValue::object();
+    obj.insert("domain", JsonValue::String(dom));
+    Ok(Command::Control {
+        tool_name: "describe_schema".to_string(),
+        args: obj,
+        launch: false,
+        json,
+    })
+}
+
+fn parse_system_cmd(rest: &[String]) -> Result<Command, String> {
+    let mut launch = false;
+    let mut json = false;
+    for arg in rest {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--launch" => launch = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown option for system: {other}")),
+        }
+    }
+    Ok(Command::Control {
+        tool_name: "system_info".to_string(),
+        args: JsonValue::object(),
+        launch,
+        json,
+    })
+}
+
+fn parse_config_cmd(rest: &[String]) -> Result<Command, String> {
+    let Some(sub) = rest.first().map(String::as_str) else {
+        return Err("config requires subcommand: get | set | rollback".to_string());
+    };
+    match sub {
+        "-h" | "--help" => Ok(Command::Help),
+        "get" => {
+            let mut pointer: Option<String> = None;
+            let mut launch = false;
+            let mut json = false;
+            for arg in &rest[1..] {
+                match arg.as_str() {
+                    "--launch" => launch = true,
+                    "--json" => json = true,
+                    flag if flag.starts_with('-') => {
+                        return Err(format!("unknown option for config get: {flag}"));
+                    }
+                    pos => {
+                        if pointer.is_none() {
+                            pointer = Some(pos.to_string());
+                        }
+                    }
+                }
+            }
+            let ptr = pointer.ok_or("config get requires <pointer>")?;
+            let mut obj = JsonValue::object();
+            obj.insert("pointer", JsonValue::String(ptr));
+            Ok(Command::Control {
+                tool_name: "config_read".to_string(),
+                args: obj,
+                launch,
+                json,
+            })
+        }
+        "set" => {
+            let mut positionals: Vec<String> = Vec::new();
+            let mut dry_run = false;
+            let mut launch = false;
+            let mut json = false;
+            for arg in &rest[1..] {
+                match arg.as_str() {
+                    "--dry-run" => dry_run = true,
+                    "--launch" => launch = true,
+                    "--json" => json = true,
+                    flag if flag.starts_with('-') => {
+                        return Err(format!("unknown option for config set: {flag}"));
+                    }
+                    pos => positionals.push(pos.to_string()),
+                }
+            }
+            if positionals.len() < 2 {
+                return Err("config set requires <pointer> <json-value>".to_string());
+            }
+            let ptr = positionals[0].clone();
+            let raw_val = positionals[1..].join(" ");
+            let parsed_val = parse_json(&raw_val)
+                .unwrap_or(JsonValue::String(raw_val));
+            let mut obj = JsonValue::object();
+            obj.insert("pointer", JsonValue::String(ptr));
+            obj.insert("value", parsed_val);
+            obj.insert("dry_run", JsonValue::Bool(dry_run));
+            Ok(Command::Control {
+                tool_name: "config_write".to_string(),
+                args: obj,
+                launch,
+                json,
+            })
+        }
+        "rollback" => {
+            let mut seq: Option<i64> = None;
+            let mut dry_run = false;
+            let mut launch = false;
+            let mut json = false;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--seq" => {
+                        i += 1;
+                        let v = rest.get(i).ok_or("missing integer for --seq")?;
+                        seq = Some(v.parse::<i64>().map_err(|_| format!("invalid --seq: {v}"))?);
+                    }
+                    "--dry-run" => dry_run = true,
+                    "--launch" => launch = true,
+                    "--json" => json = true,
+                    other => return Err(format!("unknown option for config rollback: {other}")),
+                }
+                i += 1;
+            }
+            let mut obj = JsonValue::object();
+            obj.insert("dry_run", JsonValue::Bool(dry_run));
+            if let Some(s) = seq {
+                obj.insert("seq", JsonValue::Int(s));
+            }
+            Ok(Command::Control {
+                tool_name: "config_rollback".to_string(),
+                args: obj,
+                launch,
+                json,
+            })
+        }
+        other => Err(format!("unknown config subcommand '{other}' (expected get|set|rollback)")),
+    }
+}
+
+fn parse_clipboard_cmd(rest: &[String]) -> Result<Command, String> {
+    let mut limit: i64 = 10;
+    let mut launch = false;
+    let mut json = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--limit" | "-n" => {
+                i += 1;
+                let v = rest.get(i).ok_or("missing integer for --limit")?;
+                limit = v.parse::<i64>().map_err(|_| format!("invalid --limit: {v}"))?;
+            }
+            "--launch" => launch = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown option for clipboard: {other}")),
+        }
+        i += 1;
+    }
+    let mut obj = JsonValue::object();
+    obj.insert("limit", JsonValue::Int(limit));
+    Ok(Command::Control {
+        tool_name: "clipboard_read".to_string(),
+        args: obj,
+        launch,
+        json,
+    })
+}
+
+fn parse_ocr_cmd(rest: &[String]) -> Result<Command, String> {
+    let Some(action) = rest.first().map(String::as_str) else {
+        return Err("ocr requires action: latest | recognize".to_string());
+    };
+    if matches!(action, "-h" | "--help") {
+        return Ok(Command::Help);
+    }
+    let mut path: Option<String> = None;
+    let mut launch = false;
+    let mut json = false;
+    let mut i = 1;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--path" => {
+                i += 1;
+                path = Some(rest.get(i).ok_or("missing value for --path")?.clone());
+            }
+            "--launch" => launch = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown option for ocr: {other}")),
+        }
+        i += 1;
+    }
+    let mapped = match action {
+        "latest" => "latest",
+        "recognize" | "recognize_file" => "recognize_file",
+        other => return Err(format!("unknown ocr action '{other}'")),
+    };
+    let mut obj = JsonValue::object();
+    obj.insert("action", JsonValue::String(mapped.to_string()));
+    if let Some(p) = path {
+        obj.insert("path", JsonValue::String(p));
+    }
+    Ok(Command::Control {
+        tool_name: "ocr_inspect".to_string(),
+        args: obj,
+        launch,
+        json,
+    })
+}
+
+fn parse_capture_cmd(rest: &[String]) -> Result<Command, String> {
+    let Some(action) = rest.first().map(String::as_str) else {
+        return Err("capture requires action: status | screenshot | pin | record".to_string());
+    };
+    if matches!(action, "-h" | "--help") {
+        return Ok(Command::Help);
+    }
+    let mapped = match action {
+        "status" => "status",
+        "screenshot" => "screenshot",
+        "pin" | "pin_clipboard" => "pin_clipboard",
+        "record" | "toggle_recording" => "toggle_recording",
+        other => return Err(format!("unknown capture action '{other}'")),
+    };
+    let mut dry_run = false;
+    let mut launch = false;
+    let mut json = false;
+    for arg in &rest[1..] {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            "--launch" => launch = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown option for capture: {other}")),
+        }
+    }
+    let mut obj = JsonValue::object();
+    obj.insert("action", JsonValue::String(mapped.to_string()));
+    obj.insert("dry_run", JsonValue::Bool(dry_run));
+    Ok(Command::Control {
+        tool_name: "capture_control".to_string(),
+        args: obj,
+        launch,
+        json,
+    })
+}
+
+fn parse_window_cmd(rest: &[String]) -> Result<Command, String> {
+    let Some(action) = rest.first().map(String::as_str) else {
+        return Err("window requires action: windows | monitors | workspaces | layout | rescue".to_string());
+    };
+    if matches!(action, "-h" | "--help") {
+        return Ok(Command::Help);
+    }
+    let mapped = match action {
+        "windows" | "list_windows" => "list_windows",
+        "monitors" | "list_monitors" => "list_monitors",
+        "workspaces" | "list_workspaces" => "list_workspaces",
+        "layout" | "apply_layout" => "apply_layout",
+        "rescue" | "rescue_offscreen" => "rescue_offscreen",
+        other => return Err(format!("unknown window action '{other}'")),
+    };
+    let mut layout_id: Option<String> = None;
+    let mut dry_run = false;
+    let mut launch = false;
+    let mut json = false;
+    let mut i = 1;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--id" => {
+                i += 1;
+                layout_id = Some(rest.get(i).ok_or("missing value for --id")?.clone());
+            }
+            "--dry-run" => dry_run = true,
+            "--launch" => launch = true,
+            "--json" => json = true,
+            other => return Err(format!("unknown option for window: {other}")),
+        }
+        i += 1;
+    }
+    let mut obj = JsonValue::object();
+    obj.insert("action", JsonValue::String(mapped.to_string()));
+    obj.insert("dry_run", JsonValue::Bool(dry_run));
+    if let Some(lid) = layout_id {
+        obj.insert("layout_id", JsonValue::String(lid));
+    }
+    Ok(Command::Control {
+        tool_name: "window_manage".to_string(),
+        args: obj,
+        launch,
+        json,
+    })
+}
+
+fn parse_workflow_cmd(rest: &[String]) -> Result<Command, String> {
+    let Some(sub) = rest.first().map(String::as_str) else {
+        return Err("workflow requires subcommand: propose | status".to_string());
+    };
+    match sub {
+        "-h" | "--help" => Ok(Command::Help),
+        "status" => {
+            let mut draft_id: Option<String> = None;
+            let mut launch = false;
+            let mut json = false;
+            for arg in &rest[1..] {
+                match arg.as_str() {
+                    "--launch" => launch = true,
+                    "--json" => json = true,
+                    flag if flag.starts_with('-') => {
+                        return Err(format!("unknown option for workflow status: {flag}"));
+                    }
+                    pos => {
+                        if draft_id.is_none() {
+                            draft_id = Some(pos.to_string());
+                        }
+                    }
+                }
+            }
+            let did = draft_id.ok_or("workflow status requires <draft_id>")?;
+            let mut obj = JsonValue::object();
+            obj.insert("draft_id", JsonValue::String(did));
+            Ok(Command::Control {
+                tool_name: "workflow_approval_status".to_string(),
+                args: obj,
+                launch,
+                json,
+            })
+        }
+        "propose" => {
+            let mut summary: Option<String> = None;
+            let mut actions: Vec<JsonValue> = Vec::new();
+            let mut dry_run = false;
+            let mut launch = false;
+            let mut json = false;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--action" => {
+                        i += 1;
+                        let spec = rest.get(i).ok_or("missing kind:target:preview for --action")?;
+                        let mut parts = spec.splitn(3, ':');
+                        let kind = parts.next().unwrap_or("lua");
+                        let target = parts.next().unwrap_or("default");
+                        let preview = parts.next().unwrap_or(spec);
+                        let mut a = JsonValue::object();
+                        a.insert("kind", JsonValue::String(kind.to_string()));
+                        a.insert("target", JsonValue::String(target.to_string()));
+                        a.insert("command_preview", JsonValue::String(preview.to_string()));
+                        actions.push(a);
+                    }
+                    "--dry-run" => dry_run = true,
+                    "--launch" => launch = true,
+                    "--json" => json = true,
+                    flag if flag.starts_with('-') => {
+                        return Err(format!("unknown option for workflow propose: {flag}"));
+                    }
+                    pos => {
+                        if summary.is_none() {
+                            summary = Some(pos.to_string());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            let sum = summary.ok_or("workflow propose requires <summary>")?;
+            let mut obj = JsonValue::object();
+            obj.insert("summary", JsonValue::String(sum));
+            obj.insert("actions", JsonValue::Array(actions));
+            obj.insert("dry_run", JsonValue::Bool(dry_run));
+            Ok(Command::Control {
+                tool_name: "workflow_propose".to_string(),
+                args: obj,
+                launch,
+                json,
+            })
+        }
+        other => Err(format!("unknown workflow subcommand '{other}' (expected propose|status)")),
     }
 }
 
@@ -220,6 +627,10 @@ pub fn print_help() {
     println!("  {} status [--start | --no-start] [--json]", CLI_NAME);
     println!("  {} mcp", CLI_NAME);
     println!("  {} todo <subcommand> [OPTIONS]   (run '{} todo --help')", CLI_NAME, CLI_NAME);
+    println!("  {} schema <domain>               Print JSON Schema for an MCP domain", CLI_NAME);
+    println!("  {} system [--launch] [--json]    Query host runtime capabilities & theme", CLI_NAME);
+    println!("  {} config <get|set|rollback> ... Read/write non-protected settings (--dry-run)", CLI_NAME);
+    println!("  {} clipboard | ocr | capture | window | workflow ... [--launch] [--json]", CLI_NAME);
     println!();
     println!("OPTIONS (search / content):");
     println!("  -s, --scope <DIR>            Restrict search under directory prefix");
@@ -350,6 +761,55 @@ pub fn run_cli(args: &[String]) -> i32 {
                 Err(err) => emit_api_error(&err, json),
             }
         }
+        Command::Control {
+            tool_name,
+            args,
+            launch,
+            json,
+        } => {
+            let cfg = load_cli_config();
+            let search_backend = WinPipeBackend::from_config(&cfg);
+            let control_transport = HostControlTransport::from_config(&cfg);
+            match execute_domain_tool(
+                &cfg,
+                &search_backend,
+                &control_transport,
+                Some(&control_transport),
+                ClientSource::Cli,
+                &tool_name,
+                &args,
+                launch,
+            ) {
+                Ok(res) => {
+                    if json {
+                        println!("{}", res.to_json_string());
+                    } else {
+                        println!("{}", res.to_json_pretty());
+                    }
+                    EXIT_OK
+                }
+                Err(err) => emit_protocol_error(&err, json),
+            }
+        }
+    }
+}
+
+fn emit_protocol_error(err: &ProtocolError, json: bool) -> i32 {
+    if json {
+        println!("{}", make_protocol_error_json(err).to_json_string());
+    } else {
+        eprintln!("[ERROR] {}: {}", err.code, err.message);
+    }
+    match err.code {
+        ProtocolErrorCode::InvalidParams
+        | ProtocolErrorCode::DryRunUnsupported
+        | ProtocolErrorCode::UnknownTool => EXIT_USAGE,
+        ProtocolErrorCode::ExternalApiDisabled
+        | ProtocolErrorCode::L1Disabled
+        | ProtocolErrorCode::GuiOnlyProtected
+        | ProtocolErrorCode::PolicyLocked
+        | ProtocolErrorCode::SensitiveRedacted => EXIT_API_DISABLED,
+        _ => EXIT_SERVICE_ERROR,
     }
 }
 
@@ -455,13 +915,13 @@ fn render_results_human(res: &JsonValue, show_snippets: bool) {
             let tag = if is_dir { "DIR " } else { "FILE" };
             println!("  [{}] {:>10}  {}", tag, format_size_compact(size, is_dir), path);
 
-            if show_snippets || item.get("snippets").is_some() {
-                if let Some(snips) = item.get("snippets").and_then(|v| v.as_array()) {
-                    for snip in snips {
-                        let line_no = snip.get("lineNumber").and_then(|v| v.as_i64()).unwrap_or(0);
-                        let line_text = snip.get("lineContent").and_then(|v| v.as_str()).unwrap_or("");
-                        println!("         L{}: {}", line_no, line_text);
-                    }
+            if (show_snippets || item.get("snippets").is_some())
+                && let Some(snips) = item.get("snippets").and_then(|v| v.as_array())
+            {
+                for snip in snips {
+                    let line_no = snip.get("lineNumber").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let line_text = snip.get("lineContent").and_then(|v| v.as_str()).unwrap_or("");
+                    println!("         L{}: {}", line_no, line_text);
                 }
             }
         }
@@ -540,5 +1000,39 @@ mod tests {
                 args: vec_s(&["list", "--view", "my_day", "--json"]),
             }
         );
+    }
+
+    #[test]
+    fn parses_ai_native_control_subcommands() {
+        let Command::Control { tool_name, args, .. } =
+            parse_args(&vec_s(&["schema", "workflow"])).unwrap()
+        else {
+            panic!("expected Control");
+        };
+        assert_eq!(tool_name, "describe_schema");
+        assert_eq!(args.get("domain").and_then(|v| v.as_str()), Some("workflow"));
+
+        let Command::Control { tool_name, args, launch, json } = parse_args(&vec_s(&[
+            "config", "set", "/general/theme", "dark", "--dry-run", "--launch", "--json",
+        ]))
+        .unwrap()
+        else {
+            panic!("expected Control");
+        };
+        assert_eq!(tool_name, "config_write");
+        assert!(launch);
+        assert!(json);
+        assert_eq!(args.get("pointer").and_then(|v| v.as_str()), Some("/general/theme"));
+        assert_eq!(args.get("dry_run").and_then(|v| v.as_bool()), Some(true));
+
+        let Command::Control { tool_name, args, .. } = parse_args(&vec_s(&[
+            "workflow", "propose", "cleanup", "--action", "lua:temp:clean()", "--json",
+        ]))
+        .unwrap()
+        else {
+            panic!("expected Control");
+        };
+        assert_eq!(tool_name, "workflow_propose");
+        assert_eq!(args.get("summary").and_then(|v| v.as_str()), Some("cleanup"));
     }
 }
