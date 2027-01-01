@@ -28,9 +28,13 @@ database_name = "tools3000-stats"
 database_id = "5f326b5c-709e-4e21-aca4-69a15786e623"
 migrations_dir = "migrations"
 
-# 官方国内高速下载加速域名（Workers 边缘流式回源 GitHub + Edge Cache；将来可零感知切换 R2/COS）
+# 官方国内高速下载加速域名（Workers 边缘流式回源 GitHub + Edge Cache；支持 CN 大文件条件 302 至 CNB）
 [vars]
 R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
+# 中国大陆 .exe/.zip 大文件条件 302 至官方 CNB 镜像（小文件 SHA256SUMS.txt/.sig 恒走 CF 200 直吐）
+# 一键回滚开关：设为 "false" 重部署即可在 10 秒内全网无损切回纯 Cloudflare 流式回源
+CNB_MIRROR_REPO = "yuan278501381/Tools3000"
+CNB_REDIRECT_ENABLED = "false"
 # （可选）独立反馈附件沙箱 Origin（建议 https://feedback-media.tools3000.org）
 # 启用后：
 #   1) 新建 Issue 中的全部附件/播放页/脱敏日志链接统一指向该沙箱域；

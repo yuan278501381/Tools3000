@@ -37,6 +37,8 @@ import worker, {
   extractPrefIncrements,
   applyStatMutationsInD1,
   resolveTrustedR2PublicOrigin,
+  resolveCnbMirrorConfig,
+  shouldAttemptCnbRedirect,
   parseDownloadMirrorRequest,
   handleReleaseAssetMirror,
   sanitizeReleasePayload,
@@ -1925,6 +1927,146 @@ test('handleReleaseAssetMirror streams GET/HEAD/Range from GitHub and isolates d
     { waitUntil() {} }
   );
   assert.equal(dlStatsBlocked.status, 404);
+});
+
+test('handleReleaseAssetMirror redirects CN binary assets to CNB with Edge Cache probe and keeps manifests direct', async () => {
+  const cacheStore = new Map();
+  const fakeCache = {
+    async match(req) {
+      const hit = cacheStore.get(req.url);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req, resp) {
+      cacheStore.set(req.url, resp.clone());
+    },
+  };
+
+  let cnbProbeCount = 0;
+  let githubCalls = 0;
+  const fakeFetch = async (url, init) => {
+    if (url.startsWith('https://cnb.cool/')) {
+      cnbProbeCount += 1;
+      assert.equal(init.method, 'HEAD');
+      if (url.includes('v1.7.25')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://cos.ap-shanghai.myqcloud.com/t3k/Tools3000-v1.7.25-Setup.exe' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }
+    githubCalls += 1;
+    return new Response('GITHUB_FALLBACK_BYTES', {
+      status: 200,
+      headers: { 'content-length': '21', 'accept-ranges': 'bytes' },
+    });
+  };
+
+  const cnbEnv = {
+    CNB_MIRROR_REPO: 'yuan278501381/Tools3000',
+    CNB_REDIRECT_ENABLED: 'true',
+  };
+
+  // 1. CN 请求大文件 .exe 首次探测 CNB 命中 -> 返回 302 并写入 Edge Cache
+  const cnExeReq1 = new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe', {
+    method: 'GET',
+    headers: { 'cf-ipcountry': 'CN' },
+  });
+  const resp1 = await handleReleaseAssetMirror(
+    cnExeReq1,
+    '/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(resp1.status, 302);
+  assert.equal(
+    resp1.headers.get('location'),
+    'https://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.25/Tools3000-v1.7.25-Setup.exe'
+  );
+  assert.equal(resp1.headers.get('x-tools3000-mirror'), 'cnb-cn-redirect');
+  assert.equal(resp1.headers.get('vary'), 'CF-IPCountry');
+  assert.equal(cnbProbeCount, 1);
+  assert.equal(githubCalls, 0);
+
+  // 2. 第二次 CN 同文件请求直接命中 Edge Cache，不再发 HEAD 探活（0ms 决策）
+  const resp2 = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'CN' },
+    }),
+    '/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(resp2.status, 302);
+  assert.equal(cnbProbeCount, 1);
+
+  // 3. 小文件 SHA256SUMS.txt 与 .sig 绝不做 302，保持 CF 200 直吐（保老客户端 3.5s 验签稳健）
+  const manifestResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.25/SHA256SUMS.txt.sig', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'CN' },
+    }),
+    '/releases/v1.7.25/SHA256SUMS.txt.sig',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(manifestResp.status, 200);
+  assert.equal(manifestResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(githubCalls, 1);
+
+  // 4. 非中国大陆请求（如 US）直接走 CF 流式代理，不跳转 CNB
+  const usResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'US' },
+    }),
+    '/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(usResp.status, 200);
+  assert.equal(usResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(githubCalls, 2);
+
+  // 5. CNB 尚未同步（404）时自动无缝回退 CF 流式代理，不向客户端暴露 404
+  const unsyncedResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup.exe', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'CN' },
+    }),
+    '/releases/v1.7.26/Tools3000-v1.7.26-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(unsyncedResp.status, 200);
+  assert.equal(unsyncedResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(cnbProbeCount, 2);
+  assert.equal(githubCalls, 3);
+
+  // 6. 关闭一键回滚开关 CNB_REDIRECT_ENABLED=false 或非法仓库白名单 -> 立即停用 302
+  assert.equal(resolveCnbMirrorConfig({ CNB_REDIRECT_ENABLED: 'false', CNB_MIRROR_REPO: 'yuan278501381/Tools3000' }).enabled, false);
+  assert.equal(resolveCnbMirrorConfig({ CNB_REDIRECT_ENABLED: 'true', CNB_MIRROR_REPO: 'evil/repo' }).enabled, false);
+  assert.equal(
+    shouldAttemptCnbRedirect(
+      new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe?mirror=cf', {
+        headers: { 'cf-ipcountry': 'CN' },
+      }),
+      parseDownloadMirrorRequest('/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe'),
+      resolveCnbMirrorConfig(cnbEnv)
+    ),
+    false
+  );
 });
 
 test('GET /v1/public-stats exposes officialLatestVersion from D1 release_cache so rogue versions cannot hijack latest badge', async () => {

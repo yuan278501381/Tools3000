@@ -9,19 +9,16 @@ use serde_json::{Value, json};
 use t3k_config::ConfigStore;
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_update::trust_policy::{
-    AuthoritativeManifestState, HostAuthenticodeTier, ManifestFetchStatus, TargetAuthenticodeState,
-    UpdateTrustPolicyInput, classify_manifest_http_fetch, evaluate_update_trust_policy,
-    needs_manifest_or_signature_fetch,
+    AuthoritativeManifestState, HostAuthenticodeTier, TargetAuthenticodeState,
+    UpdateTrustPolicyInput, evaluate_update_trust_policy, needs_manifest_or_signature_fetch,
 };
 use t3k_update::{
     CURRENT_APP_VERSION, ReleaseSelectionInput, ReleaseSelectionResult, UpdateCheckProvider,
     UpdateStateSnapshot, UtcCalendarBuckets, build_gateway_latest_request, compute_file_sha256_hex,
     compute_utc_calendar_buckets, evaluate_halt_circuit_breaker,
-    evaluate_release_selection_policy, extract_expected_sha256_for_asset,
-    extract_gateway_policy_candidates, is_newer_strict_release_semver,
-    is_strict_prerelease_semver, is_valid_local_rollout_seed, normalize_strict_release_tag,
-    parse_strict_loopback_test_origin, validate_gateway_payload_json,
-    verify_official_release_manifest, verify_release_manifest_with_key,
+    evaluate_release_selection_policy, extract_gateway_policy_candidates,
+    is_newer_strict_release_semver, is_strict_prerelease_semver, is_valid_local_rollout_seed,
+    normalize_strict_release_tag, parse_strict_loopback_test_origin, validate_gateway_payload_json,
 };
 
 use crate::compliance_guard::ComplianceGuard;
@@ -30,7 +27,8 @@ use crate::rpc_domains::resilient_downloader::{
     ResilientDownloadOptions, atomic_move_part_to_dest, download_to_part_file,
 };
 use crate::rpc_domains::update_ops::{
-    build_update_download_mirrors, is_trusted_release_download_url,
+    build_update_download_mirrors, fetch_authoritative_manifest_multi_source,
+    is_trusted_release_download_url,
 };
 
 const DEFAULT_GATEWAY_ORIGIN: &str = "https://api.tools3000.org";
@@ -41,7 +39,7 @@ const GITHUB_RELEASES_LIST_API: &str =
 const GITHUB_RELEASES_LATEST_HTML: &str =
     "https://github.com/yuan278501381/Tools3000/releases/latest";
 const SCOOP_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/yuan278501381/scoop-tools3000/main/bucket/tools3000.json";
+    "https://raw.githubusercontent.com/yuan278501381/Tools3000/main/bucket/tools3000.json";
 
 pub(crate) struct HttpUpdateCheckProvider {
     config: Arc<ConfigStore>,
@@ -144,6 +142,14 @@ fn persist_ping_watermarks(
             if let Some(m) = v.get("month").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 month = m.to_string();
             }
+        } else if !raw.contains('=') {
+            // 兼容官方边缘网关 X-Tools3000-Utc-Buckets: "YYYY-MM-DD,YYYY-Www,YYYY-MM"
+            let parts: Vec<&str> = raw.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if parts.len() == 3 {
+                day = parts[0].to_string();
+                week = parts[1].to_string();
+                month = parts[2].to_string();
+            }
         } else {
             for part in raw.split([',', ';', ' ']) {
                 let Some((k, v)) = part.trim().split_once('=') else {
@@ -175,7 +181,7 @@ fn persist_ping_watermarks(
     }
 }
 
-/// 根据版本号合成标准 GitHub Release 元数据对象（供 HTML 302 Redirect / Scoop 3 级零限流回退使用）。
+/// 根据版本号合成标准 GitHub Release 元数据对象（严格对齐 release.yml 官方命名契约）。
 fn synthesize_release_json_from_tag(raw_tag: &str) -> Option<Value> {
     let norm = normalize_strict_release_tag(raw_tag);
     if norm.is_empty() {
@@ -188,13 +194,17 @@ fn synthesize_release_json_from_tag(raw_tag: &str) -> Option<Value> {
     };
     let ver = tag_v.trim_start_matches('v');
     let base = format!("https://github.com/yuan278501381/Tools3000/releases/download/{tag_v}");
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
+    let (setup_name, portable_name) = if cfg!(target_arch = "aarch64") {
+        (
+            format!("Tools3000-{tag_v}-Setup-arm64.exe"),
+            format!("Tools3000-{tag_v}-win-arm64-portable.zip"),
+        )
     } else {
-        "x64"
+        (
+            format!("Tools3000-{tag_v}-Setup.exe"),
+            format!("Tools3000-{tag_v}-win-x64-portable.zip"),
+        )
     };
-    let setup_name = format!("Tools3000-{tag_v}-Setup-{arch}.exe");
-    let portable_name = format!("Tools3000-{tag_v}-Portable-{arch}.zip");
     Some(json!({
         "tag_name": tag_v,
         "name": format!("Tools3000 {ver}"),
@@ -323,79 +333,6 @@ fn fallback_fetch_release_tier2_tier3(
     None
 }
 
-fn verify_update_manifest_bytes(manifest_bytes: &[u8], sig_txt: &str) -> Result<String, String> {
-    let test_pub_hex = std::env::var_os("TOOLS3000_TEST_ED25519_PUBKEY_HEX")
-        .and_then(|s| s.into_string().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if let Some(ref pub_hex) = test_pub_hex {
-        verify_release_manifest_with_key(manifest_bytes, sig_txt, "", pub_hex)
-            .map(|_| "test-key".to_string())
-            .map_err(str::to_string)
-    } else {
-        verify_official_release_manifest(manifest_bytes, sig_txt).map_err(str::to_string)
-    }
-}
-
-fn fetch_manifest_state_for_release(
-    sums_url: &str,
-    sig_url: &str,
-    asset_name: &str,
-    state: &mut AuthoritativeManifestState,
-) {
-    if state.expected_sha256.is_empty()
-        && is_trusted_release_download_url(sums_url)
-        && let Ok(r) = http_client::http_request("GET", sums_url, &[], None, 8_000, 1024 * 1024)
-        && (200..300).contains(&r.status_code)
-        && let Ok(txt) = String::from_utf8(r.body)
-        && let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name)
-    {
-        state.sums_body = txt;
-        state.expected_sha256 = sha;
-    }
-    if !state.ed25519_sig_present
-        && !state.ed25519_sig_not_found
-        && is_trusted_release_download_url(sig_url)
-    {
-        match http_client::http_request("GET", sig_url, &[], None, 8_000, 64 * 1024) {
-            Ok(r) => match classify_manifest_http_fetch(true, u32::from(r.status_code)) {
-                ManifestFetchStatus::Ok => {
-                    if let Ok(sig_txt) = String::from_utf8(r.body) {
-                        state.sig_body = sig_txt;
-                        state.ed25519_sig_present = true;
-                        state.ed25519_sig_fetch_transient_failure = false;
-                        if !state.sums_body.is_empty() {
-                            match verify_update_manifest_bytes(
-                                state.sums_body.as_bytes(),
-                                &state.sig_body,
-                            ) {
-                                Ok(kid) => {
-                                    state.ed25519_sig_valid = true;
-                                    state.ed25519_key_id = kid;
-                                    state.ed25519_fail_reason.clear();
-                                }
-                                Err(err) => {
-                                    state.ed25519_sig_valid = false;
-                                    state.ed25519_fail_reason = err;
-                                }
-                            }
-                        }
-                    }
-                }
-                ManifestFetchStatus::NotFound => {
-                    state.ed25519_sig_not_found = true;
-                }
-                ManifestFetchStatus::TransientError => {
-                    state.ed25519_sig_fetch_transient_failure = true;
-                }
-            },
-            Err(_) => {
-                state.ed25519_sig_fetch_transient_failure = true;
-            }
-        }
-    }
-}
-
 fn resolve_effective_current_version() -> String {
     if let Some(raw) = std::env::var_os("TOOLS3000_TEST_CURRENT_VERSION")
         .and_then(|s| s.into_string().ok())
@@ -408,43 +345,71 @@ fn resolve_effective_current_version() -> String {
     CURRENT_APP_VERSION.to_string()
 }
 
-fn select_release_asset(release_json: &Value, is_portable: bool) -> Option<(String, String)> {
+/// 按官方命名契约精确匹配安装包或便携包（杜绝 x64 漏选 `Tools3000-vX.Y.Z-Setup.exe` 与安装/便携交叉误配）。
+pub(crate) fn select_release_asset_for_arch(
+    release_json: &Value,
+    is_portable: bool,
+    is_arm64: bool,
+) -> Option<(String, String)> {
     let assets = release_json.get("assets")?.as_array()?;
-    let arch_needle = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    };
-    let mut fallback: Option<(String, String)> = None;
+    let mut secondary: Option<(String, String)> = None;
+
     for a in assets {
-        let name = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = a.get("name").and_then(Value::as_str).unwrap_or("").trim();
         let url = a
             .get("browser_download_url")
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .unwrap_or("")
+            .trim();
         if name.is_empty() || url.is_empty() {
             continue;
         }
         let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".txt") || lower.ends_with(".sig") {
+        if lower.ends_with(".txt") || lower.ends_with(".sig") || lower.ends_with(".sha256") {
             continue;
         }
-        if !lower.contains(arch_needle) {
-            continue;
-        }
-        let matches_mode = if is_portable {
-            lower.contains("portable") && lower.ends_with(".zip")
+        let has_arm64 = lower.contains("arm64") || lower.contains("aarch64");
+        let has_x64 = lower.contains("x64") || lower.contains("amd64") || lower.contains("x86_64");
+
+        if is_portable {
+            if !lower.ends_with(".zip") {
+                continue;
+            }
+            let arch_ok = if is_arm64 { has_arm64 } else { !has_arm64 };
+            if !arch_ok {
+                continue;
+            }
+            if lower.contains("portable") && (is_arm64 || has_x64) {
+                return Some((name.to_string(), url.to_string()));
+            }
+            if lower.contains("portable") && secondary.is_none() {
+                secondary = Some((name.to_string(), url.to_string()));
+            }
         } else {
-            lower.contains("setup") && lower.ends_with(".exe")
-        };
-        if matches_mode {
-            return Some((name.to_string(), url.to_string()));
-        }
-        if fallback.is_none() && (lower.ends_with(".zip") || lower.ends_with(".exe")) {
-            fallback = Some((name.to_string(), url.to_string()));
+            if !lower.ends_with(".exe") {
+                continue;
+            }
+            let arch_ok = if is_arm64 {
+                has_arm64 && !has_x64
+            } else {
+                !has_arm64
+            };
+            if !arch_ok {
+                continue;
+            }
+            if lower.contains("setup") {
+                return Some((name.to_string(), url.to_string()));
+            }
+            if secondary.is_none() {
+                secondary = Some((name.to_string(), url.to_string()));
+            }
         }
     }
-    fallback
+    secondary
+}
+
+fn select_release_asset(release_json: &Value, is_portable: bool) -> Option<(String, String)> {
+    select_release_asset_for_arch(release_json, is_portable, cfg!(target_arch = "aarch64"))
 }
 
 fn find_asset_url(release_json: &Value, exact_name: &str) -> Option<String> {
@@ -585,7 +550,7 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
             None,
             &http_opts,
             true,
-            &["X-T3K-UTC-Buckets"],
+            &["X-Tools3000-Utc-Buckets", "X-T3K-UTC-Buckets"],
         ) {
             Ok(ext) if (200..300).contains(&ext.status_code) => {
                 // 网关返回 2xx 后立即回写零 PII 盲分桶水位，防同日/同周/同月重复上报
@@ -597,7 +562,9 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                 {
                     let buckets_hdr = ext
                         .headers
-                        .get("x-t3k-utc-buckets")
+                        .get("x-tools3000-utc-buckets")
+                        .or_else(|| ext.headers.get("X-Tools3000-Utc-Buckets"))
+                        .or_else(|| ext.headers.get("x-t3k-utc-buckets"))
                         .or_else(|| ext.headers.get("X-T3K-UTC-Buckets"))
                         .map(String::as_str);
                     persist_ping_watermarks(
@@ -764,8 +731,16 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                 let sums_url = find_asset_url(&rel_json, "SHA256SUMS.txt");
                 let sig_url = find_asset_url(&rel_json, "SHA256SUMS.txt.sig");
                 if let (Some(su), Some(sigu)) = (sums_url, sig_url) {
+                    let mirror_enabled = self.config.get_or("/general/updateMirrorEnabled", true);
                     let mut manifest_state = AuthoritativeManifestState::default();
-                    fetch_manifest_state_for_release(&su, &sigu, &asset_name, &mut manifest_state);
+                    fetch_authoritative_manifest_multi_source(
+                        &su,
+                        &sigu,
+                        &asset_name,
+                        mirror_enabled,
+                        proxy_url.as_deref(),
+                        &mut manifest_state,
+                    );
 
                     if manifest_state.ed25519_sig_present && !manifest_state.ed25519_sig_valid {
                         t3k_warn!(
@@ -783,11 +758,10 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                         return next;
                     }
 
-                    let mirror_enabled = self.config.get_or("/general/updateMirrorEnabled", true);
                     let mirrors = build_update_download_mirrors(&dl_url, mirror_enabled);
                     let dl_opts = ResilientDownloadOptions {
                         user_agent: "Tools3000/1.7 (AutoUpdateDownloader)".to_string(),
-                        proxy_url,
+                        proxy_url: proxy_url.clone(),
                         max_file_bytes: 512 * 1024 * 1024,
                         ..Default::default()
                     };
@@ -796,10 +770,12 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                         download_to_part_file(&mirrors, &part_path, &dl_opts, Some(&cancel), |_| {});
                     if dl_out.success {
                         if needs_manifest_or_signature_fetch(&manifest_state) {
-                            fetch_manifest_state_for_release(
+                            fetch_authoritative_manifest_multi_source(
                                 &su,
                                 &sigu,
                                 &asset_name,
+                                mirror_enabled,
+                                proxy_url.as_deref(),
                                 &mut manifest_state,
                             );
                         }
@@ -810,6 +786,18 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                                 .expected_sha256
                                 .eq_ignore_ascii_case(&actual_sha);
                         let is_exe = asset_name.to_ascii_lowercase().ends_with(".exe");
+                        let auth_insp = if is_exe {
+                            crate::update_authenticode::inspect_authenticode_for_update_policy(
+                                &part_path,
+                                None,
+                            )
+                        } else {
+                            crate::update_authenticode::AuthenticodePolicyInspection {
+                                host_tier: HostAuthenticodeTier::Unsigned,
+                                target_state: TargetAuthenticodeState::NotApplicable,
+                                ..Default::default()
+                            }
+                        };
                         let decision = evaluate_update_trust_policy(&UpdateTrustPolicyInput {
                             is_exe,
                             require_signature: true,
@@ -820,16 +808,17 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
                             ed25519_sig_fetch_transient_failure: manifest_state
                                 .ed25519_sig_fetch_transient_failure,
                             ed25519_fail_reason: manifest_state.ed25519_fail_reason.clone(),
-                            host_tier: HostAuthenticodeTier::Unsigned,
-                            target_auth_state: if is_exe {
-                                TargetAuthenticodeState::Unsigned
-                            } else {
-                                TargetAuthenticodeState::NotApplicable
-                            },
-                            target_auth_reason: String::new(),
+                            host_tier: auth_insp.host_tier,
+                            target_auth_state: auth_insp.target_state,
+                            target_auth_reason: auth_insp.reason,
                         });
 
-                        if decision.allowed && manifest_state.ed25519_sig_valid && sha_matched {
+                        let trust_ok = decision.allowed
+                            && sha_matched
+                            && (manifest_state.ed25519_sig_valid
+                                || decision.trust_mode == "public_ca_only"
+                                || decision.trust_mode == "matched_host_signer");
+                        if trust_ok {
                             if atomic_move_part_to_dest(&part_path, &dest).is_ok() {
                                 let _ = self.config.set_value(
                                     "/update/stagedInstallerPath",
@@ -930,5 +919,82 @@ mod tests {
             serialized["stableReleaseUrl"],
             json!("https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26")
         );
+    }
+
+    #[test]
+    fn select_release_asset_matches_real_v1725_cloud_filenames_without_cross_mode_fallback() {
+        let real_v1725 = json!({
+            "tag_name": "v1.7.25",
+            "assets": [
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.25/SHA256SUMS.txt"
+                },
+                {
+                    "name": "SHA256SUMS.txt.sig",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.25/SHA256SUMS.txt.sig"
+                },
+                {
+                    "name": "Tools3000-v1.7.25-Setup.exe",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.25/Tools3000-v1.7.25-Setup.exe"
+                },
+                {
+                    "name": "Tools3000-v1.7.25-win-x64-portable.zip",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.25/Tools3000-v1.7.25-win-x64-portable.zip"
+                }
+            ]
+        });
+
+        let (x64_setup_name, _) =
+            select_release_asset_for_arch(&real_v1725, false, false).expect("x64 setup");
+        assert_eq!(x64_setup_name, "Tools3000-v1.7.25-Setup.exe");
+
+        let (x64_port_name, _) =
+            select_release_asset_for_arch(&real_v1725, true, false).expect("x64 portable");
+        assert_eq!(x64_port_name, "Tools3000-v1.7.25-win-x64-portable.zip");
+
+        // ARM64 不得误选 x64 产物
+        assert!(select_release_asset_for_arch(&real_v1725, false, true).is_none());
+        assert!(select_release_asset_for_arch(&real_v1725, true, true).is_none());
+
+        let with_arm64 = json!({
+            "assets": [
+                {
+                    "name": "Tools3000-v1.7.26-Setup.exe",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/Tools3000-v1.7.26-Setup.exe"
+                },
+                {
+                    "name": "Tools3000-v1.7.26-Setup-arm64.exe",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/Tools3000-v1.7.26-Setup-arm64.exe"
+                },
+                {
+                    "name": "Tools3000-v1.7.26-win-arm64-portable.zip",
+                    "browser_download_url": "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/Tools3000-v1.7.26-win-arm64-portable.zip"
+                }
+            ]
+        });
+        assert_eq!(
+            select_release_asset_for_arch(&with_arm64, false, false).unwrap().0,
+            "Tools3000-v1.7.26-Setup.exe"
+        );
+        assert_eq!(
+            select_release_asset_for_arch(&with_arm64, false, true).unwrap().0,
+            "Tools3000-v1.7.26-Setup-arm64.exe"
+        );
+        assert_eq!(
+            select_release_asset_for_arch(&with_arm64, true, true).unwrap().0,
+            "Tools3000-v1.7.26-win-arm64-portable.zip"
+        );
+
+        let synth = synthesize_release_json_from_tag("v1.7.26").expect("synth");
+        let (synth_setup, _) = select_release_asset(&synth, false).expect("synth setup");
+        let (synth_port, _) = select_release_asset(&synth, true).expect("synth portable");
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(synth_setup, "Tools3000-v1.7.26-Setup-arm64.exe");
+            assert_eq!(synth_port, "Tools3000-v1.7.26-win-arm64-portable.zip");
+        } else {
+            assert_eq!(synth_setup, "Tools3000-v1.7.26-Setup.exe");
+            assert_eq!(synth_port, "Tools3000-v1.7.26-win-x64-portable.zip");
+        }
     }
 }

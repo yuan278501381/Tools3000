@@ -472,7 +472,7 @@
     "uiFontBundled": "內建思源黑體（推薦）",
     "uiFontSystem": "系統預設字體（微軟正黑體 / 雅黑）",
     "updateMirrorEnabled": "啟用官方鏡像加速更新下載",
-    "updateMirrorEnabledDesc": "自動在 Cloudflare R2 官方加速源與 GitHub Releases 間智慧競速擇優，下載後仍強制本機校驗官方 SHA-256 與數位簽章"
+    "updateMirrorEnabledDesc": "自動在 CNB 中國大陸官方鏡像、邊緣加速源與 GitHub Releases 間智慧競速擇優，下載後仍強制本機校驗官方 Ed25519 與 SHA-256 簽章"
   },
   "plugins": {
     "capabilities": "模組能力",

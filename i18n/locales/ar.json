@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC المدمج (موصى به)",
     "uiFontSystem": "الخط الافتراضي للنظام (Windows)",
     "updateMirrorEnabled": "تفعيل مرآة CDN الرسمية لتسريع تنزيل التحديثات",
-    "updateMirrorEnabledDesc": "يقارن تلقائيا بين مرآة Cloudflare R2 الرسمية و GitHub Releases لاختيار الأسرع في التنزيل، مع التحقق المحلي الإلزامي دائما من بصمة SHA-256 الرسمية والتوقيع الرقمي"
+    "updateMirrorEnabledDesc": "يقارن تلقائيا بين مرآة CNB الرسمية وشبكة CDN الطرفية و GitHub Releases لاختيار الأسرع في التنزيل، مع التحقق المحلي الإلزامي دائما من توقيعات Ed25519 و SHA-256 الرسمية"
   },
   "plugins": {
     "capabilities": "قدرات الوحدة",

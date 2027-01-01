@@ -531,17 +531,17 @@ export function buildTriageCommentMarkdown({
     lines.push('**升级方式 / Upgrade Options:**');
     if (portableMode === true) {
       lines.push(
-        `- **绿色便携版 (${links.tag})**：[加速直链下载](${links.portableMirrorUrl}) | [GitHub 官方下载](${links.portableGithubUrl})（解压覆盖程序目录，完整保留 \`data/\` 配置与数据）`,
+        `- **绿色便携版 (${links.tag})**：[CNB 中国大陆镜像](${links.portableCnbUrl}) | [加速直链下载](${links.portableMirrorUrl}) | [GitHub 官方下载](${links.portableGithubUrl})（解压覆盖程序目录，完整保留 \`data/\` 配置与数据）`,
       );
       lines.push(
-        `- **标准安装版 (${links.tag})**：[加速直链下载](${links.setupMirrorUrl}) | [GitHub 官方下载](${links.setupGithubUrl})`,
+        `- **标准安装版 (${links.tag})**：[CNB 中国大陆镜像](${links.setupCnbUrl}) | [加速直链下载](${links.setupMirrorUrl}) | [GitHub 官方下载](${links.setupGithubUrl})`,
       );
     } else {
       lines.push(
-        `- **标准安装版 (${links.tag})**：[加速直链下载](${links.setupMirrorUrl}) | [GitHub 官方下载](${links.setupGithubUrl})（直接运行覆盖安装，完整保留全部配置与数据）`,
+        `- **标准安装版 (${links.tag})**：[CNB 中国大陆镜像](${links.setupCnbUrl}) | [加速直链下载](${links.setupMirrorUrl}) | [GitHub 官方下载](${links.setupGithubUrl})（直接运行覆盖安装，完整保留全部配置与数据）`,
       );
       lines.push(
-        `- **绿色便携版 (${links.tag})**：[加速直链下载](${links.portableMirrorUrl}) | [GitHub 官方下载](${links.portableGithubUrl})`,
+        `- **绿色便携版 (${links.tag})**：[CNB 中国大陆镜像](${links.portableCnbUrl}) | [加速直链下载](${links.portableMirrorUrl}) | [GitHub 官方下载](${links.portableGithubUrl})`,
       );
     }
     if (!rule.requiresManualOverwrite) {
@@ -564,7 +564,7 @@ export function buildTriageCommentMarkdown({
     );
     lines.push('- **应用内一键更新**：打开 `设置 -> 洞察与关于 -> 关于 -> 检查更新`；');
     lines.push(
-      `- **手动覆盖下载**：[标准安装版 (${links.tag})](${links.setupMirrorUrl}) | [绿色便携版 (${links.tag})](${links.portableMirrorUrl}) | [GitHub Release](${links.releasePageUrl})`,
+      `- **手动覆盖下载**：[CNB 安装版 (${links.tag})](${links.setupCnbUrl}) | [标准安装版 (${links.tag})](${links.setupMirrorUrl}) | [绿色便携版 (${links.tag})](${links.portableMirrorUrl}) | [GitHub Release](${links.releasePageUrl})`,
     );
     lines.push('');
     lines.push(

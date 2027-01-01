@@ -115,7 +115,7 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
   scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000
   ```
 - **WinGet**：规范清单位于 [`packaging/winget/`](../../packaging/winget/)（包 ID：`Yy1.Tools3000`，每次发版自动通过 `winget validate`；收录微软官方源后可直接 `winget install Yy1.Tools3000`）。
-- **GitHub Releases（[最新稳定版](https://github.com/yuan278501381/Tools3000/releases/latest)）**：
+- **GitHub Releases（[最新稳定版](https://github.com/yuan278501381/Tools3000/releases/latest)）与官方中国大陆镜像（[CNB 发行版](https://cnb.cool/yuan278501381/Tools3000/-/releases)）**：
   - `Tools3000-vX.Y.Z-Setup.exe` — 标准安装版，支持按需勾选组件、开机自启与无感覆盖升级（自动清理旧版 WebView2 残留）。
   - `Tools3000-vX.Y.Z-win-x64-portable.zip` — 绿色便携版，解压即用、配置存于 `data/`，支持在 `设置 -> 关于` 一键热更新。
   - `SHA256SUMS.txt` — 每次发版的 SHA-256 完整性校验清单。
@@ -127,7 +127,7 @@ Tools3000 将**全盘毫秒搜索（NTFS + SMB/NAS/UNC 共享与挂载卷、Dire
 
 完整安全策略见 **[SECURITY.md](../../.github/SECURITY.md)**：
 
-1. **官方渠道与 SHA-256 校验**：请仅从 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop** 下载，并使用 `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` 核对 `SHA256SUMS.txt`。
+1. **官方渠道与 SHA-256 校验**：请仅从 **[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[CNB 中国大陆镜像](https://cnb.cool/yuan278501381/Tools3000/-/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop** 下载，并使用 `Get-FileHash .\Tools3000-vX.Y.Z-Setup.exe -Algorithm SHA256` 核对 `SHA256SUMS.txt`（附官方 Ed25519 签名 `SHA256SUMS.txt.sig`）。
 2. **VirusTotal 与内嵌 SPDX SBOM**：可将校验值粘贴至 **[VirusTotal](https://www.virustotal.com/)** 公开查毒；每个发布包均随附 `SBOM.spdx.json` 与 `THIRD_PARTY_NOTICES.txt`。
 3. **代码签名策略（SignPath Foundation）**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。公网签名包全部由 GitHub-hosted Actions Runner 基于公开源码透明构建（[`.github/workflows/release.yml`](../../.github/workflows/release.yml)）；Committers / Reviewers / Approvers：[Yy1 (@yuan278501381)](https://github.com/yuan278501381)。新版本累积 SmartScreen 信誉初期如提示「未知发布者」，核对哈希后点击 **「更多信息 -> 仍要运行」** 或自行源码编译。
 4. **防评论区恶意脚本投毒声明**：官方**绝不会**在 Issue 或 Discussion 评论区要求您按 `Win+R` 或运行一行外部 PowerShell 脚本（如 `irm ... | iex`）；遇此类评论均为木马投毒，切勿执行并请立即举报。

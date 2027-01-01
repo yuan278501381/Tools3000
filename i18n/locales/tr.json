@@ -472,7 +472,7 @@
     "uiFontBundled": "Yerleşik Noto Sans SC (Önerilen)",
     "uiFontSystem": "Sistem Varsayılanı (Windows)",
     "updateMirrorEnabled": "Güncellemeler için resmi CDN yansısını etkinleştir",
-    "updateMirrorEnabledDesc": "Daha hızlı indirme için resmi Cloudflare R2 yansısı ile GitHub Releases arasında otomatik hız yarışı yapar; indirme sonrası resmi SHA-256 ve dijital imza her zaman yerel olarak doğrulanır"
+    "updateMirrorEnabledDesc": "Daha hızlı indirme için resmi CNB yansısı, uç CDN ve GitHub Releases arasında otomatik hız yarışı yapar; indirme sonrası resmi Ed25519 ve SHA-256 imzaları her zaman yerel olarak doğrulanır"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",

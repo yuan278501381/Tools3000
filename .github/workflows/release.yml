@@ -1257,6 +1257,43 @@ jobs:
           & node @PublishArgs
           if ($LASTEXITCODE -ne 0) { throw "3-step draft atomic GitHub Release publish failed with exit code $LASTEXITCODE" }
 
+      - name: Sync Release Assets to CNB China Mirror (Non-Blocking)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ vars.CNB_REPO || 'yuan278501381/Tools3000' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $CnbArgs = @(
+            "scripts\upload-cnb-release.mjs",
+            "--repo", $env:CNB_REPO,
+            "--tag", $env:RELEASE_TAG,
+            "--title", "Tools3000 $($env:RELEASE_TAG)",
+            "--notes-file", $env:NOTES_FILE,
+            "--ttl", "0",
+            "--asset", "Output\$($env:SETUP_FILENAME)",
+            "--asset", "Output\$($env:PORTABLE_FILENAME)",
+            "--asset", "Output\SHA256SUMS.txt",
+            "--asset", "Output\SHA256SUMS.txt.sig"
+          )
+          if ($env:RELEASE_STAGE -eq 'beta') {
+            $CnbArgs += "--prerelease"
+          } elseif ($env:RELEASE_STAGE -eq 'stable-rollout' -or $env:TARGET_ARCH -ne 'x64') {
+            $CnbArgs += "--no-latest"
+          }
+          try {
+            & node @CnbArgs
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "[WARN] CNB China mirror sync exited with code $LASTEXITCODE. Official GitHub Release $($env:RELEASE_TAG) is unaffected." -ForegroundColor Yellow
+              Write-Host "[INFO] Retry later via GitHub Actions workflow: sync-cnb-mirror.yml (tag=$($env:RELEASE_TAG))." -ForegroundColor Yellow
+            }
+          } catch {
+            Write-Host "[WARN] CNB China mirror sync failed: $($_.Exception.Message). Official GitHub Release $($env:RELEASE_TAG) is unaffected." -ForegroundColor Yellow
+            Write-Host "[INFO] Retry later via GitHub Actions workflow: sync-cnb-mirror.yml (tag=$($env:RELEASE_TAG))." -ForegroundColor Yellow
+          }
+          exit 0
+
       - name: Notify Update Gateway (api.tools3000.org Rollout / Beta / Promote)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.preflight.outputs.allow_upload == 'true'
         shell: pwsh

@@ -472,7 +472,7 @@
     "uiFontBundled": "Built-in Noto Sans SC (Recommended)",
     "uiFontSystem": "System Default (Microsoft YaHei UI)",
     "updateMirrorEnabled": "Enable Official CDN Mirror for Updates",
-    "updateMirrorEnabledDesc": "Race Cloudflare R2 mirror against GitHub Releases for faster downloads, always verified against official SHA-256 checksums and code signatures"
+    "updateMirrorEnabledDesc": "Race official CNB China mirror, edge CDN, and GitHub Releases for faster downloads, always verified locally against official Ed25519 and SHA-256 signatures"
   },
   "plugins": {
     "capabilities": "Module capabilities",
