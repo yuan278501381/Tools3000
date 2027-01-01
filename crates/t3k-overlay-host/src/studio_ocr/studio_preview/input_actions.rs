@@ -194,6 +194,33 @@ impl StudioPreviewWindow {
         self.mark_dirty_for_autosave();
     }
 
+    /// 切换背景 4×7 画廊分页页码（自动边界夹紧）。
+    pub(crate) fn step_backdrop_page(&mut self, delta: isize) {
+        let (_, cur, total) = super::drawers::collect_backdrop_page_items(
+            self.backdrop_category,
+            self.backdrop_page,
+        );
+        let next = (cur as isize + delta).clamp(0, (total.saturating_sub(1)) as isize) as usize;
+        self.backdrop_page = next;
+    }
+
+    /// 判断当前是否处于 7 幕 60FPS 动态微缩教学引导卡活跃驱动期。
+    pub(crate) fn is_coach_card_animating(&self, now_ms_val: u64) -> bool {
+        if self.export_modal_open || self.close_confirm_open || self.drag_state != DragState::None {
+            return false;
+        }
+        matches!(
+            self.hovered_part,
+            super::HoverPart::TimelineSplit
+                | super::HoverPart::TimelineDelete
+                | super::HoverPart::TimelineClipSpeed
+                | super::HoverPart::TimelineUndo
+                | super::HoverPart::TimelineRedo
+                | super::HoverPart::TimelineAddMark
+                | super::HoverPart::TimelineAddZoom
+        ) && now_ms_val.saturating_sub(self.hover_changed_ms) >= 140
+    }
+
     pub(crate) fn toggle_maximize_restore(&mut self, hwnd: HWND) {
         if hwnd.is_invalid() {
             return;

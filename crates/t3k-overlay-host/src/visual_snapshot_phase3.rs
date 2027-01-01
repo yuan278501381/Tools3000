@@ -230,21 +230,34 @@ fn generate_studio_preview_dark(gfx: &SharedGraphics, out_dir: &Path) -> Result<
     let stage_h = 540u32;
     let stage_img = build_studio_demo_stage_frame(gfx, stage_w, stage_h)?;
 
-    let peaks: Vec<f32> = (0..72)
-        .map(|i| {
-            let t = i as f32 * 0.34;
-            (0.24 + 0.55 * (t.sin().abs()) * (0.65 + 0.35 * (t * 2.1).cos().abs())).clamp(0.10, 0.96)
-        })
-        .collect();
+    // 2048 桶真实抑扬顿挫人声包络（含清晰说话起伏与 1.4s 静音气口，用于完整验收雕刻声学山峦波形）
+    let mut peaks = vec![0.004f32; 2048];
+    for (i, slot) in peaks.iter_mut().enumerate() {
+        let u = (i as f32) / 2048.0;
+        for &(s, e, amp) in &[
+            (0.03f32, 0.27f32, 0.80f32),
+            (0.38, 0.56, 0.88),
+            (0.68, 0.83, 0.74),
+            (0.86, 0.97, 0.66),
+        ] {
+            if u >= s && u <= e {
+                let loc = (u - s) / (e - s);
+                let env = (loc * std::f32::consts::PI).sin().powf(0.45);
+                let mod_v = 0.44 + 0.34 * (u * 76.0).sin().abs() + 0.22 * (u * 184.0).cos().abs();
+                *slot = (0.04 + amp * env * mod_v).clamp(0.0, 0.95);
+                break;
+            }
+        }
+    }
 
     let mut cfg = StudioRenderConfig {
         auto_zoom_enabled: true,
-        zoom_mode: StudioZoomMode::Zoom2D,
+        zoom_mode: StudioZoomMode::Motion3D,
         default_zoom_factor: 1.55,
-        background_preset_key: "preset_2".to_string(),
-        corner_radius: 14.0,
-        shadow_intensity: 0.72,
-        padding_ratio: 0.085,
+        background_preset_key: "blossom_silk".to_string(),
+        corner_radius: 16.0,
+        shadow_intensity: 0.76,
+        padding_ratio: 0.088,
         smooth_cursor_enabled: true,
         cursor_scale: 1.35,
         show_click_ripple: true,
@@ -264,18 +277,18 @@ fn generate_studio_preview_dark(gfx: &SharedGraphics, out_dir: &Path) -> Result<
             StudioZoomSegment {
                 start_ms: 2_100,
                 end_ms: 6_200,
-                focus_x: 0.56,
-                focus_y: 0.48,
-                target_zoom: 1.55,
+                focus_x: (stage_w as f32) * 0.54,
+                focus_y: (stage_h as f32) * 0.48,
+                target_zoom: 1.24,
                 enabled: true,
                 manual_inserted: false,
             },
             StudioZoomSegment {
                 start_ms: 7_800,
                 end_ms: 10_600,
-                focus_x: 0.35,
-                focus_y: 0.38,
-                target_zoom: 1.75,
+                focus_x: (stage_w as f32) * 0.38,
+                focus_y: (stage_h as f32) * 0.42,
+                target_zoom: 1.65,
                 enabled: true,
                 manual_inserted: true,
             },

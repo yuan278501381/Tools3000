@@ -241,11 +241,11 @@ mod tests {
         match action {
             HandshakeRestoreAction::RestoreSnapshot {
                 snapshot,
-                expected_nonce,
+                expected_paste_seq,
                 inherited_original,
             } => {
                 assert!(inherited_original);
-                assert_eq!(expected_nonce, n3);
+                assert_eq!(expected_paste_seq, n3);
                 assert_eq!(snapshot.plain_text, "USER_S0_2");
             }
             other => panic!("expected RestoreSnapshot with S0, got {other:?}"),

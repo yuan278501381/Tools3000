@@ -968,10 +968,10 @@ unsafe extern "system" fn te_clipboard_owner_wnd_proc(
         }
         if let Some(ctx) = clone_te_wnd_ctx() {
             let fmts = ctx.fmts;
-            let probe_fn = |expected_nonce: u64| -> bool {
+            let probe_fn = |expected_paste_seq: u64| -> bool {
                 let mut s = ScopedClipboardSession::new_win32();
                 if s.open(hwnd.0 as usize, 3, 10, None) {
-                    probe_nonce_on_clipboard_locked(fmts.text_expander_nonce, expected_nonce)
+                    probe_nonce_on_clipboard_locked(fmts.text_expander_nonce, expected_paste_seq)
                 } else {
                     false
                 }
@@ -1100,13 +1100,13 @@ fn ensure_te_clipboard_owner_host(
                             let mut s = ScopedClipboardSession::new_win32();
                             if s.open(hwnd_raw, 5, 15, None) {
                                 let fmts = ctx.fmts;
-                                let (nonce, inherited) = ctx.te_mgr.with_handshake(|h| {
+                                let (paste_seq, inherited) = ctx.te_mgr.with_handshake(|h| {
                                     h.begin_deferred_expansion(
                                         job.text.clone(),
-                                        |prev_nonce| {
+                                        |prev_seq| {
                                             probe_nonce_on_clipboard_locked(
                                                 fmts.text_expander_nonce,
-                                                prev_nonce,
+                                                prev_seq,
                                             )
                                         },
                                         || {
@@ -1125,7 +1125,7 @@ fn ensure_te_clipboard_owner_host(
                                     (unsafe { EmptyClipboard() }) != 0
                                 };
                                 if emptied {
-                                    write_private_markers_and_nonce_locked(fmts, nonce);
+                                    write_private_markers_and_nonce_locked(fmts, paste_seq);
                                     if job.restore_clipboard {
                                         // 延迟渲染握手：写入 NULL 触发目标粘贴方发回 WM_RENDERFORMAT
                                         let _ = unsafe {
@@ -1148,7 +1148,7 @@ fn ensure_te_clipboard_owner_host(
                                             }
                                         }
                                     }
-                                    (nonce, inherited, true)
+                                    (paste_seq, inherited, true)
                                 } else {
                                     (0, false, false)
                                 }
@@ -1346,7 +1346,7 @@ pub(crate) fn execute_text_expansion_with_handshake(
             *g
         };
 
-        if let Some((nonce, inherited, true)) = mounted {
+        if let Some((paste_seq, inherited, true)) = mounted {
             thread::sleep(Duration::from_millis(12));
             let active_fg = if target_fg_hwnd != 0 {
                 target_fg_hwnd
@@ -1358,7 +1358,7 @@ pub(crate) fn execute_text_expansion_with_handshake(
 
             if restore_clipboard {
                 te_mgr.with_handshake(|h| {
-                    h.on_paste_dispatched(rule_id, nonce, paste_ms, inherited);
+                    h.on_paste_dispatched(rule_id, paste_seq, paste_ms, inherited);
                 });
                 unsafe {
                     let _ = PostThreadMessageW(tid, WM_TE_ARM_RESTORE, WPARAM(120), LPARAM(0));

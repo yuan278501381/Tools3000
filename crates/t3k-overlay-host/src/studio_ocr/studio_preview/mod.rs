@@ -7,17 +7,21 @@
 //! 4. 左侧 6 栏检视抽屉（背景 / 运镜 / 光标 / 标注 / 音频 / 水印）+ 3 轨时间轴 + 非破坏性导出交付卡片；
 //! 5. 无头快照渲染入口 `StudioPreviewSnapshot` + `render_studio_preview_snapshot_to_d2d`。
 
+mod annot_cards;
+mod backdrop_thumbs;
 pub mod drawers;
 pub mod export_ui;
 pub mod frame_prefetch;
 pub mod inline_edit;
 pub mod input;
 mod input_actions;
+mod luxury_primitives;
 pub mod persistence;
 pub mod render;
 mod stage_render;
 pub mod timeline;
 pub mod video_decoder;
+mod waveform_cinema;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -32,8 +36,8 @@ use t3k_capture_record::{
     StudioAudioPlayer, StudioExportOptions, StudioPreviewCanvasDimensions,
     StudioRecoveryGateDecision, StudioRecoverySession, StudioRenderConfig,
     StudioRenderRecoveryPolicy, StudioSessionStore, StudioTimelineAnalyzer, StudioTimelineData,
-    StudioVideoClip, compute_safe_preview_canvas_size, render_studio_mesh_backdrop_bgra,
-    safe_clamp_f64, should_bypass_in_canvas_close_confirm,
+    StudioVideoClip, compute_safe_preview_canvas_size, safe_clamp_f64,
+    should_bypass_in_canvas_close_confirm,
 };
 use t3k_graphics::RectI;
 use t3k_system::VisualThemeSnapshot;
@@ -64,7 +68,8 @@ use crate::theme_sync::{
     DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners,
 };
 
-use drawers::{BackdropCategory, DrawerTab};
+use backdrop_thumbs::StudioBackdropGpuBank;
+use drawers::{BackdropCategory, DrawerTab, collect_backdrop_page_items};
 use export_ui::{copy_file_hdrop_to_clipboard, default_export_stem};
 use frame_prefetch::{PrefetchIdleUpgradeTracker, StudioFramePrefetcher};
 use input::{DragState, InlineTextEditState, get_hwnd_dpi_scale, now_ms, studio_preview_wnd_proc};
@@ -74,7 +79,6 @@ use render::{
 };
 #[cfg(test)]
 use render::compute_studio_hit_layout;
-use stage_render::backdrop_preset_by_key;
 use timeline::TimelineUndoState;
 use video_decoder::{
     DecodedBgraFrame, StudioVideoDecoder, load_image_bgra_wic, spawn_background_media_loader,
@@ -95,8 +99,7 @@ struct StudioGpuCache {
     last_epoch: u64,
     preview_bmp: Option<(u64, u32, u32, ID2D1Bitmap)>,
     thumb_bmps: Vec<(f64, ID2D1Bitmap)>,
-    custom_bg_bmp: Option<(String, ID2D1Bitmap)>,
-    preset_bg_bmp: Option<(String, ID2D1Bitmap)>,
+    backdrop_bank: StudioBackdropGpuBank,
     watermark_bmp: Option<(String, ID2D1Bitmap)>,
 }
 
@@ -121,8 +124,7 @@ pub(crate) fn release_studio_gpu_resources_for_hwnd(hwnd_raw: usize) {
         cache.last_epoch = 0;
         cache.preview_bmp = None;
         cache.thumb_bmps.clear();
-        cache.custom_bg_bmp = None;
-        cache.preset_bg_bmp = None;
+        cache.backdrop_bank.clear();
         cache.watermark_bmp = None;
     });
 }
@@ -272,6 +274,8 @@ pub struct StudioPreviewWindow {
     pub(crate) drawer_collapsed: bool,
     pub(crate) drawer_scroll_y: f32,
     pub(crate) backdrop_category: BackdropCategory,
+    pub(crate) backdrop_page: usize,
+    pub(crate) hover_changed_ms: u64,
     pub(crate) selected_clip_idx: Option<usize>,
     pub(crate) selected_zoom_idx: Option<usize>,
     pub(crate) selected_annot_idx: Option<usize>,
@@ -355,6 +359,8 @@ impl Default for StudioPreviewWindow {
             drawer_collapsed: false,
             drawer_scroll_y: 0.0,
             backdrop_category: BackdropCategory::All,
+            backdrop_page: 0,
+            hover_changed_ms: 0,
             selected_clip_idx: Some(0),
             selected_zoom_idx: None,
             selected_annot_idx: None,
@@ -658,6 +664,24 @@ impl StudioPreviewWindow {
         let frame_opt = self.decoder.cached_frame.clone();
         let custom_bg_path = self.render_config.custom_background_path.clone();
         let preset_bg_key = self.render_config.background_preset_key.clone();
+        let bg_blur_px = self.render_config.background_blur;
+        let (visible_thumb_ids, _, _) =
+            collect_backdrop_page_items(self.backdrop_category, self.backdrop_page);
+        let coach_anim_sec = if matches!(
+            hovered,
+            HoverPart::TimelineSplit
+                | HoverPart::TimelineDelete
+                | HoverPart::TimelineClipSpeed
+                | HoverPart::TimelineUndo
+                | HoverPart::TimelineRedo
+                | HoverPart::TimelineAddMark
+                | HoverPart::TimelineAddZoom
+        ) {
+            let elapsed_ms = now_ms().saturating_sub(self.hover_changed_ms);
+            (elapsed_ms >= 160).then_some((elapsed_ms.saturating_sub(160) as f32) * 0.001)
+        } else {
+            None
+        };
         let wm_path = self.render_config.watermark.image_path_utf8.clone();
         let thumb_entries = self.decoder.thumbnails.clone();
         let hwnd_key = self.hwnd_raw;
@@ -679,8 +703,7 @@ impl StudioPreviewWindow {
                 last_epoch,
                 preview_bmp,
                 thumb_bmps,
-                custom_bg_bmp,
-                preset_bg_bmp,
+                backdrop_bank,
                 watermark_bmp,
             } = &mut *cache;
             let gfx = gfx.as_ref().ok_or("missing SharedGraphics")?;
@@ -695,8 +718,7 @@ impl StudioPreviewWindow {
                     *last_epoch = epoch;
                     *preview_bmp = None;
                     thumb_bmps.clear();
-                    *custom_bg_bmp = None;
-                    *preset_bg_bmp = None;
+                    backdrop_bank.clear();
                     *watermark_bmp = None;
                 }
                 if let Some(ref f) = frame_opt {
@@ -733,41 +755,14 @@ impl StudioPreviewWindow {
                         *preview_bmp = Some((stamp, f.width, f.height, bmp));
                     }
                 }
-                if !custom_bg_path.is_empty() {
-                    let need = custom_bg_bmp
-                        .as_ref()
-                        .is_none_or(|(p, _)| *p != custom_bg_path);
-                    if need
-                        && let Some((w, h, buf)) = load_image_bgra_wic(&custom_bg_path)
-                        && let Some(bmp) = create_bitmap_from_bgra8_direct(rt, w, h, &buf)
-                    {
-                        *custom_bg_bmp = Some((custom_bg_path.clone(), bmp));
-                    }
-                } else {
-                    *custom_bg_bmp = None;
-                    // 49 款官方 SSOT 缓存位图（21 张壁纸经 WIC 加载 + 28 款程序化流体渐变同源渲染）
-                    let resolved = backdrop_preset_by_key(&preset_bg_key);
-                    let need_preset = preset_bg_bmp
-                        .as_ref()
-                        .is_none_or(|(k, _)| k != resolved.key);
-                    if need_preset {
-                        let loaded_wp = if !resolved.wallpaper_filename.is_empty() {
-                            persistence::resolve_wallpaper_file_path(resolved.wallpaper_filename)
-                                .and_then(|p| load_image_bgra_wic(&p.display().to_string()))
-                        } else {
-                            None
-                        };
-                        let bg_opt = loaded_wp.or_else(|| {
-                            render_studio_mesh_backdrop_bgra(&resolved.mesh_spec, 320, 180)
-                                .map(|img| (img.width(), img.height(), img.as_bytes().to_vec()))
-                        });
-                        if let Some((bw, bh, buf)) = bg_opt
-                            && let Some(bmp) = create_bitmap_from_bgra8_direct(rt, bw, bh, &buf)
-                        {
-                            *preset_bg_bmp = Some((resolved.key.to_string(), bmp));
-                        }
-                    }
+                // 1. 懒加载并上传当前分页 28 枚真实 64x64 背景缩略图
+                if !snap.drawer_collapsed && snap.active_drawer == DrawerTab::Background {
+                    backdrop_bank.ensure_thumbs_uploaded(rt, &visible_thumb_ids);
                 }
+                // 2. 构建/命中带真实 bg_blur 景深虚化的舞台完整背景位图
+                let stage_bg_bmp = backdrop_bank
+                    .get_or_upload_stage_bg(rt, &preset_bg_key, &custom_bg_path, bg_blur_px)
+                    .cloned();
                 if !wm_path.is_empty() {
                     let need = watermark_bmp.as_ref().is_none_or(|(p, _)| *p != wm_path);
                     if need
@@ -797,10 +792,11 @@ impl StudioPreviewWindow {
                     &snap,
                     &lo,
                     preview_bmp.as_ref().map(|(_, _, _, b)| b),
-                    custom_bg_bmp.as_ref().map(|(_, b)| b),
-                    preset_bg_bmp.as_ref().map(|(_, b)| b),
+                    None,
+                    stage_bg_bmp.as_ref(),
                     watermark_bmp.as_ref().map(|(_, b)| b),
                     thumb_bmps,
+                    &backdrop_bank.thumb_bmps,
                     &hovered,
                     selected_clip,
                     selected_zoom,
@@ -811,6 +807,7 @@ impl StudioPreviewWindow {
                     inline_sel,
                     can_undo,
                     can_redo,
+                    coach_anim_sec,
                 );
             })
         });
@@ -1793,5 +1790,96 @@ mod tests {
         assert!((win.export_percent - 0.0).abs() < 1e-6);
         assert!(win.export_toast_text.is_empty());
         assert!(win.visible);
+    }
+
+    #[test]
+    fn studio_luxury_parity_pagination_18_annots_real_blur_and_views() {
+        // 1. 49 款背景分页契约：每页 28 槽，总计 2 页，全 49 款无遗漏
+        let (p0, idx0, total) = drawers::collect_backdrop_page_items(BackdropCategory::All, 0);
+        let (p1, idx1, total1) = drawers::collect_backdrop_page_items(BackdropCategory::All, 1);
+        assert_eq!(total, 2);
+        assert_eq!(total1, 2);
+        assert_eq!(idx0, 0);
+        assert_eq!(idx1, 1);
+        assert_eq!(p0.len(), 28);
+        assert_eq!(p1.len(), 21);
+        assert_eq!(p0.len() + p1.len(), t3k_capture_record::STUDIO_BACKDROP_PRESETS.len());
+
+        // 2. 18 款标注可视化微缩卡片布局完整暴露
+        let mut snap = StudioPreviewSnapshot::demo();
+        snap.active_drawer = DrawerTab::Annotations;
+        let lo = compute_studio_hit_layout(1280.0, 780.0, &snap);
+        let annot_count = lo
+            .drawer
+            .controls
+            .iter()
+            .filter(|c| matches!(c.action, drawers::DrawerAction::SelectAnnotTool(_)))
+            .count();
+        assert_eq!(annot_count, 18, "Annotations gallery must expose all 18 visual cards");
+
+        // 3. 真实背景模糊生效：blur=0 与 blur=24 的像素必须明显不同
+        let (_, _, raw_clear) =
+            backdrop_thumbs::build_stage_backdrop_bgra("blossom_silk", "", 0.0).unwrap();
+        let (_, _, raw_blur) =
+            backdrop_thumbs::build_stage_backdrop_bgra("blossom_silk", "", 24.0).unwrap();
+        assert_eq!(raw_clear.len(), raw_blur.len());
+        let diff_sum: u64 = raw_clear
+            .iter()
+            .zip(raw_blur.iter())
+            .step_by(17)
+            .map(|(&a, &b)| (a as i32 - b as i32).unsigned_abs() as u64)
+            .sum();
+        assert!(diff_sum > 2000, "background_blur must genuinely blur stage backdrop (diff={diff_sum})");
+
+        // 4. 离屏渲染验证：浅色+18款标注卡片、高定导出弹窗、双环光学快门准备卡
+        if let Ok(out_dir_str) = std::env::var("T3K_STUDIO_AUDIT_OUT_DIR") {
+            let out_dir = PathBuf::from(out_dir_str);
+            let _ = std::fs::create_dir_all(&out_dir);
+            struct AuditComGuard(bool);
+            impl Drop for AuditComGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe { CoUninitialize() };
+                    }
+                }
+            }
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            let _cg = AuditComGuard(hr.is_ok());
+            let gfx = SharedGraphics::new().expect("SharedGraphics::new failed");
+
+            let render_and_save = |filename: &str, dark: bool, s: &StudioPreviewSnapshot| {
+                crate::visual_snapshot::apply_snapshot_theme(
+                    dark,
+                    t3k_system::SurfaceMaterialKind::Solid,
+                    "solid",
+                );
+                let img = crate::visual_snapshot::render_d2d_offscreen_premul(&gfx, 1280, 780, |rt| {
+                    let _ = render_studio_preview_snapshot_to_d2d(
+                        &gfx,
+                        rt,
+                        rect_f(0.0, 0.0, 1280.0, 780.0),
+                        s,
+                    );
+                })
+                .expect("offscreen render failed");
+                crate::visual_snapshot::save_image_png(&img, &out_dir.join(filename))
+                    .expect("save png failed");
+            };
+
+            let mut s_light = StudioPreviewSnapshot::demo();
+            s_light.active_drawer = DrawerTab::Annotations;
+            s_light.render_config.background_preset_key = "sunlit_cream".to_string();
+            s_light.render_config.background_blur = 14.0;
+            render_and_save("studio_light_annot18.png", false, &s_light);
+
+            let mut s_modal = StudioPreviewSnapshot::demo();
+            s_modal.export_modal_open = true;
+            render_and_save("studio_dark_export_modal.png", true, &s_modal);
+
+            let mut s_prep = StudioPreviewSnapshot::demo();
+            s_prep.preparing_session = true;
+            s_prep.anim_time_sec = 1.1;
+            render_and_save("studio_dark_preparing.png", true, &s_prep);
+        }
     }
 }

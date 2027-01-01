@@ -28,6 +28,19 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-01] 录屏演播室 1:1 复刻并超越 `v1.7.25` 高定视觉、雕刻声学山峦波形、硬件 3D 透视舞台与 Dependabot 高危清零 (`feat/studio-v1725-luxury-parity-and-deps`)
+- **1. Dependabot 2 条高危告警清零 (`infra/update-worker/package.json` & `package-lock.json`)**：
+  - 针对 `wrangler -> miniflare -> ws@8.21.0` 的 `#48 CVE-2026-162251` 与 `#47 CVE-2026-162252`，注入 `"overrides": { "ws": ">=8.23.4" }` 并锁定 `ws@8.23.4`，实测 `npm audit --audit-level=high` 0 漏洞、`npm test` 41/41 PASS。
+- **2. 4096 精度流式全长声学波形与雕刻山峦引擎 (`studio_timeline.rs`, `video_decoder.rs`, `waveform_cinema.rs`)**：
+  - `StudioTimelineAnalyzer` 1:1 移植 `StudioWaveformEnvelopeConfig`、`analyze_waveform_profile`（三类信号自适应识别：风扇底噪 / 压限背景音乐 / 人声讲解）与 `sample_sculpted_waveform_column`；
+  - `video_decoder.rs` 将 `WAVEFORM_BUCKET_COUNT` 从 `180` 升至 **`4096`**、`FILMSTRIP_THUMB_COUNT` 从 `16` 升至 **`24`**，升级为全长流式分片 RMS 累加（突破 `MAX_PCM_F32_SAMPLES` 上限永不截断长视频后半段波形）且彻底取消原 `.powf(0.72).clamp(0.04, 1.0)` 抬底噪逻辑，精准保留静音段供智能气口检测；
+  - `waveform_cinema.rs` 实现广播级时间轴：瑞士腕表级三级游标卡尺（防最右端时间码裁切且带前驱防碰撞间距）、片段 45% Cover 胶片画廊 + 吸左黑曜石片段胶囊 + 55% 渐变底槽 3 层 `ID2D1PathGeometry` 雕刻山峦（背山 + 渐变山体 + 亮脊线 + 播放头左暖青/右冷钢蓝双色分段 + `>=0.45s` 智能静音气口虚线与胶囊）、徕卡珊瑚红钻石冠五边形播放头、7 幕 60FPS 悬停动态微缩教学引导卡。
+- **3. 高定视觉原语、49 款真实背景分页画廊、18 款标注微缩卡片与零拷贝硬件 3D 透视 (`luxury_primitives.rs`, `backdrop_thumbs.rs`, `annot_cards.rs`, `stage_render.rs`, `drawers.rs`, `timeline.rs`, `export_ui.rs`)**：
+  - 根治满屏荧光蓝与厚框套娃：柔化 `refined_accent`、一体式内凹 Segmented Control、4px 中性石墨/柔银滑块、无硬框 Toggle 行、左导轨 `2.5px` 垂直指示短条、墨曜/钛白主 CTA、100% 矢量走带图标（清零 `|<`/`LP`/`+`/`-` 字符）；
+  - `backdrop_thumbs.rs` 进程级缓存 49 款真实 `64×64` BGRA 缩略图（21 张壁纸 WIC + Cover 裁剪 + 28 款 `render_studio_mesh_backdrop_bgra`），抽屉采用 4×7（28 槽）分页画廊 + 标题栏动态雅名；舞台背景真实消费 `t3k_graphics::ops::box_blur_3pass_fast` 景深虚化；
+  - `stage_render.rs` 补齐 24px 微点阵舞台底纹 + 顶部 8px 内凹景深 + 五层柔和投影，3D 运镜态下经 `CLSID_D2D13DPerspectiveTransform` 在带 42px 安全边距的离屏兼容目标上连同玻璃内描边一起零拷贝真 3D 透视渲染（WARP 无损回退）；
+  - `annot_cards.rs` 重建全部 18 款标注可视化微缩图形卡片画廊；准备遮罩升级为双环反向旋转光学快门弧线 + 三阶段文案 + 4px 往返流光槽；全部新增文件严格遵循单文件 `<= 2200` 行棘轮（最高 `input.rs` 2067L）。
+
 ### [2027-01-01] 纯通用层 CPU SIMD + GPU 零回读视觉加速引擎与 GitHub Code Scanning 29 条全盘治理 (`perf/overlay-dcomp-and-capture-zero-copy`)
 - **1. 纯通用层视觉计算引擎（0 业务反向依赖、0 新外部依赖/0 SBOM 波动、x64 AVX2+FMA / ARM64 NEON 双架构原生、WARP 100% 无损回退）**：
   - **计算热点 `-O3` 精准提速 (`Cargo.toml`)**：在保持 UI 壳 `opt-level = "s"` 控包体同时，为 `t3k-graphics`、`t3k-capture-{scroll,markup,pin,record}`、`t3k-ocr`、`t3k-media-worker`、`fast_image_resize`、`rustfft`、`tiny-skia` 开启 `[profile.release.package.*] opt-level = 3`，消除二进制体积与像素算子吞吐矛盾；
