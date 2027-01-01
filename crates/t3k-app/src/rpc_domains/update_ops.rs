@@ -127,14 +127,15 @@ pub(crate) fn extract_official_release_rel_path(raw_url: &str) -> Option<&str> {
     Some(suffix)
 }
 
-/// 为官方 GitHub / `dl.tools3000.org` / `cnb.cool` Release URL 生成双区域多活候选镜像列表。
+/// 按区域偏好为官方 GitHub / `dl.tools3000.org` / `cnb.cool` Release URL 生成双区域多活候选镜像列表。
 ///
-/// - 中国大陆梯队 (`MirrorRegion::China`)：CNB 腾讯国内节点 -> `dl.tools3000.org` -> `ghfast.top`；
-/// - 海外梯队 (`MirrorRegion::Global`)：GitHub 官方直连。
-/// - 经 `ResilientModelDownloader` 3s Happy Eyeballs 并发轻探针自动择优，任一源失败无缝切下一源。
-pub(crate) fn build_update_download_mirrors(
+/// - 全球非大陆 (`Global`)：`github.com` -> `dl.tools3000.org`（全球边缘 Anycast），正常情况 0 字节触碰 CNB；
+/// - 中国大陆直连 (`China`)：`cnb.cool`（腾讯国内节点）-> `dl.tools3000.org` -> `ghfast.top` -> `github.com`；
+/// - 无区域提示 (`Auto`)：默认全球优先，由 `ResilientModelDownloader` 3s Happy Eyeballs 并发轻探针自动择优。
+pub(crate) fn build_update_download_mirrors_for_region(
     primary_url: &str,
     mirror_enabled: bool,
+    preferred_region: MirrorRegion,
 ) -> Vec<MirrorEndpoint> {
     let mut out = Vec::new();
     let trimmed = primary_url.trim();
@@ -143,19 +144,31 @@ pub(crate) fn build_update_download_mirrors(
     }
     if let Some(rel_suffix) = extract_official_release_rel_path(trimmed) {
         let github_url = format!("{GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX}{rel_suffix}");
-        if mirror_enabled {
+        if !mirror_enabled {
             out.push(MirrorEndpoint::new(
-                format!("{OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX}{rel_suffix}"),
+                github_url,
+                MirrorRegion::Global,
+                "github-direct",
+            ));
+            return out;
+        }
+        let cnb_url = format!("{OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX}{rel_suffix}");
+        let r2_url = format!("{OFFICIAL_R2_RELEASES_PREFIX}{rel_suffix}");
+        let ghfast_url = format!("https://ghfast.top/{github_url}");
+
+        if preferred_region == MirrorRegion::China {
+            out.push(MirrorEndpoint::new(
+                cnb_url,
                 MirrorRegion::China,
                 "cnb-china-mirror",
             ));
             out.push(MirrorEndpoint::new(
-                format!("{OFFICIAL_R2_RELEASES_PREFIX}{rel_suffix}"),
+                r2_url,
                 MirrorRegion::China,
                 "dl-tools3000-r2",
             ));
             out.push(MirrorEndpoint::new(
-                format!("https://ghfast.top/{github_url}"),
+                ghfast_url,
                 MirrorRegion::China,
                 "ghfast-mirror",
             ));
@@ -165,10 +178,26 @@ pub(crate) fn build_update_download_mirrors(
                 "github-direct",
             ));
         } else {
+            // Global / Auto：全球优先 GitHub + 全球边缘 Anycast，中国大陆镜像仅作跨区竞速或全挂兜底
             out.push(MirrorEndpoint::new(
                 github_url,
                 MirrorRegion::Global,
                 "github-direct",
+            ));
+            out.push(MirrorEndpoint::new(
+                r2_url,
+                MirrorRegion::Global,
+                "dl-tools3000-r2",
+            ));
+            out.push(MirrorEndpoint::new(
+                cnb_url,
+                MirrorRegion::China,
+                "cnb-china-mirror",
+            ));
+            out.push(MirrorEndpoint::new(
+                ghfast_url,
+                MirrorRegion::China,
+                "ghfast-mirror",
             ));
         }
         return out;
@@ -181,7 +210,18 @@ pub(crate) fn build_update_download_mirrors(
     out
 }
 
+/// 按当前会话已探测/网关提示的区域偏好生成多活镜像列表。
+pub(crate) fn build_update_download_mirrors(
+    primary_url: &str,
+    mirror_enabled: bool,
+) -> Vec<MirrorEndpoint> {
+    let preferred = super::resilient_downloader::session_preferred_region();
+    build_update_download_mirrors_for_region(primary_url, mirror_enabled, preferred)
+}
+
 /// 构造 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig` 的多源零信任拉取候选对（任意源取回均强制 Ed25519 本地验真）。
+/// - 仅在明确命中 `MirrorRegion::China` 时优先 `cnb.cool`；
+/// - `Global` 与未判定 `Auto` 始终优先 `github.com` -> `dl.tools3000.org`（全球边缘），杜绝海外用户首轮跨境绕路。
 pub(crate) fn build_manifest_source_pairs(
     sums_url: &str,
     sig_url: &str,
@@ -212,10 +252,10 @@ pub(crate) fn build_manifest_source_pairs(
         format!("{OFFICIAL_R2_RELEASES_PREFIX}{tag}/SHA256SUMS.txt.sig"),
         true,
     );
-    if preferred_region == MirrorRegion::Global {
-        vec![gh_pair, r2_pair, cnb_pair]
-    } else {
+    if preferred_region == MirrorRegion::China {
         vec![cnb_pair, r2_pair, gh_pair]
+    } else {
+        vec![gh_pair, r2_pair, cnb_pair]
     }
 }
 
@@ -1610,36 +1650,47 @@ mod tests {
             "https://dl.tools3000.org/releases/v1.7.26/../evil.exe"
         ));
 
-        let mirrors = build_update_download_mirrors(gh_url, true);
-        assert_eq!(mirrors.len(), 4);
-        assert_eq!(mirrors[0].url, cnb_url);
-        assert_eq!(mirrors[0].region, MirrorRegion::China);
-        assert_eq!(mirrors[0].label, "cnb-china-mirror");
-        assert_eq!(mirrors[1].url, dl_url);
-        assert_eq!(mirrors[1].region, MirrorRegion::China);
-        assert_eq!(mirrors[1].label, "dl-tools3000-r2");
-        assert_eq!(mirrors[2].label, "ghfast-mirror");
-        assert_eq!(mirrors[3].url, gh_url);
-        assert_eq!(mirrors[3].region, MirrorRegion::Global);
-        assert_eq!(mirrors[3].label, "github-direct");
+        // 中国大陆直连：CNB -> dl.tools3000.org -> ghfast -> GitHub
+        let cn_mirrors = build_update_download_mirrors_for_region(gh_url, true, MirrorRegion::China);
+        assert_eq!(cn_mirrors.len(), 4);
+        assert_eq!(cn_mirrors[0].url, cnb_url);
+        assert_eq!(cn_mirrors[0].region, MirrorRegion::China);
+        assert_eq!(cn_mirrors[0].label, "cnb-china-mirror");
+        assert_eq!(cn_mirrors[1].url, dl_url);
+        assert_eq!(cn_mirrors[1].region, MirrorRegion::China);
+        assert_eq!(cn_mirrors[1].label, "dl-tools3000-r2");
+        assert_eq!(cn_mirrors[2].label, "ghfast-mirror");
+        assert_eq!(cn_mirrors[3].url, gh_url);
+        assert_eq!(cn_mirrors[3].region, MirrorRegion::Global);
+        assert_eq!(cn_mirrors[3].label, "github-direct");
 
-        // 从 dl.tools3000.org 或 cnb.cool 触发时都能还原完整 4 源多活列表
-        let from_r2 = build_update_download_mirrors(dl_url, true);
+        // 全球非大陆 / 未判定：GitHub -> dl.tools3000.org（全球边缘）优先，不打扰海外用户
+        let gl_mirrors = build_update_download_mirrors_for_region(gh_url, true, MirrorRegion::Global);
+        assert_eq!(gl_mirrors.len(), 4);
+        assert_eq!(gl_mirrors[0].url, gh_url);
+        assert_eq!(gl_mirrors[0].region, MirrorRegion::Global);
+        assert_eq!(gl_mirrors[1].url, dl_url);
+        assert_eq!(gl_mirrors[1].region, MirrorRegion::Global);
+        assert_eq!(gl_mirrors[2].url, cnb_url);
+        assert_eq!(gl_mirrors[2].region, MirrorRegion::China);
+
+        // 从 dl.tools3000.org 或 cnb.cool 触发时都能按区域还原完整 4 源多活列表
+        let from_r2 = build_update_download_mirrors_for_region(dl_url, true, MirrorRegion::China);
         assert_eq!(from_r2.len(), 4);
         assert_eq!(from_r2[0].url, cnb_url);
         assert_eq!(from_r2[3].url, gh_url);
 
-        let from_cnb = build_update_download_mirrors(cnb_url, true);
+        let from_cnb = build_update_download_mirrors_for_region(cnb_url, true, MirrorRegion::Global);
         assert_eq!(from_cnb.len(), 4);
-        assert_eq!(from_cnb[0].url, cnb_url);
+        assert_eq!(from_cnb[0].url, gh_url);
         assert_eq!(from_cnb[1].url, dl_url);
-        assert_eq!(from_cnb[3].url, gh_url);
+        assert_eq!(from_cnb[2].url, cnb_url);
 
         let disabled = build_update_download_mirrors(gh_url, false);
         assert_eq!(disabled.len(), 1);
         assert_eq!(disabled[0].url, gh_url);
 
-        // 清单与签名多源顺序：中国区优先 cnb.cool -> dl.tools3000.org -> github.com，海外优先 github.com
+        // 清单与签名多源顺序：仅 China 优先 cnb.cool；Global 与 Auto 默认优先 github.com -> dl.tools3000.org
         let sums_gh = "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/SHA256SUMS.txt";
         let sig_gh = "https://github.com/yuan278501381/Tools3000/releases/download/v1.7.26/SHA256SUMS.txt.sig";
         let cn_pairs = build_manifest_source_pairs(sums_gh, sig_gh, true, MirrorRegion::China);
@@ -1648,10 +1699,12 @@ mod tests {
         assert!(cn_pairs[1].0.starts_with(OFFICIAL_R2_RELEASES_PREFIX));
         assert!(cn_pairs[2].0.starts_with(GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX));
 
-        let gl_pairs = build_manifest_source_pairs(sums_gh, sig_gh, true, MirrorRegion::Global);
-        assert_eq!(gl_pairs.len(), 3);
-        assert!(gl_pairs[0].0.starts_with(GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX));
-        assert!(gl_pairs[1].0.starts_with(OFFICIAL_R2_RELEASES_PREFIX));
-        assert!(gl_pairs[2].0.starts_with(OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX));
+        for region in [MirrorRegion::Global, MirrorRegion::Auto] {
+            let gl_pairs = build_manifest_source_pairs(sums_gh, sig_gh, true, region);
+            assert_eq!(gl_pairs.len(), 3);
+            assert!(gl_pairs[0].0.starts_with(GITHUB_RELEASE_DOWNLOAD_CANONICAL_PREFIX));
+            assert!(gl_pairs[1].0.starts_with(OFFICIAL_R2_RELEASES_PREFIX));
+            assert!(gl_pairs[2].0.starts_with(OFFICIAL_CNB_RELEASES_CANONICAL_PREFIX));
+        }
     }
 }

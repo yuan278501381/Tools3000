@@ -472,7 +472,7 @@
     "uiFontBundled": "Wbudowana Noto Sans SC (Zalecana)",
     "uiFontSystem": "Domyślna systemowa (Windows)",
     "updateMirrorEnabled": "Włącz oficjalny serwer lustrzany CDN dla aktualizacji",
-    "updateMirrorEnabledDesc": "Automatycznie wybiera najszybsze źródło spośród oficjalnego lustra CNB, brzegowego CDN i GitHub Releases, zawsze lokalnie weryfikując oficjalne podpisy Ed25519 i SHA-256"
+    "updateMirrorEnabledDesc": "Automatycznie wybiera najszybsze oficjalne lustro regionalne oraz GitHub Releases, zawsze lokalnie weryfikując oficjalne podpisy Ed25519 i SHA-256"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",

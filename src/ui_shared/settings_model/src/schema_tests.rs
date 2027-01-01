@@ -950,7 +950,7 @@
         );
         assert_eq!(
             en.translate_zh(def.desc_fallback_zh),
-            "Race official CNB China mirror, edge CDN, and GitHub Releases for faster downloads, always verified locally against official Ed25519 and SHA-256 signatures"
+            "Automatically select the fastest official regional mirror and GitHub Releases, always verified locally against official Ed25519 and SHA-256 signatures"
         );
         let ja = SettingsI18n::from_tag("ja");
         assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);

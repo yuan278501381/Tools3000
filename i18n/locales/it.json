@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC integrato (Consigliato)",
     "uiFontSystem": "Predefinito di sistema (Windows)",
     "updateMirrorEnabled": "Abilita mirror CDN ufficiale per gli aggiornamenti",
-    "updateMirrorEnabledDesc": "Confronta automaticamente il mirror ufficiale CNB, il CDN edge e GitHub Releases per download più rapidi, verificando sempre localmente le firme ufficiali Ed25519 e SHA-256"
+    "updateMirrorEnabledDesc": "Seleziona automaticamente il mirror regionale ufficiale più veloce e GitHub Releases, verificando sempre localmente le firme ufficiali Ed25519 e SHA-256"
   },
   "plugins": {
     "capabilities": "Funzionalità del modulo",

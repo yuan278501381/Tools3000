@@ -38,6 +38,7 @@ import worker, {
   applyStatMutationsInD1,
   resolveTrustedR2PublicOrigin,
   resolveCnbMirrorConfig,
+  resolveEdgeRegionHint,
   shouldAttemptCnbRedirect,
   parseDownloadMirrorRequest,
   handleReleaseAssetMirror,
@@ -1986,6 +1987,7 @@ test('handleReleaseAssetMirror redirects CN binary assets to CNB with Edge Cache
     'https://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.25/Tools3000-v1.7.25-Setup.exe'
   );
   assert.equal(resp1.headers.get('x-tools3000-mirror'), 'cnb-cn-redirect');
+  assert.equal(resp1.headers.get('cache-control'), 'private, no-store');
   assert.equal(resp1.headers.get('vary'), 'CF-IPCountry');
   assert.equal(cnbProbeCount, 1);
   assert.equal(githubCalls, 0);
@@ -2067,6 +2069,15 @@ test('handleReleaseAssetMirror redirects CN binary assets to CNB with Edge Cache
     ),
     false
   );
+
+  // 7. 港澳台与全球非 CN 地区一律返回 global 区域提示，绝不误导流至 CNB
+  assert.equal(resolveEdgeRegionHint(new Request('https://api.tools3000.org/v1/latest', { headers: { 'cf-ipcountry': 'CN' } })), 'cn');
+  for (const code of ['US', 'JP', 'DE', 'HK', 'TW', 'SG', '']) {
+    const req = code
+      ? new Request('https://api.tools3000.org/v1/latest', { headers: { 'cf-ipcountry': code } })
+      : new Request('https://api.tools3000.org/v1/latest');
+    assert.equal(resolveEdgeRegionHint(req), 'global');
+  }
 });
 
 test('GET /v1/public-stats exposes officialLatestVersion from D1 release_cache so rogue versions cannot hijack latest badge', async () => {

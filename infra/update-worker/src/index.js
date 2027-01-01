@@ -264,6 +264,19 @@ export function resolveCnbMirrorConfig(env) {
 }
 
 /**
+ * 无状态边缘区域提示（仅输出 'cn' 或 'global' 两个极低熵值，零 IP 读取、零日志、零存储）：
+ * - 仅中国大陆直连流量返回 'cn'；港澳台、日韩、欧美、东南亚及海外代理出口一律返回 'global'。
+ */
+export function resolveEdgeRegionHint(request) {
+  const country = String(
+    (request && request.cf && request.cf.country)
+      || (request && request.headers && request.headers.get('cf-ipcountry'))
+      || ''
+  ).trim().toUpperCase();
+  return country === 'CN' ? 'cn' : 'global';
+}
+
+/**
  * 判定本次下载请求是否应尝试 CNB 中国大陆条件 302 跳转：
  * - 仅对 .exe/.zip 大文件开启，小文件 SHA256SUMS.txt 与 .sig 恒走 CF Edge Cache 200 直吐（保老客户端 3.5s 验签稳健）；
  * - 仅读取 Cloudflare 无状态国家码（零 IP 读取、零落盘）；支持 ?origin=github / ?mirror=cf 排障逃生口。
@@ -282,12 +295,7 @@ export function shouldAttemptCnbRedirect(request, parsed, cnbConfig) {
   } catch {
     // ignore malformed URL
   }
-  const country = String(
-    (request && request.cf && request.cf.country)
-      || (request && request.headers && request.headers.get('cf-ipcountry'))
-      || ''
-  ).trim().toUpperCase();
-  return country === 'CN';
+  return resolveEdgeRegionHint(request) === 'cn';
 }
 
 function getCnbProbeCacheRequest(repo, tag, fileName) {
@@ -440,7 +448,7 @@ export async function handleReleaseAssetMirror(
         status: 302,
         headers: {
           location: cnbUrl,
-          'cache-control': 'public, max-age=300',
+          'cache-control': 'private, no-store',
           vary: 'CF-IPCountry',
           'x-content-type-options': 'nosniff',
           'x-tools3000-mirror': 'cnb-cn-redirect',
@@ -4460,6 +4468,7 @@ export default {
       }
       return jsonResponse(payloadText, 200, {
         'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
+        'x-tools3000-region-hint': resolveEdgeRegionHint(request),
       });
     }
 

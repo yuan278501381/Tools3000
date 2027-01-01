@@ -472,7 +472,7 @@
     "uiFontBundled": "内蔵 Noto Sans SC（推奨）",
     "uiFontSystem": "システム標準（Windows ネイティブ）",
     "updateMirrorEnabled": "公式 CDN ミラーでアップデートを高速化",
-    "updateMirrorEnabledDesc": "公式 CNB 中国ミラー、エッジ CDN、GitHub Releases を自動競速して最適なソースからダウンロードし、完了後に公式 Ed25519 と SHA-256 署名を必ずローカル検証します"
+    "updateMirrorEnabledDesc": "公式リージョナルミラーと GitHub Releases から最速の経路を自動選択してダウンロードし、完了後に公式 Ed25519 および SHA-256 署名を必ずローカル検証します"
   },
   "plugins": {
     "capabilities": "モジュール機能",
