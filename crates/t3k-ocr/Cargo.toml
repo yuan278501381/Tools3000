@@ -1,0 +1,58 @@
+[package]
+name = "t3k-ocr"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 纯 Rust 2024 OCR、条码/二维码与多引擎翻译引擎（零 OpenCV、零 ZXing-cpp、物理故障域隔离）"
+
+[lib]
+name = "t3k_ocr"
+crate-type = ["rlib"]
+
+[features]
+default = ["client", "ui"]
+# 宿主侧轻量客户端与策略/IPC/WinRT OCR/纯 Rust 条码能力（0 链接 onnxruntime）
+client = []
+# 工作台文档、对照窗布局与无痕原位浮层协调（按需依赖 t3k-graphics、regex 与 fast_image_resize）
+ui = ["dep:t3k-graphics", "dep:regex", "dep:fast_image_resize"]
+# 仅限 Tools3000_MediaWorker.exe 启用：动态按需 LoadLibraryExW 加载 onnxruntime.dll（冷启 0 预载）
+worker-ort = ["dep:fast_image_resize"]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+t3k-graphics = { path = "../t3k-graphics", optional = true }
+fast_image_resize = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+regex = { version = "1", optional = true }
+# 纯 Rust 移植版 ZXing，关闭 image/rayon/svg/client_support 确保 0 C 依赖与 ARM64 100% 跨平台编译
+rxing = { version = "0.9.4", default-features = false, features = [
+    "encoding_rs",
+    "encoders",
+    "decoders",
+    "full_barcode_format_support",
+    "multi_barcode_readers",
+] }
+windows = { workspace = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }

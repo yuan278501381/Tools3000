@@ -1,0 +1,58 @@
+[package]
+name = "t3k-capture-markup"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 截图矢量标注引擎、纯 Rust FMM Telea 智能消除、BGRA SHA-256 Sidecar 存储、透明外扩画布与单源水印美化引擎（零 OpenCV）"
+
+[lib]
+name = "t3k_capture_markup"
+crate-type = ["rlib"]
+
+[features]
+default = ["graphics-pal", "windows-pal"]
+client = [
+    "dep:png",
+    "dep:serde_json",
+    "dep:t3k-clipboard",
+    "dep:t3k-config",
+    "dep:t3k-extension-sdk",
+    "dep:t3k-logging",
+    "dep:t3k-system",
+]
+graphics-pal = ["dep:t3k-graphics", "dep:png", "dep:tiny-skia"]
+windows-pal = [
+    "graphics-pal",
+    "dep:serde_json",
+    "dep:windows",
+    "dep:t3k-clipboard",
+    "dep:t3k-config",
+    "dep:t3k-extension-sdk",
+    "dep:t3k-logging",
+    "dep:t3k-system",
+]
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
+t3k-clipboard = { path = "../t3k-clipboard", optional = true }
+t3k-config = { path = "../t3k-config", optional = true }
+t3k-extension-sdk = { path = "../t3k-extension-sdk", optional = true }
+t3k-graphics = { path = "../t3k-graphics", optional = true }
+t3k-logging = { path = "../t3k-logging", optional = true }
+t3k-system = { path = "../t3k-system", optional = true }
+png = { workspace = true, optional = true }
+tiny-skia = { version = "0.12", optional = true }
+windows = { workspace = true, optional = true, features = [
+    "Foundation_Numerics",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+] }

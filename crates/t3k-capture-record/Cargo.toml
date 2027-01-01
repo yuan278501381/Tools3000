@@ -1,0 +1,52 @@
+[package]
+name = "t3k-capture-record"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 GPU 硬编录屏、纯原生 Media Foundation D3D11 编码、安全 SWS 动态绑定、48kHz 音频 DSP、GIF 量化与演播室时间轴/崩溃恢复引擎"
+
+[lib]
+name = "t3k_capture_record"
+crate-type = ["rlib"]
+
+[features]
+default = ["full"]
+client = []
+full = [
+    "dep:t3k-graphics",
+    "windows/Win32_Graphics_Direct3D",
+    "windows/Win32_Graphics_Direct3D11",
+    "windows/Win32_Graphics_Dxgi",
+    "windows/Win32_Graphics_Dxgi_Common",
+    "windows/Win32_Media_MediaFoundation",
+]
+
+[dependencies]
+t3k-isolation = { path = "../t3k-isolation" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-system = { path = "../t3k-system" }
+t3k-config = { path = "../t3k-config" }
+t3k-graphics = { path = "../t3k-graphics", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }

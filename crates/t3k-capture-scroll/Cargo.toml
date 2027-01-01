@@ -1,0 +1,28 @@
+[package]
+name = "t3k-capture-scroll"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 纯 Rust 2024 零 OpenCV 1D 长截图拼接、2D 全向全景画布与高清拼图引擎（FFT 相位相关 / 积分图 ZNCC / Felzenszwalb 欧氏距离变换 / tiny-skia 圆角投影）"
+
+[lib]
+name = "t3k_capture_scroll"
+crate-type = ["rlib"]
+
+[features]
+default = ["full"]
+client = []
+full = ["dep:t3k-graphics", "dep:rustfft", "dep:tiny-skia", "dep:png"]
+
+[dependencies]
+t3k-graphics = { path = "../t3k-graphics", optional = true }
+t3k-system = { path = "../t3k-system" }
+t3k-logging = { path = "../t3k-logging" }
+t3k-extension-sdk = { path = "../t3k-extension-sdk" }
+rustfft = { version = "6", optional = true }
+tiny-skia = { version = "0.12", optional = true }
+png = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "t3k-screen-selector"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+publish = false
+description = "Tools3000 R3.1 平级解耦共享屏幕取景底座（FrozenFrame / LivePassthrough、多屏映射、智能吸附与双开软联动，Layer 1 纯净领域核）"
+
+[lib]
+name = "t3k_screen_selector"
+crate-type = ["rlib"]
+
+[features]
+default = []
+windows-pal = []
