@@ -424,7 +424,7 @@ pub fn is_hwnd_flagged_full_monitor(hwnd: HWND) -> bool {
 /// 实时探测指定 HWND 的客户区是否完全覆盖其所在显示器的物理整屏 `rcMonitor`
 pub fn is_window_covering_full_monitor(hwnd: HWND) -> bool {
     if hwnd.0.is_null()
-        || !unsafe { IsWindow(hwnd).as_bool() }
+        || !unsafe { IsWindow(Some(hwnd)).as_bool() }
         || unsafe { IsIconic(hwnd).as_bool() }
     {
         return false;
@@ -467,7 +467,7 @@ unsafe fn detect_autohide_taskbar_edge_for_monitor(
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
         ..Default::default()
     };
-    let state = SHAppBarMessage(ABM_GETSTATE, &mut state_abd);
+    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut state_abd) };
     if (state & (ABS_AUTOHIDE as usize)) == 0 {
         return AutoHideTaskbarEdge::None;
     }
@@ -479,7 +479,7 @@ unsafe fn detect_autohide_taskbar_edge_for_monitor(
             rc: monitor.into(),
             ..Default::default()
         };
-        if SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut abd) != 0 {
+        if unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut abd) } != 0 {
             return AutoHideTaskbarEdge::from_shell_edge(edge);
         }
     }
@@ -489,7 +489,7 @@ unsafe fn detect_autohide_taskbar_edge_for_monitor(
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             ..Default::default()
         };
-        if SHAppBarMessage(ABM_GETTASKBARPOS, &mut pos_abd) != 0 {
+        if unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut pos_abd) } != 0 {
             let detected = AutoHideTaskbarEdge::from_shell_edge(pos_abd.uEdge);
             if detected != AutoHideTaskbarEdge::None {
                 return detected;
@@ -512,14 +512,14 @@ pub(crate) unsafe fn query_maximized_bounds_for_monitor(
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+    if !unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
         return None;
     }
     let monitor = PhysicalRect::from(mi.rcMonitor);
     let work = PhysicalRect::from(mi.rcWork);
     let is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
     let autohide_edge = if work == monitor {
-        detect_autohide_taskbar_edge_for_monitor(monitor, is_primary)
+        unsafe { detect_autohide_taskbar_edge_for_monitor(monitor, is_primary) }
     } else {
         AutoHideTaskbarEdge::None
     };
@@ -557,7 +557,9 @@ pub(crate) unsafe fn query_monitor_effective_dpi(hmon: HMONITOR) -> Option<u32> 
     }
     let mut dpi_x: u32 = 0;
     let mut dpi_y: u32 = 0;
-    if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x >= 96 {
+    if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() }
+        && dpi_x >= 96
+    {
         Some(dpi_x)
     } else {
         None
@@ -577,11 +579,11 @@ pub fn resize_frame_thickness_for_dpi(dpi: u32) -> (i32, i32) {
 }
 
 pub(crate) unsafe fn window_resize_frame_thickness(hwnd: HWND) -> (i32, i32) {
-    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
     if (style & (WS_THICKFRAME.0 as isize)) == 0 {
         return (0, 0);
     }
-    let dpi = GetDpiForWindow(hwnd);
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
     resize_frame_thickness_for_dpi(if dpi == 0 { 96 } else { dpi })
 }
 
@@ -589,12 +591,12 @@ pub(crate) unsafe fn window_resize_frame_thickness_for_monitor(
     hwnd: HWND,
     hmon: HMONITOR,
 ) -> (i32, i32) {
-    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
     if (style & (WS_THICKFRAME.0 as isize)) == 0 {
         return (0, 0);
     }
-    let dpi = query_monitor_effective_dpi(hmon).unwrap_or_else(|| {
-        let d = GetDpiForWindow(hwnd);
+    let dpi = unsafe { query_monitor_effective_dpi(hmon) }.unwrap_or_else(|| {
+        let d = unsafe { GetDpiForWindow(hwnd) };
         if d == 0 {
             96
         } else {
@@ -611,7 +613,7 @@ pub fn query_desired_maximized_outer_rect_for_monitor(
     hmon: HMONITOR,
     preserve_backdrop_guard: bool,
 ) -> Option<PhysicalRect> {
-    if hwnd.0.is_null() || hmon.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+    if hwnd.0.is_null() || hmon.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return None;
     }
     unsafe {
@@ -639,18 +641,20 @@ pub(crate) unsafe fn is_immersive_color_set_lparam(lparam: LPARAM) -> bool {
     }
     let ptr = lparam.0 as *const u16;
     let mut len = 0usize;
-    while len < 64 {
-        if *ptr.add(len) == 0 {
-            break;
+    unsafe {
+        while len < 64 {
+            if *ptr.add(len) == 0 {
+                break;
+            }
+            len += 1;
         }
-        len += 1;
+        if len == 0 {
+            return false;
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let name = String::from_utf16_lossy(slice);
+        is_immersive_color_set_setting_name(&name)
     }
-    if len == 0 {
-        return false;
-    }
-    let slice = std::slice::from_raw_parts(ptr, len);
-    let name = String::from_utf16_lossy(slice);
-    is_immersive_color_set_setting_name(&name)
 }
 
 #[cfg(test)]

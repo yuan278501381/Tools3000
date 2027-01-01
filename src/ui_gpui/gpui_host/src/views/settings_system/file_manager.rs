@@ -196,12 +196,12 @@ impl SettingsAppView {
                 _ => String::new(),
             };
             if src_zh.is_empty() {
-                i18n::tr_zh_fmt_str("当前生效：{{fm_effective_name}}", &[("fm_effective_name", &format!("{}", fm_effective_name))])
+                i18n::tr_zh_fmt_str("当前生效：{{fm_effective_name}}", &[("fm_effective_name", &fm_effective_name.to_string())])
             } else {
-                i18n::tr_zh_fmt_str("当前生效：{{fm_effective_name}}（{{src_zh}}）", &[("fm_effective_name", &format!("{}", fm_effective_name)), ("src_zh", &format!("{}", src_zh))])
+                i18n::tr_zh_fmt_str("当前生效：{{fm_effective_name}}（{{src_zh}}）", &[("fm_effective_name", &fm_effective_name.to_string()), ("src_zh", &src_zh.to_string())])
             }
         } else if fm_mode.eq_ignore_ascii_case("custom") && !fm_custom_exe_backend.is_empty() {
-            i18n::tr_zh_fmt_str("当前自定义程序：{{fm_custom_exe_backend}}", &[("fm_custom_exe_backend", &format!("{}", fm_custom_exe_backend))])
+            i18n::tr_zh_fmt_str("当前自定义程序：{{fm_custom_exe_backend}}", &[("fm_custom_exe_backend", &fm_custom_exe_backend.to_string())])
         } else {
             i18n::tr_zh_str("当前模式：自动跟随系统默认文件管理器")
         };
@@ -335,7 +335,7 @@ impl SettingsAppView {
                                 .flex_1()
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_primary)
-                                .child(i18n::tr_zh_fmt_str("已触发安全回退：{{fm_fallback_reason}}", &[("fm_fallback_reason", &format!("{}", fm_fallback_reason))])),
+                                .child(i18n::tr_zh_fmt_str("已触发安全回退：{{fm_fallback_reason}}", &[("fm_fallback_reason", &fm_fallback_reason.to_string())])),
                         ),
                 )
             })
@@ -538,18 +538,18 @@ impl SettingsAppView {
                         let pid = entry.id.clone();
                         let display_name = entry.name.clone();
                         let label = if entry.installed {
-                            i18n::tr_zh_fmt_str("{{name}} · 已安装", &[("name", &format!("{}", entry.name))])
+                            i18n::tr_zh_fmt_str("{{name}} · 已安装", &[("name", &entry.name.to_string())])
                         } else {
                             entry.name.clone()
                         };
                         let tip_path = if entry.exe_path.is_empty() {
                             if entry.installed {
-                                i18n::tr_zh_fmt_str("{{name}}（系统已探测可用）", &[("name", &format!("{}", entry.name))])
+                                i18n::tr_zh_fmt_str("{{name}}（系统已探测可用）", &[("name", &entry.name.to_string())])
                             } else {
-                                i18n::tr_zh_fmt_str("{{name}}（当前未探测到安装路径，选中后将按需探测或回退资源管理器）", &[("name", &format!("{}", entry.name))])
+                                i18n::tr_zh_fmt_str("{{name}}（当前未探测到安装路径，选中后将按需探测或回退资源管理器）", &[("name", &entry.name.to_string())])
                             }
                         } else {
-                            i18n::tr_zh_fmt_str("{{name}} · 路径：{{path}}", &[("name", &format!("{}", entry.name)), ("path", &format!("{}", entry.exe_path))])
+                            i18n::tr_zh_fmt_str("{{name}} · 路径：{{path}}", &[("name", &entry.name.to_string()), ("path", &entry.exe_path.to_string())])
                         };
                         selectable_chip(
                             SharedString::from(format!("fm-preset-{}", entry.id)),
@@ -562,7 +562,7 @@ impl SettingsAppView {
                             this.invoke_host_action_and_refresh(
                                 "general.updateFileManagerConfig",
                                 json!({ "mode": "preset", "presetId": pid }),
-                                i18n::tr_zh_fmt_str("已切换默认文件管理器为：{{display_name}}", &[("display_name", &format!("{}", display_name))]),
+                                i18n::tr_zh_fmt_str("已切换默认文件管理器为：{{display_name}}", &[("display_name", &display_name.to_string())]),
                                 "general",
                                 cx,
                             );

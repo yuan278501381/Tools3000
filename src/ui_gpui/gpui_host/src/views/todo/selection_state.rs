@@ -236,8 +236,8 @@ impl TodoAppView {
             return;
         }
 
-        if plan.title_to_save.is_some() || plan.note_to_save.is_some() {
-            if let Err(e) = self.store.update_task_details(
+        if (plan.title_to_save.is_some() || plan.note_to_save.is_some())
+            && let Err(e) = self.store.update_task_details(
                 &tid,
                 plan.title_to_save.as_deref(),
                 plan.note_to_save.as_deref(),
@@ -246,7 +246,6 @@ impl TodoAppView {
             ) {
                 self.report_store_error(&e);
             }
-        }
 
         if let Some(step_title) = plan.new_step_to_add {
             match self.store.add_step(&tid, &step_title) {
@@ -273,7 +272,7 @@ impl TodoAppView {
             };
             match self.store.add_ledger_entry(&tid, params) {
                 Ok(_) => {
-                    if let Some(w) = window.as_deref_mut() {
+                    if let Some(w) = window {
                         self.ledger_state
                             .compose_input
                             .update(cx, |s, cx| s.set_value("", w, cx));
@@ -288,7 +287,7 @@ impl TodoAppView {
     fn clear_detail_ephemeral_state(
         &mut self,
         clear_title_and_note: bool,
-        mut window: Option<&mut Window>,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         self.detail_sync_dirty = false;
@@ -307,7 +306,7 @@ impl TodoAppView {
         self.ai_state.breakdown_not_configured = false;
         self.ai_state.breakdown_model_badge = None;
 
-        if let Some(w) = window.as_deref_mut() {
+        if let Some(w) = window {
             self.new_step_input.update(cx, |s, cx| s.set_value("", w, cx));
             self.assignee_input.update(cx, |s, cx| s.set_value("", w, cx));
             self.move_list_search_input
@@ -346,13 +345,11 @@ impl TodoAppView {
         }
         self.selected_task_id = None;
         self.clear_detail_ephemeral_state(true, window.as_deref_mut(), cx);
-        if release_focus_if_detail {
-            if let Some(w) = window {
-                if self.is_detail_input_focused(w, cx) {
+        if release_focus_if_detail
+            && let Some(w) = window
+                && self.is_detail_input_focused(w, cx) {
                     w.focus(&self.root_focus, cx);
                 }
-            }
-        }
         cx.notify();
     }
 

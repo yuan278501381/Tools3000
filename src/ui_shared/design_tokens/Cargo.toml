@@ -1,7 +1,8 @@
 [package]
 name = "tools3000_design_tokens"
 version.workspace = true
-edition.workspace = true
+edition = "2024"
+rust-version = "1.95"
 license.workspace = true
 publish = false
 
@@ -11,4 +12,8 @@ crate-type = ["rlib"]
 
 [dependencies]
 serde.workspace = true
-windows.workspace = true
+t3k-color.workspace = true
+t3k-i18n = { path = "../../../crates/t3k-i18n" }
+windows = { workspace = true, features = [
+    "Win32_UI_WindowsAndMessaging",
+] }

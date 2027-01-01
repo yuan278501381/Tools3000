@@ -147,7 +147,8 @@ impl SettingsAppView {
     pub(in crate::views::settings_view) fn render_keycast_stage(
         &mut self,
         pal: GpuiPalette,
-        is_narrow: bool,
+        _is_narrow: bool,
+        card_container_w: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -219,6 +220,15 @@ impl SettingsAppView {
             .and_then(|v| v.get("modifierTextColor"))
             .and_then(Value::as_str)
             .unwrap_or("auto");
+        let show_keyboard = kdom
+            .and_then(|v| v.get("showKeyboard"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let show_mouse = kdom
+            .and_then(|v| v.get("showMouse"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let both_channels_muted = !show_keyboard && !show_mouse;
 
         // 实时颜色与对比度计算（1:1 对齐真实 Keycast 渲染逻辑，全部经 Per-Monitor ICC 校色）
         let accent_hex = pal.accent_hex;
@@ -226,8 +236,9 @@ impl SettingsAppView {
         let bg_alpha = ((opacity * 255) / 100).clamp(51, 255) as u8;
         let capsule_bg = hex_alpha(bg_hex, bg_alpha);
 
+        // 与 t3k-keycast/style.rs & main:KeycastOverlay.cpp 1:1 对齐：textColor=="auto" 按胶囊明暗自适应高对比纯白/深墨
         let txt_hex = if txt_str.trim().eq_ignore_ascii_case("auto") {
-            accent_hex
+            contrast_text_hex_for_bg(bg_hex)
         } else {
             parse_hex_color(txt_str).unwrap_or(0xFFFFFF)
         };
@@ -274,8 +285,74 @@ impl SettingsAppView {
             .map(|(_, i18n_key)| i18n::t_str(i18n_key))
             .unwrap_or_else(|| i18n::t_str("keycast.posTopLeftShort"));
 
-        let build_live_capsule = || {
+        let build_mini_mouse_capsule = || {
+            let body_border = hex_alpha(txt_hex, 0x99);
+            let left_fill = calibrated_rgb(mod_bg_hex);
+            let right_fill = hex_alpha(0xF59E0B, 0x88);
             h_flex()
+                .flex_shrink_0()
+                .px(crate::typography::spx(6.0))
+                .py(crate::typography::spx(4.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(8.0))
+                .bg(capsule_bg)
+                .border_1()
+                .border_color(hex_alpha(0xFFFFFF, 0x2A))
+                .shadow(floating_shadows(true))
+                .child(
+                    // 纯 GPUI 矢量迷你人体工学拟物鼠身（左键主题强调色 + 右键暖琥珀微光 + 滚轮滑块）
+                    v_flex()
+                        .w(px(15.0))
+                        .h(px(21.0))
+                        .rounded(px(7.0))
+                        .border_1()
+                        .border_color(body_border)
+                        .overflow_hidden()
+                        .bg(hex_alpha(0xFFFFFF, 0x10))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h(px(9.0))
+                                .border_b_1()
+                                .border_color(hex_alpha(txt_hex, 0x44))
+                                .child(div().flex_1().h_full().bg(left_fill))
+                                .child(
+                                    div()
+                                        .w(px(3.0))
+                                        .h(px(6.0))
+                                        .mt(px(1.5))
+                                        .rounded(px(1.5))
+                                        .bg(calibrated_rgb(0x38BDF8)),
+                                )
+                                .child(div().flex_1().h_full().bg(right_fill)),
+                        ),
+                )
+        };
+
+        let build_live_capsule = || {
+            if both_channels_muted {
+                return h_flex()
+                    .flex_shrink_0()
+                    .px(crate::typography::spx(7.0))
+                    .py(crate::typography::spx(4.0))
+                    .gap(crate::typography::spx(4.0))
+                    .items_center()
+                    .rounded(px(8.0))
+                    .bg(pal.surface_elevated)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .child(lucide_svg("eye-off", 12.0).text_color(pal.text_muted))
+                    .child(
+                        div()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(i18n::t("keycast.bothMutedShort")),
+                    );
+            }
+
+            let kb_capsule = h_flex()
                 .flex_shrink_0()
                 .px(crate::typography::spx(7.0))
                 .py(crate::typography::spx(4.0))
@@ -314,17 +391,20 @@ impl SettingsAppView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(crate::typography::spx(cap_pad_x))
+                        .px(crate::typography::spx(cap_pad_x * 0.6))
                         .py(crate::typography::spx(cap_pad_y))
-                        .rounded(px(5.0))
-                        .bg(hex_alpha(0xFFFFFF, 0x16))
-                        .border_1()
-                        .border_color(hex_alpha(0xFFFFFF, 0x26))
                         .text_size(crate::typography::fpx(preview_font))
                         .font_weight(FontWeight::BOLD)
                         .text_color(key_fg)
                         .child("K"),
-                )
+                );
+
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(crate::typography::spx(5.0))
+                .when(show_keyboard, |row| row.child(kb_capsule))
+                .when(show_mouse, |row| row.child(build_mini_mouse_capsule()))
         };
 
         // Quiet Precision 3x3 九宫格锚点单元格渲染：
@@ -652,10 +732,21 @@ impl SettingsAppView {
                                     .flex_shrink_0()
                                     .primary()
                                     .icon(t3k_btn_icon("play"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if both_channels_muted {
+                                            this.toast_text = Some((
+                                                i18n::t_str("keycast.testBothMutedToast"),
+                                                false,
+                                            ));
+                                            cx.notify();
+                                            return;
+                                        }
                                         this.invoke_host_action(
                                             "keycast.trigger",
-                                            json!({}),
+                                            json!({
+                                                "showKeyboard": show_keyboard,
+                                                "showMouse": show_mouse,
+                                            }),
                                             i18n::tr_zh_str("已在桌面触发按键回显实时测试"),
                                             cx,
                                         );
@@ -678,19 +769,64 @@ impl SettingsAppView {
                             ),
                     ),
             )
+            // 当「键盘回显」与「鼠标回显」两个子开关均关闭时，展示清晰非阻塞轻提示（不关闭功能模块总开关）
+            .when(both_channels_muted, |card| {
+                card.child(
+                    h_dir()
+                        .w_full()
+                        .min_w_0()
+                        .px(crate::typography::spx(12.0))
+                        .py(crate::typography::spx(9.0))
+                        .gap(crate::typography::spx(8.0))
+                        .items_center()
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_strong)
+                        .child(
+                            lucide_svg("info", 14.0)
+                                .flex_shrink_0()
+                                .text_color(pal.accent_text),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_start_dir()
+                                .whitespace_normal()
+                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_secondary)
+                                .child(i18n::t("keycast.bothChannelsMutedTip")),
+                        ),
+                )
+            })
             // 真实物理比例阳极氧化铝合金显示器：3x3 九宫格交互式锚点定位沙盘
             .child({
                 let (pw, ph) = crate::window_shell::primary_monitor_physical_resolution();
-                let max_mon_w = if is_narrow { 380.0 } else { 520.0 };
-                let max_mon_h = if is_narrow { 236.0 } else { 296.0 };
-                let (mon_w, mon_h) = compute_monitor_mockup_size(pw, ph, max_mon_w, max_mon_h);
+                let stage_layout = crate::responsive_primitives::solve_monitor_stage_layout(
+                    card_container_w,
+                    pw,
+                    ph,
+                    520.0,
+                    200.0,
+                    296.0,
+                    10.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                );
+                let (mon_w, mon_h) = (
+                    stage_layout.stage_inner_width.round().max(160.0),
+                    stage_layout.stage_inner_height.round().max(100.0),
+                );
                 let aspect = format_monitor_aspect_badge(pw, ph);
                 let caption = Some(i18n::tr_zh_fmt_str(
                     "主显示器比例 · {{pw}}×{{ph}} ({{aspect}})",
                     &[
                         ("pw", &format!("{}", pw)),
                         ("ph", &format!("{}", ph)),
-                        ("aspect", &format!("{}", aspect)),
+                        ("aspect", &aspect.to_string()),
                     ],
                 ));
                 let mut grid_rows = Vec::with_capacity(KEYCAST_NINE_GRID_ROWS.len());
@@ -838,9 +974,22 @@ impl SettingsAppView {
                     .flex_wrap()
                     .items_center()
                     .child(micro_tag(
+                        if show_keyboard && show_mouse {
+                            i18n::t_str("keycast.channelSummaryBoth")
+                        } else if show_keyboard {
+                            i18n::t_str("keycast.channelSummaryKeyboardOnly")
+                        } else if show_mouse {
+                            i18n::t_str("keycast.channelSummaryMouseOnly")
+                        } else {
+                            i18n::t_str("keycast.bothMutedShort")
+                        },
+                        !both_channels_muted,
+                        pal,
+                    ))
+                    .child(micro_tag(
                         i18n::tr_zh_fmt_str(
                             "位置：{{cur_pos_label}}",
-                            &[("cur_pos_label", &format!("{}", cur_pos_label))],
+                            &[("cur_pos_label", &cur_pos_label.to_string())],
                         ),
                         true,
                         pal,
@@ -957,7 +1106,7 @@ impl SettingsAppView {
                             && mod_txt_str.eq_ignore_ascii_case(pre.mod_text);
                         let p_bg_hex = parse_hex_color(pre.bg).unwrap_or(0x1C1C22);
                         let p_txt_hex = if pre.text.eq_ignore_ascii_case("auto") {
-                            accent_hex
+                            contrast_text_hex_for_bg(p_bg_hex)
                         } else {
                             parse_hex_color(pre.text).unwrap_or(0xFFFFFF)
                         };

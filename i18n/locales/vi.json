@@ -151,7 +151,7 @@
     "title": "Chung",
     "behavior": "Hành vi hệ thống",
     "autoStart": "Tự động khởi chạy",
-    "autoStartDesc": "Khởi chạy ngầm với quyền Quản trị viên sau 10 giây khi hệ thống ổn định (Không tranh chấp I/O)",
+    "autoStartDesc": "Khởi chạy lõi nhẹ vào khay hệ thống sau 3 giây khi đăng nhập, giãn tải các tác vụ nền (không tranh chấp I/O)",
     "runAsAdmin": "Chạy với quyền quản trị viên",
     "runAsAdminDesc": "Mặc định chạy với đặc quyền Quản trị viên để xử lý cử chỉ, phím tắt và lấy mã màu trên mọi cửa sổ.",
     "runAsAdminActive": "Đang chạy với quyền quản trị viên",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC tích hợp (Khuyên dùng)",
     "uiFontSystem": "Mặc định hệ thống (Windows)",
     "updateMirrorEnabled": "Bật máy chủ gương CDN chính thức để tăng tốc cập nhật",
-    "updateMirrorEnabledDesc": "Tự động chọn nguồn nhanh hơn giữa máy chủ gương Cloudflare R2 chính thức và GitHub Releases, luôn kiểm tra cục bộ mã SHA-256 chính thức và chữ ký số sau khi tải"
+    "updateMirrorEnabledDesc": "Tự động chọn máy chủ gương khu vực chính thức nhanh nhất và GitHub Releases, luôn xác minh cục bộ chữ ký Ed25519 và mã SHA-256 chính thức sau khi tải"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Áp dụng cho thanh công cụ chụp ảnh, quay màn hình, chụp cuộn và menu chuột phải của ảnh ghim; Nền đặc thuần cho độ tương phản cao nhất trên cửa sổ tối, còn Kính mờ quang học tạo hiệu ứng khúc xạ tán sắc sáng dịu (không ảnh hưởng đến cửa sổ cài đặt chính)",
     "floatingOverlayStyleSolid": "Nền đặc thuần (Mặc định)",
     "floatingOverlayStyleFrosted": "Kính mờ quang học",
+    "hideAnnotatorToolbarInCapture": "Ẩn thanh công cụ chú thích màn hình khi chụp/quay",
+    "hideAnnotatorToolbarInCaptureDesc": "Chỉ ẩn thanh công cụ chú thích nổi khỏi phần mềm chụp/quay bên thứ ba, luôn giữ nét vẽ hiển thị rõ trong ảnh và video (mặc định tắt)",
+    "hideGestureTrailInCapture": "Ẩn vệt cử chỉ chuột khi chụp/quay màn hình",
+    "hideGestureTrailInCaptureDesc": "Loại bỏ vệt cử chỉ chuột và tín hiệu vùng cạnh khỏi video quay màn hình, chia sẻ màn hình và ảnh chụp bên thứ ba (mặc định tắt)",
+    "hideCaptureAndAssistOverlaysInCapture": "Ẩn thanh công cụ chụp và lớp phủ hỗ trợ khi chụp/quay",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Loại bỏ thanh công cụ chụp ảnh, thẻ gợi ý phím tắt, thanh ghim ảnh, hiển thị phím bấm và thông báo nổi khỏi ảnh chụp/video bên thứ ba (mặc định tắt)",
     "pinShortcutsTitle": "Điều khiển ảnh ghim toàn cục",
     "reuseCaptureWatermark": "Dùng lại cài đặt hình mờ ảnh chụp trong Studio",
     "reuseCaptureWatermarkDesc": "Tự động áp dụng cấu hình hình mờ ảnh chụp màn hình ở trên mà không cần duy trì biểu mẫu trùng lặp",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Trượt",
     "animOptPop": "Bật nổi",
     "animOptFade": "Hiện dần",
-    "animOptNone": "Không"
+    "animOptNone": "Không",
+    "showMouse": "Hiển thị thao tác chuột (chuột vector)",
+    "showMouseDesc": "Hiển thị nhấn chuột trái, phải, giữa và cuộn lên/xuống bằng biểu tượng chuột vector trực quan.",
+    "bothMutedShort": "Đều đang tắt",
+    "bothChannelsMutedTip": "Cả hiển thị bàn phím và chuột hiện đều đang tắt. Lớp phủ sẽ im lặng trong khi mô-đun vẫn bật; hãy bật một trong hai để tiếp tục.",
+    "testBothMutedToast": "Cả hiển thị bàn phím và chuột đều đang tắt. Hãy bật ít nhất một mục để thử nghiệm.",
+    "channelSummaryBoth": "Kênh: Bàn phím + Chuột",
+    "channelSummaryKeyboardOnly": "Kênh: Chỉ bàn phím",
+    "channelSummaryMouseOnly": "Kênh: Chỉ chuột"
   },
   "quicklook": {
     "emptyTitle": "Chọn một tệp trong File Explorer và nhấn Space",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Dòng phổ giao hưởng",
     "schema_0208": "Theo màu nhấn chủ đề",
     "schema_0209": "Tự động khởi động khi khởi động",
-    "schema_0210": "Nằm im lặng trong khay hệ thống sau khi đăng nhập, trì hoãn 10 giây mà không có quyền ưu tiên I/O đĩa",
+    "schema_0210": "Khởi chạy lõi nhẹ vào khay hệ thống sau 3 giây khi đăng nhập và giãn tải tác vụ nền",
     "schema_0211": "Chạy với quyền quản trị viên",
     "schema_0212": "Giữ phím tắt và cử chỉ hoạt động trên các cửa sổ quyền quản trị (khởi động lại khi chuyển đổi; nếu bộ gõ IME bên thứ ba dạng hook không thể gõ chữ do cách ly UIPI, hãy tắt mục này và khởi động lại với quyền thường)",
     "schema_0213": "Đóng cửa sổ cài đặt và thu nhỏ nó vào khay",

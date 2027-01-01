@@ -8,6 +8,22 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use super::*;
+use crate::ipc_errors::friendly_backend_error;
+
+fn extract_backup_error_str(val: &Value) -> Option<&str> {
+    val.get("errorMessage")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            val.get("error").and_then(|e| {
+                e.as_str()
+                    .or_else(|| e.get("message").and_then(Value::as_str))
+                    .or_else(|| e.get("code").and_then(Value::as_str))
+            })
+        })
+        .or_else(|| val.get("errorCode").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
 
 impl SettingsAppView {
     /// 独立「备份与同步」一级设置页工作台 (`backup`)
@@ -182,6 +198,187 @@ impl SettingsAppView {
             }))
             .child(hero_strip)
             .child(cloud_card)
+    }
+
+    /// 消费本地单文件 .t3kpack 导出 / 预览解析 / 导入还原异步结果（外迁自 backup.rs 守住单文件行数上限）
+    pub(in crate::views::settings_view) fn handle_backup_async_action(
+        &mut self,
+        tag: &str,
+        val: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.backup_local_busy = false;
+        let cancelled = val
+            .get("cancelled")
+            .or_else(|| val.get("canceled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if cancelled {
+            return;
+        }
+
+        match tag {
+            "_backup_export_local" => {
+                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+                if ok {
+                    let raw_name = val
+                        .get("snapshotName")
+                        .or_else(|| val.get("filePath"))
+                        .or_else(|| val.get("path"))
+                        .or_else(|| val.get("selectedPath"))
+                        .and_then(Value::as_str)
+                        .map(super::backup::extract_file_basename)
+                        .unwrap_or(".t3kpack");
+                    let bytes = val
+                        .get("bytesTransferred")
+                        .or_else(|| val.get("bytesWritten"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let msg = if bytes > 0 {
+                        i18n::tr_zh_fmt_str(
+                            "本地备份包已导出：{{name}}（{{size}}）",
+                            &[
+                                ("name", raw_name),
+                                ("size", &format_bytes_human(bytes)),
+                            ],
+                        )
+                    } else {
+                        i18n::tr_zh_fmt_str("本地备份包已导出：{{name}}", &[("name", raw_name)])
+                    };
+                    self.toast_text = Some((msg, false));
+                } else {
+                    let err = extract_backup_error_str(val)
+                        .map(friendly_backend_error)
+                        .unwrap_or_else(|| i18n::tr_zh_str("导出本地备份包失败"));
+                    self.toast_text = Some((err, true));
+                }
+            }
+            "_backup_inspect_local" => {
+                let requires_pass = val
+                    .get("requiresPassphrase")
+                    .and_then(Value::as_bool)
+                    .or_else(|| {
+                        val.get("summary")
+                            .and_then(|s| s.get("requiresPassphrase"))
+                            .and_then(Value::as_bool)
+                    })
+                    .unwrap_or(false);
+                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+                let file_path = val
+                    .get("filePath")
+                    .or_else(|| val.get("path"))
+                    .or_else(|| val.get("selectedPath"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+
+                if requires_pass {
+                    let was_prompting_same = self.backup_local_requires_passphrase
+                        && self.backup_local_inspect_path.as_deref() == file_path.as_deref();
+                    if let Some(p) = file_path {
+                        self.backup_local_inspect_path = Some(p);
+                    }
+                    self.backup_local_requires_passphrase = true;
+                    self.backup_local_inspect_summary = val.get("summary").cloned();
+                    if was_prompting_same {
+                        let err = extract_backup_error_str(val)
+                            .map(friendly_backend_error)
+                            .unwrap_or_else(|| i18n::tr_zh_str("解密口令校验失败，请重新输入"));
+                        self.toast_text = Some((err, true));
+                    } else {
+                        self.toast_text = Some((
+                            i18n::tr_zh_str("已选中加密备份包，请输入解密口令后预览内容"),
+                            false,
+                        ));
+                    }
+                } else if ok {
+                    if let Some(p) = file_path {
+                        self.backup_local_inspect_path = Some(p);
+                    }
+                    self.backup_local_requires_passphrase = false;
+                    self.backup_local_inspect_summary = val.get("summary").cloned();
+                    self.toast_text = Some((
+                        i18n::tr_zh_str("备份包核验通过，请确认上方勾选范围后点击还原"),
+                        false,
+                    ));
+                } else {
+                    let err = extract_backup_error_str(val)
+                        .map(friendly_backend_error)
+                        .unwrap_or_else(|| i18n::tr_zh_str("读取本地备份包失败"));
+                    self.toast_text = Some((err, true));
+                }
+            }
+            "_backup_import_local" => {
+                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+                if ok {
+                    let scripts = val
+                        .get("restoredGestureScripts")
+                        .or_else(|| val.get("scriptsRestored"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let todos = val
+                        .get("restoredTodoTasks")
+                        .or_else(|| val.get("todoRestored"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let clips = val
+                        .get("restoredClipboardItems")
+                        .or_else(|| val.get("clipboardRestoredItems"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let workflows = val
+                        .get("restoredWorkflows")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let te_rules = val
+                        .get("restoredTextExpanderRules")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let secrets = val
+                        .get("restoredApiSecrets")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let mut msg = i18n::tr_zh_fmt_str(
+                        "备份包还原完成（脚本 {{scripts}} / 待办 {{todos}} / 剪贴板 {{clips}}），已自动留存恢复前保险备份",
+                        &[
+                            ("scripts", &scripts.to_string()),
+                            ("todos", &todos.to_string()),
+                            ("clips", &clips.to_string()),
+                        ],
+                    );
+                    if workflows > 0 || te_rules > 0 || secrets > 0 {
+                        let wf_s = workflows.to_string();
+                        let te_s = te_rules.to_string();
+                        let sec_s = secrets.to_string();
+                        msg.push_str(" · ");
+                        msg.push_str(&crate::views::settings_view::fmt_bilingual(
+                            "动作流 {{wf}} / 短语 {{te}} / 密钥 {{sec}}",
+                            "Workflows {{wf}} / Expander {{te}} / Secrets {{sec}}",
+                            &[("wf", &wf_s), ("te", &te_s), ("sec", &sec_s)],
+                        ));
+                    }
+                    self.toast_text = Some((msg, false));
+                    self.backup_local_inspect_path = None;
+                    self.backup_local_inspect_summary = None;
+                    self.backup_local_requires_passphrase = false;
+                    if let Some(inp) = self.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
+                        inp.update(cx, |st, cx| st.set_value("", window, cx));
+                    }
+                    self.reload_all_domains_for_config_changed(cx);
+                } else {
+                    let err = extract_backup_error_str(val)
+                        .map(friendly_backend_error)
+                        .unwrap_or_else(|| i18n::tr_zh_str("导入还原本地备份包失败"));
+                    self.toast_text = Some((err, true));
+                }
+            }
+            "_backup_now_done" | "_backup_sync_done" => {
+                self.handle_backup_sync_action(tag, val, cx);
+            }
+            _ => {}
+        }
     }
 }
 

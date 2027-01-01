@@ -34,7 +34,7 @@ impl SettingsAppView {
         let hw = self.perf_profile.get("hardware");
         let budgets = self.perf_profile.get("budgets");
 
-        let mem_tier_raw = hw.and_then(|h| h.get("memoryTier")).and_then(Value::as_str).unwrap_or("standard");
+        let mem_tier_raw = hw.and_then(|h| h.get("memoryTier")).and_then(Value::as_str).unwrap_or("balanced");
         let total_gb = hw.and_then(|h| h.get("totalMemoryGB")).and_then(Value::as_f64).unwrap_or(0.0);
         let storage_raw = hw.and_then(|h| h.get("storageType")).and_then(Value::as_str).unwrap_or("ssd");
         let app_data_hdd = hw.and_then(|h| h.get("appDataOnHdd")).and_then(Value::as_bool).unwrap_or(false);
@@ -44,13 +44,13 @@ impl SettingsAppView {
         let vram_mb = hw.and_then(|h| h.get("dedicatedVramMB")).and_then(Value::as_u64).unwrap_or(0);
 
         let pin_budget_mb = budgets.and_then(|b| b.get("pinHotPixelBudgetMB")).and_then(Value::as_u64).unwrap_or(96);
-        let hist_budget_mb = budgets.and_then(|b| b.get("captureHistoryMaxMemoryMB")).and_then(Value::as_u64).unwrap_or(64);
+        let hist_budget_mb = budgets.and_then(|b| b.get("captureHistoryMaxMemoryMB")).and_then(Value::as_u64).unwrap_or(32);
         let ocr_idle_sec = budgets.and_then(|b| b.get("ocrWorkerIdleExitSec")).and_then(Value::as_u64).unwrap_or(180);
-        let clip_idle_min = budgets.and_then(|b| b.get("clipboardIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(15);
-        let idle_ws_mb = budgets.and_then(|b| b.get("idlePrivateWsWatermarkMB")).and_then(Value::as_u64).unwrap_or(64);
+        let clip_idle_min = budgets.and_then(|b| b.get("clipboardIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(5);
+        let idle_ws_mb = budgets.and_then(|b| b.get("idlePrivateWsWatermarkMB")).and_then(Value::as_u64).unwrap_or(14);
         let hdd_guard = budgets.and_then(|b| b.get("hddPagefileGuardActive")).and_then(Value::as_bool).unwrap_or(false);
-        let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(true);
-        let inpaint_side = budgets.and_then(|b| b.get("inpaintMaxInferSide")).and_then(Value::as_u64).unwrap_or(1024);
+        let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(false);
+        let inpaint_side = budgets.and_then(|b| b.get("inpaintMaxInferSide")).and_then(Value::as_u64).unwrap_or(256);
         let reduced_gpu = hw
             .and_then(|h| {
                 h.get("reducedGpuEffects")
@@ -87,11 +87,11 @@ impl SettingsAppView {
         let gpui_ql_destroy_ssd_sec = budgets
             .and_then(|b| b.get("gpuiQuickLookIdleDestroySsdSec"))
             .and_then(Value::as_u64)
-            .unwrap_or(60);
+            .unwrap_or(45);
         let gpui_ql_destroy_hdd_sec = budgets
             .and_then(|b| b.get("gpuiQuickLookIdleDestroyHddSec"))
             .and_then(Value::as_u64)
-            .unwrap_or(180);
+            .unwrap_or(120);
 
         // 实时联动用户设置域（严格对齐 search.memoryMode 真实后端协议：full_resident / idle_trim / idle_stop）
         let search_dom = self.domains.get("search");
@@ -287,7 +287,24 @@ impl SettingsAppView {
         let eff_popup_destroy_sec = if use_hdd_tier { gpui_popup_destroy_hdd_sec } else { gpui_popup_destroy_ssd_sec };
         let eff_search_destroy_sec = if use_hdd_tier { gpui_search_destroy_hdd_sec } else { gpui_search_destroy_ssd_sec };
         let eff_ql_destroy_sec = if use_hdd_tier { gpui_ql_destroy_hdd_sec } else { gpui_ql_destroy_ssd_sec };
-        let gpui_exit_hint = i18n::tr_zh_fmt_str("{{time}}自动归零", &[("time", &format!("{}", format_duration_zh(eff_idle_exit_sec)))]);
+        let overlay_idle_release_sec = budgets
+            .and_then(|b| b.get("overlayCompositorIdleReleaseSec"))
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                budgets
+                    .and_then(|b| b.get("overlayCompositorIdleReleaseMs"))
+                    .and_then(Value::as_u64)
+                    .filter(|&v| v > 0)
+                    .map(|ms| ms.div_ceil(1000))
+            })
+            .unwrap_or(match host_mem_tier {
+                crate::memory_governor::MemoryTier::Constrained => 15,
+                crate::memory_governor::MemoryTier::Balanced => 25,
+                crate::memory_governor::MemoryTier::HighCapacity => 45,
+            });
+        let overlay_release_hint = format_duration_zh(overlay_idle_release_sec);
+        let gpui_exit_hint = i18n::tr_zh_fmt_str("{{time}}自动归零", &[("time", &format_duration_zh(eff_idle_exit_sec).to_string())]);
         let popup_destroy_hint = format_duration_zh(eff_popup_destroy_sec);
         let search_gpui_destroy_hint = format_duration_zh(eff_search_destroy_sec);
         let ql_gpui_destroy_hint = format_duration_zh(eff_ql_destroy_sec);
@@ -311,7 +328,7 @@ impl SettingsAppView {
                 desc: if is_warm_standby {
                     i18n::tr_zh_str("当前为「极速热待命」模式：所有窗口关闭后销毁显存帧缓冲并修剪工作集，仅留空壳宿主换取 <35ms 瞬开")
                 } else {
-                    i18n::tr_zh_fmt_str("当前为「智能退场归零」模式：全部窗口关闭并静置后自动优雅退场（{{gpui_exit_hint}}），后台界面内存归 0.0 MB", &[("gpui_exit_hint", &format!("{}", gpui_exit_hint))])
+                    i18n::tr_zh_fmt_str("当前为「智能退场归零」模式：全部窗口关闭并静置后自动优雅退场（{{gpui_exit_hint}}），后台界面内存归 0.0 MB", &[("gpui_exit_hint", &gpui_exit_hint.to_string())])
                 },
                 param_badge: if is_warm_standby {
                     i18n::tr_zh_str("热待命 · <35ms")
@@ -324,8 +341,12 @@ impl SettingsAppView {
                 layer: "core",
                 mech: "release_on_close",
                 title: i18n::tr_zh_str("浮窗 SwapChain 精准销毁与重图瞬释"),
-                desc: i18n::tr_zh_fmt_str("托盘与超级面板隐藏 {{popup_destroy_hint}} 后自动销毁 D3D11 SwapChain；离开截图历史或隐藏搜索后分层温瘦身并按需释放纹理（当前宿主：{{gpui_ws}} MB）", &[("popup_destroy_hint", &format!("{}", popup_destroy_hint)), ("gpui_ws", &format!("{:.1}", gpui_ws))]),
-                param_badge: i18n::tr_zh_fmt_str("浮窗 {{popup_destroy_hint}} 销毁", &[("popup_destroy_hint", &format!("{}", popup_destroy_hint))]),
+                desc: i18n::tr_zh_fmt_str("托盘与超级面板隐藏 {{popup_destroy_hint}} 后自动销毁 D3D11 SwapChain；离开截图历史或隐藏搜索后分层温瘦身并按需释放纹理（当前宿主：{{gpui_ws}} MB）", &[("popup_destroy_hint", &popup_destroy_hint.to_string()), ("gpui_ws", &format!("{:.1}", gpui_ws))]),
+                param_badge: format!(
+                    "{} · DComp {}",
+                    i18n::tr_zh_fmt_str("浮窗 {{popup_destroy_hint}} 销毁", &[("popup_destroy_hint", &popup_destroy_hint.to_string())]),
+                    overlay_release_hint
+                ),
                 nav_target: Some(("general", "", i18n::tr_zh_str("渲染引擎"))),
             },
             PerfPolicyItem {
@@ -361,8 +382,8 @@ impl SettingsAppView {
                 layer: "search_files",
                 mech: "on_demand",
                 title: i18n::tr_zh_str("搜索服务 DEMAND_START 按需冷启"),
-                desc: i18n::tr_zh_fmt_str("开机与常规驻留绝不自启搜索服务，仅在显式呼出搜索时按需启动；当前索引内存治理策略：{{search_mem_zh}}", &[("search_mem_zh", &format!("{}", search_mem_zh))]),
-                param_badge: i18n::tr_zh_fmt_str("按需启动 · {{search_mem_zh}}", &[("search_mem_zh", &format!("{}", search_mem_zh))]),
+                desc: i18n::tr_zh_fmt_str("开机与常规驻留绝不自启搜索服务，仅在显式呼出搜索时按需启动；当前索引内存治理策略：{{search_mem_zh}}", &[("search_mem_zh", &search_mem_zh.to_string())]),
+                param_badge: i18n::tr_zh_fmt_str("按需启动 · {{search_mem_zh}}", &[("search_mem_zh", &search_mem_zh.to_string())]),
                 nav_target: Some(("search", "service", i18n::tr_zh_str("搜索设置"))),
             },
             PerfPolicyItem {
@@ -372,12 +393,12 @@ impl SettingsAppView {
                 desc: if search_resident {
                     i18n::tr_zh_str("已开启窗口热驻留：毫秒级瞬时弹出，隐藏时仅释放图标与结果缓存，保留窗口壳体")
                 } else {
-                    i18n::tr_zh_fmt_str("搜索窗口隐藏时立即卸下图标纹理，静置 {{search_gpui_destroy_hint}} 后销毁 GPU 帧缓冲（GPUI 重建仅 ~30ms）", &[("search_gpui_destroy_hint", &format!("{}", search_gpui_destroy_hint))])
+                    i18n::tr_zh_fmt_str("搜索窗口隐藏时立即卸下图标纹理，静置 {{search_gpui_destroy_hint}} 后销毁 GPU 帧缓冲（GPUI 重建仅 ~30ms）", &[("search_gpui_destroy_hint", &search_gpui_destroy_hint.to_string())])
                 },
                 param_badge: if search_resident {
                     i18n::tr_zh_str("热驻留开启")
                 } else {
-                    i18n::tr_zh_fmt_str("{{search_gpui_destroy_hint}} 销毁", &[("search_gpui_destroy_hint", &format!("{}", search_gpui_destroy_hint))])
+                    i18n::tr_zh_fmt_str("{{search_gpui_destroy_hint}} 销毁", &[("search_gpui_destroy_hint", &search_gpui_destroy_hint.to_string())])
                 },
                 nav_target: Some(("search", "service", i18n::tr_zh_str("窗口策略"))),
             },
@@ -385,8 +406,8 @@ impl SettingsAppView {
                 layer: "search_files",
                 mech: "release_on_close",
                 title: i18n::tr_zh_str("QuickLook 空格快速预览即用即释"),
-                desc: i18n::tr_zh_fmt_str("按空格瞬间按需解码预览目标，关闭悬浮预览窗后立即释放解码缓冲，静置 {{ql_gpui_destroy_hint}} 销毁 GPU 渲染实例", &[("ql_gpui_destroy_hint", &format!("{}", ql_gpui_destroy_hint))]),
-                param_badge: i18n::tr_zh_fmt_str("静置 {{ql_gpui_destroy_hint}} 销毁", &[("ql_gpui_destroy_hint", &format!("{}", ql_gpui_destroy_hint))]),
+                desc: i18n::tr_zh_fmt_str("按空格瞬间按需解码预览目标，关闭悬浮预览窗后立即释放解码缓冲，静置 {{ql_gpui_destroy_hint}} 销毁 GPU 渲染实例", &[("ql_gpui_destroy_hint", &ql_gpui_destroy_hint.to_string())]),
+                param_badge: i18n::tr_zh_fmt_str("静置 {{ql_gpui_destroy_hint}} 销毁", &[("ql_gpui_destroy_hint", &ql_gpui_destroy_hint.to_string())]),
                 nav_target: Some(("plugins", "", i18n::tr_zh_str("模块管理"))),
             },
             PerfPolicyItem {
@@ -463,7 +484,7 @@ impl SettingsAppView {
                 layer: "ai_ocr",
                 mech: "budget_cap",
                 title: i18n::tr_zh_str("MI-GAN 智能消除推理分辨率与 DirectML 预算"),
-                desc: i18n::tr_zh_fmt_str("根据本机显卡显存自动决策推理通道：{{path}}，最大推理边长封顶 {{inpaint_side}} px 防显存溢出", &[("path", &format!("{}", if inpaint_dml { i18n::tr_zh_str("DirectML GPU 硬件加速") } else { i18n::tr_zh_str("CPU 稳态回退模式") })), ("inpaint_side", &format!("{}", inpaint_side))]),
+                desc: i18n::tr_zh_fmt_str("根据本机显卡显存自动决策推理通道：{{path}}，最大推理边长封顶 {{inpaint_side}} px 防显存溢出", &[("path", &(if inpaint_dml { i18n::tr_zh_str("DirectML GPU 硬件加速") } else { i18n::tr_zh_str("CPU 稳态回退模式") }).to_string()), ("inpaint_side", &format!("{}", inpaint_side))]),
                 param_badge: format!("{} · ≤{inpaint_side}px", if inpaint_dml { "DirectML" } else { "CPU" }),
                 nav_target: Some(("ocr", "recognize", i18n::tr_zh_str("智能消除"))),
             },
@@ -1201,7 +1222,7 @@ impl SettingsAppView {
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .text_start_dir()
-                                                    .child(i18n::tr_zh_fmt_str("自动适配硬件画像（SSD {{time}} / HDD {{time_2}}）：短时间内连续呼出保持 15ms 热复用，全部界面关闭并静置超期后优雅退出，连同显卡驱动堆一并归 0.0 MB", &[("time", &format!("{}", format_duration_zh(gpui_idle_exit_ssd_sec))), ("time_2", &format!("{}", format_duration_zh(gpui_idle_exit_hdd_sec)))])),
+                                                    .child(i18n::tr_zh_fmt_str("自动适配硬件画像（SSD {{time}} / HDD {{time_2}}）：短时间内连续呼出保持 15ms 热复用，全部界面关闭并静置超期后优雅退出，连同显卡驱动堆一并归 0.0 MB", &[("time", &format_duration_zh(gpui_idle_exit_ssd_sec).to_string()), ("time_2", &format_duration_zh(gpui_idle_exit_hdd_sec).to_string())])),
                                             ),
                                     ),
                             ),

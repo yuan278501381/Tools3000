@@ -507,6 +507,7 @@ pub fn fit_polyline_to_box(
 }
 
 /// 按弧长进度 `progress ∈ [0, 1]` 截取折线前缀，并返回 `(截取点集, 前沿坐标, 前沿切线单位向量)`
+#[allow(clippy::type_complexity)]
 pub fn sample_polyline_progress_with_tangent(
     pts: &[(f32, f32)],
     progress: f32,
@@ -718,6 +719,7 @@ fn paint_directional_arrowhead(
 }
 
 /// 精致圆润的屏幕边缘发光感应条（内嵌在微缩画布边缘，带柔和外光晕，告别画布外丑陋大胶囊）
+#[allow(clippy::too_many_arguments)]
 fn paint_edge_sensor_bar(
     window: &mut Window,
     edge: GestureEdge,
@@ -954,7 +956,7 @@ fn paint_gesture_canvas_frame(
                             } else {
                                 1.0
                             };
-                            let start_pulse = (delta >= 0.08 && delta < 0.34).then(|| ((delta - 0.08) / 0.26).clamp(0.0, 1.0));
+                            let start_pulse = (0.08..0.34).contains(&delta).then(|| ((delta - 0.08) / 0.26).clamp(0.0, 1.0));
                             let bloom = (delta >= 0.68).then(|| ((delta - 0.68) / 0.20).clamp(0.0, 1.0));
                             paint_stroke_in_rect(
                                 window,
@@ -1001,8 +1003,8 @@ fn paint_gesture_canvas_frame(
                                 1.0
                             };
                             let start_pulse = (delta < 0.24).then(|| (delta / 0.24).clamp(0.0, 1.0));
-                            let bloom = (delta >= 0.50 && delta < 0.68).then(|| ((delta - 0.50) / 0.18).clamp(0.0, 1.0));
-                            let suffix_phase = if delta >= 0.52 && delta <= 0.92 {
+                            let bloom = (0.50..0.68).contains(&delta).then(|| ((delta - 0.50) / 0.18).clamp(0.0, 1.0));
+                            let suffix_phase = if (0.52..=0.92).contains(&delta) {
                                 ((delta - 0.52) / 0.40).clamp(0.0, 1.0)
                             } else {
                                 0.0
@@ -1114,7 +1116,7 @@ fn paint_gesture_canvas_frame(
                             } else {
                                 1.0
                             };
-                            let suffix_phase = if delta >= 0.54 && delta <= 0.92 {
+                            let suffix_phase = if (0.54..=0.92).contains(&delta) {
                                 ((delta - 0.54) / 0.38).clamp(0.0, 1.0)
                             } else {
                                 0.0
@@ -1715,12 +1717,11 @@ pub fn recognize_sandbox_stroke(points: &[(f32, f32)], min_segment_px: f32) -> S
     let merge_adjacent = |items: Vec<(&'static str, f32)>| -> Vec<(&'static str, f32)> {
         let mut merged: Vec<(&'static str, f32)> = Vec::new();
         for (tok, len) in items {
-            if let Some(last) = merged.last_mut() {
-                if last.0 == tok {
+            if let Some(last) = merged.last_mut()
+                && last.0 == tok {
                     last.1 += len;
                     continue;
                 }
-            }
             merged.push((tok, len));
         }
         merged
@@ -1826,6 +1827,7 @@ fn paint_rounded_rect_fill(
 }
 
 /// 描边平滑圆角矩形
+#[allow(clippy::too_many_arguments)]
 fn paint_rounded_rect_stroke(
     window: &mut Window,
     x: f32,
@@ -2382,8 +2384,8 @@ mod tests {
         let fitted = fit_polyline_to_box(&pts, 64.0, 40.0, 10.0, 8.0);
         assert_eq!(fitted.len(), 3);
         for &(x, y) in &fitted {
-            assert!(x >= 9.9 && x <= 54.1);
-            assert!(y >= 7.9 && y <= 32.1);
+            assert!((9.9..=54.1).contains(&x));
+            assert!((7.9..=32.1).contains(&y));
         }
         let (mid_pts, tip) = sample_polyline_progress(&fitted, 0.5);
         assert!(mid_pts.len() >= 2);

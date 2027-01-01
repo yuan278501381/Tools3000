@@ -78,8 +78,15 @@ impl SettingsAppView {
             .to_string();
         let timeout_sec = tr
             .as_ref()
-            .and_then(|v| v.get("timeoutSec"))
-            .and_then(Value::as_i64)
+            .and_then(|v| {
+                v.get("timeoutSec")
+                    .and_then(Value::as_i64)
+                    .or_else(|| {
+                        v.get("timeoutMs")
+                            .and_then(Value::as_i64)
+                            .map(|ms| (ms / 1000).max(1))
+                    })
+            })
             .unwrap_or(15);
 
         let picker_open = self

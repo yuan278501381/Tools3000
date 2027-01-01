@@ -34,6 +34,7 @@ use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
+use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{
     current_surface_material, detect_system_dark_mode, hex_alpha, normalize_accent_id,
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
@@ -361,6 +362,7 @@ struct TrayPinGroupState {
     active_filter: i32,
     all_hidden: bool,
     next_available_group_id: i32,
+    max_group_id: i32,
     groups: Vec<TrayPinGroupEntry>,
     catalog: Vec<TrayPinGroupEntry>,
     palette_presets: Vec<TrayPinGroupPresetColor>,
@@ -374,6 +376,7 @@ impl Default for TrayPinGroupState {
             active_filter: -1,
             all_hidden: false,
             next_available_group_id: 1,
+            max_group_id: 32,
             groups: Vec::new(),
             catalog: Vec::new(),
             palette_presets: default_pin_palette_presets(),
@@ -453,6 +456,11 @@ enum TrayAsyncPatch {
     UpdateState(TrayUpdateBanner),
     Hotkeys(HashMap<String, String>),
     PinGroups(TrayPinGroupState),
+    PinGroupError(String),
+    TrayActionError {
+        msg: String,
+        reopen: bool,
+    },
     TogglePluginDone {
         id: String,
         aliases: Vec<String>,
@@ -469,6 +477,7 @@ enum TrayAsyncPatch {
     },
     ElevateFinished {
         ok: bool,
+        error: Option<String>,
     },
 }
 
@@ -630,6 +639,39 @@ fn parse_pin_group_entry(g: &Value) -> Option<TrayPinGroupEntry> {
     })
 }
 
+fn extract_tray_rpc_error(val: &Value) -> Option<String> {
+    if val.get("cancelled").or_else(|| val.get("canceled")).and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let ok_flag = val.get("success").or_else(|| val.get("ok")).and_then(Value::as_bool);
+    let err_raw = val
+        .get("error")
+        .and_then(|e| {
+            e.as_str().map(str::to_string).or_else(|| {
+                e.get("code").or_else(|| e.get("message")).and_then(Value::as_str).map(str::to_string)
+            })
+        })
+        .or_else(|| val.get("errorCode").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| val.get("errorMessage").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    if ok_flag == Some(false) || !err_raw.trim().is_empty() {
+        Some(if err_raw.trim().is_empty() {
+            i18n::t_or_str("", "操作未完成，请稍后重试", "The action did not complete. Please try again.")
+        } else {
+            friendly_backend_error(&err_raw)
+        })
+    } else {
+        None
+    }
+}
+
+fn is_valid_tray_pin_groups_payload(val: &Value) -> bool {
+    val.is_object()
+        && (val.get("groups").is_some()
+            || val.get("catalog").is_some()
+            || val.get("totalCount").is_some())
+}
+
 fn parse_pin_group_state(val: &Value) -> TrayPinGroupState {
     let Some(obj) = val.as_object() else {
         return TrayPinGroupState::default();
@@ -676,10 +718,8 @@ fn parse_pin_group_state(val: &Value) -> TrayPinGroupState {
         ungrouped_count: obj.get("ungroupedCount").and_then(Value::as_u64).unwrap_or(0) as usize,
         active_filter: obj.get("activeFilter").and_then(Value::as_i64).unwrap_or(-1) as i32,
         all_hidden: obj.get("allHidden").and_then(Value::as_bool).unwrap_or(false),
-        next_available_group_id: obj
-            .get("nextAvailableGroupId")
-            .and_then(Value::as_i64)
-            .unwrap_or(1) as i32,
+        next_available_group_id: obj.get("nextAvailableGroupId").and_then(Value::as_i64).unwrap_or(1) as i32,
+        max_group_id: obj.get("maxGroupId").and_then(Value::as_i64).unwrap_or(32).clamp(1, 32) as i32,
         groups,
         catalog,
         palette_presets,
@@ -752,14 +792,13 @@ fn parse_plugins_patch(val: &Value) -> Option<TrayAsyncPatch> {
         }
         let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
         let is_active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
-        if enabled && is_active {
-            if let Some(id) = p.get("id").and_then(Value::as_str) {
+        if enabled && is_active
+            && let Some(id) = p.get("id").and_then(Value::as_str) {
                 active.insert(id.to_string());
                 for a in expand_plugin_aliases(id) {
                     active.insert(a.to_string());
                 }
             }
-        }
     }
     Some(TrayAsyncPatch::Plugins {
         active,
@@ -871,8 +910,8 @@ fn parse_tray_snapshot_patches(val: &Value) -> Option<Vec<TrayAsyncPatch>> {
     {
         patches.push(r);
     }
-    if let Some(gen) = obj.get("general").and_then(parse_general_settings_patch) {
-        patches.push(gen);
+    if let Some(general) = obj.get("general").and_then(parse_general_settings_patch) {
+        patches.push(general);
     }
     if let Some(upd) = obj.get("updateState").and_then(parse_update_banner) {
         patches.push(TrayAsyncPatch::UpdateState(upd));
@@ -925,6 +964,7 @@ pub struct TrayMenuView {
     pin_name_draft: String,
     pin_skip_blur_commit: bool,
     pending_pin_confirm: Option<PendingPinConfirm>,
+    action_error: Option<String>,
     last_synced_height_dip: f32,
     last_synced_scale_bits: u32,
     last_locale_code: String,
@@ -1065,7 +1105,7 @@ impl TrayMenuView {
             active_plugins: default_active_plugins(),
             gesture_enabled: true,
             gesture_paused: false,
-            remote_boost_enabled: true,
+            remote_boost_enabled: false,
             screen_annotator_enabled: true,
             elevated: false,
             elevating: false,
@@ -1082,7 +1122,8 @@ impl TrayMenuView {
             pin_name_draft: String::new(),
             pin_skip_blur_commit: false,
             pending_pin_confirm: None,
-            last_synced_height_dip: TRAY_DEFAULT_HEIGHT_DIP,
+            action_error: None,
+            last_synced_height_dip: 0.0,
             last_synced_scale_bits: crate::typography::current_ui_scale_factor().to_bits(),
             last_locale_code: i18n::locale_code(),
             pending_patches,
@@ -1094,100 +1135,33 @@ impl TrayMenuView {
 
     /// 精确计算当前托盘菜单所需逻辑高度 (DIP)，驱动贴底向上无缝动态伸展，零截断零跳动
     pub fn desired_height_dip(&self) -> f32 {
-        let capture_active = self.active_plugins.contains("capture");
-        let search_active = self.active_plugins.contains("search");
-        let clipboard_active = self.active_plugins.contains("clipboard");
-        let todo_active = self.active_plugins.contains("todo");
-
-        let mut h = if probe_backdrop_capabilities().supports_win11_backdrop {
-            18.0
-        } else {
-            20.0
-        }; // 外壳 padding (9*2) + 非 Win11 软件边框 (2)
-        h += 30.0; // 顶栏
-        if self.update_banner.badge_visible
-            || (self.update_banner.has_update && self.update_banner.ready_to_install)
-        {
-            h += 54.0;
-        }
-        if self.pending_restart {
-            h += 42.0;
-        }
-
-        // Bento 控制舱：4 行 3 列 (4*29 + 3*4 = 128) + 1 行 2 列 (gap 4 + 30 = 34) + 槽内边距与边框 11 + 下间距 6
-        h += 179.0;
-
-        // 快捷动作列表
-        let mut action_rows = 1usize; // 偏好设置
-        if todo_active {
-            action_rows += 1;
-        }
-        if capture_active {
-            action_rows += 6;
-        }
-        if self.screen_annotator_enabled {
-            action_rows += 1;
-        }
-        if search_active {
-            action_rows += 1;
-        }
-        if clipboard_active {
-            action_rows += 1;
-        }
-        if self.remote_boost_enabled {
-            action_rows += 1;
-        }
-        h += 4.0 + (action_rows as f32) * 28.5 + (action_rows.saturating_sub(1) as f32) * 1.5;
-
-        // 贴图与分组 Bento 抽屉
-        if capture_active {
-            h += 5.0; // 顶部分隔线
-            h += 43.0; // 收起态 Bento 外框 + 触发头
-            if self.pin_expanded {
-                let st = &self.pin_groups;
-                let has_any = st.total_count > 0 || !st.groups.is_empty();
-                let is_group_selected = st.active_filter >= 1;
-                let show_meta_editor = is_group_selected || self.pin_customize_open;
-
-                h += 41.0; // 抽屉顶边分隔 + 内边距 + 顶部工具条（提示 + 样式 + 新建分组）
-                if has_any {
-                    let chip_count = 1
-                        + st.groups.len()
-                        + usize::from(st.ungrouped_count > 0 || st.active_filter == 0);
-                    let chip_rows = chip_count.div_ceil(4).clamp(1, 4);
-                    h += (chip_rows as f32) * 27.0 + 4.0;
-                }
-                if show_meta_editor {
-                    h += 10.0; // 分隔线与留白
-                    if !is_group_selected {
-                        let cat_len = st.editable_catalog().len().max(6);
-                        let target_rows = cat_len.div_ceil(6).clamp(1, 2);
-                        h += (target_rows as f32) * 25.0 + 4.0;
-                    }
-                    h += 32.0; // #id + 名称输入框 + 保存/重置按钮
-                    h += 24.0; // 12 色预设圆点色板
-                }
-                if is_group_selected {
-                    h += 33.0; // 整理本组 / 解散分组 / 关闭本组
-                }
-                if st.total_count > 0 {
-                    h += 33.0; // 整理全部 / 隐藏全部 / 关闭全部
-                }
-                if self.pending_pin_confirm.is_some() {
-                    h += 38.0; // 二次确认警示条
-                }
-            }
-        }
-
-        // 底栏（权限 + 退出）+ 抗舍入防滚动条余量
-        h += 43.0 + 2.0;
-        h.ceil()
+        compute_tray_desired_height_dip(
+            probe_backdrop_capabilities().supports_win11_backdrop,
+            self.active_plugins.contains("capture"),
+            self.active_plugins.contains("search"),
+            self.active_plugins.contains("clipboard"),
+            self.active_plugins.contains("todo"),
+            self.screen_annotator_enabled,
+            self.remote_boost_enabled,
+            self.update_banner.badge_visible
+                || (self.update_banner.has_update && self.update_banner.ready_to_install),
+            self.pending_restart,
+            self.pin_expanded,
+            self.pin_customize_open,
+            self.pending_pin_confirm.is_some(),
+            &self.pin_groups,
+        ) + if self.action_error.is_some() { 42.0 } else { 0.0 }
     }
 
     fn maybe_sync_tray_height(&mut self, cx: &mut Context<Self>) {
+        // 窗口尚未完成 ShowWindow 可见前绝不提前改写 `last_synced_height_dip`，
+        // 防止异步首帧 patch 返回时被静默丢弃缩放并永久投毒缓存高度。
+        if !is_own_window_visible(TRAY_WINDOW_TITLE) {
+            return;
+        }
         let target_h = self.desired_height_dip();
         let cur_scale_bits = crate::typography::current_ui_scale_factor().to_bits();
-        if (target_h - self.last_synced_height_dip).abs() < 2.0
+        if (target_h - self.last_synced_height_dip).abs() < 1.0
             && cur_scale_bits == self.last_synced_scale_bits
         {
             return;
@@ -1195,12 +1169,17 @@ impl TrayMenuView {
         self.last_synced_height_dip = target_h;
         self.last_synced_scale_bits = cur_scale_bits;
         // 延后至下一事件循环执行贴底向上调高，严禁在 render/on_click 借用内同步触发 WM_SIZE 重入
-        cx.spawn(async move |_, _| {
-            resize_popup_keeping_bottom_anchor_dip(
+        cx.spawn(async move |this, cx| {
+            let resized = resize_popup_keeping_bottom_anchor_dip(
                 TRAY_WINDOW_TITLE,
                 TRAY_DEFAULT_WIDTH_DIP,
                 target_h,
             );
+            if !resized {
+                let _ = this.update(cx, |v, _| {
+                    v.last_synced_height_dip = 0.0;
+                });
+            }
         })
         .detach();
     }
@@ -1302,15 +1281,39 @@ impl TrayMenuView {
         self.shown_at = Instant::now();
         self.show_gen = self.show_gen.wrapping_add(1);
         self.pending_pin_confirm = None;
+        self.action_error = None;
+        self.last_synced_height_dip = 0.0;
         self.refresh_from_ipc(cx);
         self.start_auto_dismiss_watchdog(cx);
+        // 显窗后短延迟兜底复核真实高度，防止首帧 ShowWindow 与异步 IPC 竞态漏缩底部留白
+        let shown_gen = self.show_gen;
+        cx.spawn(async move |this, cx| {
+            for wait_ms in [32u64, 64u64] {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait_ms))
+                    .await;
+                let keep_going = this
+                    .update(cx, |v, cx| {
+                        if v.show_gen != shown_gen {
+                            return false;
+                        }
+                        v.maybe_sync_tray_height(cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.notify();
     }
 
     /// 处理主进程推送的实时事件（若宿主路由层转发 HostEvent 可直接同步）
     pub fn handle_host_event(&mut self, event: &str, payload: &Value, cx: &mut Context<Self>) {
         match event {
-            "update.state" => {
+            "update.state" | "update:stateChanged" | "update.result" => {
                 if let Some(banner) = parse_update_banner(payload) {
                     self.update_banner = banner;
                     cx.notify();
@@ -1493,11 +1496,10 @@ impl TrayMenuView {
                         };
                         need_backdrop_sync = true;
                     }
-                    if let Some(ac) = accent_color {
-                        if !ac.trim().is_empty() {
+                    if let Some(ac) = accent_color
+                        && !ac.trim().is_empty() {
                             self.accent = normalize_accent_id(&ac).to_string();
                         }
-                    }
                     if let Some(mat) = surface_material {
                         let parsed = SurfaceMaterial::from_id(&mat);
                         self.surface_material = parsed;
@@ -1549,8 +1551,20 @@ impl TrayMenuView {
                 }
                 TrayAsyncPatch::PinGroups(state) => {
                     self.pin_groups = state;
+                    self.action_error = None;
                     if self.pin_groups.total_count == 0 {
                         self.pending_pin_confirm = None;
+                    }
+                }
+                TrayAsyncPatch::PinGroupError(msg) => {
+                    self.pin_name_synced_group = -1;
+                    self.action_error = Some(msg);
+                }
+                TrayAsyncPatch::TrayActionError { msg, reopen } => {
+                    self.action_error = Some(msg);
+                    if reopen && !is_own_window_visible(TRAY_WINDOW_TITLE) {
+                        self.shown_at = Instant::now();
+                        let _ = crate::window_shell::reveal_and_focus_own_window(TRAY_WINDOW_TITLE);
                     }
                 }
                 TrayAsyncPatch::TogglePluginDone {
@@ -1596,9 +1610,16 @@ impl TrayMenuView {
                         self.active_plugins.remove("remote");
                     }
                 }
-                TrayAsyncPatch::ElevateFinished { ok } => {
+                TrayAsyncPatch::ElevateFinished { ok, error } => {
                     if !ok {
                         self.elevating = false;
+                        if let Some(msg) = error {
+                            self.action_error = Some(msg);
+                            if !is_own_window_visible(TRAY_WINDOW_TITLE) {
+                                self.shown_at = Instant::now();
+                                let _ = crate::window_shell::reveal_and_focus_own_window(TRAY_WINDOW_TITLE);
+                            }
+                        }
                     }
                 }
             }
@@ -1651,8 +1672,8 @@ impl TrayMenuView {
         });
 
         let q7 = q.clone();
-        call_rpc("tray", "capture.pinGroupControl", json!({}), move |val| {
-            if val.is_object() {
+        call_rpc("tray", "capture.pinGroupControl", json!({ "action": "status" }), move |val| {
+            if extract_tray_rpc_error(&val).is_none() && is_valid_tray_pin_groups_payload(&val) {
                 Self::push_patch(&q7, TrayAsyncPatch::PinGroups(parse_pin_group_state(&val)));
             }
         });
@@ -1876,94 +1897,95 @@ impl TrayMenuView {
     }
 
     fn run_tray_action(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        self.action_error = None;
         hide_own_window_by_title(TRAY_WINDOW_TITLE);
         if !is_ipc_connected() {
             match action {
-                "openSettings" => push_host_command(HostUiCommand::ShowSettings {
-                    page: None,
-                    sub_tab: None,
-                }),
-                "openAbout" => push_host_command(HostUiCommand::ShowSettings {
-                    page: Some("about".into()),
-                    sub_tab: None,
-                }),
-                "todo" => push_host_command(HostUiCommand::ShowTodo {
-                    view: None,
-                    task_id: None,
-                }),
-                "search" => push_host_command(HostUiCommand::ShowSearch {
-                    initial_query: None,
-                    folder_scope: None,
-                    is_toggle: false,
-                }),
+                "openSettings" => push_host_command(HostUiCommand::ShowSettings { page: None, sub_tab: None }),
+                "openAbout" => push_host_command(HostUiCommand::ShowSettings { page: Some("about".into()), sub_tab: None }),
+                "todo" => push_host_command(HostUiCommand::ShowTodo { view: None, task_id: None }),
+                "search" => push_host_command(HostUiCommand::ShowSearch { initial_query: None, folder_scope: None, is_toggle: false }),
                 "exit" => push_host_command(HostUiCommand::Shutdown),
                 _ => {}
             }
             return;
         }
+        let q = self.pending_patches.clone();
         call_rpc("tray", "tray.action", json!({ "action": action }), move |val| {
-            let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
+            let ok = val.get("success").or_else(|| val.get("ok")).and_then(Value::as_bool).unwrap_or(true);
             if !ok && action == "todo" {
-                // 若主进程旧版未显式登记 todo 动作，直接本地拉起原生 GPUI 待办工作台
-                push_host_command(HostUiCommand::ShowTodo {
-                    view: None,
-                    task_id: None,
-                });
+                push_host_command(HostUiCommand::ShowTodo { view: None, task_id: None });
+                return;
+            }
+            if let Some(msg) = extract_tray_rpc_error(&val) {
+                Self::push_patch(&q, TrayAsyncPatch::TrayActionError { msg, reopen: action != "exit" });
             }
         });
         cx.notify();
     }
 
-    fn run_pin_paste(&mut self, cx: &mut Context<Self>) {
+    fn dispatch_tray_rpc_action(&mut self, method: &'static str, payload: Value, cx: &mut Context<Self>) {
+        self.action_error = None;
         hide_own_window_by_title(TRAY_WINDOW_TITLE);
         if is_ipc_connected() {
-            call_rpc("tray", "capture.pasteAsPin", json!({}), |_| {});
-        }
-        cx.notify();
-    }
-
-    fn run_delayed_capture(&mut self, delay_seconds: i64, cx: &mut Context<Self>) {
-        hide_own_window_by_title(TRAY_WINDOW_TITLE);
-        if is_ipc_connected() {
-            call_rpc(
-                "tray",
-                "capture.triggerDelayed",
-                json!({ "delaySeconds": delay_seconds }),
-                |_| {},
-            );
-        }
-        cx.notify();
-    }
-
-    fn run_undo_close_pin(&mut self, cx: &mut Context<Self>) {
-        hide_own_window_by_title(TRAY_WINDOW_TITLE);
-        if is_ipc_connected() {
-            call_rpc("tray", "capture.undoClosePin", json!({}), |_| {});
-        }
-        cx.notify();
-    }
-
-    fn run_open_translator(&mut self, cx: &mut Context<Self>) {
-        hide_own_window_by_title(TRAY_WINDOW_TITLE);
-        if is_ipc_connected() {
-            call_rpc("tray", "translate.openWindow", json!({}), |_| {});
-        } else {
-            push_host_command(HostUiCommand::ShowTranslator {
-                initial_text: None,
-                auto_translate: false,
+            let q = self.pending_patches.clone();
+            call_rpc("tray", method, payload, move |val| {
+                if let Some(msg) = extract_tray_rpc_error(&val) {
+                    Self::push_patch(&q, TrayAsyncPatch::TrayActionError { msg, reopen: true });
+                }
             });
         }
         cx.notify();
     }
 
+    fn run_pin_paste(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_tray_rpc_action("capture.pasteAsPin", json!({}), cx);
+    }
+
+    fn run_delayed_capture(&mut self, delay_seconds: i64, cx: &mut Context<Self>) {
+        self.dispatch_tray_rpc_action("capture.triggerDelayed", json!({ "delaySeconds": delay_seconds }), cx);
+    }
+
+    fn run_undo_close_pin(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_tray_rpc_action("capture.undoClosePin", json!({}), cx);
+    }
+
+    fn run_open_translator(&mut self, cx: &mut Context<Self>) {
+        if is_ipc_connected() {
+            self.dispatch_tray_rpc_action("translate.openWindow", json!({}), cx);
+        } else {
+            hide_own_window_by_title(TRAY_WINDOW_TITLE);
+            push_host_command(HostUiCommand::ShowTranslator { initial_text: None, auto_translate: false });
+            cx.notify();
+        }
+    }
+
     fn send_pin_group_control(&mut self, payload: Value, cx: &mut Context<Self>) {
+        self.action_error = None;
         if !is_ipc_connected() {
+            self.action_error = Some(i18n::t_or_str(
+                "",
+                "主程序未连接，无法同步贴图分组状态",
+                "Host is disconnected; cannot sync pin group state.",
+            ));
+            cx.notify();
             return;
         }
         let q = self.pending_patches.clone();
         call_rpc("tray", "capture.pinGroupControl", payload, move |val| {
-            if val.is_object() {
+            if let Some(msg) = extract_tray_rpc_error(&val) {
+                Self::push_patch(&q, TrayAsyncPatch::PinGroupError(msg));
+            } else if is_valid_tray_pin_groups_payload(&val) {
                 Self::push_patch(&q, TrayAsyncPatch::PinGroups(parse_pin_group_state(&val)));
+            } else {
+                Self::push_patch(
+                    &q,
+                    TrayAsyncPatch::PinGroupError(i18n::t_or_str(
+                        "",
+                        "贴图分组响应格式无效，请重试",
+                        "Invalid pin group response. Please try again.",
+                    )),
+                );
             }
         });
         self.schedule_patch_drain(cx);
@@ -1974,19 +1996,18 @@ impl TrayMenuView {
         if self.elevating {
             return;
         }
+        self.action_error = None;
         self.elevating = true;
-        let action = if self.elevated {
-            "restartDemoted"
-        } else {
-            "restartElevated"
-        };
+        let action = if self.elevated { "restartDemoted" } else { "restartElevated" };
         hide_own_window_by_title(TRAY_WINDOW_TITLE);
         cx.notify();
         if is_ipc_connected() {
             let q = self.pending_patches.clone();
             call_rpc("tray", "tray.action", json!({ "action": action }), move |val| {
-                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
-                Self::push_patch(&q, TrayAsyncPatch::ElevateFinished { ok });
+                let cancelled = val.get("cancelled").or_else(|| val.get("canceled")).and_then(Value::as_bool) == Some(true);
+                let ok = val.get("success").or_else(|| val.get("ok")).and_then(Value::as_bool).unwrap_or(false);
+                let error = if cancelled || ok { None } else { extract_tray_rpc_error(&val).or_else(|| Some(i18n::t_or_str("", "权限切换失败，请重试", "Privilege switch failed. Please try again."))) };
+                Self::push_patch(&q, TrayAsyncPatch::ElevateFinished { ok: ok && !cancelled, error });
             });
             self.schedule_patch_drain(cx);
         } else {
@@ -2126,6 +2147,25 @@ impl TrayMenuView {
                         .color(pal.accent),
                 )
             })
+    }
+
+    fn render_action_error_banner(&self, msg: &str, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+        h_dir()
+            .w_full().mb(crate::typography::spx(6.0)).px(crate::typography::spx(9.0)).py(crate::typography::spx(6.0))
+            .rounded(crate::typography::spx(R_CARD)).bg(hex_alpha(0xE11D48, if pal.dark { 0x24 } else { 0x12 }))
+            .border_1().border_color(hex_alpha(0xE11D48, if pal.dark { 0x55 } else { 0x3D }))
+            .items_center().justify_between().gap(crate::typography::spx(6.0))
+            .child(
+                h_dir().flex_1().min_w_0().overflow_hidden().gap(crate::typography::spx(6.0)).items_center()
+                    .child(div().flex_shrink_0().child(lucide_svg("alert-circle", crate::typography::scale_dim(13.5)).text_color(pal.danger)))
+                    .child(truncated_text_with_tooltip("tray-error-banner-msg", msg.to_string(), crate::typography::TYPE_CAPTION, FontWeight::MEDIUM, pal.text_primary).flex_1().w_full().text_start_dir()),
+            )
+            .child(
+                div().id("tray-error-dismiss").flex_shrink_0().size(crate::typography::spx(20.0)).rounded(px(5.0))
+                    .flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(pal.wash_strong))
+                    .on_click(cx.listener(|this, _, _, cx| { this.action_error = None; cx.notify(); }))
+                    .child(lucide_svg("x", crate::typography::scale_dim(12.0)).text_color(pal.text_muted)),
+            )
     }
 
     fn render_restart_banner(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2499,6 +2539,7 @@ impl TrayMenuView {
         div().w_full().pb(crate::typography::spx(6.0)).child(well)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_action_row(
         &self,
         id: &'static str,
@@ -2551,6 +2592,34 @@ impl TrayMenuView {
             .when(!sc.is_empty(), |row| row.child(Self::render_tray_shortcut_badge(sc, pal)))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn pin_drawer_action_btn(
+        id: &'static str,
+        icon: &'static str,
+        label: SharedString,
+        danger: bool,
+        pal: GpuiPalette,
+        chip_bd: Hsla,
+        danger_hover_bg: Hsla,
+        danger_hover_bd: Hsla,
+        on_click: impl Fn(&mut Self, &gpui_kit::ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tip = label.clone();
+        let fg = if danger { pal.danger } else { pal.text_secondary };
+        h_dir()
+            .id(id).flex_1().min_w_0().overflow_hidden().h(crate::typography::spx(25.0)).px(crate::typography::spx(4.0))
+            .rounded(crate::typography::spx(6.0)).gap(crate::typography::spx(4.0)).items_center().justify_center().cursor_pointer()
+            .border_1().border_color(gpui_kit::transparent_black())
+            .hover(move |s| {
+                if danger { s.bg(danger_hover_bg).border_color(danger_hover_bd) } else { s.bg(pal.wash_strong).border_color(chip_bd) }
+            })
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .on_click(cx.listener(on_click))
+            .child(div().flex_shrink_0().child(lucide_svg(icon, crate::typography::scale_dim(11.5)).text_color(fg)))
+            .child(div().min_w_0().truncate().text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(fg).child(label))
+    }
+
     fn render_pin_group_section(
         &self,
         pal: GpuiPalette,
@@ -2560,7 +2629,7 @@ impl TrayMenuView {
         let group_count = st.groups.len();
         let has_any = st.total_count > 0 || group_count > 0;
         let is_group_selected = st.active_filter >= 1;
-        let can_create_more = st.next_available_group_id > 0;
+        let can_create_more = st.next_available_group_id > 0 && (st.groups.len() as i32) < st.max_group_id;
         let show_meta_editor = is_group_selected || self.pin_customize_open;
         let editable_catalog = st.editable_catalog();
         let palette_presets = st.resolved_presets();
@@ -3386,308 +3455,57 @@ impl TrayMenuView {
                             // 2.4 选中组专属 3 列操作条（整理本组 | 解散本组 | 关闭本组）
                             .when(is_group_selected, |inner| {
                                 let target_gid = st.active_filter;
-                                let lbl_arrange_grp = i18n::t("tray.pinArrangeGroup");
-                                let lbl_dissolve_grp = i18n::t("tray.pinDissolveGroup");
-                                let lbl_close_grp = i18n::t("tray.pinCloseGroup");
-                                let tip_arrange_grp = lbl_arrange_grp.clone();
-                                let tip_dissolve_grp = lbl_dissolve_grp.clone();
-                                let tip_close_grp = lbl_close_grp.clone();
                                 inner.child(
                                     h_dir()
-                                        .w_full()
-                                        .pt(crate::typography::spx(5.0))
-                                        .border_t_1()
-                                        .border_color(pal.divider)
-                                        .gap(crate::typography::spx(4.0))
-                                        .child(
-                                            h_dir()
-                                                .id("tray-pin-arrange-grp")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .h(crate::typography::spx(25.0))
-                                                .px(crate::typography::spx(4.0))
-                                                .rounded(crate::typography::spx(6.0))
-                                                .gap(crate::typography::spx(4.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| {
-                                                    s.bg(pal.wash_strong).border_color(chip_bd)
-                                                })
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(tip_arrange_grp.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.send_pin_group_control(
-                                                        json!({ "arrangeGroup": target_gid }),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        lucide_svg("layout-grid", crate::typography::scale_dim(11.5))
-                                                            .text_color(pal.text_secondary),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(lbl_arrange_grp),
-                                                ),
-                                        )
-                                        .child(
-                                            h_dir()
-                                                .id("tray-pin-dissolve-grp")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .h(crate::typography::spx(25.0))
-                                                .px(crate::typography::spx(4.0))
-                                                .rounded(crate::typography::spx(6.0))
-                                                .gap(crate::typography::spx(4.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| {
-                                                    s.bg(pal.wash_strong).border_color(chip_bd)
-                                                })
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(tip_dissolve_grp.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.pending_pin_confirm = None;
-                                                    this.send_pin_group_control(
-                                                        json!({ "dissolveGroup": target_gid }),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        lucide_svg("unlink", crate::typography::scale_dim(11.5))
-                                                            .text_color(pal.text_secondary),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(lbl_dissolve_grp),
-                                                ),
-                                        )
-                                        .child(
-                                            h_dir()
-                                                .id("tray-pin-close-grp")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .h(crate::typography::spx(25.0))
-                                                .px(crate::typography::spx(4.0))
-                                                .rounded(crate::typography::spx(6.0))
-                                                .gap(crate::typography::spx(4.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| {
-                                                    s.bg(danger_hover_bg)
-                                                        .border_color(danger_hover_bd)
-                                                })
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(tip_close_grp.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.pending_pin_confirm =
-                                                        Some(PendingPinConfirm::CloseGroup(
-                                                            target_gid,
-                                                        ));
-                                                    cx.notify();
-                                                }))
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        lucide_svg("trash-2", crate::typography::scale_dim(11.5))
-                                                            .text_color(pal.danger),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.danger)
-                                                        .child(lbl_close_grp),
-                                                ),
-                                        ),
+                                        .w_full().pt(crate::typography::spx(5.0)).border_t_1().border_color(pal.divider).gap(crate::typography::spx(4.0))
+                                        .child(Self::pin_drawer_action_btn(
+                                            "tray-pin-arrange-grp", "layout-grid", i18n::t("tray.pinArrangeGroup"), false,
+                                            pal, chip_bd, danger_hover_bg, danger_hover_bd,
+                                            move |this, _, _, cx| this.send_pin_group_control(json!({ "arrangeGroup": target_gid }), cx), cx,
+                                        ))
+                                        .child(Self::pin_drawer_action_btn(
+                                            "tray-pin-dissolve-grp", "unlink", i18n::t("tray.pinDissolveGroup"), false,
+                                            pal, chip_bd, danger_hover_bg, danger_hover_bd,
+                                            move |this, _, _, cx| {
+                                                this.pending_pin_confirm = None;
+                                                this.send_pin_group_control(json!({ "dissolveGroup": target_gid }), cx);
+                                            }, cx,
+                                        ))
+                                        .child(Self::pin_drawer_action_btn(
+                                            "tray-pin-close-grp", "trash-2", i18n::t("tray.pinCloseGroup"), true,
+                                            pal, chip_bd, danger_hover_bg, danger_hover_bd,
+                                            move |this, _, _, cx| {
+                                                this.pending_pin_confirm = Some(PendingPinConfirm::CloseGroup(target_gid));
+                                                cx.notify();
+                                            }, cx,
+                                        )),
                                 )
                             })
                             // 2.5 全部贴图 3 列全局操作条（整理全部 | 隐藏/显示全部 | 关闭全部）
                             .when(st.total_count > 0, |inner| {
-                                let hide_label = if st.all_hidden {
-                                    i18n::t("tray.pinShowAll")
-                                } else {
-                                    i18n::t("tray.pinHideAll")
-                                };
-                                let lbl_arrange_all = i18n::t("tray.pinArrangeAll");
-                                let lbl_close_all = i18n::t("tray.pinCloseAll");
-                                let tip_arrange_all = lbl_arrange_all.clone();
-                                let tip_hide_all = hide_label.clone();
-                                let tip_close_all = lbl_close_all.clone();
+                                let hide_label = if st.all_hidden { i18n::t("tray.pinShowAll") } else { i18n::t("tray.pinHideAll") };
                                 let hide_icon = if st.all_hidden { "eye" } else { "eye-off" };
                                 inner.child(
                                     h_dir()
-                                        .w_full()
-                                        .pt(crate::typography::spx(5.0))
-                                        .border_t_1()
-                                        .border_color(pal.divider)
-                                        .gap(crate::typography::spx(4.0))
-                                        .child(
-                                            h_dir()
-                                                .id("tray-pin-arrange-all")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .h(crate::typography::spx(25.0))
-                                                .px(crate::typography::spx(4.0))
-                                                .rounded(crate::typography::spx(6.0))
-                                                .gap(crate::typography::spx(4.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| {
-                                                    s.bg(pal.wash_strong).border_color(chip_bd)
-                                                })
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(tip_arrange_all.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.send_pin_group_control(
-                                                        json!({ "arrangeAll": true }),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        lucide_svg("layout-grid", crate::typography::scale_dim(11.5))
-                                                            .text_color(pal.text_secondary),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(lbl_arrange_all),
-                                                ),
-                                        )
-                                        .child(
-                                            h_dir()
-                                                .id("tray-pin-toggle-hide")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .h(crate::typography::spx(25.0))
-                                                .px(crate::typography::spx(4.0))
-                                                .rounded(crate::typography::spx(6.0))
-                                                .gap(crate::typography::spx(4.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| {
-                                                    s.bg(pal.wash_strong).border_color(chip_bd)
-                                                })
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(tip_hide_all.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.send_pin_group_control(
-                                                        json!({ "toggleHideAll": true }),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        lucide_svg(hide_icon, crate::typography::scale_dim(11.5))
-                                                            .text_color(pal.text_secondary),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(hide_label),
-                                                ),
-                                        )
-                                        .child(
-                                            h_dir()
-                                                .id("tray-pin-close-all")
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .h(crate::typography::spx(25.0))
-                                                .px(crate::typography::spx(4.0))
-                                                .rounded(crate::typography::spx(6.0))
-                                                .gap(crate::typography::spx(4.0))
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| {
-                                                    s.bg(danger_hover_bg)
-                                                        .border_color(danger_hover_bd)
-                                                })
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(tip_close_all.clone())
-                                                        .build(w, cx)
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.pending_pin_confirm =
-                                                        Some(PendingPinConfirm::CloseAll);
-                                                    cx.notify();
-                                                }))
-                                                .child(
-                                                    div().flex_shrink_0().child(
-                                                        lucide_svg("trash-2", crate::typography::scale_dim(11.5))
-                                                            .text_color(pal.danger),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.danger)
-                                                        .child(lbl_close_all),
-                                                ),
-                                        ),
+                                        .w_full().pt(crate::typography::spx(5.0)).border_t_1().border_color(pal.divider).gap(crate::typography::spx(4.0))
+                                        .child(Self::pin_drawer_action_btn(
+                                            "tray-pin-arrange-all", "layout-grid", i18n::t("tray.pinArrangeAll"), false,
+                                            pal, chip_bd, danger_hover_bg, danger_hover_bd,
+                                            |this, _, _, cx| this.send_pin_group_control(json!({ "arrangeAll": true }), cx), cx,
+                                        ))
+                                        .child(Self::pin_drawer_action_btn(
+                                            "tray-pin-toggle-hide", hide_icon, hide_label, false,
+                                            pal, chip_bd, danger_hover_bg, danger_hover_bd,
+                                            |this, _, _, cx| this.send_pin_group_control(json!({ "toggleHideAll": true }), cx), cx,
+                                        ))
+                                        .child(Self::pin_drawer_action_btn(
+                                            "tray-pin-close-all", "trash-2", i18n::t("tray.pinCloseAll"), true,
+                                            pal, chip_bd, danger_hover_bg, danger_hover_bd,
+                                            |this, _, _, cx| {
+                                                this.pending_pin_confirm = Some(PendingPinConfirm::CloseAll);
+                                                cx.notify();
+                                            }, cx,
+                                        )),
                                 )
                             })
                             // 2.6 二次点击确认防误触警示条
@@ -3930,6 +3748,9 @@ impl Render for TrayMenuView {
                     )
                     .when(self.pending_restart, |hdr| {
                         hdr.child(self.render_restart_banner(pal, cx))
+                    })
+                    .when_some(self.action_error.as_deref(), |hdr, err_msg| {
+                        hdr.child(self.render_action_error_banner(err_msg, pal, cx))
                     }),
             )
             // 2. 中央一屏主体（Bento 凹槽控制中心 + 高频快捷动作流 + 贴图分组折叠行）
@@ -4189,161 +4010,103 @@ impl Render for TrayMenuView {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tray_modules_cover_exact_14_registry_items_including_todo() {
-        assert_eq!(TRAY_MODULES.len(), 14);
-        assert!(TRAY_MODULES.iter().any(|m| m.id == "todo"));
-        let grid_count = TRAY_MODULES.iter().filter(|m| !m.wide).count();
-        let wide_count = TRAY_MODULES.iter().filter(|m| m.wide).count();
-        assert_eq!(grid_count, 12);
-        assert_eq!(wide_count, 2);
+/// 纯策略函数：计算托盘菜单逻辑高度 (DIP)，供运行期动态贴底缩放与无窗单元测试共用。
+#[allow(clippy::too_many_arguments)]
+fn compute_tray_desired_height_dip(
+    supports_win11_backdrop: bool,
+    capture_active: bool,
+    search_active: bool,
+    clipboard_active: bool,
+    todo_active: bool,
+    screen_annotator_enabled: bool,
+    remote_boost_enabled: bool,
+    show_update_banner: bool,
+    pending_restart: bool,
+    pin_expanded: bool,
+    pin_customize_open: bool,
+    has_pin_confirm: bool,
+    pin_groups: &TrayPinGroupState,
+) -> f32 {
+    let mut h = if supports_win11_backdrop { 18.0 } else { 20.0 }; // 外壳 padding (9*2) + 非 Win11 软件边框 (2)
+    h += 30.0; // 顶栏
+    if show_update_banner {
+        h += 54.0;
+    }
+    if pending_restart {
+        h += 42.0;
     }
 
-    #[test]
-    fn compact_shortcut_normalizes_verbose_names() {
-        assert_eq!(format_compact_shortcut("Control+Shift+PrintScreen"), "Ctrl+Shift+PrtSc");
-        assert_eq!(format_compact_shortcut("Alt+Escape"), "Alt+Esc");
-        assert_eq!(format_compact_shortcut("Ctrl+Alt+Bksp"), "Ctrl+Alt+Backspace");
-        assert_eq!(format_compact_shortcut("  "), "");
+    // Bento 控制舱：4 行 3 列 (4*29 + 3*4 = 128) + 1 行 2 列 (gap 4 + 30 = 34) + 槽内边距与边框 11 + 下间距 6
+    h += 179.0;
+
+    // 快捷动作列表
+    let mut action_rows = 1usize; // 偏好设置
+    if todo_active {
+        action_rows += 1;
     }
-
-    #[test]
-    fn update_banner_and_pin_group_parsers_handle_json_payloads() {
-        let banner = parse_update_banner(&json!({
-            "hasUpdate": true,
-            "badgeVisible": true,
-            "status": "downloading",
-            "latestVersion": "v2.8.0",
-            "progress": 64,
-            "readyToInstall": false
-        }))
-        .expect("banner parsed");
-        assert!(banner.badge_visible);
-        assert_eq!(banner.progress, 64);
-
-        let pins = parse_pin_group_state(&json!({
-            "totalCount": 3,
-            "ungroupedCount": 1,
-            "activeFilter": 1,
-            "allHidden": false,
-            "nextAvailableGroupId": 2,
-            "groups": [{
-                "id": 1,
-                "count": 2,
-                "shortLabel": "设计稿",
-                "customName": "设计稿",
-                "customColorHex": "#10B981",
-                "colorHex": "#10B981",
-                "hasCustomization": true
-            }]
-        }));
-        assert_eq!(pins.total_count, 3);
-        assert_eq!(pins.groups.len(), 1);
-        assert_eq!(pins.groups[0].color_hex, 0x10B981);
-        assert_eq!(pins.groups[0].short_label, "设计稿");
-        assert!(pins.groups[0].has_custom_meta());
-        assert_eq!(pins.editable_catalog().len(), 6);
-        assert_eq!(pins.resolved_presets().len(), 12);
+    if capture_active {
+        action_rows += 6;
     }
-
-    #[test]
-    fn tray_module_toggles_enforce_plugins_set_enabled_single_source_of_truth() {
-        let src = include_str!("tray_view.rs");
-        assert!(
-            !src.contains("\"gesture.updateSettings\""),
-            "tray gesture toggle must route through plugins.setEnabled SSOT, never gesture.updateSettings"
-        );
-        assert!(
-            !src.contains("\"remote.updateSettings\""),
-            "tray remote_boost toggle must route through plugins.setEnabled SSOT, never remote.updateSettings"
-        );
-        assert!(
-            TRAY_MODULES.iter().any(|m| m.id == "search" && m.label == "搜索"),
-            "tray search label must stay unified as 搜索"
-        );
+    if screen_annotator_enabled {
+        action_rows += 1;
     }
-
-    #[test]
-    fn tray_snapshot_parser_unpacks_all_7_domains_and_falls_back_on_error() {
-        let snap = json!({
-            "success": true,
-            "general": { "elevated": true, "theme": "dark", "accentColor": "emerald" },
-            "plugins": [
-                { "id": "capture", "enabled": true, "active": true },
-                { "id": "search", "enabled": true, "active": true }
-            ],
-            "hotkeys": [
-                { "name": "Toggle Search", "shortcut": "Alt+Space" },
-                { "name": "Screenshot", "shortcut": "F1" }
-            ],
-            "updateState": { "hasUpdate": false, "badgeVisible": false },
-            "gestureState": { "enabled": true, "paused": true },
-            "pinGroups": { "totalCount": 2, "ungroupedCount": 2, "groups": [] },
-            "remoteSettings": { "enabled": true, "emergencyShortcut": "Ctrl+Alt+F12" }
-        });
-        let patches = parse_tray_snapshot_patches(&snap).expect("valid snapshot");
-        assert_eq!(patches.len(), 7);
-
-        // 后端未实现 / 报错 -> 返回 None 触发平滑回退 7 路独立 RPC
-        assert!(parse_tray_snapshot_patches(&json!({ "error": "unknown method" })).is_none());
-        assert!(parse_tray_snapshot_patches(&json!({ "success": false })).is_none());
-        assert!(parse_tray_snapshot_patches(&json!({})).is_none());
+    if search_active {
+        action_rows += 1;
     }
+    if clipboard_active {
+        action_rows += 1;
+    }
+    if remote_boost_enabled {
+        action_rows += 1;
+    }
+    h += 4.0 + (action_rows as f32) * 28.5 + (action_rows.saturating_sub(1) as f32) * 1.5;
 
-    #[test]
-    fn tray_shortcuts_default_and_hotkey_patch_cover_delayed_capture_and_pin_undo() {
-        let dft = TrayShortcuts::default();
-        assert_eq!(dft.pin_undo_close, "Shift+F3");
-        assert_eq!(dft.translator, "Alt+Shift+T");
-        assert_eq!(dft.screen_annotator, "Ctrl+Alt+D");
-        assert!(dft.delayed_capture.is_empty());
+    // 贴图与分组 Bento 抽屉
+    if capture_active {
+        h += 5.0; // 顶部分隔线
+        h += 43.0; // 收起态 Bento 外框 + 触发头
+        if pin_expanded {
+            let has_any = pin_groups.total_count > 0 || !pin_groups.groups.is_empty();
+            let is_group_selected = pin_groups.active_filter >= 1;
+            let show_meta_editor = is_group_selected || pin_customize_open;
 
-        let patch = parse_hotkeys_patch(&json!([
-            { "name": "Delayed Capture", "shortcut": "Ctrl+Shift+F1" },
-            { "name": "Pin Undo Close", "shortcut": "Shift+F3" },
-            { "name": "Open Translator", "shortcut": "Alt+Shift+T" },
-            { "name": "Toggle Screen Annotator", "shortcut": "Ctrl+Alt+D" }
-        ]))
-        .expect("hotkeys patch parsed");
-        match patch {
-            TrayAsyncPatch::Hotkeys(map) => {
-                assert_eq!(map.get("Delayed Capture").map(String::as_str), Some("Ctrl+Shift+F1"));
-                assert_eq!(map.get("Pin Undo Close").map(String::as_str), Some("Shift+F3"));
-                assert_eq!(map.get("Open Translator").map(String::as_str), Some("Alt+Shift+T"));
-                assert_eq!(
-                    map.get("Toggle Screen Annotator").map(String::as_str),
-                    Some("Ctrl+Alt+D")
-                );
+            h += 41.0; // 抽屉顶边分隔 + 内边距 + 顶部工具条（提示 + 样式 + 新建分组）
+            if has_any {
+                let chip_count = 1
+                    + pin_groups.groups.len()
+                    + usize::from(
+                        pin_groups.ungrouped_count > 0 || pin_groups.active_filter == 0,
+                    );
+                let chip_rows = chip_count.div_ceil(4).clamp(1, 4);
+                h += (chip_rows as f32) * 27.0 + 4.0;
             }
-            _ => panic!("expected Hotkeys patch"),
+            if show_meta_editor {
+                h += 10.0; // 分隔线与留白
+                if !is_group_selected {
+                    let cat_len = pin_groups.editable_catalog().len().max(6);
+                    let target_rows = cat_len.div_ceil(6).clamp(1, 2);
+                    h += (target_rows as f32) * 25.0 + 4.0;
+                }
+                h += 32.0; // #id + 名称输入框 + 保存/重置按钮
+                h += 24.0; // 12 色预设圆点色板
+            }
+            if is_group_selected {
+                h += 33.0; // 整理本组 / 解散分组 / 关闭本组
+            }
+            if pin_groups.total_count > 0 {
+                h += 33.0; // 整理全部 / 隐藏全部 / 关闭全部
+            }
+            if has_pin_confirm {
+                h += 38.0; // 二次确认警示条
+            }
         }
-        let sa_patch = parse_screen_annotator_state_patch(&json!({ "enabled": false }))
-            .expect("screenAnnotator patch parsed");
-        assert!(matches!(
-            sa_patch,
-            TrayAsyncPatch::ScreenAnnotatorState { enabled: false }
-        ));
-        // 核验默认托盘高度已为「独立翻译窗 + 屏幕画图」行留足空间（绝不溢出截断）
-        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0);
     }
 
-    #[test]
-    fn tray_hot_toggle_keeps_restart_banner_hidden_unless_extension_needs_restart() {
-        assert_eq!(parse_toggle_plugin_response(&json!({ "success": true, "restartRequired": false })), (true, false));
-        assert_eq!(parse_toggle_plugin_response(&json!({ "success": true, "restartRequired": true })), (true, true));
-        let hot_off = parse_plugins_patch(&json!([
-            { "id": "gesture", "enabled": false, "active": false, "restartRequired": false },
-            { "id": "capture", "enabled": true, "active": true, "restartRequired": false }
-        ])).expect("plugins patch");
-        assert!(matches!(hot_off, TrayAsyncPatch::Plugins { ref active, pending_restart: Some(false) } if !active.contains("gesture") && active.contains("capture")));
-        let ext_pending = parse_plugins_patch(&json!([
-            { "id": "gesture", "enabled": false, "active": false, "restartRequired": false },
-            { "id": "third_party_ext", "enabled": false, "active": false, "restartRequired": true }
-        ])).expect("plugins patch");
-        assert!(matches!(ext_pending, TrayAsyncPatch::Plugins { pending_restart: Some(true), .. }));
-    }
+    // 底栏（权限 + 退出）+ 抗舍入防滚动条余量
+    h += 43.0 + 2.0;
+    h.ceil()
 }
+
+#[cfg(test)]
+#[path = "tray_view_tests.rs"]
+mod tests;

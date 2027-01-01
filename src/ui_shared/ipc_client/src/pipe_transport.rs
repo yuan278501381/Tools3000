@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -16,80 +16,23 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+pub use t3k_protocol::wire::{HostPipeArgs, parse_host_pipe_args};
+use t3k_protocol::wire::{
+    decode_frame_header, encode_frame, encode_frame_header, read_utf8_frame, FrameLimit,
+    FramingError,
+};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
 };
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority,
+    THREAD_PRIORITY_ABOVE_NORMAL, WaitForSingleObject,
+};
 
 use crate::envelope::{dispatch_inbound_json, set_outbound_sender};
-
-const MAX_IPC_FRAME_BYTES: usize = 32 * 1024 * 1024;
-
-#[derive(Debug, Clone)]
-pub struct HostPipeArgs {
-    pub c2h_pipe: String,
-    pub h2c_pipe: String,
-    pub parent_pid: u32,
-}
-
-/// 解析由 C++ NativeUiHostClient 传入的标准命令行参数：
-///   - 主线标准格式：`--pipe <pipePrefix> --parent-pid <pid>`（自动展开为 `<prefix>_c2h` 与 `<prefix>_h2c`）
-///   - 兼容显式双管格式：`--c2h <pipe> --h2c <pipe> --parent-pid <pid>`
-pub fn parse_host_pipe_args<I, S>(args: I) -> Option<HostPipeArgs>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let list: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
-    let mut pipe_prefix = String::new();
-    let mut c2h = String::new();
-    let mut h2c = String::new();
-    let mut parent_pid: u32 = 0;
-
-    let mut i = 0;
-    while i < list.len() {
-        match list[i].as_str() {
-            "--pipe" if i + 1 < list.len() => {
-                pipe_prefix = list[i + 1].clone();
-                i += 2;
-            }
-            "--c2h" if i + 1 < list.len() => {
-                c2h = list[i + 1].clone();
-                i += 2;
-            }
-            "--h2c" if i + 1 < list.len() => {
-                h2c = list[i + 1].clone();
-                i += 2;
-            }
-            "--parent-pid" if i + 1 < list.len() => {
-                parent_pid = list[i + 1].parse::<u32>().unwrap_or(0);
-                i += 2;
-            }
-            _ => i += 1,
-        }
-    }
-
-    if !pipe_prefix.is_empty() {
-        if c2h.is_empty() {
-            c2h = format!("{pipe_prefix}_c2h");
-        }
-        if h2c.is_empty() {
-            h2c = format!("{pipe_prefix}_h2c");
-        }
-    }
-
-    if c2h.is_empty() || h2c.is_empty() {
-        return None;
-    }
-    Some(HostPipeArgs {
-        c2h_pipe: c2h,
-        h2c_pipe: h2c,
-        parent_pid,
-    })
-}
 
 struct PipeHandle(HANDLE);
 unsafe impl Send for PipeHandle {}
@@ -121,13 +64,14 @@ fn connect_pipe_with_retry(pipe_name: &str, access: u32, timeout_ms: u64) -> Res
                 None,
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL,
-                HANDLE::default(),
+                None,
             )
         };
-        if let Ok(handle) = h {
-            if handle != INVALID_HANDLE_VALUE && !handle.0.is_null() {
-                return Ok(PipeHandle(handle));
-            }
+        if let Ok(handle) = h
+            && handle != INVALID_HANDLE_VALUE
+            && !handle.0.is_null()
+        {
+            return Ok(PipeHandle(handle));
         }
         if start.elapsed() >= Duration::from_millis(timeout_ms) {
             return Err(format!("timed out connecting pipe: {pipe_name}"));
@@ -163,28 +107,22 @@ fn read_exact(handle: HANDLE, mut buf: &mut [u8]) -> bool {
 }
 
 pub fn encode_ipc_frame(json_text: &str) -> Vec<u8> {
-    let bytes = json_text.as_bytes();
-    let len = bytes.len() as u32;
-    let mut out = Vec::with_capacity(4 + bytes.len());
-    let _ = out.write_all(&len.to_le_bytes());
-    let _ = out.write_all(bytes);
-    out
+    encode_frame(json_text.as_bytes(), FrameLimit::Ui32MiB).unwrap_or_else(|_| {
+        let mut out = Vec::with_capacity(4 + json_text.len());
+        out.extend_from_slice(&encode_frame_header(json_text.len() as u32));
+        out.extend_from_slice(json_text.as_bytes());
+        out
+    })
 }
 
 pub fn decode_ipc_frame<R: Read>(reader: &mut R) -> std::io::Result<String> {
-    let mut len_buf = [0u8; 4];
-    reader.read_exact(&mut len_buf)?;
-    let len = u32::from_le_bytes(len_buf) as usize;
-    if len == 0 || len > MAX_IPC_FRAME_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid IPC frame length",
-        ));
-    }
-    let mut payload = vec![0u8; len];
-    reader.read_exact(&mut payload)?;
-    String::from_utf8(payload)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    read_utf8_frame(reader, FrameLimit::Ui32MiB).map_err(|err| match err {
+        FramingError::Io(io_err) => io_err,
+        FramingError::Truncated { .. } => {
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, err.to_string())
+        }
+        other => std::io::Error::new(std::io::ErrorKind::InvalidData, other.to_string()),
+    })
 }
 
 pub struct PipeSessionHandle {
@@ -249,16 +187,20 @@ pub fn start_duplex_pipe_session(
     thread::Builder::new()
         .name("t3k-ipc-reader".to_string())
         .spawn(move || {
+            // 提升管道下行接收线程优先级，确保高 CPU 满载下手势控制帧与实时点流第一时间送达
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
             let pipe = c2h;
             let mut len_buf = [0u8; 4];
             while running_r.load(Ordering::Acquire) {
                 if !read_exact(pipe.0, &mut len_buf) {
                     break;
                 }
-                let len = u32::from_le_bytes(len_buf) as usize;
-                if len == 0 || len > MAX_IPC_FRAME_BYTES {
+                let Ok(len_u32) = decode_frame_header(len_buf, FrameLimit::Ui32MiB) else {
                     break;
-                }
+                };
+                let len = len_u32 as usize;
                 let mut body = vec![0u8; len];
                 if !read_exact(pipe.0, &mut body) {
                     break;
@@ -287,13 +229,14 @@ pub fn start_duplex_pipe_session(
         thread::Builder::new()
             .name("t3k-parent-watchdog".to_string())
             .spawn(move || unsafe {
-                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
-                    if !proc_h.is_invalid() && !proc_h.0.is_null() {
-                        let w = WaitForSingleObject(proc_h, windows::Win32::System::Threading::INFINITE);
-                        let _ = CloseHandle(proc_h);
-                        if w == WAIT_OBJECT_0 && running_p.swap(false, Ordering::AcqRel) {
-                            on_shutdown_p();
-                        }
+                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid)
+                    && !proc_h.is_invalid()
+                    && !proc_h.0.is_null()
+                {
+                    let w = WaitForSingleObject(proc_h, windows::Win32::System::Threading::INFINITE);
+                    let _ = CloseHandle(proc_h);
+                    if w == WAIT_OBJECT_0 && running_p.swap(false, Ordering::AcqRel) {
+                        on_shutdown_p();
                     }
                 }
             })

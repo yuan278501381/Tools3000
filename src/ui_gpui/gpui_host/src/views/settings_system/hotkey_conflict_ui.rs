@@ -52,8 +52,8 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         for item in &mut self.hotkeys_list {
-            if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
-                if let Some(obj) = item.as_object_mut() {
+            if item.get("name").and_then(Value::as_str) == Some(hotkey_name)
+                && let Some(obj) = item.as_object_mut() {
                     obj.insert("forceHook".into(), json!(enabled));
                     if enabled {
                         obj.insert("conflict".into(), json!(false));
@@ -61,7 +61,6 @@ impl SettingsAppView {
                         obj.insert("conflictWith".into(), json!(""));
                     }
                 }
-            }
         }
         if enabled {
             self.hotkey_conflicts.remove(hotkey_name);

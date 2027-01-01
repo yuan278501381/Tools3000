@@ -7,7 +7,16 @@
 
 use std::sync::OnceLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// 容忍 JSON 中显式 `null` 字段并平滑回退默认值，防止单个单语版草稿（如 `"en": null`）导致全量更新日志解析归零。
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -18,35 +27,35 @@ pub struct StructuredChangelog {
     pub total_known_releases: usize,
     #[serde(default)]
     pub bundled_count: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub releases: Vec<StructuredRelease>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct StructuredRelease {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tag: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub published_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub zh: ReleaseLocaleBlock,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub en: ReleaseLocaleBlock,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseLocaleBlock {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub summary: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub counts: ReleaseCounts,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub sections: Vec<ReleaseSection>,
 }
 
@@ -66,13 +75,13 @@ pub struct ReleaseCounts {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseSection {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub category: String,
     #[serde(default)]
     pub attribution: Option<ReleaseAttribution>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub items: Vec<String>,
 }
 
@@ -81,7 +90,7 @@ pub struct ReleaseSection {
 pub struct ReleaseAttribution {
     #[serde(default)]
     pub issue_number: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub label: String,
 }
 
@@ -124,11 +133,10 @@ impl StructuredRelease {
                 _ => if is_zh { "[优化改进]" } else { "[Improvement]" },
             };
             out.push_str(&format!("{} {}\n", cat, strip_markdown_inline(&sec.title)));
-            if let Some(attr) = &sec.attribution {
-                if !attr.label.is_empty() {
+            if let Some(attr) = &sec.attribution
+                && !attr.label.is_empty() {
                     out.push_str(&format!("  ({})\n", attr.label));
                 }
-            }
             for item in &sec.items {
                 out.push_str(&format!("  - {}\n", strip_markdown_inline(item)));
             }
@@ -163,8 +171,8 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
 
     while i < len {
         // 1. 行内代码 `...`
-        if bytes[i] == b'`' {
-            if let Some(rel_end) = input[i + 1..].find('`') {
+        if bytes[i] == b'`'
+            && let Some(rel_end) = input[i + 1..].find('`') {
                 let code_txt = &input[i + 1..i + 1 + rel_end];
                 if !code_txt.is_empty() {
                     flush_plain(&mut plain, &mut out);
@@ -173,11 +181,10 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     continue;
                 }
             }
-        }
 
         // 2. 粗体 **...**
-        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*' {
-            if let Some(rel_end) = input[i + 2..].find("**") {
+        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*'
+            && let Some(rel_end) = input[i + 2..].find("**") {
                 let bold_raw = &input[i + 2..i + 2 + rel_end];
                 if !bold_raw.is_empty() {
                     flush_plain(&mut plain, &mut out);
@@ -196,11 +203,10 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     continue;
                 }
             }
-        }
 
         // 3. 链接 [label](url)
-        if bytes[i] == b'[' {
-            if let Some(mid) = input[i + 1..].find("](") {
+        if bytes[i] == b'['
+            && let Some(mid) = input[i + 1..].find("](") {
                 let url_start = i + 1 + mid + 2;
                 if let Some(end_paren) = input[url_start..].find(')') {
                     let label = &input[i + 1..i + 1 + mid];
@@ -216,11 +222,10 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     }
                 }
             }
-        }
 
         // 4. 单个斜体包裹 *(Thanks ...)* -> 剥离星号保留正文
-        if bytes[i] == b'*' && (i + 1 >= len || bytes[i + 1] != b'*') {
-            if let Some(rel_end) = input[i + 1..].find('*') {
+        if bytes[i] == b'*' && (i + 1 >= len || bytes[i + 1] != b'*')
+            && let Some(rel_end) = input[i + 1..].find('*') {
                 let inner = &input[i + 1..i + 1 + rel_end];
                 if !inner.is_empty() && !inner.starts_with(' ') {
                     flush_plain(&mut plain, &mut out);
@@ -229,7 +234,6 @@ pub fn parse_inline_markdown(input: &str) -> Vec<InlineSpan> {
                     continue;
                 }
             }
-        }
 
         // 推进一个完整 UTF-8 字符
         let ch = input[i..].chars().next().unwrap();
@@ -252,11 +256,11 @@ pub fn strip_markdown_inline(input: &str) -> String {
     s
 }
 
-/// 获取编译期嵌入的全量结构化更新日志（O(1) OnceLock 单例，0 磁盘 I/O）
+/// 获取编译期嵌入的全量结构化更新日志（O(1) OnceLock 单例，惰性解压 0 磁盘 I/O）
 pub fn structured_changelog() -> &'static StructuredChangelog {
     static CACHE: OnceLock<StructuredChangelog> = OnceLock::new();
     CACHE.get_or_init(|| {
-        serde_json::from_str::<StructuredChangelog>(crate::i18n::STRUCTURED_CHANGELOG_JSON)
+        serde_json::from_str::<StructuredChangelog>(crate::i18n::structured_changelog_json())
             .unwrap_or_default()
     })
 }
@@ -277,6 +281,38 @@ mod tests {
         assert!(!latest.version.is_empty());
         assert!(!latest.zh.sections.is_empty());
         assert!(!latest.en.sections.is_empty());
+    }
+
+    #[test]
+    fn structured_changelog_tolerates_null_locale_block_without_dropping_releases() {
+        let sample = r#"{
+            "schemaVersion": 2,
+            "totalKnownReleases": 2,
+            "bundledCount": 2,
+            "releases": [
+                {
+                    "version": "1.7.26",
+                    "tag": "v1.7.26",
+                    "kind": "patch",
+                    "publishedAt": "2026-12-31T01:00:00+08:00",
+                    "zh": { "summary": "中文摘要", "counts": { "feature": 1, "improvement": 0, "fix": 0, "total": 1 }, "sections": [{ "title": "新特性", "category": "feature", "items": ["条目1"] }] },
+                    "en": null
+                },
+                {
+                    "version": "1.7.25",
+                    "tag": "v1.7.25",
+                    "kind": "patch",
+                    "publishedAt": "2026-12-26T18:16:52Z",
+                    "zh": null,
+                    "en": { "summary": "English summary", "counts": { "feature": 0, "improvement": 0, "fix": 1, "total": 1 }, "sections": [{ "title": "Fixes", "category": "fix", "items": ["Item 1"] }] }
+                }
+            ]
+        }"#;
+        let parsed: StructuredChangelog =
+            serde_json::from_str(sample).expect("null locale block must not fail deserialization");
+        assert_eq!(parsed.releases.len(), 2);
+        assert_eq!(parsed.releases[0].locale_block(false).summary, "中文摘要");
+        assert_eq!(parsed.releases[1].locale_block(true).summary, "English summary");
     }
 
     #[test]

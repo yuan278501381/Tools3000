@@ -447,9 +447,11 @@ mod tests {
             );
             prev_sz = sz;
         }
-        assert!(WEIGHT_BODY.0 >= 500.0);
-        assert!(WEIGHT_STRONG.0 >= 600.0);
-        assert!(WEIGHT_DISPLAY.0 >= 700.0);
+        const {
+            assert!(WEIGHT_BODY.0 >= 500.0);
+            assert!(WEIGHT_STRONG.0 >= 600.0);
+            assert!(WEIGHT_DISPLAY.0 >= 700.0);
+        }
     }
 
     #[test]
@@ -520,8 +522,8 @@ mod tests {
                     }
                     if let Some(idx) = line.find(".text_size(px(") {
                         let rest = &line[idx + ".text_size(px(".len()..];
-                        if let Some(first) = rest.chars().next() {
-                            if first.is_ascii_digit() {
+                        if let Some(first) = rest.chars().next()
+                            && first.is_ascii_digit() {
                                 raw_px_hits.push(format!(
                                     "{}:{} -> {}",
                                     path.display(),
@@ -529,7 +531,6 @@ mod tests {
                                     line.trim()
                                 ));
                             }
-                        }
                     }
                 }
             }
@@ -754,7 +755,7 @@ mod tests {
     #[test]
     fn t3k_input_bare_and_textarea_primitives_enforce_height_padding_and_typography_contracts() {
         let _guard = lock_ui_scale_for_test();
-        let prim_src = include_str!("ui_primitives.rs");
+        let prim_src = include_str!("ui_primitives/mod.rs");
 
         // 1. t3k_input 必须清除 gpui-component 默认 input_py(8px) 挤压并显式走 Styled::h 锁定高度与居中
         let t3k_input_fn = prim_src
@@ -851,8 +852,7 @@ mod tests {
                     if line.contains("Input::new(") {
                         raw_input_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
                     }
-                    // 仅允许 settings_view.rs 中的通用无文字 icon_button 原语直接封装 Button::new
-                    if line.contains("Button::new(") && rel != "settings_view.rs" {
+                    if line.contains("Button::new(") {
                         raw_button_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
                     }
                 }

@@ -151,7 +151,7 @@
     "title": "Ogólne",
     "behavior": "Zachowanie systemu",
     "autoStart": "Autostart",
-    "autoStartDesc": "Uruchamia się w tle jako administrator z 10-sekundowym opóźnieniem po starcie systemu (bez obciążania I/O)",
+    "autoStartDesc": "Uruchamia lekki rdzeń w tle 3 s po zalogowaniu, a zadania w tle ładuje etapowo (bez obciążania I/O)",
     "runAsAdmin": "Uruchom jako administrator",
     "runAsAdminDesc": "Domyślnie uruchamiaj z uprawnieniami administratora, aby obsługiwać gesty, skróty i selektor kolorów we wszystkich oknach.",
     "runAsAdminActive": "Już działa jako administrator",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Wbudowana Noto Sans SC (Zalecana)",
     "uiFontSystem": "Domyślna systemowa (Windows)",
     "updateMirrorEnabled": "Włącz oficjalny serwer lustrzany CDN dla aktualizacji",
-    "updateMirrorEnabledDesc": "Automatycznie wybiera szybsze źródło między oficjalnym lustrem Cloudflare R2 a GitHub Releases, zawsze lokalnie weryfikując oficjalną sumę SHA-256 i podpis cyfrowy"
+    "updateMirrorEnabledDesc": "Automatycznie wybiera najszybsze oficjalne lustro regionalne oraz GitHub Releases, zawsze lokalnie weryfikując oficjalne podpisy Ed25519 i SHA-256"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Dotyczy pasków zrzutu, nagrywania, długiego zrzutu oraz menu kontekstowego przypięć; Jednolite tło zapewnia najwyższy kontrast na ciemnych oknach, a Szkło matowe dodaje miękkie rozproszenie o wysokiej luminancji (nie zmienia wyglądu głównego okna ustawień)",
     "floatingOverlayStyleSolid": "Czyste jednolite (Domyślne)",
     "floatingOverlayStyleFrosted": "Optyczne szkło matowe",
+    "hideAnnotatorToolbarInCapture": "Ukryj pasek adnotacji ekranowych podczas przechwytywania",
+    "hideAnnotatorToolbarInCaptureDesc": "Ukrywa przed zewnętrznym przechwytywaniem wyłącznie pływający pasek narzędzi adnotacji, pozostawiając narysowane linie zawsze widoczne (domyślnie wyłączone)",
+    "hideGestureTrailInCapture": "Ukryj ślad gestów myszy podczas przechwytywania",
+    "hideGestureTrailInCaptureDesc": "Wyklucza ślady gestów myszy i znaczniki stref krawędziowych z nagrań, udostępniania ekranu oraz zrzutów zewnętrznych (domyślnie wyłączone)",
+    "hideCaptureAndAssistOverlaysInCapture": "Ukryj paski zrzutu i nakładki pomocnicze podczas przechwytywania",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Wyklucza nakładki i paski zrzutów, karty skrótów, paski przypięć, podgląd klawiszy oraz komunikaty z zewnętrznych zrzutów i nagrań (domyślnie wyłączone)",
     "pinShortcutsTitle": "Globalne sterowanie przypięciami",
     "reuseCaptureWatermark": "Użyj ustawień znaku wodnego zrzutu w Studio",
     "reuseCaptureWatermarkDesc": "Automatycznie stosuj powyższą konfigurację znaku wodnego zrzutów ekranu bez utrzymywania drugiego formularza",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Wysunięcie",
     "animOptPop": "Wyskoczenie",
     "animOptFade": "Zanikanie",
-    "animOptNone": "Brak"
+    "animOptNone": "Brak",
+    "showMouse": "Pokaż akcje myszy (mysz wektorowa)",
+    "showMouseDesc": "Wyświetla kliknięcia lewym, prawym i środkowym przyciskiem oraz przewijanie w górę i w dół na myszy wektorowej.",
+    "bothMutedShort": "Oba wyciszone",
+    "bothChannelsMutedTip": "Wyświetlanie klawiatury i myszy jest wyłączone. Nakładka pozostaje cicha przy włączonym module; włącz dowolną opcję, aby wznowić.",
+    "testBothMutedToast": "Klawiatura i mysz są wyłączone. Włącz co najmniej jeden kanał przed testem.",
+    "channelSummaryBoth": "Kanały: Klawiatura + Mysz",
+    "channelSummaryKeyboardOnly": "Kanał: Tylko klawiatura",
+    "channelSummaryMouseOnly": "Kanał: Tylko mysz"
   },
   "quicklook": {
     "emptyTitle": "Wybierz plik w Eksploratorze plików i naciśnij Spację",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Spektrum Tęczy",
     "schema_0208": "Akcent marki",
     "schema_0209": "Uruchamiaj wraz z Windows",
-    "schema_0210": "Uruchamiaj w tle po zalogowaniu",
+    "schema_0210": "Uruchamiaj lekki rdzeń w zasobniku 3 s po zalogowaniu z rozłożonymi zadaniami w tle",
     "schema_0211": "Uruchamiaj jako Administrator",
     "schema_0212": "Utrzymuj działanie skrótów i gestów nad oknami z uprawnieniami administratora (restart przy zmianie; jeśli zewnętrzny IME oparty na hookach nie może wprowadzać tekstu przez izolację UIPI, wyłącz tę opcję i uruchom ponownie bez podniesionych uprawnień)",
     "schema_0213": "Minimalizuj do zasobnika po zamknięciu",

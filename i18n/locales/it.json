@@ -151,7 +151,7 @@
     "title": "Generali",
     "behavior": "Comportamento di sistema",
     "autoStart": "Avvio automatico",
-    "autoStartDesc": "Si avvia in silenzio come amministratore con un ritardo di 10 s dopo il completamento dell'avvio di sistema (nessuna contesa I/O)",
+    "autoStartDesc": "Avvia il core leggero nella tray 3 s dopo l'accesso, con attività in background scaglionate (nessuna contesa I/O)",
     "runAsAdmin": "Esegui come amministratore",
     "runAsAdminDesc": "Esegui per impostazione predefinita con privilegi di amministratore per gestire gesti, scorciatoie e selettore colori in tutte le finestre.",
     "runAsAdminActive": "Già in esecuzione come amministratore",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC integrato (Consigliato)",
     "uiFontSystem": "Predefinito di sistema (Windows)",
     "updateMirrorEnabled": "Abilita mirror CDN ufficiale per gli aggiornamenti",
-    "updateMirrorEnabledDesc": "Confronta automaticamente il mirror ufficiale Cloudflare R2 e GitHub Releases per download più rapidi, verificando sempre localmente SHA-256 ufficiale e firma digitale"
+    "updateMirrorEnabledDesc": "Seleziona automaticamente il mirror regionale ufficiale più veloce e GitHub Releases, verificando sempre localmente le firme ufficiali Ed25519 e SHA-256"
   },
   "plugins": {
     "capabilities": "Funzionalità del modulo",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Si applica alle barre di cattura, registrazione, cattura a scorrimento e ai menu contestuali dei pin; Solido offre il massimo contrasto su finestre scure, mentre Vetro satinato aggiunge diffusione luminosa morbida (non modifica la finestra principale delle impostazioni)",
     "floatingOverlayStyleSolid": "Solido puro (Predefinito)",
     "floatingOverlayStyleFrosted": "Vetro satinato ottico",
+    "hideAnnotatorToolbarInCapture": "Nascondi barra di annotazione nelle acquisizioni",
+    "hideAnnotatorToolbarInCaptureDesc": "Nasconde solo la barra mobile di annotazione dalle acquisizioni di terze parti mantenendo sempre visibili i tratti disegnati (disattivato per impostazione predefinita)",
+    "hideGestureTrailInCapture": "Nascondi scia dei gesti del mouse nelle acquisizioni",
+    "hideGestureTrailInCaptureDesc": "Esclude le scie dei gesti del mouse e gli indicatori di bordo dalle registrazioni, condivisioni schermo e screenshot esterni (disattivato per impostazione predefinita)",
+    "hideCaptureAndAssistOverlaysInCapture": "Nascondi barre di cattura e overlay di supporto",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Esclude barre di cattura, schede scorciatoie, barre dei pin, visualizzazione tasti e notifiche da screenshot e registrazioni esterne (disattivato per impostazione predefinita)",
     "pinShortcutsTitle": "Controlli pin globali",
     "reuseCaptureWatermark": "Riusa impostazioni filigrana Screenshot in Studio",
     "reuseCaptureWatermarkDesc": "Applica automaticamente la configurazione della filigrana Screenshot sopra senza gestire un modulo duplicato",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Scorri",
     "animOptPop": "Pop",
     "animOptFade": "Dissolvenza",
-    "animOptNone": "Nessuna"
+    "animOptNone": "Nessuna",
+    "showMouse": "Mostra input del mouse (mouse vettoriale)",
+    "showMouseDesc": "Mostra clic sinistro, destro e centrale e scorrimento su/giù con un mouse vettoriale.",
+    "bothMutedShort": "Entrambi disattivi",
+    "bothChannelsMutedTip": "Sia la tastiera sia il mouse sono disattivati. L'overlay resta silenzioso mentre il modulo rimane attivo; attiva almeno uno dei due per riprendere.",
+    "testBothMutedToast": "Tastiera e mouse sono entrambi disattivati. Attivane almeno uno prima di testare.",
+    "channelSummaryBoth": "Canali: Tastiera + Mouse",
+    "channelSummaryKeyboardOnly": "Canale: Solo tastiera",
+    "channelSummaryMouseOnly": "Canale: Solo mouse"
   },
   "quicklook": {
     "emptyTitle": "Seleziona un file in Esplora file e premi Spazio",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Spettro arcobaleno",
     "schema_0208": "Colore distintivo del marchio",
     "schema_0209": "Avvia con Windows",
-    "schema_0210": "Avvia silenziosamente nella tray dopo l'accesso",
+    "schema_0210": "Avvia il core leggero nella tray 3 s dopo l'accesso con attività in background scaglionate",
     "schema_0211": "Esegui come Amministratore",
     "schema_0212": "Mantieni attivi scorciatoie e gesti sulle finestre con privilegi elevati (riavvia al cambio; se un IME di terze parti basato su hook non riesce a inserire testo per l'isolamento UIPI, disattiva questa opzione e riavvia con privilegi standard)",
     "schema_0213": "Riduci a icona nella tray alla chiusura",

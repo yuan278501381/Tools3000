@@ -535,11 +535,10 @@ impl SettingsAppView {
             }
             BackupSyncSavePlan::SkipSaveRunDirectly { rehydrate_from_cache } => {
                 if rehydrate_from_cache {
-                    if let Some(cached) = self.backup_settings_cached().cloned() {
-                        if self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
+                    if let Some(cached) = self.backup_settings_cached().cloned()
+                        && self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
                             self.backup_hydrated = true;
                         }
-                    }
                 } else {
                     self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                 }
@@ -586,11 +585,10 @@ impl SettingsAppView {
             }
             BackupSyncSavePlan::SkipSaveRunDirectly { rehydrate_from_cache } => {
                 if rehydrate_from_cache {
-                    if let Some(cached) = self.backup_settings_cached().cloned() {
-                        if self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
+                    if let Some(cached) = self.backup_settings_cached().cloned()
+                        && self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
                             self.backup_hydrated = true;
                         }
-                    }
                 } else {
                     self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                 }

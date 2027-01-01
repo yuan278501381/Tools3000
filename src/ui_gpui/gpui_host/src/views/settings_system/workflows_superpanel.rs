@@ -187,7 +187,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let cat_inp = self.get_or_create_input(
             "wf-draft-category",
             &i18n::tr_zh_str("自定义短分类名（留空归入「默认」分组）"),

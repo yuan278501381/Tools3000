@@ -363,11 +363,10 @@ pub(super) fn decode_feedback_data_uri_image_with_dims_cached(
     let mut hasher = DefaultHasher::new();
     trimmed.hash(&mut hasher);
     let key = hasher.finish();
-    if let Ok(guard) = feedback_thumb_cache().lock() {
-        if let Some(hit) = guard.get(&key) {
+    if let Ok(guard) = feedback_thumb_cache().lock()
+        && let Some(hit) = guard.get(&key) {
             return hit.clone();
         }
-    }
     let decoded = decode_feedback_data_uri_image_with_dims(trimmed);
     if let Ok(mut guard) = feedback_thumb_cache().lock() {
         if guard.len() >= FEEDBACK_THUMB_CACHE_MAX {
@@ -388,15 +387,13 @@ pub(super) fn load_feedback_screenshots(ui_strings: &HashMap<String, String>) ->
         .get(FB_SCREENSHOTS_JSON_KEY)
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty())
-    {
-        if let Ok(parsed) = serde_json::from_str::<Vec<FeedbackScreenshotItem>>(raw_json) {
+        && let Ok(parsed) = serde_json::from_str::<Vec<FeedbackScreenshotItem>>(raw_json) {
             return parsed
                 .into_iter()
                 .filter(|item| !item.data_uri.trim().is_empty())
                 .take(FEEDBACK_MAX_IMAGES)
                 .collect();
         }
-    }
     if let Some(legacy_uri) = ui_strings
         .get("fb_screenshot_uri")
         .map(|s| s.trim())
@@ -606,7 +603,7 @@ pub(super) fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if clean.is_empty() || clean.len() % 4 != 0 {
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
         return None;
     }
     let val = |b: u8| -> Option<u8> {
@@ -620,7 +617,7 @@ pub(super) fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -920,7 +917,7 @@ fn validate_png_structure(bytes: &[u8]) -> Result<(), String> {
         if chunk_index >= FEEDBACK_MAX_CONTAINER_CHUNKS {
             return Err(err_media_corrupted());
         }
-        if offset.checked_add(12).map_or(true, |end| end > bytes.len()) {
+        if offset.checked_add(12).is_none_or(|end| end > bytes.len()) {
             return Err(err_media_corrupted());
         }
         let chunk_len = u32::from_be_bytes([
@@ -1043,7 +1040,7 @@ fn validate_jpeg_structure(bytes: &[u8]) -> Result<(), String> {
             continue;
         }
 
-        if offset.checked_add(2).map_or(true, |end| end > bytes.len()) {
+        if offset.checked_add(2).is_none_or(|end| end > bytes.len()) {
             return Err(err_media_corrupted());
         }
         let seg_len = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
@@ -1136,7 +1133,7 @@ fn validate_webp_structure(bytes: &[u8]) -> Result<(), String> {
 
     while offset < bytes.len() {
         if chunk_count >= FEEDBACK_MAX_CONTAINER_CHUNKS
-            || offset.checked_add(8).map_or(true, |end| end > bytes.len())
+            || offset.checked_add(8).is_none_or(|end| end > bytes.len())
         {
             return Err(err_media_corrupted());
         }
@@ -1304,7 +1301,7 @@ fn validate_gif_structure(bytes: &[u8]) -> Result<(), String> {
             saw_trailer = true;
             break;
         } else if introducer == 0x2C {
-            if offset.checked_add(10).map_or(true, |end| end > bytes.len()) {
+            if offset.checked_add(10).is_none_or(|end| end > bytes.len()) {
                 return Err(err_media_corrupted());
             }
             let img_w = u16::from_le_bytes([bytes[offset + 5], bytes[offset + 6]]) as u32;
@@ -1327,7 +1324,7 @@ fn validate_gif_structure(bytes: &[u8]) -> Result<(), String> {
             offset = skip_gif_sub_blocks(bytes, lzw_off + 1).ok_or_else(err_media_corrupted)?;
             has_image = true;
         } else if introducer == 0x21 {
-            if offset.checked_add(2).map_or(true, |end| end > bytes.len()) {
+            if offset.checked_add(2).is_none_or(|end| end > bytes.len()) {
                 return Err(err_media_corrupted());
             }
             let label = bytes[offset + 1];
@@ -1379,7 +1376,7 @@ fn validate_mp4_structure(bytes: &[u8]) -> Result<(), String> {
         if box_index >= FEEDBACK_MAX_CONTAINER_CHUNKS {
             return Err(err_media_corrupted());
         }
-        if offset.checked_add(8).map_or(true, |end| end > bytes.len()) {
+        if offset.checked_add(8).is_none_or(|end| end > bytes.len()) {
             return Err(if complete {
                 err_media_trailing_bytes()
             } else {
@@ -1414,7 +1411,7 @@ fn validate_mp4_structure(bytes: &[u8]) -> Result<(), String> {
             return Err(err_media_corrupted());
         }
         let (box_size, header_size) = if size32 == 1 {
-            if offset.checked_add(16).map_or(true, |end| end > bytes.len()) {
+            if offset.checked_add(16).is_none_or(|end| end > bytes.len()) {
                 return Err(if complete {
                     err_media_trailing_bytes()
                 } else {
@@ -1489,12 +1486,7 @@ fn read_ebml_vint_len(first: u8, max_bytes: usize) -> Option<usize> {
     if first == 0 {
         return None;
     }
-    for len in 1..=max_bytes {
-        if (first & (0x80u8 >> (len - 1))) != 0 {
-            return Some(len);
-        }
-    }
-    None
+    (1..=max_bytes).find(|&len| (first & (0x80u8 >> (len - 1))) != 0)
 }
 
 fn read_ebml_element_id(bytes: &[u8], pos: usize, end: usize) -> Option<(u32, usize)> {
@@ -1605,7 +1597,7 @@ fn validate_webm_structure(bytes: &[u8]) -> Result<(), String> {
         return Err(err_media_corrupted());
     }
 
-    if ebml_end.checked_add(5).map_or(true, |end| end > bytes.len())
+    if ebml_end.checked_add(5).is_none_or(|end| end > bytes.len())
         || bytes[ebml_end..ebml_end + 4] != [0x18, 0x53, 0x80, 0x67]
     {
         return Err(err_media_corrupted());
@@ -1861,8 +1853,8 @@ pub(super) fn collect_feedback_lightbox_items(
             format_badge: feedback_image_format_badge(&item.data_uri),
         });
     }
-    if let Some(c) = clip {
-        if c.is_previewable_image() && !c.data_uri.trim().is_empty() {
+    if let Some(c) = clip
+        && c.is_previewable_image() && !c.data_uri.trim().is_empty() {
             out.push(FeedbackLightboxItem {
                 name: c.name.clone(),
                 size: c.size,
@@ -1870,7 +1862,6 @@ pub(super) fn collect_feedback_lightbox_items(
                 format_badge: c.format_badge(),
             });
         }
-    }
     out
 }
 

@@ -58,7 +58,7 @@ use crate::ui_primitives::{
 /// 元组字段：`(hk_key, feature_key, label_zh, default_combo)`
 const WM_HOTKEY_GRID_SPECS: &[(&str, &str, &str, &str)] = &[
     ("openLayoutEditor", "snapZones", "打开分屏布局编辑器", "Win+Shift+~"),
-    ("openWorkspaceHub", "workspaces", "呼出工作区快捷中枢", "Ctrl+Win+`"),
+    ("openWorkspaceHub", "workspaces", "呼出工作区快捷中枢", "Win+Ctrl+~"),
     ("moveNextZone", "snapZones", "移至下一个分屏分区", "Win+Alt+Right"),
     ("movePrevZone", "snapZones", "移至上一个分屏分区", "Win+Alt+Left"),
     ("restoreFromZone", "snapZones", "脱离分区恢复原尺寸", "Win+Alt+Down"),
@@ -67,7 +67,7 @@ const WM_HOTKEY_GRID_SPECS: &[(&str, &str, &str, &str)] = &[
     ("opacityUp", "opacity", "增加窗口不透明度", "Ctrl+Win+Up"),
     ("opacityDown", "opacity", "降低窗口不透明度", "Ctrl+Win+PageDown"),
     ("opacityReset", "opacity", "重置窗口 100% 不透明", "Ctrl+Win+0"),
-    ("moveNextMonitor", "multiMonitor", "跨屏移至下一显示器", "Ctrl+Win+Right"),
+    ("moveNextMonitor", "multiMonitor", "跨屏移至下一显示器", "Ctrl+Alt+Win+Right"),
     ("rescueOffscreen", "multiMonitor", "救援屏外失踪窗口", "Ctrl+Win+G"),
     ("minimizeToTray", "multiMonitor", "收纳当前窗口到托盘", "Ctrl+Win+Down"),
     ("restoreAllTray", "multiMonitor", "还原全部托盘窗口", "Ctrl+Win+Shift+Down"),
@@ -94,11 +94,10 @@ fn resolve_ws_app_icon(app: &Value) -> Option<Arc<Image>> {
     let mut hasher = DefaultHasher::new();
     uri.hash(&mut hasher);
     let key = hasher.finish();
-    if let Ok(guard) = ws_app_icon_cache().lock() {
-        if let Some(cached) = guard.get(&key) {
+    if let Ok(guard) = ws_app_icon_cache().lock()
+        && let Some(cached) = guard.get(&key) {
             return cached.clone();
         }
-    }
     let decoded = crate::views::quicklook::types::decode_data_uri_to_gpui_image(uri);
     if let Ok(mut guard) = ws_app_icon_cache().lock() {
         if guard.len() >= 128 {
@@ -193,14 +192,13 @@ fn resolve_app_monitor_bucket(app: &Value, stage_monitors: &[WsStageMonitor]) ->
             return idx;
         }
     }
-    if let Some(mid) = app.get("monitorId").and_then(Value::as_str) {
-        if let Some(idx) = stage_monitors
+    if let Some(mid) = app.get("monitorId").and_then(Value::as_str)
+        && let Some(idx) = stage_monitors
             .iter()
             .position(|m| m.id.eq_ignore_ascii_case(mid))
         {
             return idx;
         }
-    }
     0
 }
 
@@ -217,15 +215,14 @@ fn normalize_workspace_app_stage_box_for_monitor(
         let y = rr.get("relY").or_else(|| rr.get("y")).and_then(Value::as_f64);
         let w = rr.get("relW").or_else(|| rr.get("w")).and_then(Value::as_f64);
         let h = rr.get("relH").or_else(|| rr.get("h")).and_then(Value::as_f64);
-        if let (Some(rx), Some(ry), Some(rw), Some(rh)) = (x, y, w, h) {
-            if rw > 0.0 && rh > 0.0 {
+        if let (Some(rx), Some(ry), Some(rw), Some(rh)) = (x, y, w, h)
+            && rw > 0.0 && rh > 0.0 {
                 let cw = (rw as f32).clamp(0.14, 0.96);
                 let ch = (rh as f32).clamp(0.16, 0.96);
                 let cx = (rx as f32).clamp(0.01, (0.99 - cw).max(0.01));
                 let cy = (ry as f32).clamp(0.01, (0.99 - ch).max(0.01));
                 return (cx, cy, cw, ch);
             }
-        }
     }
     let mw = mon.work_w.max(640.0);
     let mh = mon.work_h.max(400.0);
@@ -263,8 +260,8 @@ fn normalize_workspace_app_stage_box(app: &Value, phys_w: u32, phys_h: u32) -> (
 /// 提取路径末级目录/文件名，作为文件夹或项目工作区条目的友好短标题
 fn extract_leaf_name(path: &str) -> String {
     path.trim()
-        .trim_end_matches(|c| c == '\\' || c == '/')
-        .rsplit(|c| c == '\\' || c == '/')
+        .trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or("")
         .to_string()
@@ -518,6 +515,7 @@ impl SettingsAppView {
         exe_available: bool,
         pal: GpuiPalette,
         is_narrow: bool,
+        card_container_w: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -542,6 +540,7 @@ impl SettingsAppView {
                 wm_ws_edit_name_inp,
                 pal,
                 is_narrow,
+                card_container_w,
                 window,
                 cx,
             );
@@ -1389,6 +1388,7 @@ impl SettingsAppView {
         wm_ws_edit_name_inp: &Entity<InputState>,
         pal: GpuiPalette,
         is_narrow: bool,
+        card_container_w: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1433,6 +1433,7 @@ impl SettingsAppView {
             .enumerate()
             .filter(|(_, a)| a.get("minimized").and_then(Value::as_bool).unwrap_or(false))
             .collect();
+        #[allow(clippy::type_complexity)]
         let screen_groups: Vec<(usize, &WsStageMonitor, Vec<(usize, &Value)>)> = stage_monitors
             .iter()
             .enumerate()
@@ -1603,7 +1604,21 @@ impl SettingsAppView {
 
         // 2. 顶部吸顶双层交互式多屏舞台（屏幕真实坐标窗口层 + 底部任务栏最小化图标条 + 实时悬停状态解说条）
         let multi_screen = screen_groups.len() > 1;
-        let max_mon_w = if multi_screen { 236.0 } else { 288.0 };
+        let stage_inner_budget = (card_container_w - 24.0).max(160.0);
+        let max_mon_w = if multi_screen {
+            let cols_per_row = if stage_inner_budget >= 520.0 {
+                screen_groups.len().min(3)
+            } else if stage_inner_budget >= 360.0 {
+                screen_groups.len().min(2)
+            } else {
+                1
+            };
+            let gap_sum = (cols_per_row.saturating_sub(1) as f32) * 14.0;
+            let per_slot_w = (stage_inner_budget - gap_sum) / cols_per_row as f32;
+            (per_slot_w - 10.0).clamp(130.0, 236.0)
+        } else {
+            (stage_inner_budget - 10.0).clamp(150.0, 288.0)
+        };
         let max_mon_h = if multi_screen { 120.0 } else { 132.0 };
         // 微缩屏幕窗口采用 100% 不透明实色底，彻底杜绝云母/亚克力半透明模式下底层叠放窗口文字透穿重影
         let solid_win_bg = if pal.dark {
@@ -1637,12 +1652,11 @@ impl SettingsAppView {
 
                 // 确保当前悬停的打开窗口最后绘制（最高 Z 层级），彻底免受其他叠放窗口遮挡！
                 let mut ordered_entries: Vec<(usize, &Value)> = entries.clone();
-                if let Some(hi) = hovered_idx {
-                    if let Some(pos) = ordered_entries.iter().position(|(ai, _)| *ai == hi) {
+                if let Some(hi) = hovered_idx
+                    && let Some(pos) = ordered_entries.iter().position(|(ai, _)| *ai == hi) {
                         let active_item = ordered_entries.remove(pos);
                         ordered_entries.push(active_item);
                     }
-                }
 
                 let stage_body: AnyElement = if ordered_entries.is_empty() {
                     div()
@@ -2858,11 +2872,9 @@ impl SettingsAppView {
                                         .find(|w| w.get("id").and_then(Value::as_str) == Some(wid_del.as_str()))
                                         .and_then(|w| w.get_mut("apps"))
                                         .and_then(Value::as_array_mut)
-                                    {
-                                        if ai < arr.len() {
+                                        && ai < arr.len() {
                                             arr.remove(ai);
                                         }
-                                    }
                                     if this.ws_hovered_app_idx == Some(ai) {
                                         this.ws_hovered_app_idx = None;
                                     }

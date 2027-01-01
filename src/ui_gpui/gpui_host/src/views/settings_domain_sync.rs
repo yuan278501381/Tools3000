@@ -192,6 +192,22 @@ impl SettingsAppView {
             "general" => {
                 self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
             }
+            "autoTheme" => {
+                self.fetch_rpc_into("__auto_theme_state", "general.getAutoThemeState", json!({}), cx);
+            }
+            "features" => {
+                self.fetch_rpc_into("_features_cfg", "config.get", json!({ "key": "/features" }), cx);
+            }
+            "network" => {
+                self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
+                self.fetch_rpc_into("_policy_locks", "general.getPolicyStatus", json!({}), cx);
+            }
+            "todo" => {
+                self.fetch_rpc_into("todo", "config.get", json!({ "key": "/todo" }), cx);
+            }
+            "update" => {
+                self.fetch_rpc_into("_update_state", "app.getUpdateState", json!({}), cx);
+            }
             "stats" => {
                 self.fetch_rpc_into("_stats_settings", "stats.getSettings", json!({}), cx);
             }
@@ -213,11 +229,10 @@ impl SettingsAppView {
         }
         let mut seen: HashSet<&'static str> = HashSet::with_capacity(domains.len());
         for raw in domains {
-            if let Some(canon) = normalize_sync_domain_name(raw) {
-                if seen.insert(canon) {
+            if let Some(canon) = normalize_sync_domain_name(raw)
+                && seen.insert(canon) {
                     self.invalidate_single_sync_domain(canon, cx);
                 }
-            }
         }
     }
 
@@ -274,6 +289,11 @@ pub(super) fn normalize_sync_domain_name(raw: &str) -> Option<&'static str> {
         "hotkeys" | "hotkey" => Some("hotkeys"),
         "plugins" | "plugin" => Some("plugins"),
         "general" => Some("general"),
+        "autoTheme" | "auto_theme" | "autotheme" => Some("autoTheme"),
+        "features" | "feature" => Some("features"),
+        "network" => Some("network"),
+        "todo" => Some("todo"),
+        "update" | "updates" => Some("update"),
         "stats" => Some("stats"),
         _ => None,
     }
@@ -310,6 +330,11 @@ pub(super) fn pages_consuming_sync_domain(domain: &str) -> &'static [&'static st
         Some("quicklook") => &["plugins"],
         Some("backup") => &["backup"],
         Some("workflows") => &["workflows", "gesture", "hotcorner", "keyboard_remapper"],
+        Some("autoTheme") => &["general"],
+        Some("features") => &["capture", "ocr", "plugins"],
+        Some("network") => &["general", "ocr", "about"],
+        Some("todo") => &["todo"],
+        Some("update") => &["about", "general"],
         Some("stats") => &["stats"],
         Some("hotkeys") | Some("plugins") | Some("general") => &["*"],
         _ => &[],
@@ -361,6 +386,9 @@ pub(super) fn sync_domain_cache_keys(domain: &str) -> &'static [&'static str] {
         Some("quicklook") => &["_quicklook"],
         Some("backup") => &["_backup_settings"],
         Some("workflows") => &["_workflows"],
+        Some("autoTheme") => &["__auto_theme_state"],
+        Some("features") => &["features"],
+        Some("todo") => &["todo"],
         _ => &[],
     }
 }
@@ -473,15 +501,29 @@ mod tests {
         );
         assert!(parse_invalidated_domains_payload(&json!({})).is_empty());
 
-        // 新增 backup / workflows 脏域映射与跨页全局搜索/仅看已修改可见性校验
+        // 新增 backup / workflows / autoTheme / features / network / todo / update 脏域映射校验
         assert_eq!(normalize_sync_domain_name("backup"), Some("backup"));
         assert_eq!(normalize_sync_domain_name("workflows"), Some("workflows"));
         assert_eq!(normalize_sync_domain_name("stats"), Some("stats"));
+        assert_eq!(normalize_sync_domain_name("autoTheme"), Some("autoTheme"));
+        assert_eq!(normalize_sync_domain_name("auto_theme"), Some("autoTheme"));
+        assert_eq!(normalize_sync_domain_name("features"), Some("features"));
+        assert_eq!(normalize_sync_domain_name("network"), Some("network"));
+        assert_eq!(normalize_sync_domain_name("todo"), Some("todo"));
+        assert_eq!(normalize_sync_domain_name("update"), Some("update"));
         assert_eq!(pages_consuming_sync_domain("backup"), &["backup"]);
         assert!(pages_consuming_sync_domain("workflows").contains(&"workflows"));
         assert_eq!(pages_consuming_sync_domain("stats"), &["stats"]);
+        assert_eq!(pages_consuming_sync_domain("autoTheme"), &["general"]);
+        assert_eq!(pages_consuming_sync_domain("features"), &["capture", "ocr", "plugins"]);
+        assert_eq!(pages_consuming_sync_domain("network"), &["general", "ocr", "about"]);
+        assert_eq!(pages_consuming_sync_domain("todo"), &["todo"]);
+        assert_eq!(pages_consuming_sync_domain("update"), &["about", "general"]);
         assert_eq!(sync_domain_cache_keys("backup"), &["_backup_settings"]);
         assert_eq!(sync_domain_cache_keys("workflows"), &["_workflows"]);
+        assert_eq!(sync_domain_cache_keys("autoTheme"), &["__auto_theme_state"]);
+        assert_eq!(sync_domain_cache_keys("features"), &["features"]);
+        assert_eq!(sync_domain_cache_keys("todo"), &["todo"]);
 
         assert!(!is_sync_domain_visible_in_context("capture", "general", false, false));
         assert!(is_sync_domain_visible_in_context("capture", "general", true, false));

@@ -151,7 +151,7 @@
     "title": "General",
     "behavior": "System Behavior",
     "autoStart": "Auto Start",
-    "autoStartDesc": "Starts silently as Administrator with a 10s delay after system startup settles (No I/O contention)",
+    "autoStartDesc": "Launches lightweight core silently into tray 3s after sign-in, with background tasks staggered (zero I/O contention)",
     "runAsAdmin": "Run as administrator",
     "runAsAdminDesc": "Run with Administrator privileges by default to handle gestures, hotkeys and color pickers in all windows.",
     "runAsAdminActive": "Already running as administrator",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Built-in Noto Sans SC (Recommended)",
     "uiFontSystem": "System Default (Microsoft YaHei UI)",
     "updateMirrorEnabled": "Enable Official CDN Mirror for Updates",
-    "updateMirrorEnabledDesc": "Race Cloudflare R2 mirror against GitHub Releases for faster downloads, always verified against official SHA-256 checksums and code signatures"
+    "updateMirrorEnabledDesc": "Automatically select the fastest official regional mirror and GitHub Releases, always verified locally against official Ed25519 and SHA-256 signatures"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Applies to capture, recording, scroll-capture toolbars and pin context menus; Solid gives maximum contrast on dark windows while Frosted adds high-luminance diffused glass (does not change main settings window)",
     "floatingOverlayStyleSolid": "Solid Surface (Default)",
     "floatingOverlayStyleFrosted": "Frosted Glass",
+    "hideAnnotatorToolbarInCapture": "Hide Screen Annotator Toolbar in Capture",
+    "hideAnnotatorToolbarInCaptureDesc": "Hide only the floating Screen Annotator toolbar from third-party capture while always keeping drawn ink visible (off by default)",
+    "hideGestureTrailInCapture": "Hide Mouse Gesture Trail in Capture",
+    "hideGestureTrailInCaptureDesc": "Exclude mouse gesture trails and hot-zone cues from recordings, screen sharing, and third-party screenshots (off by default)",
+    "hideCaptureAndAssistOverlaysInCapture": "Hide Capture & Assist Overlays in Capture",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Exclude capture toolbars, shortcut hint cards, pin bars, Keycast, and toast popups from third-party screenshots and recordings (off by default)",
     "pinShortcutsTitle": "Global Pin Controls",
     "reuseCaptureWatermark": "Reuse Screenshot Watermark Settings in Studio",
     "reuseCaptureWatermarkDesc": "Automatically apply the screenshot watermark configuration above without maintaining a duplicate form",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Slide",
     "animOptPop": "Pop",
     "animOptFade": "Fade",
-    "animOptNone": "None"
+    "animOptNone": "None",
+    "showMouse": "Show Mouse Input (Vector Mouse)",
+    "showMouseDesc": "Display left, right, and middle clicks plus scroll up/down using a vector mouse indicator.",
+    "bothMutedShort": "Both Muted",
+    "bothChannelsMutedTip": "Both Keyboard Echo and Mouse Echo are currently off. Keycast remains silent on screen while the module stays enabled; turn either one on to resume.",
+    "testBothMutedToast": "Both Keyboard Echo and Mouse Echo are off. Enable at least one to run a live test.",
+    "channelSummaryBoth": "Channels: Keyboard + Mouse",
+    "channelSummaryKeyboardOnly": "Channel: Keyboard Only",
+    "channelSummaryMouseOnly": "Channel: Mouse Only"
   },
   "quicklook": {
     "emptyTitle": "Select a file in File Explorer and press Space",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Rainbow Spectrum",
     "schema_0208": "Brand Accent",
     "schema_0209": "Start with Windows",
-    "schema_0210": "Launch silently into tray after sign-in",
+    "schema_0210": "Launch lightweight core into tray 3s after sign-in with staggered background tasks",
     "schema_0211": "Run as Administrator",
     "schema_0212": "Keep shortcuts and gestures active over elevated windows (restarts on toggle; if a third-party hook-based IME cannot commit text due to UIPI isolation, turn this off and restart non-elevated)",
     "schema_0213": "Minimize to Tray on Close",

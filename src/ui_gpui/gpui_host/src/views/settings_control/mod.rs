@@ -22,24 +22,24 @@
 //   - remote_boost.rs      : 远程控制增强工作台
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(in self) use std::sync::atomic::Ordering;
-pub(in self) use std::sync::{Mutex, OnceLock};
-pub(in self) use std::time::Duration;
+ use std::sync::atomic::Ordering;
+ use std::sync::{Mutex, OnceLock};
+ use std::time::Duration;
 
-pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::scroll::ScrollableElement;
-pub(in self) use gpui_kit::component::switch::Switch;
-pub(in self) use gpui_kit::component::tooltip::Tooltip;
-pub(in self) use gpui_kit::component::{h_flex, v_flex, Disableable, Sizable};
-pub(in self) use gpui_kit::prelude::FluentBuilder;
-pub(in self) use gpui_kit::{
+ use gpui_kit::component::button::ButtonVariants;
+ use gpui_kit::component::scroll::ScrollableElement;
+ use gpui_kit::component::switch::Switch;
+ use gpui_kit::component::tooltip::Tooltip;
+ use gpui_kit::component::{h_flex, v_flex, Disableable, Sizable};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::{
     div, hsla, px, rgb, AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
-pub(in self) use serde_json::{json, Value};
-pub(in self) use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
-pub(in self) use tools3000_settings_model::{
+ use serde_json::{json, Value};
+ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
+ use tools3000_settings_model::{
     builtin_command_label as catalog_builtin_command_label, builtin_content_format_count,
     filter_builtin_commands, is_window_management_command, rocker_quick_actions_for,
     write_dotted_value, BuiltinCmdGroup, RockerActionTemplate, RockerPresetRule,
@@ -47,25 +47,25 @@ pub(in self) use tools3000_settings_model::{
     ROCKER_SCENARIO_PRESETS, SEARCH_CONTENT_FORMAT_CATEGORIES,
 };
 
-pub(in self) use super::gesture_studio::{
+ use super::gesture_studio::{
     paint_sandbox_trail_canvas, recognize_sandbox_stroke, render_gesture_stroke_preview,
     GesturePreviewOptions, GestureSandboxResult, SandboxTrailStyle,
 };
-pub(in self) use super::settings_modals;
-pub(in self) use super::{
+ use super::settings_modals;
+ use super::{
     canonical_wm_action, default_demo_snap_layouts, extract_snap_layouts_array, fmt_bilingual,
     format_bytes_human, icon_button, parse_hex_color, resolve_snap_layout_zones, selectable_chip,
     std_button, LazyInputSlot, SettingsAppView, SnapLayoutModel,
 };
-pub(in self) use crate::assets_icons::lucide_svg;
-pub(in self) use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-pub(in self) use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
-pub(in self) use crate::ipc_errors::friendly_backend_error;
-pub(in self) use crate::theme_bridge::{
+ use crate::assets_icons::lucide_svg;
+ use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
+ use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
+ use crate::ipc_errors::friendly_backend_error;
+ use crate::theme_bridge::{
     cached_mono_font_family, calibrated_rgb, find_accent_spec, hex_alpha, GpuiPalette,
 };
-pub(in self) use crate::typography::TypographyExt;
-pub(in self) use crate::ui_primitives::{
+ use crate::typography::TypographyExt;
+ use crate::ui_primitives::{
     aluminum_monitor_mockup, app_icon_badge, calm_dot_badge, compute_monitor_mockup_size,
     elevated_card, entity_chip_remove_btn, flat_divider, floating_shadows,
     format_monitor_aspect_badge, get_cached_process_icon, hotkey_empty_prompt,
@@ -102,6 +102,7 @@ mod trigger_corners;
 mod trigger_corners_model;
 mod trigger_corners_stage;
 mod window_manager;
+mod window_manager_stage;
 mod wm_layout_preview;
 mod wm_layout_support;
 
@@ -109,14 +110,14 @@ pub(super) use wm_layout_support::friendly_snap_layout_name;
 pub(super) use gesture_shapes::GestureShapesState;
 pub(in crate::views::settings_view) use keyboard_remapper_macro::RemapperMacroUiState;
 
-pub(in self) use builtin_commands::{
+ use builtin_commands::{
     builtin_command_label, resolve_builtin_param_display, MAX_BUILTIN_COMMAND_ID,
 };
-pub(in self) use gesture_helpers::*;
-pub(in self) use remote_boost::{
+ use gesture_helpers::*;
+ use remote_boost::{
     normalize_remote_process_name, DEFAULT_REMOTE_CLASSES, DEFAULT_REMOTE_PROCESSES,
 };
-pub(in self) use search::MAX_CUSTOM_EXCLUDED_PATHS;
+ use search::MAX_CUSTOM_EXCLUDED_PATHS;
 #[cfg(test)]
 use trigger_corners::{
     format_hotcorner_action_label, parse_hotcorner_action, HotCornerActionKind,
@@ -228,10 +229,7 @@ fn normalize_windows_path(raw: &str) -> String {
     let mut prev_bs = false;
     for (idx, ch) in replaced.chars().enumerate() {
         if ch == '\\' {
-            if is_unc && idx < 2 {
-                collapsed.push('\\');
-                prev_bs = true;
-            } else if !prev_bs {
+            if (is_unc && idx < 2) || !prev_bs {
                 collapsed.push('\\');
                 prev_bs = true;
             }
@@ -242,13 +240,11 @@ fn normalize_windows_path(raw: &str) -> String {
     }
     let mut out = collapsed.trim().to_string();
     // 盘符大写归一，如 c:\foo -> C:\foo
-    if out.len() >= 2 && out.as_bytes()[1] == b':' {
-        if let Some(first) = out.chars().next() {
-            if first.is_ascii_alphabetic() {
+    if out.len() >= 2 && out.as_bytes()[1] == b':'
+        && let Some(first) = out.chars().next()
+            && first.is_ascii_alphabetic() {
                 out.replace_range(0..1, &first.to_ascii_uppercase().to_string());
             }
-        }
-    }
     // 根盘符 C: -> C:\；非根路径去掉末尾 \
     if out.len() == 2 && out.as_bytes()[1] == b':' {
         out.push('\\');

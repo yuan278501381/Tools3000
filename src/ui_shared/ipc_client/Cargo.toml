@@ -2,6 +2,7 @@
 name = "tools3000_ipc_client"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
@@ -10,6 +11,14 @@ name = "tools3000_ipc_client"
 crate-type = ["rlib"]
 
 [dependencies]
+t3k-protocol = { path = "../../../crates/t3k-protocol", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
-windows.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

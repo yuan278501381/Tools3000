@@ -211,8 +211,8 @@ pub(super) fn compute_monitor_stage_geometry(
         raw_aspect.clamp(1.25, 2.35)
     };
 
-    let safe_max_w = container_max_w.max(if is_portrait { 232.0 } else { 320.0 });
-    let safe_max_h = container_max_h.max(if is_portrait { 300.0 } else { 184.0 });
+    let safe_max_w = container_max_w.max(180.0);
+    let safe_max_h = container_max_h.max(112.0);
 
     let mut w = safe_max_w;
     let mut h = w / aspect;
@@ -221,9 +221,9 @@ pub(super) fn compute_monitor_stage_geometry(
         w = h * aspect;
     }
 
-    // 保障在极限小容器下仍维持最小可读、零重叠的安全舞台尺寸
-    let stage_w = w.round().max(if is_portrait { 232.0 } else { 320.0 });
-    let stage_h = h.round().max(if is_portrait { 300.0 } else { 184.0 });
+    // 取消 320/232 硬下限反超钳制：严守 container_max_w 上界，仅保底极限安全可读尺寸
+    let stage_w = w.floor().clamp(180.0, safe_max_w);
+    let stage_h = h.floor().clamp(112.0, safe_max_h);
     let usable_h = (stage_h - MONITOR_TASKBAR_HEIGHT).max(60.0);
 
     let is_compact = is_portrait || stage_w < 430.0 || usable_h < 200.0;
@@ -231,27 +231,33 @@ pub(super) fn compute_monitor_stage_geometry(
     let corner_inner_radius = if is_compact { 12.0 } else { 14.0 };
     let edge_inner_radius = if is_compact { 9.0 } else { 10.0 };
 
-    let gap_x = if is_portrait {
+    let gap_x = if is_portrait || stage_w < 280.0 {
         6.0
     } else {
         (stage_w * 0.024).clamp(8.0, 16.0).round()
     };
-    let gap_y = (usable_h * 0.036).clamp(8.0, 14.0).round();
+    let gap_y = if usable_h < 140.0 {
+        5.0
+    } else {
+        (usable_h * 0.036).clamp(8.0, 14.0).round()
+    };
 
     // 4 角贴角口袋稳重优雅，上下 2 边磁吸岛略纤巧 2px 形成主次视觉节奏
     let corner_h: f32 = if usable_h >= 240.0 {
         35.0
     } else if usable_h >= 196.0 {
         33.0
-    } else {
+    } else if usable_h >= 132.0 {
         31.0
+    } else {
+        30.0
     };
-    let tb_edge_h: f32 = (corner_h - 2.0).max(29.0);
+    let tb_edge_h: f32 = (corner_h - 2.0).max(28.0);
 
     // 水平可用净宽：严格保证 2*corner_w + tb_edge_w + 2*gap_x <= stage_w
-    let avail_x = (stage_w - 2.0 * gap_x).max(180.0);
-    let corner_w = (avail_x * 0.34).min(176.0).floor().max(64.0);
-    let max_tb_w = (avail_x - 2.0 * corner_w).floor().max(58.0);
+    let avail_x = (stage_w - 2.0 * gap_x).max(stage_w * 0.85).max(168.0);
+    let corner_w = (avail_x * 0.34).min(176.0).floor().max(56.0);
+    let max_tb_w = (avail_x - 2.0 * corner_w).floor().max(56.0);
     let tb_edge_w = max_tb_w.min(168.0);
     let tb_edge_x = ((stage_w - tb_edge_w) * 0.5).floor();
 
@@ -261,16 +267,16 @@ pub(super) fn compute_monitor_stage_geometry(
     let lr_edge_y = ((usable_h - lr_edge_h) * 0.5).floor();
 
     let center_min_clear_w = if is_portrait {
-        (stage_w * 0.16).max(36.0)
+        (stage_w * 0.16).max(32.0)
     } else {
-        (stage_w * 0.36).max(116.0)
+        (stage_w * 0.30).max(36.0)
     };
-    let max_lr_w = ((stage_w - center_min_clear_w) * 0.5).floor().max(62.0);
-    let lr_edge_w = (stage_w * 0.27).clamp(62.0, 148.0).min(max_lr_w).floor();
+    let max_lr_w = ((stage_w - center_min_clear_w) * 0.5).floor().max(56.0);
+    let lr_edge_w = (stage_w * 0.27).clamp(56.0, 148.0).min(max_lr_w).floor();
 
-    let corner_min_w = (if is_compact { 64.0_f32 } else { 84.0_f32 }).min(corner_w);
-    let tb_edge_min_w = (if is_compact { 58.0_f32 } else { 78.0_f32 }).min(tb_edge_w);
-    let lr_edge_min_w = (if is_compact { 60.0_f32 } else { 72.0_f32 }).min(lr_edge_w);
+    let corner_min_w = (if is_compact { 56.0_f32 } else { 84.0_f32 }).min(corner_w);
+    let tb_edge_min_w = (if is_compact { 56.0_f32 } else { 78.0_f32 }).min(tb_edge_w);
+    let lr_edge_min_w = (if is_compact { 56.0_f32 } else { 72.0_f32 }).min(lr_edge_w);
 
     MonitorStageGeometry {
         raw_aspect,
@@ -626,7 +632,7 @@ impl SettingsAppView {
     pub(super) fn render_hotcorner_spatial_stage(
         &self,
         pal: GpuiPalette,
-        is_narrow: bool,
+        card_container_w: f32,
         hc_disabled: bool,
         mon_is_disabled: bool,
         sel_scope: &str,
@@ -660,13 +666,29 @@ impl SettingsAppView {
             });
 
         let is_portrait_ref = ph > pw;
-        let (max_w, max_h) = match (is_narrow, is_portrait_ref) {
-            (false, false) => (560.0, 336.0),
-            (false, true) => (300.0, 392.0),
-            (true, false) => (408.0, 256.0),
-            (true, true) => (264.0, 360.0),
+        let (target_max_w, target_max_h) = if is_portrait_ref {
+            (300.0_f32, 392.0_f32)
+        } else {
+            (560.0_f32, 336.0_f32)
         };
-        let geo = compute_monitor_stage_geometry(pw, ph, max_w, max_h);
+        let stage_layout = crate::responsive_primitives::solve_monitor_stage_layout(
+            card_container_w,
+            pw,
+            ph,
+            target_max_w,
+            180.0,
+            target_max_h,
+            10.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        let geo = compute_monitor_stage_geometry(
+            pw,
+            ph,
+            stage_layout.stage_inner_width,
+            stage_layout.stage_inner_height.max(112.0).min(target_max_h),
+        );
 
         // 计算多屏共享边避让掩码（单屏、无拓扑坐标或 ignoreSharedEdges=false 时恒为全 false）
         let shared_mask: SharedBoundaryMask = reference_monitor
@@ -1654,5 +1676,28 @@ mod tests {
             ..ParsedHotCornerAction::none()
         };
         assert_eq!(format_zone_compact_action_chip(&domains, &sh), "wt.exe -w 0");
+    }
+
+    #[test]
+    fn narrow_260px_container_never_overflows_stage_upper_bound() {
+        let bezel_w = 10.0_f32;
+        let container_max_w = 260.0_f32 - bezel_w; // 250px 内屏预算
+        let g_land = compute_monitor_stage_geometry(1920, 1080, container_max_w, 336.0);
+        assert!(
+            g_land.stage_w <= container_max_w + 0.01,
+            "landscape stage_w {} exceeded narrow container budget {}",
+            g_land.stage_w,
+            container_max_w
+        );
+        assert_all_eight_zones_valid_symmetric_and_disjoint(&g_land, "narrow 260px landscape");
+
+        let g_port = compute_monitor_stage_geometry(1080, 1920, container_max_w, 392.0);
+        assert!(
+            g_port.stage_w <= container_max_w + 0.01,
+            "portrait stage_w {} exceeded narrow container budget {}",
+            g_port.stage_w,
+            container_max_w
+        );
+        assert_all_eight_zones_valid_symmetric_and_disjoint(&g_port, "narrow 260px portrait");
     }
 }

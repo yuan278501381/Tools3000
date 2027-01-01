@@ -282,11 +282,10 @@ fn transform_lines_case_offline(input: &str, style: &str) -> String {
                     .enumerate()
                     .map(|(idx, w)| {
                         let mut low = w.to_ascii_lowercase();
-                        if idx > 0 {
-                            if let Some(first) = low.get_mut(0..1) {
+                        if idx > 0
+                            && let Some(first) = low.get_mut(0..1) {
                                 first.make_ascii_uppercase();
                             }
-                        }
                         low
                     })
                     .collect::<String>(),

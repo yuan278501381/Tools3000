@@ -207,15 +207,17 @@ fn offline_model_manifest_parser_and_size_formatter_handle_real_backend_payload(
 
 #[test]
 fn microcrystal_button_metrics_and_shadow_stacks_meet_design_floors() {
-    assert!(BTN_H_STANDARD >= 32.0, "standard button height must be >= 32px");
-    assert!(BTN_H_COMPACT >= 28.0, "compact button height must be >= 28px");
-    assert!(BTN_H_STANDARD > BTN_H_COMPACT);
-    assert!(BTN_RADIUS_PX >= 8.0);
+    const {
+        assert!(BTN_H_STANDARD >= 32.0);
+        assert!(BTN_H_COMPACT >= 28.0);
+        assert!(BTN_H_STANDARD > BTN_H_COMPACT);
+        assert!(BTN_RADIUS_PX >= 8.0);
+        assert!(BTN_ICON_GAP_STANDARD_PX >= 5.0 && BTN_ICON_GAP_STANDARD_PX < 7.0);
+        assert!(BTN_ICON_GAP_COMPACT_PX >= 4.5 && BTN_ICON_GAP_COMPACT_PX <= BTN_ICON_GAP_STANDARD_PX);
+    }
     assert!((BTN_SIZE_TOKEN_PX * 0.75 - 14.25).abs() < 0.01);
     assert!((BTN_SIZE_TOKEN_COMPACT_PX * 0.75 - 13.5).abs() < 0.01);
-    assert!(BTN_ICON_GAP_STANDARD_PX >= 5.0 && BTN_ICON_GAP_STANDARD_PX < 7.0);
-    assert!(BTN_ICON_GAP_COMPACT_PX >= 4.5 && BTN_ICON_GAP_COMPACT_PX <= BTN_ICON_GAP_STANDARD_PX);
-    let prim_src = include_str!("ui_primitives.rs");
+    let prim_src = include_str!("ui_primitives/mod.rs");
     assert!(prim_src.contains(".text_size(fpx(TYPE_BODY))"));
     assert!(prim_src.contains("gpui_kit::Styled::h(input, spx(height))"));
     assert!(prim_src.contains("gpui_kit::Styled::h_full(input)"));
@@ -245,7 +247,9 @@ fn microcrystal_button_metrics_and_shadow_stacks_meet_design_floors() {
 
 #[test]
 fn hotkey_exclusion_tooltip_formats_empty_short_and_truncated_lists() {
-    assert!(HOTKEY_EXCLUSION_RAIL_WIDTH_PX >= 36.0);
+    const {
+        assert!(HOTKEY_EXCLUSION_RAIL_WIDTH_PX >= 36.0);
+    }
     let empty = format_hotkey_exclusion_tooltip(&[]);
     assert!(!empty.is_empty());
 

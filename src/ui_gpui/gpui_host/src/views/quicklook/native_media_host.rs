@@ -308,6 +308,7 @@ impl QuickLookAppView {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_office_pdf_ready(
         &mut self,
         ok: bool,
@@ -410,7 +411,7 @@ impl QuickLookAppView {
             .page_cache
             .retain(|&page, _| should_keep_pdf_cached_page(page, clamped));
         self.request_office_pdf_page(clamped, cx);
-        if clamped + 1 <= max_idx {
+        if clamped < max_idx {
             self.request_office_pdf_page(clamped + 1, cx);
         }
         cx.notify();
@@ -531,12 +532,12 @@ impl QuickLookAppView {
             pal,
             move |p, cx| {
                 if let Some(ent) = ent_go.upgrade() {
-                    let _ = ent.update(cx, |this, cx| this.go_office_pdf_page(p, cx));
+                    ent.update(cx, |this, cx| this.go_office_pdf_page(p, cx));
                 }
             },
             move |cx| {
                 if let Some(ent) = ent_open.upgrade() {
-                    let _ = ent.update(cx, |this, cx| this.open_default_and_hide(cx));
+                    ent.update(cx, |this, cx| this.open_default_and_hide(cx));
                 }
             },
         )
@@ -577,7 +578,8 @@ impl QuickLookAppView {
             .child(
                 v_flex()
                     .w(px(500.0))
-                    .max_w_full()
+                    .max_w(gpui_kit::relative(0.92))
+                    .min_w(px(0.0))
                     .p(px(24.0))
                     .gap(px(14.0))
                     .rounded(px(R_CARD))
@@ -611,6 +613,9 @@ impl QuickLookAppView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_center()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -619,6 +624,9 @@ impl QuickLookAppView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_center()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::MEDIUM)
@@ -627,6 +635,8 @@ impl QuickLookAppView {
                     )
                     .child(
                         h_dir()
+                            .flex_wrap()
+                            .justify_center()
                             .gap(px(8.0))
                             .items_center()
                             .child(
@@ -752,7 +762,8 @@ impl QuickLookAppView {
             .child(
                 v_flex()
                     .w(px(520.0))
-                    .max_w_full()
+                    .max_w(gpui_kit::relative(0.92))
+                    .min_w(px(0.0))
                     .p(px(24.0))
                     .gap(px(14.0))
                     .rounded(px(R_CARD))
@@ -774,6 +785,9 @@ impl QuickLookAppView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_center()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -782,6 +796,9 @@ impl QuickLookAppView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_center()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::MEDIUM)
@@ -1285,7 +1302,7 @@ impl QuickLookAppView {
             pal,
             move |cx| {
                 if let Some(ent) = ent_tog.upgrade() {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.audio_playing = this.audio_player.toggle();
                         this.sync_state_to_cpp();
                         cx.notify();
@@ -1294,7 +1311,7 @@ impl QuickLookAppView {
             },
             move |ratio, cx| {
                 if let Some(ent) = ent_seek.upgrade() {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         let target = (this.audio_dur_ms as f32 * ratio).round() as u64;
                         this.audio_player.seek_ms(target);
                         this.audio_pos_ms = target;
@@ -1304,7 +1321,7 @@ impl QuickLookAppView {
             },
             move |cx| {
                 if let Some(ent) = ent_mute.upgrade() {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.audio_player.toggle_mute();
                         cx.notify();
                     });
@@ -1312,7 +1329,7 @@ impl QuickLookAppView {
             },
             move |vol, cx| {
                 if let Some(ent) = ent_vol.upgrade() {
-                    let _ = ent.update(cx, |this, cx| {
+                    ent.update(cx, |this, cx| {
                         this.audio_player.set_volume_pct(vol);
                         cx.notify();
                     });
@@ -1399,7 +1416,7 @@ impl QuickLookAppView {
                         pal,
                         move |idx, cx| {
                             if let Some(ent) = ent_sel.upgrade() {
-                                let _ = ent.update(cx, |this, cx| {
+                                ent.update(cx, |this, cx| {
                                     this.video_selected_frame = idx;
                                     cx.notify();
                                 });
@@ -1407,7 +1424,7 @@ impl QuickLookAppView {
                         },
                         move |cx| {
                             if let Some(ent) = ent_open.upgrade() {
-                                let _ = ent.update(cx, |this, cx| this.open_default_and_hide(cx));
+                                ent.update(cx, |this, cx| this.open_default_and_hide(cx));
                             }
                         },
                     )),
@@ -1865,12 +1882,14 @@ mod tests {
 
     #[test]
     fn video_state_reset_preserves_user_volume_and_mute_prefs() {
-        let mut st = NativeVideoPlaybackState::default();
-        st.volume_pct = 45;
-        st.muted = true;
-        st.playing = true;
-        st.failed = true;
-        st.position_ms = 12345;
+        let mut st = NativeVideoPlaybackState {
+            volume_pct: 45,
+            muted: true,
+            playing: true,
+            failed: true,
+            position_ms: 12345,
+            ..Default::default()
+        };
         st.reset_for_new_file();
         assert_eq!(st.volume_pct, 45);
         assert!(st.muted);

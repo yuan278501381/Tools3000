@@ -52,8 +52,9 @@ impl SearchAppView {
             .child(
                 v_flex()
                     .id("pitem-editor-card")
-                    .w(px(504.0))
-                    .max_w(px(540.0))
+                    .w(px(540.0))
+                    .max_w(gpui_kit::relative(0.92))
+                    .min_w(px(0.0))
                     .rounded(px(14.0))
                     .bg(pal.popover_bg)
                     .border_1()

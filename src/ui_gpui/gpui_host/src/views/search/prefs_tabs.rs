@@ -268,11 +268,10 @@ impl SearchAppView {
                                 );
                                 let detail_tip = {
                                     let mut parts: Vec<String> = Vec::new();
-                                    if let Some(ref sc) = item.folder_scope {
-                                        if !sc.trim().is_empty() {
+                                    if let Some(ref sc) = item.folder_scope
+                                        && !sc.trim().is_empty() {
                                             parts.push(sc.clone());
                                         }
-                                    }
                                     if !item.query.trim().is_empty() {
                                         parts.push(item.query.clone());
                                     }
@@ -1906,8 +1905,7 @@ impl SearchAppView {
                                                         .web_search
                                                         .default_engine_id
                                                         .eq_ignore_ascii_case(&eid_del)
-                                                    {
-                                                        if let Some(f) = this
+                                                        && let Some(f) = this
                                                             .settings
                                                             .web_search
                                                             .engines
@@ -1918,7 +1916,6 @@ impl SearchAppView {
                                                                 .web_search
                                                                 .default_engine_id = f.id.clone();
                                                         }
-                                                    }
                                                     this.action_notice = Some(i18n::tr_zh_fmt_str(
                                                         "已删除自定义搜索引擎：{{engine}}",
                                                         &[("engine", &ename_del)],
@@ -1978,8 +1975,8 @@ impl SearchAppView {
                                                         && e.id.eq_ignore_ascii_case(
                                                             &this.settings.web_search.default_engine_id,
                                                         )
-                                                }) {
-                                                    if let Some(first) = this
+                                                })
+                                                    && let Some(first) = this
                                                         .settings
                                                         .web_search
                                                         .engines
@@ -1989,7 +1986,6 @@ impl SearchAppView {
                                                         this.settings.web_search.default_engine_id =
                                                             first.id.clone();
                                                     }
-                                                }
                                                 this.persist_web_search_config(cx);
                                             }))
                                             .child(

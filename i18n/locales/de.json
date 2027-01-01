@@ -151,7 +151,7 @@
     "title": "Allgemein",
     "behavior": "Systemverhalten",
     "autoStart": "Autostart",
-    "autoStartDesc": "Startet lautlos als Administrator mit 10 s Verzögerung nach dem Systemstart (keine I/O-Konflikte)",
+    "autoStartDesc": "Startet den leichtgewichtigen Kern 3 s nach der Anmeldung leise im Infobereich; Hintergrundaufgaben werden versetzt geladen (keine I/O-Konflikte)",
     "runAsAdmin": "Als Administrator ausführen",
     "runAsAdminDesc": "Standardmäßig mit Administratorrechten ausführen, um Gesten, Tastenkürzel und Farbwähler in allen Fenstern zu erfassen.",
     "runAsAdminActive": "Wird bereits als Administrator ausgeführt",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Integrierte Noto Sans SC (Empfohlen)",
     "uiFontSystem": "Systemstandard (Windows)",
     "updateMirrorEnabled": "Offiziellen CDN-Spiegel für Updates aktivieren",
-    "updateMirrorEnabledDesc": "Wählt automatisch die schnellere Quelle zwischen dem offiziellen Cloudflare-R2-Spiegel und GitHub Releases; nach dem Download werden stets SHA-256-Prüfsumme und digitale Signatur lokal verifiziert"
+    "updateMirrorEnabledDesc": "Wählt automatisch den schnellsten offiziellen regionalen Spiegel und GitHub Releases; nach dem Download werden stets offizielle Ed25519- und SHA-256-Signaturen lokal verifiziert"
   },
   "plugins": {
     "capabilities": "Modulfunktionen",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Gilt für Aufnahme-, Video-, Scroll-Capture-Symbolleisten und Pin-Kontextmenüs; Deckend bietet maximalen Kontrast auf dunklen Fenstern, während Milchglas eine helle, weiche Glasstreuung hinzufügt (ändert nicht das Haupt-Einstellungsfenster)",
     "floatingOverlayStyleSolid": "Deckend rein (Standard)",
     "floatingOverlayStyleFrosted": "Optisches Milchglas",
+    "hideAnnotatorToolbarInCapture": "Bildschirm-Anmerkungsleiste in Aufnahmen ausblenden",
+    "hideAnnotatorToolbarInCaptureDesc": "Blendet nur die schwebende Anmerkungsleiste aus Drittanbieter-Aufnahmen aus; gezeichnete Linien bleiben stets sichtbar (standardmäßig aus)",
+    "hideGestureTrailInCapture": "Mausgesten-Spur in Aufnahmen ausblenden",
+    "hideGestureTrailInCaptureDesc": "Schließt Mausgesten-Spuren und Rand-Hotzone-Hinweise aus Bildschirmaufnahmen, Freigaben und Drittanbieter-Screenshots aus (standardmäßig aus)",
+    "hideCaptureAndAssistOverlaysInCapture": "Aufnahme-Symbolleisten & Hilfs-Overlays ausblenden",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Schließt Screenshot-Overlays/-Leisten, Tastenkürzel-Karten, Pin-Leisten, Tastenanzeige und Hinweise aus Drittanbieter-Aufnahmen aus (standardmäßig aus)",
     "pinShortcutsTitle": "Globale Pin-Steuerung",
     "reuseCaptureWatermark": "Screenshot-Wasserzeichen im Studio wiederverwenden",
     "reuseCaptureWatermarkDesc": "Obige Screenshot-Wasserzeichenkonfiguration automatisch übernehmen, ohne ein zweites Formular zu pflegen",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Gleiten",
     "animOptPop": "Aufpoppen",
     "animOptFade": "Einblenden",
-    "animOptNone": "Keine"
+    "animOptNone": "Keine",
+    "showMouse": "Mauseingabe anzeigen (Vektor-Maus)",
+    "showMouseDesc": "Zeigt Links-, Rechts- und Mittelklicks sowie Hoch-/Runterscrollen mit einer Vektor-Maus an.",
+    "bothMutedShort": "Beide stumm",
+    "bothChannelsMutedTip": "Tastatur- und Mausanzeige sind derzeit beide deaktiviert. Das Overlay bleibt stumm, während das Modul aktiv bleibt; aktiviere eine Option zum Fortsetzen.",
+    "testBothMutedToast": "Tastatur- und Mausanzeige sind deaktiviert. Aktiviere mindestens eine Option zum Testen.",
+    "channelSummaryBoth": "Kanäle: Tastatur + Maus",
+    "channelSummaryKeyboardOnly": "Kanal: Nur Tastatur",
+    "channelSummaryMouseOnly": "Kanal: Nur Maus"
   },
   "quicklook": {
     "emptyTitle": "Datei im Datei-Explorer auswählen und Leertaste drücken",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Regenbogenspektrum",
     "schema_0208": "Markenakzent",
     "schema_0209": "Mit Windows starten",
-    "schema_0210": "Nach der Anmeldung leise in die Taskleiste starten",
+    "schema_0210": "Leichtgewichtigen Kern 3 s nach der Anmeldung leise im Infobereich starten",
     "schema_0211": "Als Administrator ausführen",
     "schema_0212": "Tastenkürzel und Gesten über erhöhten Fenstern aktiv halten (Neustart beim Umschalten; falls ein Hook-basierter Drittanbieter-IME wegen UIPI-Isolation keinen Text eingeben kann, diese Option deaktivieren und ohne Administratorrechte neu starten)",
     "schema_0213": "Beim Schließen in die Taskleiste minimieren",

@@ -294,11 +294,10 @@ pub(super) fn split_gesture_suffix(bare: &str) -> (&str, Option<&'static str>) {
         let head = bare[..pos].trim();
         let tail = bare[pos + 1..].trim();
         let head_upper = head.to_ascii_uppercase();
-        if is_direction_track_code(&head_upper) {
-            if let Some(suf) = canonical_stroke_suffix(tail) {
+        if is_direction_track_code(&head_upper)
+            && let Some(suf) = canonical_stroke_suffix(tail) {
                 return (head, Some(suf));
             }
-        }
     }
     (bare, None)
 }
@@ -982,9 +981,9 @@ pub(super) fn format_gesture_action_summary(
             let truncated: String = cmd.chars().take(48).collect();
             let det = if truncated.is_empty() {
                 if style == "keep_open" {
-                    i18n::tr_zh_fmt_str("[{{sh}}] 在目标目录打开交互终端", &[("sh", &format!("{}", sh))])
+                    i18n::tr_zh_fmt_str("[{{sh}}] 在目标目录打开交互终端", &[("sh", sh)])
                 } else {
-                    i18n::tr_zh_fmt_str("[{{sh}}] 未配置命令", &[("sh", &format!("{}", sh))])
+                    i18n::tr_zh_fmt_str("[{{sh}}] 未配置命令", &[("sh", sh)])
                 }
             } else {
                 format!("[{sh}] {truncated}")
@@ -1078,12 +1077,11 @@ pub(super) fn rebuild_gesture_code(
         }
     };
     out.push_str(&bare_pretty);
-    if let Some(suf) = suffix {
-        if is_direction_track_code(bare_up) && !stroke_suffix_conflicts_with_trigger(btn, suf) {
+    if let Some(suf) = suffix
+        && is_direction_track_code(bare_up) && !stroke_suffix_conflicts_with_trigger(btn, suf) {
             out.push('+');
             out.push_str(suf);
         }
-    }
     out
 }
 
@@ -1116,11 +1114,10 @@ pub(super) fn append_gesture_direction(current: &str, token: &str) -> Result<Str
         ));
     }
     let segs: Vec<&str> = track_part.split('-').filter(|s| !s.is_empty()).collect();
-    if let Some(last) = segs.last() {
-        if last.eq_ignore_ascii_case(token) {
+    if let Some(last) = segs.last()
+        && last.eq_ignore_ascii_case(token) {
             return Err(i18n::tr_zh_str("相邻两段方向不能相同，请选择其他方向段"));
         }
-    }
     if segs.len() >= 8 {
         return Err(i18n::tr_zh_str("单条手势轨迹最多支持 8 段方向"));
     }
@@ -1296,7 +1293,7 @@ pub(super) fn resolve_gesture_pause_status(
             until_ms
         };
         if target_ms > now_ms {
-            (target_ms - now_ms + 999) / 1000
+            (target_ms - now_ms).div_ceil(1000)
         } else {
             0
         }
@@ -1307,7 +1304,7 @@ pub(super) fn resolve_gesture_pause_status(
     {
         let left_ms = rem_ms.saturating_sub(elapsed_ms);
         if left_ms > 0 {
-            (left_ms + 999) / 1000
+            left_ms.div_ceil(1000)
         } else {
             0
         }
@@ -1365,9 +1362,8 @@ pub(super) fn lookup_local_gesture_match(
         if let Some(prof) = profiles
             .iter()
             .find(|p| p.get("name").and_then(Value::as_str) == Some(pname))
-        {
-            if let Some(maps) = prof.get("mappings").and_then(Value::as_array) {
-                if let Some(hit) = maps.iter().find(|m| {
+            && let Some(maps) = prof.get("mappings").and_then(Value::as_array)
+                && let Some(hit) = maps.iter().find(|m| {
                     m.get("gestureCode")
                         .and_then(Value::as_str)
                         .map(|c| c.eq_ignore_ascii_case(code))
@@ -1397,8 +1393,6 @@ pub(super) fn lookup_local_gesture_match(
                         backend_verified: false,
                     };
                 }
-            }
-        }
     }
 
     GestureSandboxResult {
@@ -1420,11 +1414,10 @@ pub(super) fn ensure_right_trigger_not_disabled(trigger_states: &Value) -> Value
     } else {
         json!({})
     };
-    if let Some(obj) = next.as_object_mut() {
-        if obj.get("right").and_then(Value::as_str) == Some("disabled") {
+    if let Some(obj) = next.as_object_mut()
+        && obj.get("right").and_then(Value::as_str) == Some("disabled") {
             obj.insert("right".to_string(), json!("enabled"));
         }
-    }
     next
 }
 

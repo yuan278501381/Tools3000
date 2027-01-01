@@ -327,6 +327,16 @@ fn parse_data_dir_inspection_response(
         .or_else(|| read_nonempty_str(insp, "requestedTargetDir"))
         .or_else(|| read_nonempty_str(res, "selectedPath"))
         .or_else(|| read_nonempty_str(res, "path"))
+        .or_else(|| {
+            res.get("selectedPaths")
+                .or_else(|| res.get("paths"))
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
         .unwrap_or_default();
 
     let default_data_dir = read_nonempty_str(insp, "defaultDataDir")

@@ -337,10 +337,27 @@ impl SettingsAppView {
         let Some(res) = self.domains.remove("__fb_pick_imgs") else {
             return;
         };
-        let cancelled = res.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+        let cancelled = res
+            .get("cancelled")
+            .or_else(|| res.get("canceled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if cancelled {
             return;
         }
+        let explicit_failed = res.get("success").and_then(Value::as_bool) == Some(false)
+            || res.get("ok").and_then(Value::as_bool) == Some(false);
+        let explicit_err = res
+            .get("errorMessage")
+            .or_else(|| res.get("error"))
+            .and_then(|e| {
+                e.as_str()
+                    .or_else(|| e.get("message").and_then(Value::as_str))
+                    .or_else(|| e.get("code").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
 
         struct PickBatchAcc {
             items: Vec<FeedbackScreenshotItem>,
@@ -490,7 +507,8 @@ impl SettingsAppView {
                         .unwrap_or(0);
                     acc.push_uri(fname, sz, kind_hint, uri.to_string());
                 } else if let Some(p) = entry
-                    .get("path")
+                    .get("selectedPath")
+                    .or_else(|| entry.get("path"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -498,7 +516,11 @@ impl SettingsAppView {
                     acc.push_path(p);
                 }
             }
-        } else if let Some(paths) = res.get("paths").and_then(Value::as_array) {
+        } else if let Some(paths) = res
+            .get("selectedPaths")
+            .or_else(|| res.get("paths"))
+            .and_then(Value::as_array)
+        {
             for p in paths.iter().filter_map(Value::as_str) {
                 acc.push_path(p);
             }
@@ -521,12 +543,17 @@ impl SettingsAppView {
                 .unwrap_or(0);
             acc.push_uri(fname, sz, kind_hint, uri.to_string());
         } else if let Some(p) = res
-            .get("path")
+            .get("selectedPath")
+            .or_else(|| res.get("path"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
             acc.push_path(p);
+        } else if explicit_failed || explicit_err.is_some() {
+            acc.last_err = Some(crate::ipc_errors::friendly_backend_error(
+                explicit_err.as_deref().unwrap_or("operation_failed"),
+            ));
         }
 
         let PickBatchAcc {
@@ -1529,12 +1556,11 @@ impl SettingsAppView {
                     if let Some(cur) = resolve_feedback_lightbox_active_index(
                         load_feedback_lightbox_index(&this.ui_strings),
                         cur_total,
-                    ) {
-                        if let Some(next_idx) = step_feedback_lightbox_index(cur, cur_total, delta) {
+                    )
+                        && let Some(next_idx) = step_feedback_lightbox_index(cur, cur_total, delta) {
                             set_feedback_lightbox_index(&mut this.ui_strings, Some(next_idx));
                             cx.notify();
                         }
-                    }
                 }))
                 .child(lucide_svg(icon, 18.0).text_color(Hsla::from(rgb(0xFFFFFF))))
         };

@@ -196,7 +196,7 @@ impl SettingsAppView {
                 .iter()
                 .any(|b| b.get("accelerated").and_then(Value::as_bool).unwrap_or(false));
             (
-                i18n::tr_zh_fmt_str("{{best}} ({{count}} 可用)", &[("best", &format!("{}", best)), ("count", &format!("{}", avail.len()))]),
+                i18n::tr_zh_fmt_str("{{best}} ({{count}} 可用)", &[("best", best), ("count", &format!("{}", avail.len()))]),
                 Some(if accel {
                     i18n::tr_zh_fmt_str("共探测 {{count}} 个采集通道 · 支持 GPU 加速", &[("count", &format!("{}", arr.len()))])
                 } else {
@@ -223,7 +223,7 @@ impl SettingsAppView {
                 .collect();
             if !hw_list.is_empty() {
                 (
-                    i18n::tr_zh_fmt_str("{{v1}} ({{count}} 个硬件)", &[("v1", &format!("{}", hw_list[0])), ("count", &format!("{}", hw_list.len()))]),
+                    i18n::tr_zh_fmt_str("{{v1}} ({{count}} 个硬件)", &[("v1", hw_list[0]), ("count", &format!("{}", hw_list.len()))]),
                     Some(i18n::tr_zh_fmt_str("共 {{count}} 个可用视频编码器", &[("count", &format!("{}", arr.len()))])),
                 )
             } else {
@@ -234,7 +234,7 @@ impl SettingsAppView {
                     .map(str::to_string)
                     .unwrap_or_else(|| i18n::tr_zh_str("软件编码"));
                 (
-                    i18n::tr_zh_fmt_str("{{first}} ({{count}} 个可用)", &[("first", &format!("{}", first)), ("count", &format!("{}", arr.len()))]),
+                    i18n::tr_zh_fmt_str("{{first}} ({{count}} 个可用)", &[("first", &first.to_string()), ("count", &format!("{}", arr.len()))]),
                     Some(i18n::tr_zh_str("当前环境使用 CPU 编码回退")),
                 )
             }
@@ -293,7 +293,7 @@ impl SettingsAppView {
         let mut sys_opts: Vec<(String, String)> = vec![(String::new(), i18n::tr_zh_str("默认输出设备"))];
         for (id, name, is_def) in &sys_devices {
             let lbl = if *is_def {
-                i18n::tr_zh_fmt_str("{{name}} · 当前默认", &[("name", &format!("{}", name))])
+                i18n::tr_zh_fmt_str("{{name}} · 当前默认", &[("name", &name.to_string())])
             } else {
                 name.clone()
             };
@@ -306,7 +306,7 @@ impl SettingsAppView {
         let mut mic_opts: Vec<(String, String)> = vec![(String::new(), i18n::tr_zh_str("默认麦克风"))];
         for (id, name, is_def) in &mic_devices {
             let lbl = if *is_def {
-                i18n::tr_zh_fmt_str("{{name}} · 当前默认", &[("name", &format!("{}", name))])
+                i18n::tr_zh_fmt_str("{{name}} · 当前默认", &[("name", &name.to_string())])
             } else {
                 name.clone()
             };
@@ -1335,7 +1335,7 @@ impl SettingsAppView {
                                                                 if cap_wm_img.is_empty() {
                                                                     i18n::tr_zh_str("水印图片：尚未选择（图片水印模式下使用）")
                                                                 } else {
-                                                                    i18n::tr_zh_fmt_str("水印图片：{{cap_wm_img}}", &[("cap_wm_img", &format!("{}", cap_wm_img))])
+                                                                    i18n::tr_zh_fmt_str("水印图片：{{cap_wm_img}}", &[("cap_wm_img", &cap_wm_img.to_string())])
                                                                 },
                                                                 12.2,
                                                                 FontWeight::MEDIUM,
@@ -1471,7 +1471,7 @@ impl SettingsAppView {
                                                 .child(
                                                     truncated_text_with_tooltip(
                                                         "cap-wm-tpl-preview",
-                                                        i18n::tr_zh_fmt_str("当前模板：{{cap_wm_text}}", &[("cap_wm_text", &format!("{}", cap_wm_text))]),
+                                                        i18n::tr_zh_fmt_str("当前模板：{{cap_wm_text}}", &[("cap_wm_text", &cap_wm_text.to_string())]),
                                                         12.0,
                                                         FontWeight::MEDIUM,
                                                         pal.text_muted,
@@ -1537,7 +1537,7 @@ impl SettingsAppView {
                                                                         this.invoke_host_action_and_refresh(
                                                                             "capture.updateSettings",
                                                                             json!({ "watermarkText": next }),
-                                                                            i18n::tr_zh_fmt_str("已插入水印令牌 {{tok_s}}", &[("tok_s", &format!("{}", tok_s))]),
+                                                                            i18n::tr_zh_fmt_str("已插入水印令牌 {{tok_s}}", &[("tok_s", tok_s)]),
                                                                             "capture",
                                                                             cx,
                                                                         );
@@ -1774,7 +1774,7 @@ impl SettingsAppView {
                                                         if rec_wm_img.is_empty() {
                                                             i18n::tr_zh_str("视频水印图片：尚未选择（图片水印模式下使用）")
                                                         } else {
-                                                            i18n::tr_zh_fmt_str("视频水印图片：{{rec_wm_img}}", &[("rec_wm_img", &format!("{}", rec_wm_img))])
+                                                            i18n::tr_zh_fmt_str("视频水印图片：{{rec_wm_img}}", &[("rec_wm_img", &rec_wm_img.to_string())])
                                                         },
                                                         12.2,
                                                         FontWeight::MEDIUM,
@@ -1885,7 +1885,7 @@ impl SettingsAppView {
                                         .child(
                                             truncated_text_with_tooltip(
                                                 "stu-wm-tpl-preview",
-                                                i18n::tr_zh_fmt_str("当前视频模板：{{rec_wm_text}}", &[("rec_wm_text", &format!("{}", rec_wm_text))]),
+                                                i18n::tr_zh_fmt_str("当前视频模板：{{rec_wm_text}}", &[("rec_wm_text", &rec_wm_text.to_string())]),
                                                 12.0,
                                                 FontWeight::MEDIUM,
                                                 pal.text_muted,
@@ -1932,7 +1932,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "recording.updateSettings",
                                                                 json!({ "studioWatermarkText": next }),
-                                                                i18n::tr_zh_fmt_str("已插入视频水印令牌 {{tok_s}}", &[("tok_s", &format!("{}", tok_s))]),
+                                                                i18n::tr_zh_fmt_str("已插入视频水印令牌 {{tok_s}}", &[("tok_s", tok_s)]),
                                                                 "capture",
                                                                 cx,
                                                             );

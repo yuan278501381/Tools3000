@@ -72,7 +72,7 @@ pub fn load_and_transform_image_bg(
     flip_h: bool,
     flip_v: bool,
 ) -> Option<LoadedImageFrame> {
-    let has_transform = (rotate_deg % 360) != 0 || flip_h || flip_v;
+    let has_transform = !rotate_deg.is_multiple_of(360) || flip_h || flip_v;
 
     // 1. 优先处理后端返回的 dataUri（PSD / CDR / CAD / HEIC / RAW 等专业格式）
     if !data_uri.trim().is_empty() {
@@ -155,8 +155,8 @@ fn finalize_image_bytes(
     has_transform: bool,
 ) -> Option<LoadedImageFrame> {
     // 零变换快路径：GPUI 原生支持的格式直接透传原始字节，0 重编开销！
-    if !has_transform {
-        if let Some(fmt) = detect_gpui_image_format(mime_hint, &bytes) {
+    if !has_transform
+        && let Some(fmt) = detect_gpui_image_format(mime_hint, &bytes) {
             let (w, h) = image::ImageReader::new(Cursor::new(&bytes))
                 .with_guessed_format()
                 .ok()
@@ -168,7 +168,6 @@ fn finalize_image_bytes(
                 height: h,
             });
         }
-    }
 
     // 需要旋转/翻转、或 TIFF/其他位图格式：走 `image` 解码并编码为快速 PNG
     let decoded = image::load_from_memory(&bytes).ok()?;
@@ -294,6 +293,7 @@ pub fn render_image_backdrop_canvas(mode: ImageBgMode, pal: GpuiPalette) -> impl
 }
 
 /// 组装带缩放/拖拽/双击交互的图像主舞台元素
+#[allow(clippy::too_many_arguments)]
 pub fn build_image_stage_view<FWheel, FDown, FMove, FUp>(
     frame: &LoadedImageFrame,
     scale: f32,

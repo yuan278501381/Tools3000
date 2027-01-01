@@ -861,8 +861,8 @@ impl SettingsAppView {
                                             window,
                                             cx,
                                             |view, resp, _, cx| {
-                                                if let Some(s) = resp.get("settings") {
-                                                    if let Some(obj) = s.as_object() {
+                                                if let Some(s) = resp.get("settings")
+                                                    && let Some(obj) = s.as_object() {
                                                         let dom = view
                                                             .domains
                                                             .entry("clipboard".to_string())
@@ -871,7 +871,6 @@ impl SettingsAppView {
                                                             write_dotted_value(dom, k, v.clone());
                                                         }
                                                     }
-                                                }
                                                 let captured = resp
                                                     .get("captured")
                                                     .and_then(Value::as_bool)

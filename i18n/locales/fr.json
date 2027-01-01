@@ -151,7 +151,7 @@
     "title": "Général",
     "behavior": "Comportement du système",
     "autoStart": "Démarrage automatique",
-    "autoStartDesc": "Démarre silencieusement en tant qu'administrateur avec un délai de 10 s après la stabilisation du démarrage système (sans saturation E/S)",
+    "autoStartDesc": "Lance le cœur léger discrètement dans la zone de notification 3 s après la connexion, avec tâches d'arrière-plan échelonnées (sans saturation E/S)",
     "runAsAdmin": "Exécuter en tant qu'administrateur",
     "runAsAdminDesc": "Exécuter par défaut avec les privilèges administrateur pour gérer gestes, raccourcis et pipette dans toutes les fenêtres.",
     "runAsAdminActive": "Déjà exécuté en tant qu'administrateur",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC intégrée (Recommandé)",
     "uiFontSystem": "Police système par défaut (Windows)",
     "updateMirrorEnabled": "Activer le miroir CDN officiel pour les mises à jour",
-    "updateMirrorEnabledDesc": "Met en concurrence le miroir officiel Cloudflare R2 et GitHub Releases pour accélérer le téléchargement, tout en vérifiant systématiquement le SHA-256 officiel et la signature numérique en local"
+    "updateMirrorEnabledDesc": "Sélectionne automatiquement le miroir régional officiel le plus rapide et GitHub Releases, tout en vérifiant systématiquement localement les signatures officielles Ed25519 et SHA-256"
   },
   "plugins": {
     "capabilities": "Capacités du module",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "S'applique aux barres de capture, d'enregistrement, de capture défilante et aux menus contextuels des épingles ; Opaque offre un contraste maximal sur les fenêtres sombres, tandis que Verre dépoli ajoute une réfraction douce à haute luminance (n'affecte pas la fenêtre principale des paramètres)",
     "floatingOverlayStyleSolid": "Opaque pur (Par défaut)",
     "floatingOverlayStyleFrosted": "Verre dépoli optique",
+    "hideAnnotatorToolbarInCapture": "Masquer la barre d'annotation lors des captures",
+    "hideAnnotatorToolbarInCaptureDesc": "Masque uniquement la barre flottante d'annotation dans les captures tierces tout en gardant les traits dessinés toujours visibles (désactivé par défaut)",
+    "hideGestureTrailInCapture": "Masquer la trace des gestes de souris en capture",
+    "hideGestureTrailInCaptureDesc": "Exclut les traces de gestes de souris et les repères de zones actives des enregistrements, partages d'écran et captures tierces (désactivé par défaut)",
+    "hideCaptureAndAssistOverlaysInCapture": "Masquer les barres de capture et overlays d'aide",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Exclut les barres de capture, cartes de raccourcis, barres d'épingles, affichage des touches et notifications des captures et vidéos tierces (désactivé par défaut)",
     "pinShortcutsTitle": "Commandes globales des épingles",
     "reuseCaptureWatermark": "Réutiliser le filigrane de capture d'écran dans le Studio",
     "reuseCaptureWatermarkDesc": "Appliquer automatiquement les paramètres de filigrane de capture d'écran ci-dessus sans maintenir un formulaire en double",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Glisser",
     "animOptPop": "Pop",
     "animOptFade": "Fondu",
-    "animOptNone": "Aucun"
+    "animOptNone": "Aucun",
+    "showMouse": "Afficher la souris (souris vectorielle)",
+    "showMouseDesc": "Affiche les clics gauche, droit et central ainsi que le défilement haut/bas via une souris vectorielle.",
+    "bothMutedShort": "Tous coupés",
+    "bothChannelsMutedTip": "L'affichage du clavier et de la souris est désactivé. L'incrustation reste silencieuse tant que le module est actif ; activez l'un des deux pour reprendre.",
+    "testBothMutedToast": "Le clavier et la souris sont désactivés. Activez au moins un canal avant de tester.",
+    "channelSummaryBoth": "Canaux : Clavier + Souris",
+    "channelSummaryKeyboardOnly": "Canal : Clavier seul",
+    "channelSummaryMouseOnly": "Canal : Souris seule"
   },
   "quicklook": {
     "emptyTitle": "Sélectionnez un fichier dans l'Explorateur de fichiers et appuyez sur Espace",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Spectre arc-en-ciel",
     "schema_0208": "Accent de la marque",
     "schema_0209": "Démarrer avec Windows",
-    "schema_0210": "Lancer discrètement dans la zone de notification après la connexion",
+    "schema_0210": "Lancer le cœur léger dans la zone de notification 3 s après la connexion avec tâches échelonnées",
     "schema_0211": "Exécuter en tant qu'administrateur",
     "schema_0212": "Maintenir les raccourcis et gestes actifs sur les fenêtres élevées (redémarrage lors du changement ; si un IME tiers basé sur des hooks ne peut pas saisir de texte en raison de l'isolation UIPI, désactivez cette option et redémarrez sans élévation)",
     "schema_0213": "Réduire dans la zone de notification à la fermeture",

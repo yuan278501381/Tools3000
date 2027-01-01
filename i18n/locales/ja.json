@@ -151,7 +151,7 @@
     "title": "一般設定",
     "behavior": "システム動作",
     "autoStart": "Windows 起動時に自動起動",
-    "autoStartDesc": "Windows 起動安定後に 10 秒遅延して管理者権限でバックグラウンド起動します（起動 I/O を妨げません）",
+    "autoStartDesc": "サインイン 3 秒後に軽量コアをトレイへ静かに起動し、バックグラウンド処理を分散実行します（I/O 競合なし）",
     "runAsAdmin": "管理者権限で実行",
     "runAsAdminDesc": "既定で管理者権限で起動し、管理者昇格ウィンドウ上でもジェスチャー・ホットキー・スポイトを確実に動作させます。",
     "runAsAdminActive": "現在すでに管理者権限で実行中です",
@@ -472,7 +472,7 @@
     "uiFontBundled": "内蔵 Noto Sans SC（推奨）",
     "uiFontSystem": "システム標準（Windows ネイティブ）",
     "updateMirrorEnabled": "公式 CDN ミラーでアップデートを高速化",
-    "updateMirrorEnabledDesc": "Cloudflare R2 公式ミラーと GitHub Releases を自動競速して最適なソースからダウンロードし、完了後に公式 SHA-256 とデジタル署名を必ずローカル検証します"
+    "updateMirrorEnabledDesc": "公式リージョナルミラーと GitHub Releases から最速の経路を自動選択してダウンロードし、完了後に公式 Ed25519 および SHA-256 署名を必ずローカル検証します"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "スクリーンショット・録画・長尺キャプチャのツールバーやピン留め右クリックメニューに適用されます。ソリッドは暗いウィンドウ上で最高コントラストを保ち、光学すりガラスは高輝度ディフューズ透過を加えます（メイン設定画面の外観には影響しません）",
     "floatingOverlayStyleSolid": "ソリッド不透明（デフォルト）",
     "floatingOverlayStyleFrosted": "光学すりガラス",
+    "hideAnnotatorToolbarInCapture": "キャプチャ・録画時に画面注釈ツールバーを非表示",
+    "hideAnnotatorToolbarInCaptureDesc": "画面注釈のフローティングツールバーのみを外部キャプチャから除外し、描画したインクは常に表示したままにします（初期設定オフ）",
+    "hideGestureTrailInCapture": "キャプチャ・録画時にマウスジェスチャー軌跡を非表示",
+    "hideGestureTrailInCaptureDesc": "録画・画面共有・外部スクリーンショットからマウスジェスチャーの軌跡とエッジホットゾーン表示を除外します（初期設定オフ）",
+    "hideCaptureAndAssistOverlaysInCapture": "キャプチャ・録画時に撮影ツールバーと補助オーバーレイを非表示",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "撮影オーバーレイ・ツールバー、ショートカットヒント、ピン操作バー、キー表示、トースト通知を外部キャプチャや録画から除外します（初期設定オフ）",
     "pinShortcutsTitle": "Global Pin Controls",
     "reuseCaptureWatermark": "Reuse Screenshot Watermark Settings in Studio",
     "reuseCaptureWatermarkDesc": "Automatically apply the screenshot watermark configuration above without maintaining a duplicate form",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "スライド",
     "animOptPop": "ポップ",
     "animOptFade": "フェード",
-    "animOptNone": "なし"
+    "animOptNone": "なし",
+    "showMouse": "マウス表示（ベクターマウス）",
+    "showMouseDesc": "立体ベクターマウスで左・右・中クリックと上下スクロールをリアルタイム表示します。",
+    "bothMutedShort": "両方オフ",
+    "bothChannelsMutedTip": "キーボード表示とマウス表示の両方がオフのため画面は非表示になります（モジュール自体は有効のまま）。いずれかをオンにすると再開します。",
+    "testBothMutedToast": "キーボード表示とマウス表示の両方がオフです。どちらかを有効にしてからテストしてください。",
+    "channelSummaryBoth": "表示: キーボード + マウス",
+    "channelSummaryKeyboardOnly": "表示: キーボードのみ",
+    "channelSummaryMouseOnly": "表示: マウスのみ"
   },
   "quicklook": {
     "emptyTitle": "エクスプローラーでファイルを選び Space キーを押してください",
@@ -6051,7 +6065,7 @@
     "schema_0207": "交響的スペクトルの流れ",
     "schema_0208": "テーマのアクセントカラーを踏襲",
     "schema_0209": "起動時に自動的に起動する",
-    "schema_0210": "ログイン後はシステム トレイに静かに常駐し、ディスク I/O のプリエンプションがゼロで 10 秒遅延します。",
+    "schema_0210": "サインイン 3 秒後に軽量コアをトレイへ静かに起動し、バックグラウンド処理を分散実行",
     "schema_0211": "管理者権限で実行する",
     "schema_0212": "タスクマネージャーやターミナルなどの管理者権限ウィンドウ上でもショートカットとジェスチャーを有効にします（切替時に権限を変更して再起動します。サードパーティ製フック型IMEでUIPI隔離により確定入力できない場合はオフにして通常権限で再起動してください）",
     "schema_0213": "設定ウィンドウを閉じてトレイに最小化します",

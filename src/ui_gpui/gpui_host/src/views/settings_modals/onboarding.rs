@@ -68,14 +68,13 @@ impl SettingsAppView {
     // ═════════════════════════════════════════════════════════════════════════
     fn resolve_live_onboarding_hotkey(&self, aliases: &[&str], fallback: &str) -> String {
         for item in &self.hotkeys_list {
-            if let Some(n) = item.get("name").and_then(Value::as_str) {
-                if aliases.iter().any(|a| n.eq_ignore_ascii_case(a)) {
+            if let Some(n) = item.get("name").and_then(Value::as_str)
+                && aliases.iter().any(|a| n.eq_ignore_ascii_case(a)) {
                     let sc = item.get("shortcut").and_then(Value::as_str).unwrap_or("").trim();
                     if !sc.is_empty() {
                         return sc.to_string();
                     }
                 }
-            }
         }
         fallback.to_string()
     }
@@ -145,13 +144,19 @@ impl SettingsAppView {
         &mut self,
         step: u8,
         pal: GpuiPalette,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         const TOTAL_STEPS: u8 = 5;
         let step_idx = (step as usize).min((TOTAL_STEPS - 1) as usize);
         let mono_font = resolved_mono_font_family(cx);
         let rtl = is_rtl();
+        let vp_w_f32: f32 = window.viewport_size().width.into();
+        let ob_metrics = crate::responsive_primitives::ContainerMetrics::from_logical(
+            (vp_w_f32 - 64.0).max(240.0),
+            crate::typography::current_ui_scale_factor(),
+        );
+        let stack_step2_cards = ob_metrics.is_compact_or_narrower() || vp_w_f32 < 780.0;
 
         // 实时从 self.hotkeys_list 读取真实快捷键（按重要度与工作流关联性组织）
         let hk_search = self.resolve_live_onboarding_hotkey(&["Toggle Search", "Search"], "Alt+Space");
@@ -547,16 +552,20 @@ impl SettingsAppView {
                         )),
                     ))
                     .child(
-                        h_dir()
+                        div()
                             .w_full()
                             .max_w(px(796.0))
+                            .flex()
+                            .when(stack_step2_cards, |d| d.flex_col())
+                            .when(!stack_step2_cards, |d| d.flex_row_dir().items_stretch())
                             .gap(px(14.0))
-                            .items_stretch()
                             // 左翼：鼠标手势 2×3 精致横向胶囊 + 浅蓝边缘滚轮提示
                             .child(
                                 v_flex()
-                                    .w(px(302.0))
-                                    .flex_shrink_0()
+                                    .when(stack_step2_cards, |d| d.w_full().min_w(px(0.0)))
+                                    .when(!stack_step2_cards, |d| {
+                                        d.flex_1().min_w(px(220.0)).max_w(px(340.0))
+                                    })
                                     .p(px(15.0))
                                     .rounded(px(14.0))
                                     .bg(card_bg)
@@ -1213,7 +1222,7 @@ impl SettingsAppView {
             .relative()
             .w_full()
             .h(px(596.0))
-            .max_h_full()
+            .max_h(gpui_kit::relative(0.94))
             .flex()
             .flex_col()
             .overflow_hidden()

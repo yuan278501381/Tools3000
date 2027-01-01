@@ -151,7 +151,7 @@
     "title": "일반 설정",
     "behavior": "시스템 동작",
     "autoStart": "Windows 시작 시 자동 실행",
-    "autoStartDesc": "Windows 시작 완료 10초 후 관리자 권한으로 조용히 실행됩니다 (부팅 I/O 경합 방지)",
+    "autoStartDesc": "로그인 3초 후 경량 코어가 트레이로 조용히 시작되고 백그라운드 작업은 분산 로드됩니다 (I/O 경합 없음)",
     "runAsAdmin": "관리자 권한으로 실행",
     "runAsAdminDesc": "기본적으로 관리자 권한으로 실행해 모든 권한 상승 창에서도 제스처, 단축키 및 색상 추출이 원활하게 동작하도록 합니다.",
     "runAsAdminActive": "현재 관리자 권한으로 실행 중입니다",
@@ -472,7 +472,7 @@
     "uiFontBundled": "내장 Noto Sans SC (권장)",
     "uiFontSystem": "시스템 기본 글꼴 (Windows 기본)",
     "updateMirrorEnabled": "업데이트용 공식 CDN 미러 가속 사용",
-    "updateMirrorEnabledDesc": "Cloudflare R2 공식 미러와 GitHub Releases 중 더 빠른 경로를 자동 선택하여 다운로드하며, 다운로드 후 공식 SHA-256 체크섬과 코드 서명을 항상 로컬 검증합니다"
+    "updateMirrorEnabledDesc": "공식 지역 미러와 GitHub Releases 중 가장 빠른 경로를 자동 선택해 다운로드하며, 완료 후 공식 Ed25519 및 SHA-256 서명을 항상 로컬 검증합니다"
   },
   "plugins": {
     "capabilities": "모듈 기능",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "캡처, 녹화, 스크롤 캡처 도구 모음과 핀 우클릭 메뉴에 적용됩니다. 순수 단색은 어두운 창 위에서 최고 대비를 제공하며, 광학 반투명 유리는 고휘도 소프트 블러 굴절을 더합니다 (메인 설정 창 외관에는 영향 없음)",
     "floatingOverlayStyleSolid": "순수 단색 (기본값)",
     "floatingOverlayStyleFrosted": "광학 반투명 유리",
+    "hideAnnotatorToolbarInCapture": "캡처 및 녹화 시 화면 주석 도구 모음 숨기기",
+    "hideAnnotatorToolbarInCaptureDesc": "화면 주석 플로팅 도구 모음만 외부 캡처에서 제외하며, 그린 필기 내용은 항상 영상과 스크린샷에 표시됩니다 (기본 꺼짐)",
+    "hideGestureTrailInCapture": "캡처 및 녹화 시 마우스 제스처 궤적 숨기기",
+    "hideGestureTrailInCaptureDesc": "녹화, 화면 공유 및 타사 스크린샷에서 마우스 제스처 궤적과 화면 가장자리 핫존 표시를 제외합니다 (기본 꺼짐)",
+    "hideCaptureAndAssistOverlaysInCapture": "캡처 및 녹화 시 캡처 도구 모음과 보조 오버레이 숨기기",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "캡처 오버레이/도구 모음, 단축키 안내 카드, 핀 도구 모음, 키 입력 표시 및 알림 팝업을 외부 캡처와 녹화에서 제외합니다 (기본 꺼짐)",
     "pinShortcutsTitle": "Global Pin Controls",
     "reuseCaptureWatermark": "Reuse Screenshot Watermark Settings in Studio",
     "reuseCaptureWatermarkDesc": "Automatically apply the screenshot watermark configuration above without maintaining a duplicate form",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "슬라이드",
     "animOptPop": "팝",
     "animOptFade": "페이드",
-    "animOptNone": "없음"
+    "animOptNone": "없음",
+    "showMouse": "마우스 표시 (벡터 마우스)",
+    "showMouseDesc": "벡터 마우스 그래픽으로 왼쪽/오른쪽/가운데 클릭과 위/아래 스크롤을 실시간 표시합니다.",
+    "bothMutedShort": "모두 꺼짐",
+    "bothChannelsMutedTip": "키보드 표시와 마우스 표시가 모두 꺼져 있어 화면에 표시되지 않습니다(모듈 스위치는 유지됨). 하나 이상 켜면 즉시 재개됩니다.",
+    "testBothMutedToast": "키보드 표시와 마우스 표시가 모두 꺼져 있습니다. 하나 이상 켠 후 테스트해 주세요.",
+    "channelSummaryBoth": "채널: 키보드 + 마우스",
+    "channelSummaryKeyboardOnly": "채널: 키보드만",
+    "channelSummaryMouseOnly": "채널: 마우스만"
   },
   "quicklook": {
     "emptyTitle": "파일 탐색기에서 파일을 선택하고 Space 키를 누르세요",
@@ -6051,7 +6065,7 @@
     "schema_0207": "심포닉 스펙트럼 흐름",
     "schema_0208": "테마 강조 색상을 따르세요.",
     "schema_0209": "부팅 시 자동으로 시작",
-    "schema_0210": "로그인 후 시스템 트레이에 자동으로 상주하며 디스크 I/O 선점 없이 10초 동안 지연됩니다.",
+    "schema_0210": "로그인 3초 후 경량 코어를 트레이로 조용히 시작하고 백그라운드 작업을 분산 로드",
     "schema_0211": "관리자 권한으로 실행",
     "schema_0212": "작업 관리자, 터미널 등 관리자 권한 창에서도 단축키와 제스처를 활성화합니다(전환 시 권한 변경 후 재시작됩니다. 일부 타사 후킹 기반 IME가 UIPI 격리로 입력되지 않으면 이 옵션을 끄고 일반 권한으로 재시작하세요).",
     "schema_0213": "설정창을 닫고 트레이로 최소화하세요",

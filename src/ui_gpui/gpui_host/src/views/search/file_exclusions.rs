@@ -79,12 +79,11 @@ pub(super) fn normalize_file_exclusion_pattern(raw: &str) -> Option<String> {
 /// 批量拆分并归一化用户输入（支持 `,` `;` `，` `；` 空白换行分隔）
 pub(super) fn parse_file_exclusion_patterns_input(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for part in raw.split(|c: char| matches!(c, ',' | ';' | '，' | '；' | '\r' | '\n' | '\t' | ' ')) {
-        if let Some(norm) = normalize_file_exclusion_pattern(part) {
-            if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm)) {
+    for part in raw.split([',', ';', '，', '；', '\r', '\n', '\t', ' ']) {
+        if let Some(norm) = normalize_file_exclusion_pattern(part)
+            && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm)) {
                 out.push(norm);
             }
-        }
     }
     out
 }
@@ -113,8 +112,8 @@ pub(super) fn resolve_hit_file_exclusion_rule(hit: &SearchHit) -> Option<(String
     if name.is_empty() {
         return None;
     }
-    if let Some(dot) = name.rfind('.') {
-        if dot > 0 && dot + 1 < name.len() {
+    if let Some(dot) = name.rfind('.')
+        && dot > 0 && dot + 1 < name.len() {
             let ext = name[dot + 1..].to_ascii_lowercase();
             if !ext.is_empty() && ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
                 let rule = format!("*.{ext}");
@@ -122,7 +121,6 @@ pub(super) fn resolve_hit_file_exclusion_rule(hit: &SearchHit) -> Option<(String
                 return Some((rule, label));
             }
         }
-    }
     let rule = name.to_string();
     let label = i18n::tr_zh_fmt_str("排除同名文件「{{name}}」", &[("name", name)]);
     Some((rule, label))
@@ -305,11 +303,10 @@ impl SearchAppView {
                 || !matches!(item.result_type.as_str(), "file" | "shortcut")
                 || !matches_file_exclusion_rule(&item.name, &rule)
         });
-        if let Some(sel) = self.selected_idx {
-            if sel >= self.total_row_count() {
+        if let Some(sel) = self.selected_idx
+            && sel >= self.total_row_count() {
                 self.selected_idx = None;
             }
-        }
         self.last_excluded_undo_path = None;
         self.last_excluded_undo_file_pattern = Some(rule.clone());
         self.action_notice = Some(i18n::tr_zh_fmt_str(

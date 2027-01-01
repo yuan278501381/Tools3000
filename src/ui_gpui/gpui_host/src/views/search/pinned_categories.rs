@@ -43,14 +43,13 @@ impl ExternalDropDedupGate {
             .map(|p| super::pinned_items::normalize_pinned_target_key(&p.to_string_lossy()))
             .collect();
         fp.sort();
-        if let Some((ref prev_fp, prev_at)) = self.last_fingerprint {
-            if prev_fp == &fp
+        if let Some((ref prev_fp, prev_at)) = self.last_fingerprint
+            && prev_fp == &fp
                 && now.saturating_duration_since(prev_at)
                     < Duration::from_millis(EXTERNAL_DROP_DEDUP_WINDOW_MS)
             {
                 return false;
             }
-        }
         self.last_fingerprint = Some((fp, now));
         true
     }
@@ -705,12 +704,11 @@ impl SearchAppView {
             self.cancel_internal_pinned_drags();
         }
         let mut changed = had_internal_drag;
-        if let Some(ref mut state) = self.pending_external_drop {
-            if state.hover_category_id != hover_category_override {
+        if let Some(ref mut state) = self.pending_external_drop
+            && state.hover_category_id != hover_category_override {
                 state.hover_category_id = hover_category_override;
                 changed = true;
             }
-        }
         if changed {
             cx.notify();
         }
@@ -766,12 +764,11 @@ impl SearchAppView {
         if self.pinned_item_editor_modal.is_some() {
             return;
         }
-        if let Some(ref mut state) = self.pending_external_drop {
-            if state.hover_category_id.as_deref() != Some(category_id.as_str()) {
+        if let Some(ref mut state) = self.pending_external_drop
+            && state.hover_category_id.as_deref() != Some(category_id.as_str()) {
                 state.hover_category_id = Some(category_id);
                 cx.notify();
             }
-        }
     }
 
     pub(super) fn clear_pending_external_drop(&mut self, cx: &mut Context<Self>) {
@@ -1299,12 +1296,11 @@ impl SearchAppView {
                         if cx.has_active_drag() || this.pending_external_drop.is_some() {
                             return;
                         }
-                        if let Some(ref mut d) = this.pinned_item_card_drag {
-                            if d.active && d.drop_category_id.as_deref() != Some("") {
+                        if let Some(ref mut d) = this.pinned_item_card_drag
+                            && d.active && d.drop_category_id.as_deref() != Some("") {
                                 d.drop_category_id = Some(String::new());
                                 cx.notify();
                             }
-                        }
                     }))
                     .child(
                         div()
@@ -1424,19 +1420,17 @@ impl SearchAppView {
                         if cx.has_active_drag() || this.pending_external_drop.is_some() {
                             return;
                         }
-                        if let Some(ref mut d) = this.pinned_item_card_drag {
-                            if d.active && d.drop_category_id.as_deref() != Some(cid_hover.as_str())
+                        if let Some(ref mut d) = this.pinned_item_card_drag
+                            && d.active && d.drop_category_id.as_deref() != Some(cid_hover.as_str())
                             {
                                 d.drop_category_id = Some(cid_hover.clone());
                                 cx.notify();
                             }
-                        }
-                        if let Some(ref mut d) = this.pinned_category_drag {
-                            if d.active && d.hover_idx != idx {
+                        if let Some(ref mut d) = this.pinned_category_drag
+                            && d.active && d.hover_idx != idx {
                                 d.hover_idx = idx;
                                 cx.notify();
                             }
-                        }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this
@@ -1551,12 +1545,11 @@ impl SearchAppView {
                         if cx.has_active_drag() || this.pending_external_drop.is_some() {
                             return;
                         }
-                        if let Some(ref mut d) = this.pinned_item_card_drag {
-                            if d.active && d.drop_category_id.as_deref() != Some("") {
+                        if let Some(ref mut d) = this.pinned_item_card_drag
+                            && d.active && d.drop_category_id.as_deref() != Some("") {
                                 d.drop_category_id = Some(String::new());
                                 cx.notify();
                             }
-                        }
                     }))
                     .child(
                         div()
@@ -1722,6 +1715,8 @@ impl SearchAppView {
                 v_flex()
                     .id("pcat-modal-card")
                     .w(px(396.0))
+                    .max_w(gpui_kit::relative(0.92))
+                    .min_w(px(0.0))
                     .rounded(px(14.0))
                     .bg(pal.popover_bg)
                     .border_1()
@@ -1734,6 +1729,7 @@ impl SearchAppView {
                     .child(
                         h_dir()
                             .w_full()
+                            .min_w_0()
                             .px(px(18.0))
                             .py(px(14.0))
                             .items_center()
@@ -1741,6 +1737,8 @@ impl SearchAppView {
                             .gap(px(10.0))
                             .child(
                                 h_dir()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(10.0))
                                     .items_center()
                                     .child(

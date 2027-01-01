@@ -345,7 +345,7 @@ pub(super) fn detect_windowkit_alt_drag_conflict(
 /// 将单行排除应用进程文本（支持英文逗号/中文逗号/分号/换行）清洗并去重为标准进程名列表
 pub(super) fn parse_app_blacklist_csv(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for seg in raw.split(|c: char| matches!(c, ',' | '，' | ';' | '；' | '\n' | '\r')) {
+    for seg in raw.split([',', '，', ';', '；', '\n', '\r']) {
         let cleaned = seg.trim().to_ascii_lowercase();
         if cleaned.is_empty() {
             continue;
@@ -434,11 +434,10 @@ impl SettingsAppView {
         existing_wf: Option<&Value>,
         cx: &Context<Self>,
     ) -> Vec<String> {
-        if input_source.trim() == "region_capture" {
-            if let Some(inp) = self.text_inputs.get("wf-drag-blacklist") {
+        if input_source.trim() == "region_capture"
+            && let Some(inp) = self.text_inputs.get("wf-drag-blacklist") {
                 return parse_app_blacklist_csv(&inp.read(cx).value());
             }
-        }
         existing_wf
             .and_then(|v| v.get("appBlacklist"))
             .and_then(Value::as_array)
@@ -764,6 +763,7 @@ impl SettingsAppView {
             "Hold a modifier + click a mouse button to record (e.g. Alt + Left), or click Middle / Side directly",
         );
 
+        #[allow(clippy::type_complexity)]
         let cb_rc: std::rc::Rc<dyn Fn(&mut Self, String, &mut Window, &mut Context<Self>)> =
             std::rc::Rc::new(on_captured);
 
@@ -1002,6 +1002,7 @@ impl SettingsAppView {
     }
 
     /// 渲染动作流卡片右侧微晶「设拖框」录制槽 + 一键清空按钮（与 `hotkey_recorder_slot` 同风格）
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_card_drag_trigger_slot(
         &self,
         idx: usize,

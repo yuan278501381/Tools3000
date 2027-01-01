@@ -151,7 +151,7 @@
     "title": "Umum",
     "behavior": "Perilaku Sistem",
     "autoStart": "Mulai Otomatis",
-    "autoStartDesc": "Mulai secara senyap sebagai Administrator dengan jeda 10 detik setelah sistem Windows siap (Tanpa rebutan I/O)",
+    "autoStartDesc": "Menjalankan inti ringan secara senyap ke tray 3 detik setelah masuk, dengan tugas latar bertahap (tanpa rebutan I/O)",
     "runAsAdmin": "Jalankan sebagai administrator",
     "runAsAdminDesc": "Jalankan dengan hak akses Administrator secara default untuk menangani gestur, pintasan, dan pemilih warna di semua jendela.",
     "runAsAdminActive": "Sudah berjalan sebagai administrator",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC Bawaan (Disarankan)",
     "uiFontSystem": "Default Sistem (Windows)",
     "updateMirrorEnabled": "Aktifkan mirror CDN resmi untuk pembaruan",
-    "updateMirrorEnabledDesc": "Secara otomatis memilih sumber tercepat antara mirror resmi Cloudflare R2 dan GitHub Releases, serta selalu memverifikasi SHA-256 resmi dan tanda tangan digital secara lokal"
+    "updateMirrorEnabledDesc": "Secara otomatis memilih mirror regional resmi tercepat dan GitHub Releases, serta selalu memverifikasi tanda tangan resmi Ed25519 dan SHA-256 secara lokal"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Berlaku untuk bilah alat tangkapan layar, perekaman, tangkapan gulir, dan menu konteks sematan; Polos padat memberi kontras tertinggi di atas jendela gelap, sedangkan Kaca buram optik menambahkan difusi lembut berluminansi tinggi (tidak mengubah jendela pengaturan utama)",
     "floatingOverlayStyleSolid": "Polos Padat (Bawaan)",
     "floatingOverlayStyleFrosted": "Kaca Buram Optik",
+    "hideAnnotatorToolbarInCapture": "Sembunyikan Bilah Anotasi Layar saat Tangkapan/Rekam",
+    "hideAnnotatorToolbarInCaptureDesc": "Hanya menyembunyikan bilah alat anotasi mengambang dari tangkapan pihak ketiga sambil tetap menampilkan coretan gambar (nonaktif secara bawaan)",
+    "hideGestureTrailInCapture": "Sembunyikan Jejak Gestur Mouse saat Tangkapan/Rekam",
+    "hideGestureTrailInCaptureDesc": "Mengecualikan jejak gestur mouse dan penanda zona tepi dari rekaman, berbagi layar, dan tangkapan layar pihak ketiga (nonaktif secara bawaan)",
+    "hideCaptureAndAssistOverlaysInCapture": "Sembunyikan Bilah Tangkapan & Overlay Bantuan saat Tangkapan",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Mengecualikan bilah alat tangkapan layar, kartu pintasan, bilah sematan, tampilan tombol, dan notifikasi dari tangkapan serta rekaman pihak ketiga (nonaktif secara bawaan)",
     "pinShortcutsTitle": "Kontrol Sematan Global",
     "reuseCaptureWatermark": "Gunakan Kembali Pengaturan Tanda Air Tangkapan Layar di Studio",
     "reuseCaptureWatermarkDesc": "Otomatis terapkan konfigurasi tanda air tangkapan layar di atas tanpa mengelola formulir ganda",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Geser",
     "animOptPop": "Muncul",
     "animOptFade": "Pudar",
-    "animOptNone": "Tanpa"
+    "animOptNone": "Tanpa",
+    "showMouse": "Tampilkan input mouse (mouse vektor)",
+    "showMouseDesc": "Menampilkan klik kiri, kanan, tengah serta gulir atas/bawah dengan indikator mouse vektor.",
+    "bothMutedShort": "Keduanya nonaktif",
+    "bothChannelsMutedTip": "Tampilan keyboard dan mouse sama-sama nonaktif. Overlay tetap senyap selama modul aktif; nyalakan salah satunya untuk melanjutkan.",
+    "testBothMutedToast": "Tampilan keyboard dan mouse keduanya nonaktif. Aktifkan minimal satu sebelum menguji.",
+    "channelSummaryBoth": "Saluran: Keyboard + Mouse",
+    "channelSummaryKeyboardOnly": "Saluran: Hanya keyboard",
+    "channelSummaryMouseOnly": "Saluran: Hanya mouse"
   },
   "quicklook": {
     "emptyTitle": "Pilih berkas di File Explorer lalu tekan Spasi",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Spektrum Pelangi",
     "schema_0208": "Aksen Merek",
     "schema_0209": "Mulai dengan Windows",
-    "schema_0210": "Meluncur diam-diam ke tray setelah masuk",
+    "schema_0210": "Jalankan inti ringan ke tray 3 detik setelah masuk dengan tugas latar bertahap",
     "schema_0211": "Jalankan sebagai Administrator",
     "schema_0212": "Pertahankan pintasan dan gestur tetap aktif di atas jendela berelevasi (mulai ulang saat diubah; jika IME pihak ketiga berbasis hook tidak dapat memasukkan teks karena isolasi UIPI, matikan opsi ini dan mulai ulang tanpa elevasi)",
     "schema_0213": "Minimalkan ke Tray saat Menutup",

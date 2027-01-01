@@ -6,7 +6,7 @@ use super::*;
 use crate::ui_primitives::collapsible_section_card;
 use tools3000_settings_model::SettingsViewMode;
 
-/// 远程控制默认 18 项常见客户端进程兜底名单
+/// 远程控制默认 22 项常见客户端进程兜底名单（对齐 `t3k_hooks::remote_master::DEFAULT_REMOTE_TARGET_PROCESSES`）
 pub(super) const DEFAULT_REMOTE_PROCESSES: &[&str] = &[
     "mstsc.exe",
     "msrdc.exe",
@@ -16,21 +16,26 @@ pub(super) const DEFAULT_REMOTE_PROCESSES: &[&str] = &[
     "AnyDesk.exe",
     "RustDesk.exe",
     "TeamViewer.exe",
+    "tv_w32.exe",
     "vncviewer.exe",
     "parsec.exe",
+    "parsecd.exe",
     "Splashtop.exe",
     "UltraViewer_Desktop.exe",
     "vmware.exe",
     "vmware-vmx.exe",
+    "vmware-remotemks.exe",
     "VirtualBoxVM.exe",
     "vmconnect.exe",
     "uuremote.exe",
     "Moonlight.exe",
+    "GameViewer.exe",
 ];
 
-/// 远程控制默认 10 项受管窗口类名兜底名单
+/// 远程控制默认 11 项受管窗口类名兜底名单（对齐 `t3k_hooks::remote_master::DEFAULT_REMOTE_TARGET_CLASSES`）
 pub(super) const DEFAULT_REMOTE_CLASSES: &[&str] = &[
     "TSSHELLWND",
+    "TscShellContainerClass",
     "IHWindowClass",
     "OPContainerClass",
     "SunloginMain",
@@ -236,7 +241,7 @@ impl SettingsAppView {
                                                     if active_proc.is_empty() {
                                                         i18n::tr_zh_str("远控会话护航中")
                                                     } else {
-                                                        i18n::tr_zh_fmt_str("远控会话护航中 · {{active_proc}}", &[("active_proc", &format!("{}", active_proc))])
+                                                        i18n::tr_zh_fmt_str("远控会话护航中 · {{active_proc}}", &[("active_proc", &active_proc.to_string())])
                                                     },
                                                     pal,
                                                 )
@@ -611,7 +616,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetProcesses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &p_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -687,7 +692,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetClasses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &format!("{}", c_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &c_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -739,29 +744,45 @@ impl SettingsAppView {
                                                         pal,
                                                     )),
                                             )
-                                            .child(
-                                                std_button("rem-reset-procs", i18n::tr_zh_str("恢复 18 项默认进程"), BTN_H_COMPACT)
+                                            .child({
+                                                let proc_cnt_s = DEFAULT_REMOTE_PROCESSES.len().to_string();
+                                                let btn_lbl = fmt_bilingual(
+                                                    "恢复 {{count}} 项默认进程",
+                                                    "Restore {{count}} Default Processes",
+                                                    &[("count", &proc_cnt_s)],
+                                                );
+                                                let confirm_desc = fmt_bilingual(
+                                                    "将把受管远控客户端进程重置为内置 {{count}} 款默认名单，您手动添加的自定义进程将被移除。确定继续？",
+                                                    "Reset managed remote processes to the {{count}} built-in defaults? Custom entries will be removed.",
+                                                    &[("count", &proc_cnt_s)],
+                                                );
+                                                let done_toast = fmt_bilingual(
+                                                    "已恢复 {{count}} 项默认远控客户端进程名单",
+                                                    "Restored {{count}} default remote client processes",
+                                                    &[("count", &proc_cnt_s)],
+                                                );
+                                                std_button("rem-reset-procs", btn_lbl, BTN_H_COMPACT)
                                                     .flex_shrink_0()
                                                     .outline()
                                                     .icon(t3k_btn_icon("rotate-ccw"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
                                                         let defs: Vec<String> = DEFAULT_REMOTE_PROCESSES
                                                             .iter()
                                                             .map(|s| (*s).to_string())
                                                             .collect();
                                                         this.open_confirm_modal(
                                                             i18n::tr_zh_str("确认恢复默认远控进程名单"),
-                                                            i18n::tr_zh_str("将把受管远控客户端进程重置为内置 18 款默认名单，您手动添加的自定义进程将被移除。确定继续？"),
+                                                            confirm_desc.clone(),
                                                             i18n::tr_zh_str("确认恢复"),
                                                             true,
                                                             "remote.updateSettings",
                                                             json!({ "targetProcesses": defs }),
-                                                            i18n::tr_zh_str("已恢复 18 项默认远控客户端进程名单"),
+                                                            done_toast.clone(),
                                                             "remote_boost",
                                                             cx,
                                                         );
-                                                    })),
-                                            ),
+                                                    }))
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -797,7 +818,7 @@ impl SettingsAppView {
                                                         let mut next = procs_for_add.clone();
                                                         if next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
                                                             this.toast_text = Some((
-                                                                i18n::tr_zh_fmt_str("进程 {{norm}} 已在受管名单中", &[("norm", &format!("{}", norm))]),
+                                                                i18n::tr_zh_fmt_str("进程 {{norm}} 已在受管名单中", &[("norm", &norm.to_string())]),
                                                                 false,
                                                             ));
                                                             cx.notify();
@@ -814,7 +835,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "remote.updateSettings",
                                                             json!({ "targetProcesses": next }),
-                                                            i18n::tr_zh_fmt_str("已添加远控进程：{{norm}}", &[("norm", &format!("{}", norm))]),
+                                                            i18n::tr_zh_fmt_str("已添加远控进程：{{norm}}", &[("norm", &norm.to_string())]),
                                                             "remote_boost",
                                                             cx,
                                                         );
@@ -875,7 +896,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetProcesses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &p_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -917,29 +938,45 @@ impl SettingsAppView {
                                                         pal,
                                                     )),
                                             )
-                                            .child(
-                                                std_button("rem-reset-classes", i18n::tr_zh_str("恢复 10 项默认类名"), BTN_H_COMPACT)
+                                            .child({
+                                                let cls_cnt_s = DEFAULT_REMOTE_CLASSES.len().to_string();
+                                                let btn_lbl = fmt_bilingual(
+                                                    "恢复 {{count}} 项默认类名",
+                                                    "Restore {{count}} Default Classes",
+                                                    &[("count", &cls_cnt_s)],
+                                                );
+                                                let confirm_desc = fmt_bilingual(
+                                                    "将把受管远程窗口类名重置为内置 {{count}} 项默认列表，您手动添加的自定义类名将被移除。确定继续？",
+                                                    "Reset managed remote window classes to the {{count}} built-in defaults? Custom entries will be removed.",
+                                                    &[("count", &cls_cnt_s)],
+                                                );
+                                                let done_toast = fmt_bilingual(
+                                                    "已恢复 {{count}} 项默认远程窗口类名",
+                                                    "Restored {{count}} default remote window classes",
+                                                    &[("count", &cls_cnt_s)],
+                                                );
+                                                std_button("rem-reset-classes", btn_lbl, BTN_H_COMPACT)
                                                     .flex_shrink_0()
                                                     .outline()
                                                     .icon(t3k_btn_icon("rotate-ccw"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
                                                         let defs: Vec<String> = DEFAULT_REMOTE_CLASSES
                                                             .iter()
                                                             .map(|s| (*s).to_string())
                                                             .collect();
                                                         this.open_confirm_modal(
                                                             i18n::tr_zh_str("确认恢复默认远控窗口类名"),
-                                                            i18n::tr_zh_str("将把受管远程窗口类名重置为内置 10 项默认列表，您手动添加的自定义类名将被移除。确定继续？"),
+                                                            confirm_desc.clone(),
                                                             i18n::tr_zh_str("确认恢复"),
                                                             true,
                                                             "remote.updateSettings",
                                                             json!({ "targetClasses": defs }),
-                                                            i18n::tr_zh_str("已恢复 10 项默认远程窗口类名"),
+                                                            done_toast.clone(),
                                                             "remote_boost",
                                                             cx,
                                                         );
-                                                    })),
-                                            ),
+                                                    }))
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -973,7 +1010,7 @@ impl SettingsAppView {
                                                         let mut next = classes_for_add.clone();
                                                         if next.iter().any(|x| x.eq_ignore_ascii_case(&raw_c)) {
                                                             this.toast_text =
-                                                                Some((i18n::tr_zh_fmt_str("窗口类名 {{raw_c}} 已存在", &[("raw_c", &format!("{}", raw_c))]), false));
+                                                                Some((i18n::tr_zh_fmt_str("窗口类名 {{raw_c}} 已存在", &[("raw_c", &raw_c.to_string())]), false));
                                                             cx.notify();
                                                             return;
                                                         }
@@ -988,7 +1025,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "remote.updateSettings",
                                                             json!({ "targetClasses": next }),
-                                                            i18n::tr_zh_fmt_str("已添加受管窗口类名：{{raw_c}}", &[("raw_c", &format!("{}", raw_c))]),
+                                                            i18n::tr_zh_fmt_str("已添加受管窗口类名：{{raw_c}}", &[("raw_c", &raw_c.to_string())]),
                                                             "remote_boost",
                                                             cx,
                                                         );
@@ -1050,7 +1087,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetClasses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &format!("{}", c_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &c_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -1090,5 +1127,23 @@ impl SettingsAppView {
                     adapt_body,
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod remote_boost_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn default_remote_lists_match_hooks_ssot_counts_and_entries() {
+        assert_eq!(DEFAULT_REMOTE_PROCESSES.len(), 22);
+        assert_eq!(DEFAULT_REMOTE_CLASSES.len(), 11);
+        for required_proc in ["tv_w32.exe", "parsecd.exe", "vmware-remotemks.exe", "GameViewer.exe"] {
+            assert!(
+                DEFAULT_REMOTE_PROCESSES.contains(&required_proc),
+                "missing default remote process: {required_proc}"
+            );
+        }
+        assert!(DEFAULT_REMOTE_CLASSES.contains(&"TscShellContainerClass"));
     }
 }

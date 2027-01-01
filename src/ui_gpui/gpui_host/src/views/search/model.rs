@@ -32,7 +32,7 @@ pub(super) struct WinSystemTime {
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn FileTimeToSystemTime(ft: *const WinFileTime, st: *mut WinSystemTime) -> i32;
     fn SystemTimeToTzSpecificLocalTime(
         tz: *const core::ffi::c_void,
@@ -383,14 +383,13 @@ pub fn compute_highlight_ranges(text: &str, keywords: &[String]) -> Vec<Range<us
     raw_ranges.sort_by_key(|r| (r.start, r.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(raw_ranges.len());
     for r in raw_ranges {
-        if let Some(last) = merged.last_mut() {
-            if r.start <= last.end {
+        if let Some(last) = merged.last_mut()
+            && r.start <= last.end {
                 if r.end > last.end {
                     last.end = r.end;
                 }
                 continue;
             }
-        }
         merged.push(r);
     }
     merged
@@ -858,16 +857,14 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
         return;
     }
     s.seasonal.apply_from_json(val);
-    if let Some(m) = val.get("defaultSearchMode").and_then(Value::as_str) {
-        if matches!(m, "name" | "both" | "content") {
+    if let Some(m) = val.get("defaultSearchMode").and_then(Value::as_str)
+        && matches!(m, "name" | "both" | "content") {
             s.default_search_mode = m.to_string();
         }
-    }
-    if let Some(rp) = val.get("rankingProfile").and_then(Value::as_str) {
-        if matches!(rp, "balanced_frecency" | "launcher_first" | "files_first") {
+    if let Some(rp) = val.get("rankingProfile").and_then(Value::as_str)
+        && matches!(rp, "balanced_frecency" | "launcher_first" | "files_first") {
             s.ranking_profile = rp.to_string();
         }
-    }
     if let Some(rto_arr) = val.get("resultTypeOrder").and_then(Value::as_array) {
         let raw: Vec<String> = rto_arr
             .iter()
@@ -884,11 +881,10 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
             .collect();
         s.disabled_result_types = normalize_disabled_result_types(&raw);
     }
-    if let Some(ws_val) = val.get("webSearch") {
-        if ws_val.is_object() {
+    if let Some(ws_val) = val.get("webSearch")
+        && ws_val.is_object() {
             s.web_search = WebSearchConfig::from_json(ws_val);
         }
-    }
     let has_top_level_default_category = if let Some(cat) = val.get("defaultCategory").and_then(Value::as_str) {
         if !cat.is_empty() {
             s.default_category = if cat == "content" {
@@ -922,11 +918,10 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
     } else {
         false
     };
-    if let Some(st) = val.get("iconStyle").and_then(Value::as_str) {
-        if st == "native" || st == "vector" {
+    if let Some(st) = val.get("iconStyle").and_then(Value::as_str)
+        && (st == "native" || st == "vector") {
             s.icon_style = st.to_string();
         }
-    }
     if let Some(v) = val.get("hideOnBlur").and_then(Value::as_bool) {
         s.hide_on_blur = v;
     }
@@ -1051,38 +1046,32 @@ pub(super) fn apply_remote_settings_to_struct(s: &mut SearchUserSettings, val: &
     }
 
     if let Some(prefs) = val.get("uiPreferences").and_then(Value::as_object) {
-        if let Some(m) = prefs.get("searchMode").and_then(Value::as_str) {
-            if matches!(m, "name" | "both" | "content") {
+        if let Some(m) = prefs.get("searchMode").and_then(Value::as_str)
+            && matches!(m, "name" | "both" | "content") {
                 s.default_search_mode = m.to_string();
             }
-        }
-        if !has_top_level_default_category {
-            if let Some(cat) = prefs.get("defaultCategory").and_then(Value::as_str) {
-                if !cat.is_empty() {
+        if !has_top_level_default_category
+            && let Some(cat) = prefs.get("defaultCategory").and_then(Value::as_str)
+                && !cat.is_empty() {
                     s.default_category = if cat == "content" {
                         "all".into()
                     } else {
                         cat.to_string()
                     };
                 }
-            }
-        }
-        if !has_top_level_default_pinned {
-            if let Some(pid) = prefs.get("defaultPinnedSearchId").and_then(Value::as_str) {
+        if !has_top_level_default_pinned
+            && let Some(pid) = prefs.get("defaultPinnedSearchId").and_then(Value::as_str) {
                 s.default_pinned_search_id = pid.trim().to_string();
             }
-        }
         // 以顶层权威 maxResults 为单一事实源；仅当顶层缺席时兼容回退 uiPreferences.maxResultLimit，不再受旧枚举白名单覆写
-        if !has_top_level_max_results {
-            if let Some(lim) = prefs.get("maxResultLimit").and_then(Value::as_u64) {
+        if !has_top_level_max_results
+            && let Some(lim) = prefs.get("maxResultLimit").and_then(Value::as_u64) {
                 s.max_results = lim.min(DEFAULT_UNLIMITED_QUERY_LIMIT);
             }
-        }
-        if let Some(v) = prefs.get("excludeSystemMetadata").and_then(Value::as_bool) {
-            if val.get("excludeSystemMetadata").is_none() {
+        if let Some(v) = prefs.get("excludeSystemMetadata").and_then(Value::as_bool)
+            && val.get("excludeSystemMetadata").is_none() {
                 s.exclude_system_metadata = v;
             }
-        }
         if let Some(v) = prefs.get("excludeGitAndModules").and_then(Value::as_bool) {
             s.exclude_git_and_modules = v;
         }
@@ -1619,7 +1608,7 @@ pub(super) const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "meta_calc", group: "GitHub 搜", example: "gh gpui", desc: "直达 GitHub 代码仓库检索（可在搜索设置→网页搜索自由增删）", highlight: false },
 ];
 
-/// 4 档窗口尺寸预设
+// 4 档窗口尺寸预设
 // ─────────────────────────────────────────────────────────────────────────────
 // 路径、分类、图标请求、排序、查询合成与 CSV 导出工具
 // ─────────────────────────────────────────────────────────────────────────────

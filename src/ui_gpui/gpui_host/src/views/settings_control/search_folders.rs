@@ -74,8 +74,7 @@ pub(super) fn normalize_indexed_folder_path(raw: &str) -> Option<String> {
     }
 
     if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
-        if s[4..]
-            .as_bytes()
+        if s.as_bytes()[4..]
             .get(..7)
             .is_some_and(|h| h.eq_ignore_ascii_case(b"Volume{"))
         {
@@ -142,7 +141,7 @@ pub(super) fn format_count_with_commas(n: u64) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(*ch as char);
@@ -181,10 +180,19 @@ impl SettingsAppView {
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default();
         for v in items {
-            if v.get("cancelled").and_then(Value::as_bool).unwrap_or(false) {
+            if v.get("canceled")
+                .or_else(|| v.get("cancelled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 continue;
             }
-            let Some(raw_path) = v.get("path").and_then(Value::as_str) else {
+            let Some(raw_path) = v
+                .get("selectedPath")
+                .or_else(|| v.get("path"))
+                .or_else(|| v.get("filePath"))
+                .and_then(Value::as_str)
+            else {
                 continue;
             };
             let Some(norm_path) = normalize_indexed_folder_path(raw_path) else {

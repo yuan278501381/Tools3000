@@ -42,7 +42,7 @@ pub(super) fn sanitize_capture_filename_stem(raw: &str) -> String {
     }
     let mut stem: String = cleaned
         .trim()
-        .trim_end_matches(|c| c == '.' || c == ' ')
+        .trim_end_matches(['.', ' '])
         .chars()
         .take(120)
         .collect();
@@ -100,9 +100,9 @@ pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String
     let bytes = source.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'{' {
-            if let Some(rel_end) = source[i + 1..].find('}') {
-                if rel_end > 0 && rel_end <= 16 {
+        if bytes[i] == b'{'
+            && let Some(rel_end) = source[i + 1..].find('}')
+                && rel_end > 0 && rel_end <= 16 {
                     let key = &source[i + 1..i + 1 + rel_end];
                     let replacement = match key.to_ascii_lowercase().as_str() {
                         "datetime" => Some("20261216_193045"),
@@ -121,8 +121,6 @@ pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String
                         continue;
                     }
                 }
-            }
-        }
         let ch = source[i..].chars().next().unwrap_or('_');
         expanded.push(ch);
         i += ch.len_utf8();
@@ -208,7 +206,63 @@ pub(super) const PIN_GROUP_PRESET_COLORS: &[(&str, &str, u32)] = &[
     ("#D946EF", "品红紫", 0xD946EF),
 ];
 
+fn extract_capture_rpc_error(resp: &Value) -> Option<String> {
+    let ok_flag = resp.get("success").or_else(|| resp.get("ok")).and_then(Value::as_bool);
+    let err_raw = resp
+        .get("error")
+        .and_then(|e| {
+            e.as_str().map(str::to_string).or_else(|| {
+                e.get("code").or_else(|| e.get("message")).and_then(Value::as_str).map(str::to_string)
+            })
+        })
+        .or_else(|| resp.get("errorCode").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| resp.get("errorMessage").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    if ok_flag == Some(false) || !err_raw.trim().is_empty() {
+        Some(if err_raw.trim().is_empty() {
+            i18n::t_or_str("", "贴图分组操作未能完成，请重试", "Pin group operation failed. Please try again.")
+        } else {
+            friendly_backend_error(&err_raw)
+        })
+    } else {
+        None
+    }
+}
+
+fn is_valid_pin_group_payload(resp: &Value) -> bool {
+    resp.is_object()
+        && (resp.get("groups").is_some()
+            || resp.get("catalog").is_some()
+            || resp.get("totalCount").is_some())
+}
+
 impl SettingsAppView {
+    fn dispatch_pin_group_control_rpc(
+        &mut self,
+        payload: Value,
+        success_toast: Option<String>,
+        clear_editing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.call_rpc_media_cb("capture.pinGroupControl", payload, 5000, window, cx, move |view, resp, _, cx| {
+            if let Some(err_msg) = extract_capture_rpc_error(&resp) {
+                view.toast_text = Some((err_msg, true));
+                return;
+            }
+            if is_valid_pin_group_payload(&resp) {
+                view.pin_group_state = resp;
+            }
+            if clear_editing {
+                view.editing_pin_group_id = None;
+            }
+            if let Some(msg) = success_toast {
+                view.toast_text = Some((msg, false));
+            }
+            view.fetch_domain_for_page("capture", cx);
+        });
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
     // 2. 截图与录屏工作台 (capture) — 4 子页签全真补齐
     // ═══════════════════════════════════════════════════════════════════════════
@@ -224,15 +278,42 @@ impl SettingsAppView {
                 .w_full()
                 .min_w_0()
                 .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "screenshot",
+                    i18n::t_or("", "区域截图独立开关", "Screenshot Feature Toggle"),
+                    i18n::t_or("", "关闭后将禁用区域截图热键与入口，不影响贴图或录屏模块", "Disables screenshot capture hotkeys and entry points without affecting pin or recording."),
+                    "camera",
+                    pal,
+                    cx,
+                ))
                 .child(self.render_capture_screenshot_quickbar(pal, window, cx))
                 .into_any_element(),
-            "pin_region" => self
-                .render_capture_pin_region_workbench(pal, is_narrow, window, cx)
+            "pin_region" => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "pin",
+                    i18n::t_or("", "屏幕贴图独立开关", "Screen Pin Feature Toggle"),
+                    i18n::t_or("", "关闭后将禁用桌面贴图与置顶参考图能力，不影响截图或录屏", "Disables on-screen pinning without affecting screenshot or recording."),
+                    "pin",
+                    pal,
+                    cx,
+                ))
+                .child(self.render_capture_pin_region_workbench(pal, is_narrow, window, cx))
                 .into_any_element(),
             "recording" => v_flex()
                 .w_full()
                 .min_w_0()
                 .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "recording",
+                    i18n::t_or("", "屏幕录像独立开关", "Screen Recording Feature Toggle"),
+                    i18n::t_or("", "关闭后将禁用屏幕录制与演播室运镜能力，不影响截图或贴图", "Disables screen recording and studio zoom without affecting screenshot or pin."),
+                    "video",
+                    pal,
+                    cx,
+                ))
                 .child(self.render_recording_encoder_status_card(pal, cx))
                 .child(self.render_capture_recording_workbench(pal, is_narrow, window, cx))
                 .into_any_element(),
@@ -258,7 +339,7 @@ impl SettingsAppView {
         if let Some(arr) = cap_obj.and_then(|o| o.get("ffmpegHardwareCodecs")).and_then(Value::as_array) {
             for s in arr.iter().filter_map(Value::as_str) {
                 let tag = if s.contains("_nvenc") { Some("NVENC") } else if s.contains("_amf") { Some("AMF") } else if s.contains("_qsv") { Some("QSV") } else { None };
-                if let Some(t) = tag { if !discrete_tags.contains(&t) { discrete_tags.push(t); } }
+                if let Some(t) = tag && !discrete_tags.contains(&t) { discrete_tags.push(t); }
             }
         }
         let sw_primary = cap_obj.and_then(|o| o.get("softwareCodecs")).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("libx264").to_string();
@@ -405,7 +486,7 @@ impl SettingsAppView {
                             ))
                             .child(micro_tag(
                                 if save_to_file {
-                                    i18n::tr_zh_fmt_str("自动落盘 {{fmt}}", &[("fmt", &format!("{}", fmt))])
+                                    i18n::tr_zh_fmt_str("自动落盘 {{fmt}}", &[("fmt", &fmt.to_string())])
                                 } else {
                                     i18n::tr_zh_str("仅内存暂存")
                                 },
@@ -1072,6 +1153,11 @@ impl SettingsAppView {
             .get("ungroupedCount")
             .and_then(Value::as_i64)
             .unwrap_or(0);
+        let active_filter = self
+            .pin_group_state
+            .get("activeFilter")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
         let all_hidden = self
             .pin_group_state
             .get("allHidden")
@@ -1083,6 +1169,42 @@ impl SettingsAppView {
             .and_then(Value::as_i64)
             .unwrap_or(32)
             .clamp(1, 32);
+        let backend_next_group_id = self
+            .pin_group_state
+            .get("nextAvailableGroupId")
+            .and_then(Value::as_i64)
+            .filter(|&id| (1..=max_group_id).contains(&id));
+        let resolved_presets: Vec<(String, String, u32)> = self
+            .pin_group_state
+            .get("palettePresets")
+            .and_then(Value::as_array)
+            .filter(|arr| !arr.is_empty())
+            .map(|arr| {
+                arr.iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let (def_hex, def_zh, def_u32) =
+                            PIN_GROUP_PRESET_COLORS[i % PIN_GROUP_PRESET_COLORS.len()];
+                        let raw_hex = p.get("hex").and_then(Value::as_str).unwrap_or(def_hex);
+                        let parsed = parse_hex_color(raw_hex).unwrap_or(def_u32);
+                        let hex_str = format!("#{parsed:06X}");
+                        let name = p
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| i18n::tr_zh_str(def_zh));
+                        (hex_str, name, parsed)
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                PIN_GROUP_PRESET_COLORS
+                    .iter()
+                    .map(|&(hx, zh, u)| (hx.to_string(), i18n::tr_zh_str(zh), u))
+                    .collect()
+            });
 
         let catalog_entries: Vec<Value> = {
             if let Some(arr) = self
@@ -1134,7 +1256,9 @@ impl SettingsAppView {
             .iter()
             .filter_map(|g| g.get("id").and_then(Value::as_i64))
             .collect();
-        let next_free_group_id = (1..=max_group_id).find(|id| !used_group_ids.contains(id));
+        let next_free_group_id = backend_next_group_id
+            .filter(|id| !used_group_ids.contains(id))
+            .or_else(|| (1..=max_group_id).find(|id| !used_group_ids.contains(id)));
         let any_group_customized = catalog_entries.iter().any(|g| {
             g.get("hasCustomization")
                 .and_then(Value::as_bool)
@@ -1210,7 +1334,7 @@ impl SettingsAppView {
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
-                                .child(i18n::tr_zh_fmt_str("共 {{total_regions}} 个选区 · 已置顶 {{pinned_regions}} 个 · 截图时按 {{region_history_key}} 键可一键轮换复用", &[("total_regions", &format!("{}", total_regions)), ("pinned_regions", &format!("{}", pinned_regions)), ("region_history_key", &format!("{}", region_history_key))])),
+                                .child(i18n::tr_zh_fmt_str("共 {{total_regions}} 个选区 · 已置顶 {{pinned_regions}} 个 · 截图时按 {{region_history_key}} 键可一键轮换复用", &[("total_regions", &format!("{}", total_regions)), ("pinned_regions", &format!("{}", pinned_regions)), ("region_history_key", &region_history_key.to_string())])),
                         )
                         .child(
                             h_dir()
@@ -1519,16 +1643,7 @@ impl SettingsAppView {
                                                         window,
                                                         cx,
                                                         |view, resp, _, cx| {
-                                                            let ok = resp
-                                                                .get("success")
-                                                                .and_then(Value::as_bool)
-                                                                .unwrap_or(true);
-                                                            if !ok {
-                                                                let err = resp
-                                                                    .get("error")
-                                                                    .and_then(Value::as_str)
-                                                                    .map(friendly_backend_error)
-                                                                    .unwrap_or_else(|| i18n::tr_zh_str("保存选区失败"));
+                                                            if let Some(err) = extract_capture_rpc_error(&resp) {
                                                                 view.toast_text = Some((err, true));
                                                                 return;
                                                             }
@@ -1584,13 +1699,29 @@ impl SettingsAppView {
                                 };
                                 let pinned =
                                     reg.get("pinned").and_then(Value::as_bool).unwrap_or(false);
-                                let l = reg.get("l").and_then(Value::as_i64).unwrap_or(0);
-                                let t = reg.get("t").and_then(Value::as_i64).unwrap_or(0);
-                                let w = match reg.get("r").and_then(Value::as_i64) {
+                                let l = reg
+                                    .get("l")
+                                    .or_else(|| reg.get("left"))
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(0);
+                                let t = reg
+                                    .get("t")
+                                    .or_else(|| reg.get("top"))
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(0);
+                                let w = match reg
+                                    .get("r")
+                                    .or_else(|| reg.get("right"))
+                                    .and_then(Value::as_i64)
+                                {
                                     Some(r) => (r - l).max(0),
                                     None => reg.get("width").and_then(Value::as_i64).unwrap_or(0),
                                 };
-                                let h = match reg.get("b").and_then(Value::as_i64) {
+                                let h = match reg
+                                    .get("b")
+                                    .or_else(|| reg.get("bottom"))
+                                    .and_then(Value::as_i64)
+                                {
                                     Some(b) => (b - t).max(0),
                                     None => reg.get("height").and_then(Value::as_i64).unwrap_or(0),
                                 };
@@ -1880,87 +2011,32 @@ impl SettingsAppView {
                                                 [((next_id - 1) as usize)
                                                     % PIN_GROUP_PRESET_COLORS.len()];
                                             let name = i18n::tr_zh_fmt_str("分组 {{next_id}}", &[("next_id", &format!("{}", next_id))]);
-                                            this.call_rpc_media_cb(
-                                                "capture.pinGroupControl",
-                                                json!({
-                                                    "updateGroupMeta": {
-                                                        "id": next_id,
-                                                        "name": name,
-                                                        "colorHex": hex,
-                                                        "ensureCreated": true
-                                                    }
-                                                }),
-                                                5000,
-                                                window,
-                                                cx,
-                                                move |view, resp, _, cx| {
-                                                    if resp.is_object() {
-                                                        view.pin_group_state = resp;
-                                                    }
-                                                    view.toast_text = Some((
-                                                        i18n::tr_zh_fmt_str("已添加贴图分组 #{{next_id}}", &[("next_id", &format!("{}", next_id))]),
-                                                        false,
-                                                    ));
-                                                    view.fetch_domain_for_page("capture", cx);
-                                                },
+                                            this.dispatch_pin_group_control_rpc(
+                                                json!({ "updateGroupMeta": { "id": next_id, "name": name, "colorHex": hex, "ensureCreated": true } }),
+                                                Some(i18n::tr_zh_fmt_str("已添加贴图分组 #{{next_id}}", &[("next_id", &format!("{}", next_id))])),
+                                                false, window, cx,
                                             );
                                         })),
                                     )
                                     .child(
                                         std_button("pin-grp-arrange", i18n::tr_zh_str("整理贴图"), BTN_H_COMPACT)
-                                            .outline()
-                                            .icon(t3k_btn_icon("layout-grid"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
-                                                    "capture.pinGroupControl",
-                                                    json!({ "arrangeAll": true }),
-                                                    i18n::tr_zh_str("已按网格整齐排列全部贴图"),
-                                                    "capture",
-                                                    cx,
-                                                );
+                                            .outline().icon(t3k_btn_icon("layout-grid"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.dispatch_pin_group_control_rpc(json!({ "arrangeAll": true }), Some(i18n::tr_zh_str("已按网格整齐排列全部贴图")), false, window, cx);
                                             })),
                                     )
                                     .child(
-                                        std_button(
-                                            "pin-grp-hide",
-                                            if all_hidden { i18n::tr_zh_str("恢复显示") } else { i18n::tr_zh_str("隐藏全部") },
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.invoke_host_action_and_refresh(
-                                                "capture.pinGroupControl",
-                                                json!({ "toggleHideAll": true }),
-                                                i18n::tr_zh_str("已切换全部贴图显隐状态"),
-                                                "capture",
-                                                cx,
-                                            );
-                                        })),
+                                        std_button("pin-grp-hide", if all_hidden { i18n::tr_zh_str("恢复显示") } else { i18n::tr_zh_str("隐藏全部") }, BTN_H_COMPACT)
+                                            .outline()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.dispatch_pin_group_control_rpc(json!({ "toggleHideAll": true }), Some(i18n::tr_zh_str("已切换全部贴图显隐状态")), false, window, cx);
+                                            })),
                                     )
                                     .child(
                                         std_button("pin-grp-reset-all", i18n::tr_zh_str("全部重置"), BTN_H_COMPACT)
-                                            .outline()
-                                            .disabled(!any_group_customized)
-                                            .icon(t3k_btn_icon("rotate-ccw"))
+                                            .outline().disabled(!any_group_customized).icon(t3k_btn_icon("rotate-ccw"))
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.editing_pin_group_id = None;
-                                                this.call_rpc_media_cb(
-                                                    "capture.pinGroupControl",
-                                                    json!({ "resetAllGroupMeta": true }),
-                                                    5000,
-                                                    window,
-                                                    cx,
-                                                    |view, resp, _, cx| {
-                                                        if resp.is_object() {
-                                                            view.pin_group_state = resp;
-                                                        }
-                                                        view.toast_text = Some((
-                                                            i18n::tr_zh_str("已将全部贴图分组名称与配色重置为默认"),
-                                                            false,
-                                                        ));
-                                                        view.fetch_domain_for_page("capture", cx);
-                                                    },
-                                                );
+                                                this.dispatch_pin_group_control_rpc(json!({ "resetAllGroupMeta": true }), Some(i18n::tr_zh_str("已将全部贴图分组名称与配色重置为默认")), true, window, cx);
                                             })),
                                     ),
                             ),
@@ -2030,30 +2106,10 @@ impl SettingsAppView {
                                                                 .chars()
                                                                 .take(24)
                                                                 .collect::<String>();
-                                                            this.call_rpc_media_cb(
-                                                                "capture.pinGroupControl",
-                                                                json!({
-                                                                    "updateGroupMeta": {
-                                                                        "id": gid,
-                                                                        "name": name
-                                                                    }
-                                                                }),
-                                                                5000,
-                                                                window,
-                                                                cx,
-                                                                move |view, resp, _, cx| {
-                                                                    if resp.is_object() {
-                                                                        view.pin_group_state = resp;
-                                                                    }
-                                                                    view.editing_pin_group_id = None;
-                                                                    view.toast_text = Some((
-                                                                        i18n::tr_zh_fmt_str("已更新贴图分组 #{{gid}} 名称", &[("gid", &format!("{}", gid))]),
-                                                                        false,
-                                                                    ));
-                                                                    view.fetch_domain_for_page(
-                                                                        "capture", cx,
-                                                                    );
-                                                                },
+                                                            this.dispatch_pin_group_control_rpc(
+                                                                json!({ "updateGroupMeta": { "id": gid, "name": name } }),
+                                                                Some(i18n::tr_zh_fmt_str("已更新贴图分组 #{{gid}} 名称", &[("gid", &format!("{}", gid))])),
+                                                                true, window, cx,
                                                             );
                                                         },
                                                     )),
@@ -2093,29 +2149,10 @@ impl SettingsAppView {
                                                                 return;
                                                             };
                                                             let norm = format!("#{parsed:06X}");
-                                                            this.call_rpc_media_cb(
-                                                                "capture.pinGroupControl",
-                                                                json!({
-                                                                    "updateGroupMeta": {
-                                                                        "id": gid,
-                                                                        "colorHex": norm
-                                                                    }
-                                                                }),
-                                                                5000,
-                                                                window,
-                                                                cx,
-                                                                move |view, resp, _, cx| {
-                                                                    if resp.is_object() {
-                                                                        view.pin_group_state = resp;
-                                                                    }
-                                                                    view.toast_text = Some((
-                                                                        i18n::tr_zh_fmt_str("已将分组 #{{gid}} 配色设为 {{norm}}", &[("gid", &format!("{}", gid)), ("norm", &format!("{}", norm))]),
-                                                                        false,
-                                                                    ));
-                                                                    view.fetch_domain_for_page(
-                                                                        "capture", cx,
-                                                                    );
-                                                                },
+                                                            this.dispatch_pin_group_control_rpc(
+                                                                json!({ "updateGroupMeta": { "id": gid, "colorHex": norm } }),
+                                                                Some(i18n::tr_zh_fmt_str("已将分组 #{{gid}} 配色设为 {{norm}}", &[("gid", &format!("{}", gid)), ("norm", &norm.to_string())])),
+                                                                false, window, cx,
                                                             );
                                                         },
                                                     )),
@@ -2169,10 +2206,11 @@ impl SettingsAppView {
                                         .and_then(Value::as_str)
                                         .map(|s| !s.trim().is_empty())
                                         .unwrap_or(false);
-                                let is_editing_row = editing_gid == Some(gid);
+                                let is_editing_row = editing_gid == Some(gid) || active_filter == gid;
                                 let custom_name_for_ed = custom_name.clone();
                                 let hex_for_ed = color_hex_str.clone();
                                 let hex_inp_row = pin_hex_inp.clone();
+                                let presets_row = resolved_presets.clone();
 
                                 h_dir()
                                     .w_full()
@@ -2261,12 +2299,11 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 h_dir().gap(px(3.5)).items_center().children(
-                                                    PIN_GROUP_PRESET_COLORS.iter().enumerate().map(
+                                                    presets_row.into_iter().enumerate().map(
                                                         |(ci, (phex, pname, pu32))| {
                                                             let active = color_hex_str
-                                                                .eq_ignore_ascii_case(phex);
-                                                            let phex_s = (*phex).to_string();
-                                                            let tip = format!("{} ({})", i18n::tr_zh_str(pname), ltr_isolate(phex));
+                                                                .eq_ignore_ascii_case(&phex);
+                                                            let tip = format!("{} ({})", pname, ltr_isolate(&phex));
                                                             div()
                                                                 .id(SharedString::from(format!(
                                                                     "pg-sw-{gid}-{ci}"
@@ -2290,34 +2327,17 @@ impl SettingsAppView {
                                                                     Tooltip::new(tip.clone())
                                                                         .build(w, cx)
                                                                 })
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, window, cx| {
-                                                                        let hx = phex_s.clone();
-                                                                        this.call_rpc_media_cb(
-                                                                            "capture.pinGroupControl",
-                                                                            json!({
-                                                                                "updateGroupMeta": {
-                                                                                    "id": gid,
-                                                                                    "colorHex": hx
-                                                                                }
-                                                                            }),
-                                                                            5000,
-                                                                            window,
-                                                                            cx,
-                                                                            move |view, resp, _, cx| {
-                                                                                if resp.is_object() {
-                                                                                    view.pin_group_state = resp;
-                                                                                }
-                                                                                view.fetch_domain_for_page("capture", cx);
-                                                                            },
-                                                                        );
-                                                                    },
-                                                                ))
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.dispatch_pin_group_control_rpc(
+                                                                        json!({ "updateGroupMeta": { "id": gid, "colorHex": phex.clone() } }),
+                                                                        None, false, window, cx,
+                                                                    );
+                                                                }))
                                                                 .child(
                                                                     div()
                                                                         .size(px(12.0))
                                                                         .rounded(px(99.0))
-                                                                        .bg(crate::theme_bridge::calibrated_rgb(*pu32)),
+                                                                        .bg(crate::theme_bridge::calibrated_rgb(pu32)),
                                                                 )
                                                         },
                                                     ),
@@ -2357,46 +2377,23 @@ impl SettingsAppView {
                                                 )
                                                 .disabled(!is_custom)
                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.call_rpc_media_cb(
-                                                        "capture.pinGroupControl",
+                                                    this.dispatch_pin_group_control_rpc(
                                                         json!({ "resetGroupMeta": gid }),
-                                                        5000,
-                                                        window,
-                                                        cx,
-                                                        move |view, resp, _, cx| {
-                                                            if resp.is_object() {
-                                                                view.pin_group_state = resp;
-                                                            }
-                                                            view.toast_text = Some((
-                                                                i18n::tr_zh_fmt_str("已重置贴图分组 #{{gid}} 为默认名称与配色", &[("gid", &format!("{}", gid))]),
-                                                                false,
-                                                            ));
-                                                            view.fetch_domain_for_page(
-                                                                "capture", cx,
-                                                            );
-                                                        },
+                                                        Some(i18n::tr_zh_fmt_str("已重置贴图分组 #{{gid}} 为默认名称与配色", &[("gid", &format!("{}", gid))])),
+                                                        false, window, cx,
                                                     );
-                                                })),
+                                                }))
                                             )
                                             .when(cnt > 0, |r| {
                                                 r.child(
-                                                    icon_button(
-                                                        SharedString::from(format!("pg-dis-{gid}")),
-                                                        "x",
-                                                        i18n::tr_zh_str("解散此组内贴图归属"),
-                                                        24.0,
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.invoke_host_action_and_refresh(
-                                                                "capture.pinGroupControl",
+                                                    icon_button(SharedString::from(format!("pg-dis-{gid}")), "x", i18n::tr_zh_str("解散此组内贴图归属"), 24.0)
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.dispatch_pin_group_control_rpc(
                                                                 json!({ "dissolveGroup": gid }),
-                                                                i18n::tr_zh_fmt_str("已解散贴图分组 #{{gid}}", &[("gid", &format!("{}", gid))]),
-                                                                "capture",
-                                                                cx,
+                                                                Some(i18n::tr_zh_fmt_str("已解散贴图分组 #{{gid}}", &[("gid", &format!("{}", gid))])),
+                                                                false, window, cx,
                                                             );
-                                                        },
-                                                    )),
+                                                        })),
                                                 )
                                             }),
                                     )

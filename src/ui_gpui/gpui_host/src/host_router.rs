@@ -87,11 +87,19 @@ pub enum HostUiCommand {
         active_custom_pack_id: Option<String>,
         is_rtl: Option<bool>,
     },
-    /// 仅刷新全局语种字体与全部 7 个已打开窗口（自定义语言包异步加载完成后触发）
+    /// 仅刷新全局语种字体与全部已打开窗口（自定义语言包异步加载完成后触发）
     RefreshLocale,
     /// 转发后端推送的实时状态事件（如 plugins:changed / pin:groupsChanged / update.state / hotkey:nativeKeyCaptured）
     HostEvent {
         event: String,
+        payload: Value,
+    },
+    /// 统一 P2 宿主接收来自 P1 的剪贴板下行控制命令（`--role main` 合体通道）
+    Clipboard(crate::views::clipboard::role_host::ClipboardHostCommand),
+    /// 响应 P1 下发的图形/透明/高对比度/DWM 能力变更通知
+    CapabilitiesChanged(Value),
+    /// 响应 P1 下发的 L3 高危动作流人类 GUI 审批请求 (`workflow:pendingApproval`)
+    ShowWorkflowApproval {
         payload: Value,
     },
     /// 同步用户选择的 GPUI 内存治理策略与硬件存储介质（SSD/HDD + 搜索常驻开关）
@@ -118,13 +126,11 @@ pub fn init_command_channel() -> Receiver<HostUiCommand> {
 }
 
 pub fn push_host_command(cmd: HostUiCommand) {
-    if let Some(slot) = CMD_TX.get() {
-        if let Ok(g) = slot.lock() {
-            if let Some(tx) = g.as_ref() {
+    if let Some(slot) = CMD_TX.get()
+        && let Ok(g) = slot.lock()
+            && let Some(tx) = g.as_ref() {
                 let _ = tx.send(cmd);
             }
-        }
-    }
 }
 
 fn json_i32(v: &Value, key: &str, default: i32) -> i32 {
@@ -134,6 +140,12 @@ fn json_i32(v: &Value, key: &str, default: i32) -> i32 {
 fn handle_envelope(env: HostEnvelope) {
     let target = env.target.as_str();
     let method = env.method.as_str();
+    if target == "clipboard" {
+        if let Some(clip_cmd) = crate::views::clipboard::role_host::decode_clipboard_envelope(&env) {
+            push_host_command(HostUiCommand::Clipboard(clip_cmd));
+        }
+        return;
+    }
     match (target, method) {
         ("settings", "show") | ("settings", "navigate") => {
             let page = env
@@ -148,6 +160,19 @@ fn handle_envelope(env: HostEnvelope) {
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
             push_host_command(HostUiCommand::ShowSettings { page, sub_tab });
+        }
+        ("settings", "setHiddenForCapture") => {
+            let hidden = env
+                .payload
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !hidden {
+                push_host_command(HostUiCommand::ShowSettings {
+                    page: None,
+                    sub_tab: None,
+                });
+            }
         }
         ("search", "show") | ("search", "toggle") => {
             let q = env
@@ -280,40 +305,47 @@ fn handle_envelope(env: HostEnvelope) {
         ("superpanel", "hide") | ("superpanel", "destroy") => {
             push_host_command(HostUiCommand::HideSuperPanel);
         }
-        (_, "setAppearance") | ("*", "themeChanged") | ("*", "appearance:changed") => {
-            let dark = parse_effective_dark(&env.payload);
-            let accent = env
-                .payload
-                .get("accentColor")
+        (_, "setAppearance")
+        | ("*", "themeChanged")
+        | ("*", "appearance:changed")
+        | ("*", "theme:snapshotChanged")
+        | ("*", "theme.snapshotChanged")
+        | ("broadcast", "theme:snapshotChanged")
+        | ("broadcast", "theme.snapshotChanged") => {
+            let snap = env.payload.get("snapshot").unwrap_or(&env.payload);
+            let dark = snap
+                .get("effectiveDark")
+                .and_then(Value::as_bool)
+                .or_else(|| parse_effective_dark(snap));
+            let accent = snap
+                .get("accentId")
+                .or_else(|| snap.get("accentColor"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let surface_material = env
-                .payload
+            let surface_material = snap
                 .get("surfaceMaterial")
+                .or_else(|| snap.get("material"))
+                .or_else(|| snap.get("effectiveMaterial"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let ui_scale = env
-                .payload
+            let ui_scale = snap
                 .get("uiScale")
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let lang = env
-                .payload
+            let lang = snap
                 .get("languageTag")
-                .or_else(|| env.payload.get("language"))
+                .or_else(|| snap.get("language"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let resolved_lang = env
-                .payload
+            let resolved_lang = snap
                 .get("resolvedLanguage")
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let active_custom_pack_id = env
-                .payload
+            let active_custom_pack_id = snap
                 .get("activeCustomPackId")
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            let is_rtl = env.payload.get("isRtl").and_then(Value::as_bool);
+            let is_rtl = snap.get("isRtl").and_then(Value::as_bool);
             push_host_command(HostUiCommand::SetAppearance {
                 dark,
                 accent,
@@ -324,33 +356,54 @@ fn handle_envelope(env: HostEnvelope) {
                 active_custom_pack_id,
                 is_rtl,
             });
-            // 仍向 SettingsAppView 透传一份 appearance:changed 以便刷新自定义语言包列表等附加状态
-            if env.method == "appearance:changed" {
+            if let Some(caps) = snap.get("capabilities").filter(|v| v.is_object()) {
+                push_host_command(HostUiCommand::CapabilitiesChanged(caps.clone()));
+            }
+            if env.method == "appearance:changed"
+                || env.method == "theme:snapshotChanged"
+                || env.method == "theme.snapshotChanged"
+            {
                 push_host_command(HostUiCommand::HostEvent {
                     event: env.method.clone(),
                     payload: env.payload,
                 });
             }
         }
+        (_, "capabilities:changed") | (_, "capabilities.changed") => {
+            push_host_command(HostUiCommand::CapabilitiesChanged(env.payload.clone()));
+            push_host_command(HostUiCommand::HostEvent {
+                event: env.method.clone(),
+                payload: env.payload,
+            });
+        }
+        (_, "workflow:pendingApproval")
+        | (_, "workflow.pendingApproval")
+        | ("workflow", "pendingApproval") => {
+            push_host_command(HostUiCommand::ShowWorkflowApproval {
+                payload: env.payload.clone(),
+            });
+            push_host_command(HostUiCommand::HostEvent {
+                event: "workflow:pendingApproval".to_string(),
+                payload: env.payload,
+            });
+        }
         ("quicklook", "show") => {
-            if let Some(p) = env.payload.get("path").and_then(Value::as_str) {
-                if !p.trim().is_empty() {
+            if let Some(p) = env.payload.get("path").and_then(Value::as_str)
+                && !p.trim().is_empty() {
                     push_host_command(HostUiCommand::ShowQuickLook {
                         path: p.to_string(),
                         preview_only: false,
                     });
                 }
-            }
         }
         ("quicklook", "preview") => {
-            if let Some(p) = env.payload.get("path").and_then(Value::as_str) {
-                if !p.trim().is_empty() {
+            if let Some(p) = env.payload.get("path").and_then(Value::as_str)
+                && !p.trim().is_empty() {
                     push_host_command(HostUiCommand::ShowQuickLook {
                         path: p.to_string(),
                         preview_only: true,
                     });
                 }
-            }
         }
         ("quicklook", "hide") => {
             push_host_command(HostUiCommand::HideQuickLook);
@@ -391,10 +444,15 @@ fn handle_envelope(env: HostEnvelope) {
             push_host_command(HostUiCommand::HideTranslator);
         }
         (_, "setMemoryPolicy") => {
-            let default_policy = crate::memory_governor::GpuiMemoryPolicy::default_for_tier(
-                crate::memory_governor::detect_host_memory_tier(),
-            )
-            .as_str();
+            let ov = crate::memory_governor::current_host_resource_profile();
+            let default_policy = if ov.received {
+                ov.default_policy.as_str()
+            } else {
+                crate::memory_governor::GpuiMemoryPolicy::default_for_tier(
+                    crate::memory_governor::detect_host_memory_tier(),
+                )
+                .as_str()
+            };
             let policy = env
                 .payload
                 .get("policy")
@@ -411,19 +469,38 @@ fn handle_envelope(env: HostEnvelope) {
                 .payload
                 .get("isHdd")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(ov.is_hdd);
             push_host_command(HostUiCommand::SetMemoryPolicy {
                 policy,
                 keep_search_resident,
                 is_hdd,
             });
         }
-        (_, "trimMemory") => {
+        (_, "trimMemory")
+        | (_, "perf:trimMemoryRequested")
+        | (_, "perf.trimMemoryRequested") => {
             push_host_command(HostUiCommand::TrimMemory);
         }
-        (_, ev_name) if env.kind == "event" => {
+        (_, "system:resourceProfile") | (_, "system.resourceProfile") => {
+            let _ = crate::memory_governor::apply_host_resource_profile_json(&env.payload);
             push_host_command(HostUiCommand::HostEvent {
-                event: ev_name.to_string(),
+                event: "system:resourceProfile".to_string(),
+                payload: env.payload,
+            });
+        }
+        (_, ev_name) if env.kind == "event" => {
+            let event = if !ev_name.contains(':')
+                && !ev_name.contains('.')
+                && !env.target.is_empty()
+                && env.target != "*"
+                && env.target != "broadcast"
+            {
+                format!("{}:{ev_name}", env.target)
+            } else {
+                ev_name.to_string()
+            };
+            push_host_command(HostUiCommand::HostEvent {
+                event,
                 payload: env.payload,
             });
         }
@@ -538,6 +615,23 @@ pub fn try_connect_parent_pipe_detailed(diag: &GpuiHostDiagnostics) -> PipeConne
         "superpanel",
         "quicklook",
         "translator",
+        "translate",
+        "clipboard",
+        "workflow",
+        "system",
+        "perf",
+        "window",
+        "gesture",
+        "hotcorner",
+        "capture",
+        "pin",
+        "recording",
+        "remote",
+        "plugins",
+        "textExpander",
+        "picasa_viewer",
+        "ui",
+        "overlay",
         "*",
     ] {
         register_target_handler(target, Arc::clone(&handler));
@@ -610,6 +704,7 @@ mod tests {
             target: "search".into(),
             method: "toggle".into(),
             payload: json!({ "initialQuery": "" }),
+            ..Default::default()
         });
         let cmd = rx.try_recv().expect("expected ShowSearch command");
         match cmd {
@@ -642,6 +737,7 @@ mod tests {
                 "folderScope": "C:\\repo\\Tools3000",
                 "syncFolderScope": true
             }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected set scope") {
             HostUiCommand::ShowSearch { folder_scope, .. } => {
@@ -660,6 +756,7 @@ mod tests {
                 "folderScope": "",
                 "syncFolderScope": true
             }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected clear scope") {
             HostUiCommand::ShowSearch { folder_scope, .. } => {
@@ -685,6 +782,7 @@ mod tests {
                 "accentColor": "amber",
                 "surfaceMaterial": "acrylic"
             }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected SetAppearance command") {
             HostUiCommand::SetAppearance {
@@ -719,6 +817,7 @@ mod tests {
             target: "translator".into(),
             method: "show".into(),
             payload: json!({ "text": "  hello  ", "autoTranslate": true }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected ShowTranslator") {
             HostUiCommand::ShowTranslator {
@@ -737,6 +836,7 @@ mod tests {
             target: "translator".into(),
             method: "toggle".into(),
             payload: json!({}),
+            ..Default::default()
         });
         assert!(matches!(
             rx.try_recv().expect("expected ToggleTranslator"),
@@ -752,6 +852,7 @@ mod tests {
             target: "translator".into(),
             method: "hide".into(),
             payload: json!({}),
+            ..Default::default()
         });
         assert!(matches!(
             rx.try_recv().expect("expected HideTranslator"),
@@ -772,6 +873,7 @@ mod tests {
             target: "todo".into(),
             method: "show".into(),
             payload: json!({ "view": "my_day", "focusQuickAdd": true }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected ShowTodoQuickAdd") {
             HostUiCommand::ShowTodoQuickAdd { view } => {
@@ -787,6 +889,7 @@ mod tests {
             target: "todo".into(),
             method: "show".into(),
             payload: json!({ "view": "my_day", "taskId": "task_123", "focusQuickAdd": true }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected ShowTodo") {
             HostUiCommand::ShowTodo { view, task_id } => {
@@ -803,6 +906,7 @@ mod tests {
             target: "todo".into(),
             method: "quickAdd".into(),
             payload: json!({ "view": "tasks" }),
+            ..Default::default()
         });
         match rx.try_recv().expect("expected ShowTodoQuickAdd from quickAdd") {
             HostUiCommand::ShowTodoQuickAdd { view } => {
@@ -818,6 +922,7 @@ mod tests {
             target: "todo".into(),
             method: "quickAdd".into(),
             payload: json!({ "title": "提交代码评审", "listId": "my_day" }),
+            ..Default::default()
         });
         assert!(matches!(
             rx.try_recv().expect("expected QuickAddTodo"),
@@ -860,5 +965,151 @@ mod tests {
             resolve_gpui_host_boot_action(&PipeConnectOutcome::NotRequested, Some("search"), true),
             GpuiHostBootAction::Standalone("search".into())
         );
+    }
+
+    #[test]
+    fn unified_main_host_routes_clipboard_theme_snapshot_capabilities_and_workflow_approval() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+
+        handle_envelope(HostEnvelope {
+            id: 1,
+            kind: "cmd".into(),
+            target: "clipboard".into(),
+            method: "show".into(),
+            payload: json!({ "preserveFocus": true }),
+            ..Default::default()
+        });
+        assert!(matches!(
+            rx.try_recv().expect("clipboard command"),
+            HostUiCommand::Clipboard(
+                crate::views::clipboard::role_host::ClipboardHostCommand::Show(_)
+            )
+        ));
+
+        handle_envelope(HostEnvelope {
+            id: 2,
+            kind: "event".into(),
+            target: "*".into(),
+            method: "theme:snapshotChanged".into(),
+            payload: json!({
+                "snapshot": {
+                    "effectiveDark": true,
+                    "accentId": "emerald",
+                    "surfaceMaterial": "mica_alt",
+                    "capabilities": { "highContrast": false, "supportsWin11Backdrop": true }
+                }
+            }),
+            ..Default::default()
+        });
+        match rx.try_recv().expect("SetAppearance from snapshotChanged") {
+            HostUiCommand::SetAppearance {
+                dark,
+                accent,
+                surface_material,
+                ..
+            } => {
+                assert_eq!(dark, Some(true));
+                assert_eq!(accent.as_deref(), Some("emerald"));
+                assert_eq!(surface_material.as_deref(), Some("mica_alt"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert!(matches!(
+            rx.try_recv().expect("CapabilitiesChanged"),
+            HostUiCommand::CapabilitiesChanged(_)
+        ));
+        let _ = rx.try_recv();
+
+        handle_envelope(HostEnvelope {
+            id: 3,
+            kind: "event".into(),
+            target: "workflow".into(),
+            method: "pendingApproval".into(),
+            payload: json!({ "draftId": "draft-99", "workflowName": "Clean" }),
+            ..Default::default()
+        });
+        assert!(matches!(
+            rx.try_recv().expect("ShowWorkflowApproval"),
+            HostUiCommand::ShowWorkflowApproval { .. }
+        ));
+        let _ = rx.try_recv();
+
+        handle_envelope(HostEnvelope {
+            id: 4,
+            kind: "event".into(),
+            target: "system".into(),
+            method: "system:resourceProfile".into(),
+            payload: json!({
+                "hardware": {
+                    "memoryTier": "constrained",
+                    "totalMemoryGB": 8.0,
+                    "appDataOnHdd": true
+                },
+                "budgets": {
+                    "gpuiMemoryPolicy": "auto_exit",
+                    "hddPagefileGuardActive": true,
+                    "overlayCompositorIdleReleaseMs": 15000,
+                    "gpuiIdleExitHddSec": 600
+                }
+            }),
+            ..Default::default()
+        });
+        match rx.try_recv().expect("HostEvent resourceProfile") {
+            HostUiCommand::HostEvent { event, .. } => {
+                assert_eq!(event, "system:resourceProfile");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        let ov = crate::memory_governor::current_host_resource_profile();
+        assert!(ov.received);
+        assert_eq!(ov.memory_tier, crate::memory_governor::MemoryTier::Constrained);
+        assert!(ov.is_hdd);
+        assert_eq!(ov.overlay_compositor_idle_release_ms, 15_000);
+
+        handle_envelope(HostEnvelope {
+            id: 5,
+            kind: "event".into(),
+            target: "perf".into(),
+            method: "perf:trimMemoryRequested".into(),
+            payload: json!({ "source": "settings" }),
+            ..Default::default()
+        });
+        assert!(matches!(
+            rx.try_recv().expect("TrimMemory"),
+            HostUiCommand::TrimMemory
+        ));
+    }
+
+    #[test]
+    fn event_routing_preserves_target_prefix_when_method_lacks_colon_and_dot() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+
+        for (target, method, expected) in [
+            ("gesture", "screenRecordCaptured", "gesture:screenRecordCaptured"),
+            ("window", "screenPicked", "window:screenPicked"),
+            ("window", "screenPickCancelled", "window:screenPickCancelled"),
+            ("settings", "settings:domainsInvalidated", "settings:domainsInvalidated"),
+            ("capture", "capture.toolbarConfigChanged", "capture.toolbarConfigChanged"),
+            ("*", "updateStateChanged", "updateStateChanged"),
+        ] {
+            handle_envelope(HostEnvelope {
+                id: 0,
+                kind: "event".into(),
+                target: target.into(),
+                method: method.into(),
+                payload: json!({ "ok": true }),
+                ..Default::default()
+            });
+            match rx.try_recv().expect("expected HostEvent") {
+                HostUiCommand::HostEvent { event, .. } => {
+                    assert_eq!(event, expected);
+                }
+                other => panic!("unexpected command for {target}/{method}: {other:?}"),
+            }
+        }
     }
 }

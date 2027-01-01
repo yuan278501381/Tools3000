@@ -320,7 +320,7 @@ impl SettingsAppView {
                                                 json!({ "passthroughShortcuts": next }),
                                                 i18n::tr_zh_fmt_str(
                                                     "已将 {{c_str}} 加入透传白名单",
-                                                    &[("c_str", &format!("{}", c_str))],
+                                                    &[("c_str", c_str)],
                                                 ),
                                                 "keyboard_remapper",
                                                 cx,
@@ -601,7 +601,7 @@ impl SettingsAppView {
                                                             json!({ "excludedApps": next }),
                                                             i18n::tr_zh_fmt_str(
                                                                 "已将 {{p_val}} 加入键盘映射排除名单",
-                                                                &[("p_val", &format!("{}", p_val))],
+                                                                &[("p_val", &p_val.to_string())],
                                                             ),
                                                             "keyboard_remapper",
                                                             cx,
@@ -1211,7 +1211,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "keyboardRemapper.updateSettings",
                                                             json!({ "capsLayer": { "tapAction": next_tap } }),
-                                                            i18n::tr_zh_fmt_str("已将轻点 CapsLock 行为设为：{{tlbl}}", &[("tlbl", &format!("{}", tlbl))]),
+                                                            i18n::tr_zh_fmt_str("已将轻点 CapsLock 行为设为：{{tlbl}}", &[("tlbl", &tlbl.to_string())]),
                                                             "keyboard_remapper",
                                                             cx,
                                                         );
@@ -1279,7 +1279,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "keyboardRemapper.applyPreset",
                                                             json!({ "presetId": preset_id }),
-                                                            i18n::tr_zh_fmt_str("已套用「{{title_s}}」方向键映射方案", &[("title_s", &format!("{}", title_s))]),
+                                                            i18n::tr_zh_fmt_str("已套用「{{title_s}}」方向键映射方案", &[("title_s", &title_s.to_string())]),
                                                             "keyboard_remapper",
                                                             cx,
                                                         );
@@ -1709,7 +1709,11 @@ impl SettingsAppView {
                                                                 let run_mode = normalize_prog_run_mode(
                                                                     this.ui_strings.get("rm_new_prog_run_mode").map(String::as_str),
                                                                 );
-                                                                this.invoke_host_action(
+                                                                let toast_ok = i18n::tr_zh_str("测试启动程序成功");
+                                                                let q = this.pending_action_results.clone();
+                                                                let dirty = this.async_dirty.clone();
+                                                                call_rpc(
+                                                                    "settings",
                                                                     "keyboardRemapper.testLaunchProgram",
                                                                     json!({
                                                                         "program": {
@@ -1721,8 +1725,13 @@ impl SettingsAppView {
                                                                             "runMode": run_mode,
                                                                         }
                                                                     }),
-                                                                    i18n::tr_zh_str("测试启动程序成功"),
-                                                                    cx,
+                                                                    move |resp| {
+                                                                        let payload = build_remapper_launch_toast_payload(&resp, &toast_ok);
+                                                                        if let Ok(mut g) = q.lock() {
+                                                                            g.push(("_action_toast".into(), payload));
+                                                                        }
+                                                                        dirty.store(true, Ordering::Release);
+                                                                    },
                                                                 );
                                                             })),
                                                     ),
@@ -1856,7 +1865,7 @@ impl SettingsAppView {
                                                 // 校验 #1：拦截系统安全保护组合键
                                                 if is_protected_system_combo(&trigger) {
                                                     this.toast_text = Some((
-                                                        i18n::tr_zh_fmt_str("系统安全保护键 ({{trigger}}) 不可被重映射（Ctrl+Alt+Delete / Win+L 受 Windows 内核保护）", &[("trigger", &format!("{}", trigger))]),
+                                                        i18n::tr_zh_fmt_str("系统安全保护键 ({{trigger}}) 不可被重映射（Ctrl+Alt+Delete / Win+L 受 Windows 内核保护）", &[("trigger", &trigger.to_string())]),
                                                         true,
                                                     ));
                                                     cx.notify();
@@ -1899,16 +1908,15 @@ impl SettingsAppView {
                                                         .and_then(Value::as_str)
                                                         .map(|t| t.trim().eq_ignore_ascii_case(&trigger))
                                                         .unwrap_or(false)
-                                                }) {
-                                                    if editing_idx_opt != Some(dup_idx) {
+                                                })
+                                                    && editing_idx_opt != Some(dup_idx) {
                                                         this.toast_text = Some((
-                                                            i18n::tr_zh_fmt_str("当前作用域已存在触发键「{{trigger}}」的映射规则，请先编辑或删除旧规则", &[("trigger", &format!("{}", trigger))]),
+                                                            i18n::tr_zh_fmt_str("当前作用域已存在触发键「{{trigger}}」的映射规则，请先编辑或删除旧规则", &[("trigger", &trigger.to_string())]),
                                                             true,
                                                         ));
                                                         cx.notify();
                                                         return;
                                                     }
-                                                }
 
                                                 let ttype = this.rm_new_action_type;
                                                 let raw_label = lbl_save.read(cx).value().trim().to_string();
@@ -1983,11 +1991,10 @@ impl SettingsAppView {
                                                             "label": lbl,
                                                             "enabled": true,
                                                         });
-                                                        if !cparam.is_empty() {
-                                                            if let Some(m) = obj.as_object_mut() {
+                                                        if !cparam.is_empty()
+                                                            && let Some(m) = obj.as_object_mut() {
                                                                 m.insert("commandParam".into(), json!(cparam));
                                                             }
-                                                        }
                                                         obj
                                                     }
                                                     "text" | "macro" | "workflow" => {
@@ -2016,22 +2023,19 @@ impl SettingsAppView {
                                                     }
                                                 };
 
-                                                if tab_now == "key" && this.rm_new_only_no_mod {
-                                                    if let Some(m) = rule_obj.as_object_mut() {
+                                                if tab_now == "key" && this.rm_new_only_no_mod
+                                                    && let Some(m) = rule_obj.as_object_mut() {
                                                         m.insert("onlyWithoutModifiers".into(), json!(true));
                                                     }
-                                                }
                                                 if s_idx_now == 0
                                                     && this
                                                         .ui_flags
                                                         .get(UI_FLAG_ALLOW_IN_FULLSCREEN)
                                                         .copied()
                                                         .unwrap_or(false)
-                                                {
-                                                    if let Some(m) = rule_obj.as_object_mut() {
+                                                    && let Some(m) = rule_obj.as_object_mut() {
                                                         m.insert("allowInFullscreen".into(), json!(true));
                                                     }
-                                                }
 
                                                 let mut next_rules = rules_save.clone();
                                                 let unix_ms = std::time::SystemTime::now()
@@ -2531,5 +2535,40 @@ impl SettingsAppView {
                     }),
             )
             .into_any_element()
+    }
+}
+
+fn join_code_msg(code: Option<&str>, msg: Option<&str>) -> Option<String> {
+    let c = code.map(str::trim).filter(|s| !s.is_empty());
+    let m = msg.map(str::trim).filter(|s| !s.is_empty());
+    match (c, m) {
+        (Some(c), Some(m)) if !m.contains(c) => Some(format!("{c}: {m}")),
+        (_, Some(m)) => Some(m.to_string()),
+        (Some(c), None) => Some(c.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn build_remapper_launch_toast_payload(resp: &Value, ok_toast: &str) -> Value {
+    let err_raw = resp.get("error").and_then(|err| {
+        err.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| {
+            join_code_msg(err.get("code").and_then(Value::as_str), err.get("message").or_else(|| err.get("errorMessage")).and_then(Value::as_str))
+        })
+    }).or_else(|| join_code_msg(resp.get("errorCode").and_then(Value::as_str), resp.get("errorMessage").and_then(Value::as_str)));
+    let ok = resp.get("success").and_then(Value::as_bool).unwrap_or(true) && err_raw.is_none() && resp.get("error").is_none();
+    if ok { json!({ "toast": ok_toast, "isError": false }) } else {
+        let raw = err_raw.unwrap_or_else(|| "testLaunchProgram failed".to_string());
+        json!({ "toast": friendly_backend_error(&raw), "isError": true, "rawError": raw })
+    }
+}
+
+#[cfg(test)]
+mod remapper_action_toast_tests {
+    use super::*;
+    #[test]
+    fn launch_toast_parses_structured_and_flat_errors() {
+        assert_eq!(build_remapper_launch_toast_payload(&json!({ "success": true }), "OK")["isError"], json!(false));
+        assert_eq!(build_remapper_launch_toast_payload(&json!({ "error": { "code": "E_PATH_ACCESS_DENIED", "message": "denied" } }), "OK")["rawError"], json!("E_PATH_ACCESS_DENIED: denied"));
+        assert_eq!(build_remapper_launch_toast_payload(&json!({ "errorMessage": "missing exe", "errorCode": "E_INVALID_URL" }), "OK")["rawError"], json!("E_INVALID_URL: missing exe"));
     }
 }

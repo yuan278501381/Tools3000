@@ -635,34 +635,39 @@ impl SettingsAppView {
                                 .outline()
                                 .icon(t3k_btn_icon("refresh-cw"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.fetch_rpc_into(
-                                        "_hotkeys",
-                                        "hotkey.reconcile",
-                                        json!({}),
-                                        cx,
-                                    );
-                                    this.fetch_rpc_into(
-                                        "_hotkey_exclusions",
-                                        "hotkey.getExclusions",
-                                        json!({}),
-                                        cx,
-                                    );
-                                    this.fetch_rpc_into(
-                                        "capture",
-                                        "capture.getSettings",
-                                        json!({}),
-                                        cx,
-                                    );
-                                    this.fetch_rpc_into(
-                                        "search",
-                                        "search.getSettings",
-                                        json!({}),
-                                        cx,
-                                    );
-                                    this.toast_text = Some((
-                                        i18n::tr_zh_str("已重新扫描全部全局热键注册状态"),
-                                        false,
-                                    ));
+                                    if is_ipc_connected() {
+                                        let q = this.pending_action_results.clone();
+                                        let dirty = this.async_dirty.clone();
+                                        call_rpc("settings", "hotkey.reconcile", json!({}), move |v| {
+                                            if let Ok(mut g) = q.lock() {
+                                                g.push(("_hotkey_reconciled".to_string(), v));
+                                            }
+                                            dirty.store(true, Ordering::Release);
+                                        });
+                                        this.fetch_rpc_into(
+                                            "_hotkey_exclusions",
+                                            "hotkey.getExclusions",
+                                            json!({}),
+                                            cx,
+                                        );
+                                        this.fetch_rpc_into(
+                                            "capture",
+                                            "capture.getSettings",
+                                            json!({}),
+                                            cx,
+                                        );
+                                        this.fetch_rpc_into(
+                                            "search",
+                                            "search.getSettings",
+                                            json!({}),
+                                            cx,
+                                        );
+                                    } else {
+                                        this.toast_text = Some((
+                                            i18n::tr_zh_str("已重新扫描全部全局热键注册状态"),
+                                            false,
+                                        ));
+                                    }
                                     cx.notify();
                                 })),
                             )

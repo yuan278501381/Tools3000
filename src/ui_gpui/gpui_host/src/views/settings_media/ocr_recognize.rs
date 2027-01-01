@@ -79,8 +79,19 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         match self.active_sub_tab.as_str() {
-            "recognize" => self
-                .render_ocr_recognize_banner(pal, is_narrow, window, cx)
+            "recognize" => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "ocr",
+                    i18n::t_or("", "文字识别 (OCR) 独立开关", "OCR Feature Toggle"),
+                    i18n::t_or("", "控制区域识字热键与离线文字识别引擎；若受企业策略锁定将呈只读态", "Controls OCR hotkeys and offline text recognition; read-only when locked by enterprise policy."),
+                    "scan-text",
+                    pal,
+                    cx,
+                ))
+                .child(self.render_ocr_recognize_banner(pal, is_narrow, window, cx))
                 .into_any_element(),
             "translate" => self
                 .render_ocr_translate_workbench(pal, is_narrow, window, cx)
@@ -150,9 +161,9 @@ impl SettingsAppView {
             .map(str::trim)
             .unwrap_or("")
             .to_string();
-        let effective_engine = self
-            .ocr_status
-            .get("effectiveEngine")
+        let effective_engine = ocr_dom
+            .and_then(|v| v.get("effectiveEngine"))
+            .or_else(|| self.ocr_status.get("effectiveEngine"))
             .and_then(Value::as_str)
             .unwrap_or(if custom_vlm_enabled && custom_vlm_configured {
                 "custom_vlm"
@@ -243,7 +254,7 @@ impl SettingsAppView {
             ]
         };
 
-        let safe_cpu_banner = self.render_ocr_safe_cpu_banner("rec", &ms, pal, cx);
+        let safe_cpu_banner = self.render_ocr_safe_cpu_banner("rec", ms, pal, cx);
         let custom_vlm_card = self.render_ocr_custom_vlm_card(pal, is_narrow, window, cx);
 
         v_flex()
@@ -429,11 +440,10 @@ impl SettingsAppView {
                                                     window,
                                                     cx,
                                                     |view, resp, _, cx| {
-                                                        if let Some(ms) = resp.get("modelStatus").cloned() {
-                                                            if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                        if let Some(ms) = resp.get("modelStatus").cloned()
+                                                            && let Some(obj) = view.ocr_status.as_object_mut() {
                                                                 obj.insert("modelStatus".into(), ms);
                                                             }
-                                                        }
                                                         view.toast_text = Some((
                                                             i18n::tr_zh_str("已启动 PP-OCRv6 离线模型下载"),
                                                             false,

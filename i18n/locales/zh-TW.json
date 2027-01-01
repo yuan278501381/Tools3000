@@ -151,7 +151,7 @@
     "title": "一般設定",
     "behavior": "系統行為",
     "autoStart": "開機自動啟動",
-    "autoStartDesc": "在 Windows 啟動就緒後延遲 10 秒以系統管理員身分靜默執行 (排在最後，零搶佔 I/O)",
+    "autoStartDesc": "登入後 3 秒輕核心靜默進入系統匣，熱鍵即刻可用，背景任務錯峰載入（零搶佔 I/O）",
     "runAsAdmin": "以系統管理員身分執行",
     "runAsAdminDesc": "預設以系統管理員特權執行，全域擷取所有特權視窗上的手勢、按鍵與取色操作。",
     "runAsAdminActive": "目前已是系統管理員權限",
@@ -472,7 +472,7 @@
     "uiFontBundled": "內建思源黑體（推薦）",
     "uiFontSystem": "系統預設字體（微軟正黑體 / 雅黑）",
     "updateMirrorEnabled": "啟用官方鏡像加速更新下載",
-    "updateMirrorEnabledDesc": "自動在 Cloudflare R2 官方加速源與 GitHub Releases 間智慧競速擇優，下載後仍強制本機校驗官方 SHA-256 與數位簽章"
+    "updateMirrorEnabledDesc": "自動在官方區域加速鏡像與 GitHub Releases 間智慧擇優下載，完成後一律在本機強制校驗官方 Ed25519 與 SHA-256 簽章"
   },
   "plugins": {
     "capabilities": "模組能力",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "套用於截圖、錄影、長截圖工具列與貼圖右鍵選單；純淨實底在深色視窗上對比度最高，光學毛玻璃採用高明度柔焦折射（不影響設定主視窗外觀）",
     "floatingOverlayStyleSolid": "純淨實底（預設）",
     "floatingOverlayStyleFrosted": "光學毛玻璃",
+    "hideAnnotatorToolbarInCapture": "截圖/錄影時隱藏螢幕標註工具列",
+    "hideAnnotatorToolbarInCaptureDesc": "僅隱藏螢幕標註懸浮工具列，畫板筆跡始終可見並正常錄入影片或截圖（預設關閉）",
+    "hideGestureTrailInCapture": "截圖/錄影時隱藏滑鼠手勢軌跡",
+    "hideGestureTrailInCaptureDesc": "在錄影、螢幕分享或第三方截圖中隱身滑鼠手勢軌跡與邊緣熱區提示（預設關閉）",
+    "hideCaptureAndAssistOverlaysInCapture": "截圖/錄影時隱藏截圖工具列與輔助浮層",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "在錄影或第三方截圖中隱身截圖覆蓋層/工具列、快捷鍵提示卡、貼圖工具列、按鍵回顯與氣泡提示（預設關閉）",
     "pinShortcutsTitle": "貼圖全域快捷操控",
     "reuseCaptureWatermark": "演播室直接套用截圖浮水印設定",
     "reuseCaptureWatermarkDesc": "開啟後自動同步上方截圖浮水印參數，無需重複維護兩套表單",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "阻尼滑入",
     "animOptPop": "氣泡彈出",
     "animOptFade": "柔和淡入",
-    "animOptNone": "無動效"
+    "animOptNone": "無動效",
+    "showMouse": "滑鼠回顯（擬物向量滑鼠）",
+    "showMouseDesc": "透過純向量擬物滑鼠即時顯示左鍵、右鍵、中鍵點擊與滾輪上滑/下滑。",
+    "bothMutedShort": "雙通道靜默",
+    "bothChannelsMutedTip": "鍵盤回顯與滑鼠回顯目前已全部關閉，桌面將保持靜默（總開關仍維持開啟）；開啟任一項即可立即恢復顯示。",
+    "testBothMutedToast": "鍵盤回顯與滑鼠回顯目前已全部關閉，請至少開啟其中一項後再測試",
+    "channelSummaryBoth": "通道：鍵盤 + 滑鼠",
+    "channelSummaryKeyboardOnly": "通道：僅鍵盤",
+    "channelSummaryMouseOnly": "通道：僅滑鼠"
   },
   "quicklook": {
     "emptyTitle": "在檔案總管中選取檔案並按空白鍵",
@@ -6051,7 +6065,7 @@
     "schema_0207": "幻彩光譜流轉",
     "schema_0208": "跟著主題強調色",
     "schema_0209": "開機自動啟動",
-    "schema_0210": "登入後靜默駐留系統系統匣，延遲 10 秒零搶佔磁碟 I/O",
+    "schema_0210": "登入後 3 秒輕核心靜默進入系統匣，熱鍵即刻可用，背景任務錯峰載入（零搶佔 I/O）",
     "schema_0211": "以管理員權限執行",
     "schema_0212": "允許在工作管理員、終端機等提權視窗上回應快捷鍵與手勢（切換後將按需提權或降權重啟；若個別第三方 Hook 型輸入法受權限隔離影響無法上字，可關閉此項以一般權限執行重啟）",
     "schema_0213": "关闭設定窗最小化到系統匣",

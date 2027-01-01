@@ -4,7 +4,7 @@
 
 use super::*;
 
-/// 窗口管理热键常量已迁移至高内聚子模块 `settings_pages_wm_tabs.rs`（14 项均衡 2 列网格 SSOT）。
+// 窗口管理热键常量已迁移至高内聚子模块 `settings_pages_wm_tabs.rs`（14 项均衡 2 列网格 SSOT）。
 
 /// 聚光灯 10 款点击水波纹样式视觉画廊元数据
 pub(super) const SPOTLIGHT_RIPPLE_GALLERY: &[(&str, &str, &str, &str)] = &[
@@ -669,18 +669,35 @@ impl SettingsAppView {
                                             .entry("spotlight".into())
                                             .or_insert_with(|| json!({}));
                                         write_dotted_value(dom, "doubleCtrlMode", json!(mid));
-                                        this.invoke_host_action(
-                                            "spotlight.updateSettings",
-                                            json!({ "doubleCtrlMode": mid }),
-                                            i18n::tr_zh_fmt_str("已切换为「{{name}}」并触发实时预览", &[("name", &title_toast)]),
-                                            cx,
+                                        let toast = i18n::tr_zh_fmt_str(
+                                            "已切换为「{{name}}」并触发实时预览",
+                                            &[("name", &title_toast)],
                                         );
                                         if is_ipc_connected() {
-                                            call_rpc_fire_and_forget(
+                                            let q = this.pending_action_results.clone();
+                                            let dirty = this.async_dirty.clone();
+                                            call_rpc(
                                                 "settings",
-                                                "spotlight.trigger",
-                                                json!({}),
+                                                "spotlight.updateSettings",
+                                                json!({ "doubleCtrlMode": mid }),
+                                                move |resp| {
+                                                    let (ok, payload) = build_spotlight_action_toast_payload(&resp, &toast);
+                                                    if ok {
+                                                        call_rpc_fire_and_forget(
+                                                            "settings",
+                                                            "spotlight.trigger",
+                                                            json!({}),
+                                                        );
+                                                    }
+                                                    if let Ok(mut g) = q.lock() {
+                                                        g.push(("_action_toast".into(), payload));
+                                                    }
+                                                    dirty.store(true, Ordering::Release);
+                                                },
                                             );
+                                        } else {
+                                            this.toast_text = Some((toast, false));
+                                            cx.notify();
                                         }
                                     }))
                                     .child(
@@ -757,18 +774,35 @@ impl SettingsAppView {
                                             .entry("spotlight".into())
                                             .or_insert_with(|| json!({}));
                                         write_dotted_value(dom, "spotlightAnimStyle", json!(aid));
-                                        this.invoke_host_action(
-                                            "spotlight.updateSettings",
-                                            json!({ "spotlightAnimStyle": aid }),
-                                            i18n::tr_zh_fmt_str("已切换聚光灯动效为「{{name}}」并触发预览", &[("name", &title_toast)]),
-                                            cx,
+                                        let toast = i18n::tr_zh_fmt_str(
+                                            "已切换聚光灯动效为「{{name}}」并触发预览",
+                                            &[("name", &title_toast)],
                                         );
                                         if is_ipc_connected() {
-                                            call_rpc_fire_and_forget(
+                                            let q = this.pending_action_results.clone();
+                                            let dirty = this.async_dirty.clone();
+                                            call_rpc(
                                                 "settings",
-                                                "spotlight.trigger",
-                                                json!({}),
+                                                "spotlight.updateSettings",
+                                                json!({ "spotlightAnimStyle": aid }),
+                                                move |resp| {
+                                                    let (ok, payload) = build_spotlight_action_toast_payload(&resp, &toast);
+                                                    if ok {
+                                                        call_rpc_fire_and_forget(
+                                                            "settings",
+                                                            "spotlight.trigger",
+                                                            json!({}),
+                                                        );
+                                                    }
+                                                    if let Ok(mut g) = q.lock() {
+                                                        g.push(("_action_toast".into(), payload));
+                                                    }
+                                                    dirty.store(true, Ordering::Release);
+                                                },
                                             );
+                                        } else {
+                                            this.toast_text = Some((toast, false));
+                                            cx.notify();
                                         }
                                     }))
                                     .child(
@@ -1488,5 +1522,85 @@ impl SettingsAppView {
                     )
             })
     }
+}
 
+fn extract_spotlight_rpc_error(val: &Value) -> Option<String> {
+    if let Some(err) = val.get("error") {
+        if let Some(s) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+        let code = err.get("code").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let msg = err
+            .get("message")
+            .or_else(|| err.get("errorMessage"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (code, msg) {
+            (Some(c), Some(m)) if !m.contains(c) => return Some(format!("{c}: {m}")),
+            (Some(_), Some(m)) => return Some(m.to_string()),
+            (Some(c), None) => return Some(c.to_string()),
+            (None, Some(m)) => return Some(m.to_string()),
+            (None, None) => {}
+        }
+    }
+    let top_code = val.get("errorCode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let top_msg = val.get("errorMessage").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    match (top_code, top_msg) {
+        (Some(c), Some(m)) if !m.contains(c) => Some(format!("{c}: {m}")),
+        (Some(_), Some(m)) => Some(m.to_string()),
+        (Some(c), None) => Some(c.to_string()),
+        (None, Some(m)) => Some(m.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn build_spotlight_action_toast_payload(resp: &Value, ok_toast: &str) -> (bool, Value) {
+    let err_raw = extract_spotlight_rpc_error(resp);
+    let ok = resp.get("success").and_then(Value::as_bool).unwrap_or(true)
+        && err_raw.is_none()
+        && resp.get("error").is_none();
+    if ok {
+        (true, json!({ "toast": ok_toast, "isError": false }))
+    } else {
+        let raw = err_raw.unwrap_or_else(|| "spotlight.updateSettings failed".to_string());
+        let toast = friendly_backend_error(&raw);
+        (false, json!({ "toast": toast, "isError": true, "rawError": raw }))
+    }
+}
+
+#[cfg(test)]
+mod spotlight_action_toast_tests {
+    use super::*;
+
+    #[test]
+    fn action_toast_extracts_structured_string_and_top_level_errors() {
+        let (ok, p_ok) = build_spotlight_action_toast_payload(&json!({ "success": true }), "Done");
+        assert!(ok);
+        assert_eq!(p_ok["isError"], json!(false));
+        assert_eq!(p_ok["toast"], json!("Done"));
+
+        let (ok_str, p_str) =
+            build_spotlight_action_toast_payload(&json!({ "error": "E_POLICY_LOCKED" }), "Done");
+        assert!(!ok_str);
+        assert_eq!(p_str["isError"], json!(true));
+        assert_eq!(p_str["rawError"], json!("E_POLICY_LOCKED"));
+        assert!(!p_str["toast"].as_str().unwrap_or("").is_empty());
+
+        let (ok_obj, p_obj) = build_spotlight_action_toast_payload(
+            &json!({ "success": false, "error": { "code": "E_GUI_ONLY_PROTECTED", "message": "desktop only" } }),
+            "Done",
+        );
+        assert!(!ok_obj);
+        assert_eq!(p_obj["isError"], json!(true));
+        assert_eq!(p_obj["rawError"], json!("E_GUI_ONLY_PROTECTED: desktop only"));
+
+        let (ok_top, p_top) = build_spotlight_action_toast_payload(
+            &json!({ "errorCode": "E_RATE_LIMITED", "errorMessage": "slow down" }),
+            "Done",
+        );
+        assert!(!ok_top);
+        assert_eq!(p_top["isError"], json!(true));
+        assert_eq!(p_top["rawError"], json!("E_RATE_LIMITED: slow down"));
+    }
 }

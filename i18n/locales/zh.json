@@ -151,7 +151,7 @@
     "title": "常规设置",
     "behavior": "系统行为",
     "autoStart": "开机自启动",
-    "autoStartDesc": "在 Windows 启动就绪后延迟 10 秒以管理员身份静默运行 (排在最后，零抢占 I/O)",
+    "autoStartDesc": "登录后 3 秒轻核静默入托盘，热键即刻可用，后台任务错峰加载（零抢占 I/O）",
     "runAsAdmin": "以管理员身份运行",
     "runAsAdminDesc": "默认以管理员特权运行，全局捕获所有特权窗口上的手势、按键与取色操作。",
     "runAsAdminActive": "当前已是管理员权限",
@@ -472,7 +472,7 @@
     "uiFontBundled": "内置思源黑体（推荐）",
     "uiFontSystem": "系统默认字体（微软雅黑）",
     "updateMirrorEnabled": "启用国内官方镜像加速更新下载",
-    "updateMirrorEnabledDesc": "自动在 Cloudflare R2 官方加速源与 GitHub Releases 间智能竞速择优，下载后仍强制本地校验官方 SHA-256 与数字签名"
+    "updateMirrorEnabledDesc": "自动在 CNB 中国大陆官方镜像、边缘加速源与 GitHub Releases 间智能竞速择优，下载后仍强制本地校验官方 Ed25519 与 SHA-256 签名"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "应用于截图、录屏、长截图工具栏与贴图右键菜单；纯净实底在深色窗口上对比度最高，光学毛玻璃采用高明度柔焦折射（不影响设置主窗口外观）",
     "floatingOverlayStyleSolid": "纯净实底（默认）",
     "floatingOverlayStyleFrosted": "光学毛玻璃",
+    "hideAnnotatorToolbarInCapture": "截图/录屏时隐藏屏幕标注工具栏",
+    "hideAnnotatorToolbarInCaptureDesc": "仅隐藏屏幕标注悬浮工具栏，画板笔迹始终可见并正常录入视频或截图（默认关闭）",
+    "hideGestureTrailInCapture": "截图/录屏时隐藏鼠标手势轨迹",
+    "hideGestureTrailInCaptureDesc": "在录屏、共享或第三方截图中隐身鼠标手势轨迹与边缘热区提示（默认关闭）",
+    "hideCaptureAndAssistOverlaysInCapture": "截图/录屏时隐藏截图工具栏与辅助浮层",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "在录屏或第三方截图中隐身截图覆盖层/工具栏、快捷键提示卡、贴图工具条、按键回显与气泡提示（默认关闭）",
     "pinShortcutsTitle": "贴图全局快捷操控",
     "reuseCaptureWatermark": "演播室直接复用截图水印配置",
     "reuseCaptureWatermarkDesc": "开启后自动同步上方截图水印参数，无需重复维护两套水印表单",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "阻尼滑入",
     "animOptPop": "气泡弹出",
     "animOptFade": "柔和淡入",
-    "animOptNone": "无动效"
+    "animOptNone": "无动效",
+    "showMouse": "鼠标回显（拟物矢量鼠标）",
+    "showMouseDesc": "通过纯矢量拟物鼠标实时展示左键、右键、中键点击与滚轮上滑/下滑。",
+    "bothMutedShort": "双通道静默",
+    "bothChannelsMutedTip": "键盘回显与鼠标回显当前均已关闭，桌面将保持静默（总开关仍保持开启）；开启任一项即可立即恢复展示。",
+    "testBothMutedToast": "键盘回显与鼠标回显当前均已关闭，请至少开启其中一项后再测试",
+    "channelSummaryBoth": "通道：键盘 + 鼠标",
+    "channelSummaryKeyboardOnly": "通道：仅键盘",
+    "channelSummaryMouseOnly": "通道：仅鼠标"
   },
   "quicklook": {
     "emptyTitle": "在资源管理器中选中文件并按空格键",
@@ -6051,7 +6065,7 @@
     "schema_0207": "幻彩光谱流转",
     "schema_0208": "跟随主题强调色",
     "schema_0209": "开机自动启动",
-    "schema_0210": "登录后静默驻留系统托盘，延迟 10 秒零抢占磁盘 I/O",
+    "schema_0210": "登录后 3 秒轻核静默入托盘，热键即刻可用，后台任务错峰加载（零抢占 I/O）",
     "schema_0211": "以管理员权限运行",
     "schema_0212": "允许在任务管理器、终端等提权窗口上响应热键与手势（切换后将按需提权或降权重启；若个别第三方 Hook 型输入法受权限隔离影响无法上屏，可关闭此项以普通权限运行重启）",
     "schema_0213": "关闭设置窗最小化到托盘",

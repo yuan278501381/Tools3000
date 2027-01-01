@@ -678,7 +678,7 @@ impl TodoAppView {
                                         .bg(if active {
                                             pal.accent
                                         } else {
-                                            opaque_popover_sub_bg(pal).into()
+                                            opaque_popover_sub_bg(pal)
                                         })
                                         .border_1()
                                         .border_color(if active {
@@ -1126,7 +1126,7 @@ impl TodoAppView {
                                             .bg(if active {
                                                 pal.accent
                                             } else {
-                                                opaque_popover_sub_bg(pal).into()
+                                                opaque_popover_sub_bg(pal)
                                             })
                                             .border_1()
                                             .border_color(if active {
@@ -1176,7 +1176,7 @@ impl TodoAppView {
                                         .bg(if picked {
                                             pal.accent
                                         } else {
-                                            opaque_popover_sub_bg(pal).into()
+                                            opaque_popover_sub_bg(pal)
                                         })
                                         .border_1()
                                         .border_color(if picked {
@@ -1341,7 +1341,7 @@ impl TodoAppView {
                                                 .bg(if is_cur {
                                                     pal.accent
                                                 } else {
-                                                    opaque_popover_sub_bg(pal).into()
+                                                    opaque_popover_sub_bg(pal)
                                                 })
                                                 .border_1()
                                                 .border_color(if is_cur {

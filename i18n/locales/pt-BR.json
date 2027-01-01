@@ -151,7 +151,7 @@
     "title": "Geral",
     "behavior": "Comportamento do Sistema",
     "autoStart": "Iniciar com o Windows",
-    "autoStartDesc": "Inicia silenciosamente como Administrador com atraso de 10 s após o carregamento do sistema (sem disputar disco/I/O)",
+    "autoStartDesc": "Inicia o núcleo leve silenciosamente na bandeja 3 s após entrar, com tarefas em segundo plano escalonadas (sem disputar I/O)",
     "runAsAdmin": "Executar como administrador",
     "runAsAdminDesc": "Executa por padrão com privilégios de administrador para capturar gestos, atalhos e cores em todas as janelas.",
     "runAsAdminActive": "Já está em execução como administrador",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC embutida (Recomendado)",
     "uiFontSystem": "Padrão do sistema (Windows)",
     "updateMirrorEnabled": "Ativar espelho CDN oficial para atualizações",
-    "updateMirrorEnabledDesc": "Compara automaticamente o espelho Cloudflare R2 com o GitHub Releases para baixar mais rápido, sempre verificando SHA-256 oficial e assinatura digital localmente"
+    "updateMirrorEnabledDesc": "Seleciona automaticamente o espelho regional oficial mais rápido e o GitHub Releases, verificando sempre localmente as assinaturas oficiais Ed25519 e SHA-256"
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Aplica-se às barras de captura, gravação, captura com rolagem e menus de contexto dos pins; Sólido oferece contraste máximo sobre janelas escuras, enquanto Vidro fosco adiciona difusão suave de alta luminância (não altera a janela principal de configurações)",
     "floatingOverlayStyleSolid": "Sólido puro (Padrão)",
     "floatingOverlayStyleFrosted": "Vidro fosco óptico",
+    "hideAnnotatorToolbarInCapture": "Ocultar barra de anotação em capturas e gravações",
+    "hideAnnotatorToolbarInCaptureDesc": "Oculta apenas a barra flutuante de anotação na tela em capturas de terceiros, mantendo os traços desenhados sempre visíveis (desativado por padrão)",
+    "hideGestureTrailInCapture": "Ocultar rastro de gestos do mouse em capturas",
+    "hideGestureTrailInCaptureDesc": "Exclui rastros de gestos do mouse e alertas de zonas ativas de gravações, compartilhamentos de tela e capturas de terceiros (desativado por padrão)",
+    "hideCaptureAndAssistOverlaysInCapture": "Ocultar barras de captura e sobreposições auxiliares",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Exclui barras de captura, cartões de atalhos, barras de pins, exibição de teclas e avisos flutuantes de capturas e gravações de terceiros (desativado por padrão)",
     "pinShortcutsTitle": "Global Pin Controls",
     "reuseCaptureWatermark": "Reuse Screenshot Watermark Settings in Studio",
     "reuseCaptureWatermarkDesc": "Automatically apply the screenshot watermark configuration above without maintaining a duplicate form",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Deslizar",
     "animOptPop": "Saltar",
     "animOptFade": "Esmaecer",
-    "animOptNone": "Nenhum"
+    "animOptNone": "Nenhum",
+    "showMouse": "Exibir entrada do mouse (mouse vetorial)",
+    "showMouseDesc": "Exibe cliques esquerdo, direito e central e rolagem para cima/baixo com um mouse vetorial.",
+    "bothMutedShort": "Ambos silenciados",
+    "bothChannelsMutedTip": "A exibição de teclado e de mouse está desativada. A sobreposição fica silenciosa enquanto o módulo segue ativo; ative qualquer opção para retomar.",
+    "testBothMutedToast": "Teclado e mouse estão desativados. Ative ao menos um canal antes de testar.",
+    "channelSummaryBoth": "Canais: Teclado + Mouse",
+    "channelSummaryKeyboardOnly": "Canal: Somente teclado",
+    "channelSummaryMouseOnly": "Canal: Somente mouse"
   },
   "quicklook": {
     "emptyTitle": "Selecione um arquivo no Explorador de Arquivos e pressione Espaço",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Espectro Arco-Íris",
     "schema_0208": "Destaque da Marca",
     "schema_0209": "Iniciar com o Windows",
-    "schema_0210": "Abrir silenciosamente na bandeja após entrar",
+    "schema_0210": "Iniciar o núcleo leve na bandeja 3 s após entrar com tarefas em segundo plano escalonadas",
     "schema_0211": "Executar como Administrador",
     "schema_0212": "Manter atalhos e gestos ativos sobre janelas elevadas (reinicia ao alternar; se um IME de terceiros baseado em hook não conseguir inserir texto devido ao isolamento UIPI, desative esta opção e reinicie sem elevação)",
     "schema_0213": "Minimizar para a bandeja ao fechar",

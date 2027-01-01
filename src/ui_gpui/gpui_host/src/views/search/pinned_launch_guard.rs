@@ -29,11 +29,10 @@ pub(super) fn try_acquire_pinned_launch_guard(
 ) -> bool {
     let key = pinned_launch_guard_key(item_id, reveal_in_folder);
     let window = Duration::from_millis(PINNED_LAUNCH_DEBOUNCE_MS);
-    if let Some((prev_key, prev_at)) = guard.as_ref() {
-        if prev_key == &key && now.saturating_duration_since(*prev_at) < window {
+    if let Some((prev_key, prev_at)) = guard.as_ref()
+        && prev_key == &key && now.saturating_duration_since(*prev_at) < window {
             return false;
         }
-    }
     *guard = Some((key, now));
     true
 }

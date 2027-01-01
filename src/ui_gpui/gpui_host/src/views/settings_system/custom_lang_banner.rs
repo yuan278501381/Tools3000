@@ -9,6 +9,103 @@
 
 use super::*;
 
+/// 解析自定义语言包操作回包 Toast、错误与激活语种变更（外迁自 general.rs 守住行数上限）
+pub(super) fn parse_i18n_action_outcome(res: &Value) -> Option<(String, bool, Option<String>)> {
+    let canceled = res
+        .get("cancelled")
+        .or_else(|| res.get("canceled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if canceled {
+        return None;
+    }
+    let ok = res
+        .get("success")
+        .or_else(|| res.get("ok"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if ok {
+        let msg = res
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                res.get("packs")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        i18n::tr_zh_fmt_str(
+                            "已重载 {{count}} 个自定义语言包",
+                            &[("count", &format!("{}", arr.len()))],
+                        )
+                    })
+            })
+            .or_else(|| {
+                res.get("filePath")
+                    .or_else(|| res.get("path"))
+                    .or_else(|| res.get("selectedPath"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|p| i18n::tr_zh_fmt_str("语言包操作完成：{{p}}", &[("p", p)]))
+            })
+            .unwrap_or_else(|| i18n::tr_zh_str("自定义语言包操作已完成"));
+        let active_locale = res
+            .get("activeLocale")
+            .or_else(|| res.get("activatedLocale"))
+            .or_else(|| res.get("fallbackLocale"))
+            .or_else(|| res.get("language"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        Some((msg, false, active_locale))
+    } else {
+        let err_list = res
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("；")
+            })
+            .filter(|s| !s.is_empty());
+        let err_raw = err_list
+            .or_else(|| {
+                res.get("errorMessage")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            })
+            .or_else(|| {
+                res.get("error").and_then(|e| {
+                    e.as_str()
+                        .or_else(|| e.get("message").and_then(Value::as_str))
+                        .or_else(|| e.get("code").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
+            })
+            .or_else(|| {
+                res.get("errorCode")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            });
+        let msg = err_raw
+            .map(|raw| crate::ipc_errors::friendly_backend_error(&raw))
+            .unwrap_or_else(|| i18n::tr_zh_str("语言包操作失败"));
+        Some((msg, true, None))
+    }
+}
+
 /// 当前正在覆写官方语言的活跃自定义语言包摘要
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::views::settings_view) struct ActiveCustomLangOverrideInfo {

@@ -1,7 +1,5 @@
-//! GPUI adapter. The native capture plugin compiles the same display transform.
-#[path = "../../../color/display.rs"]
-mod display;
-use display::{resolve_transform_for_device, DisplayColorTransform};
+//! GPUI adapter backed by `t3k-color` SSOT display color transform.
+use t3k_color::{resolve_transform_for_device, DisplayColorTransform};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

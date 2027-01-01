@@ -108,11 +108,10 @@ fn match_allowed_engine_id<'a>(raw_id: &str, allowed_ids: &'a [String]) -> Optio
         "claude" => Some("claude_legacy"),
         _ => None,
     };
-    if let Some(alias) = mapped_builtin {
-        if let Some(found) = allowed_ids.iter().find(|a| a.eq_ignore_ascii_case(alias)) {
+    if let Some(alias) = mapped_builtin
+        && let Some(found) = allowed_ids.iter().find(|a| a.eq_ignore_ascii_case(alias)) {
             return Some(found);
         }
-    }
     None
 }
 
@@ -126,11 +125,10 @@ pub fn normalize_compare_engines_with_allowed(
     }
     let mut out = Vec::new();
     for id in raw {
-        if let Some(matched) = match_allowed_engine_id(id, allowed_ids) {
-            if !out.iter().any(|x: &String| x == matched) && out.len() < MAX_COMPARE_ENGINES {
+        if let Some(matched) = match_allowed_engine_id(id, allowed_ids)
+            && !out.iter().any(|x: &String| x == matched) && out.len() < MAX_COMPARE_ENGINES {
                 out.push(matched.clone());
             }
-        }
     }
     if out.is_empty() {
         allowed_ids.iter().take(3.min(MAX_COMPARE_ENGINES)).cloned().collect()
@@ -179,11 +177,10 @@ pub fn normalize_compare_engines(raw: &[String]) -> Vec<String> {
             "bilibili" => "index_translate",
             other => other,
         };
-        if let Some(spec) = COMPARE_ENGINES.iter().find(|s| s.id == mapped) {
-            if !out.iter().any(|x: &String| x == spec.id) && out.len() < MAX_COMPARE_ENGINES {
+        if let Some(spec) = COMPARE_ENGINES.iter().find(|s| s.id == mapped)
+            && !out.iter().any(|x: &String| x == spec.id) && out.len() < MAX_COMPARE_ENGINES {
                 out.push(spec.id.to_string());
             }
-        }
     }
     if out.is_empty() {
         default_compare_engines()

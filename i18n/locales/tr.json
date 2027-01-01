@@ -151,7 +151,7 @@
     "title": "Genel",
     "behavior": "Sistem Davranışı",
     "autoStart": "Otomatik Başlat",
-    "autoStartDesc": "Sistem başlangıcı oturduktan 10 sn sonra Yönetici olarak sessizce başlar (G/Ç çakışması olmaz)",
+    "autoStartDesc": "Oturum açıldıktan 3 sn sonra hafif çekirdeği tepsiye sessizce başlatır, arka plan görevlerini kademeli yükler (G/Ç çakışması olmaz)",
     "runAsAdmin": "Yönetici olarak çalıştır",
     "runAsAdminDesc": "Tüm pencerelerde fare hareketlerini, kısayolları ve renk seçiciyi kullanabilmek için varsayılan olarak Yönetici ayrıcalıklarıyla çalıştır.",
     "runAsAdminActive": "Zaten yönetici olarak çalışıyor",
@@ -472,7 +472,7 @@
     "uiFontBundled": "Yerleşik Noto Sans SC (Önerilen)",
     "uiFontSystem": "Sistem Varsayılanı (Windows)",
     "updateMirrorEnabled": "Güncellemeler için resmi CDN yansısını etkinleştir",
-    "updateMirrorEnabledDesc": "Daha hızlı indirme için resmi Cloudflare R2 yansısı ile GitHub Releases arasında otomatik hız yarışı yapar; indirme sonrası resmi SHA-256 ve dijital imza her zaman yerel olarak doğrulanır"
+    "updateMirrorEnabledDesc": "En hızlı resmi bölgesel yansı ile GitHub Releases arasından otomatik seçim yapar; indirme sonrası resmi Ed25519 ve SHA-256 imzaları her zaman yerel olarak doğrulanır"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",
@@ -838,6 +838,12 @@
     "floatingOverlayStyleDesc": "Ekran görüntüsü, kayıt, kaydırmalı yakalama araç çubukları ve sabitleme sağ tık menülerine uygulanır; Düz opak koyu pencerelerde en yüksek kontrastı sunarken Optik buzlu cam yüksek parlaklıkta yumuşak kırılma ekler (ana ayarlar penceresini etkilemez)",
     "floatingOverlayStyleSolid": "Saf Düz Opak (Varsayılan)",
     "floatingOverlayStyleFrosted": "Optik Buzlu Cam",
+    "hideAnnotatorToolbarInCapture": "Yakalama ve Kayıtta Ekran Çizim Araç Çubuğunu Gizle",
+    "hideAnnotatorToolbarInCaptureDesc": "Üçüncü taraf yakalamalarda yalnızca kayan ekran çizim araç çubuğunu gizler; çizilen mürekkep her zaman görünür kalır (varsayılan olarak kapalı)",
+    "hideGestureTrailInCapture": "Yakalama ve Kayıtta Fare Hareketi İzini Gizle",
+    "hideGestureTrailInCaptureDesc": "Fare hareketi izlerini ve kenar sıcak bölge uyarılarını kayıtlardan, ekran paylaşımından ve üçüncü taraf ekran görüntülerinden hariç tutar (varsayılan olarak kapalı)",
+    "hideCaptureAndAssistOverlaysInCapture": "Yakalama ve Yardımcı Katmanları Gizle",
+    "hideCaptureAndAssistOverlaysInCaptureDesc": "Ekran görüntüsü araç çubuklarını, kısayol ipucu kartlarını, sabitleme çubuklarını, tuş gösterimini ve bildirimleri dış yakalamalardan hariç tutar (varsayılan olarak kapalı)",
     "pinShortcutsTitle": "Genel Sabitleme Denetimleri",
     "reuseCaptureWatermark": "Stüdyoda Ekran Görüntüsü Filigran Ayarlarını Yeniden Kullan",
     "reuseCaptureWatermarkDesc": "Ayrı bir form tutmadan yukarıdaki ekran görüntüsü filigranı yapılandırmasını otomatik olarak uygula",
@@ -3743,7 +3749,15 @@
     "animOptSlide": "Kaydır",
     "animOptPop": "Kabarcık",
     "animOptFade": "Solma",
-    "animOptNone": "Yok"
+    "animOptNone": "Yok",
+    "showMouse": "Fare girişini göster (vektörel fare)",
+    "showMouseDesc": "Sol, sağ ve orta tıklamalar ile yukarı/aşağı kaydırmayı vektörel fare göstergesiyle canlı gösterir.",
+    "bothMutedShort": "İkisi de kapalı",
+    "bothChannelsMutedTip": "Klavye ve fare gösterimi şu anda kapalı. Modül açık kalsa da ekranda gösterim yapılmaz; devam etmek için en az birini açın.",
+    "testBothMutedToast": "Klavye ve fare gösterimi kapalı. Test etmek için en az birini etkinleştirin.",
+    "channelSummaryBoth": "Kanallar: Klavye + Fare",
+    "channelSummaryKeyboardOnly": "Kanal: Yalnızca klavye",
+    "channelSummaryMouseOnly": "Kanal: Yalnızca fare"
   },
   "quicklook": {
     "emptyTitle": "Dosya Gezgini'nde bir dosya seçin ve Space tuşuna basın",
@@ -6051,7 +6065,7 @@
     "schema_0207": "Gökkuşağı Spektrumu",
     "schema_0208": "Marka Aksanı",
     "schema_0209": "Windows ile Başlat",
-    "schema_0210": "Oturum açtıktan sonra sessizce tepsiye başlat",
+    "schema_0210": "Oturum açıldıktan 3 sn sonra hafif çekirdeği tepsiye başlat ve arka plan görevlerini kademeli yükle",
     "schema_0211": "Yönetici olarak çalıştır",
     "schema_0212": "Yükseltilmiş pencerelerin üzerinde kısayolları ve hareketleri etkin tut (değiştirildiğinde yeniden başlatılır; UIPI yalıtımı nedeniyle kanca tabanlı üçüncü taraf bir IME metin giremiyorsa bunu kapatıp standart yetkiyle yeniden başlatın)",
     "schema_0213": "Kapatıldığında Tepsiye Küçült",

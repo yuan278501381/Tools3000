@@ -64,15 +64,14 @@ fn normalize_calc_input(raw: &str) -> String {
 }
 
 pub(super) fn normalize_fullwidth_colon(token: &str) -> String {
-    if let Some(pos) = token.find('\u{FF1A}') {
-        if pos > 0 && pos <= 18 && !token[..pos].contains(':') {
+    if let Some(pos) = token.find('\u{FF1A}')
+        && pos > 0 && pos <= 18 && !token[..pos].contains(':') {
             let mut s = String::with_capacity(token.len());
             s.push_str(&token[..pos]);
             s.push(':');
             s.push_str(&token[pos + '\u{FF1A}'.len_utf8()..]);
             return s;
         }
-    }
     token.to_string()
 }
 
@@ -682,11 +681,10 @@ impl CalcParser {
             }
             CalcTok::Ident(name) => {
                 self.consume();
-                if let Some(c) = is_known_calc_const(&name) {
-                    if *self.peek() != CalcTok::LParen {
+                if let Some(c) = is_known_calc_const(&name)
+                    && *self.peek() != CalcTok::LParen {
                         return Some(c);
                     }
-                }
                 if !is_known_calc_func(&name) || *self.peek() != CalcTok::LParen {
                     return None;
                 }

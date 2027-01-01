@@ -468,13 +468,21 @@
         assert_eq!(pic_win.domain, "picasa");
         assert_eq!(default_value(pic_win), json!("overlay"));
 
-        // Keycast 范围与默认值
+        // Keycast 双开关、键盘依赖链与范围默认值
+        assert_eq!(default_value(find_setting_by_id("kc-show-keyboard").unwrap()), json!(true));
+        assert_eq!(default_value(find_setting_by_id("kc-show-mouse").unwrap()), json!(true));
         let kc_font = find_setting_by_id("kc-fontsize").unwrap();
         assert_eq!((kc_font.min_val, kc_font.max_val), (12, 64));
         assert_eq!(default_value(kc_font), json!(36));
         assert_eq!(default_value(find_setting_by_id("kc-duration").unwrap()), json!(2500));
         assert_eq!(default_value(find_setting_by_id("kc-opacity").unwrap()), json!(80));
         assert_eq!(default_value(find_setting_by_id("kc-fn").unwrap()), json!(false));
+        let mut kc_doms = HashMap::new();
+        kc_doms.insert("keycast".to_string(), json!({ "showKeyboard": false, "showMouse": true }));
+        assert!(matches!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-filter").unwrap()), DependencyEval::Disabled(_)));
+        assert_eq!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-fn").unwrap()), DependencyEval::Hidden);
+        assert!(matches!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-merge").unwrap()), DependencyEval::Disabled(_)));
+        assert_eq!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-show-mouse").unwrap()), DependencyEval::Met);
 
         // Spotlight 已去重（模式/波纹/轨迹由可视化工作台呈现），保留热键与域级联动校验
         assert!(find_setting_by_id("spot-mode").is_none());
@@ -942,7 +950,7 @@
         );
         assert_eq!(
             en.translate_zh(def.desc_fallback_zh),
-            "Race Cloudflare R2 mirror against GitHub Releases for faster downloads, always verified against official SHA-256 checksums and code signatures"
+            "Automatically select the fastest official regional mirror and GitHub Releases, always verified locally against official Ed25519 and SHA-256 signatures"
         );
         let ja = SettingsI18n::from_tag("ja");
         assert_ne!(ja.translate_zh(def.fallback_zh), def.fallback_zh);
@@ -956,32 +964,36 @@
             .ancestors()
             .nth(3)
             .expect("repo root");
-        let main_cpp = std::fs::read_to_string(repo_root.join("src/main.cpp")).expect("src/main.cpp");
-        let clip_get_pos = main_cpp.find("\"clipboard.getSettings\"").expect("clipboard.getSettings");
-        let clip_upd_pos = main_cpp.find("\"clipboard.updateSettings\"").expect("clipboard.updateSettings");
-        let clip_upd_end = main_cpp[clip_upd_pos + 32..]
-            .find("registerHostHandler(")
-            .map(|o| clip_upd_pos + 32 + o)
-            .unwrap_or(main_cpp.len());
-        let clip_get_blk = &main_cpp[clip_get_pos..clip_upd_pos];
-        let clip_upd_blk = &main_cpp[clip_upd_pos..clip_upd_end];
+        let clip_mgr_rs = std::fs::read_to_string(repo_root.join("crates/t3k-clipboard/src/manager.rs"))
+            .expect("crates/t3k-clipboard/src/manager.rs");
+        assert!(
+            clip_mgr_rs.contains("\"clipboard.getSettings\""),
+            "t3k-clipboard missing clipboard.getSettings RPC"
+        );
+        assert!(
+            clip_mgr_rs.contains("\"clipboard.updateSettings\""),
+            "t3k-clipboard missing clipboard.updateSettings RPC"
+        );
+        let patch_pos = clip_mgr_rs
+            .find("fn apply_settings_patch(")
+            .expect("apply_settings_patch");
+        let patch_end = clip_mgr_rs[patch_pos..]
+            .find("impl FeatureModule for ClipboardModule")
+            .map(|o| patch_pos + o)
+            .unwrap_or(clip_mgr_rs.len());
+        let patch_blk = &clip_mgr_rs[patch_pos..patch_end];
 
         for def in SETTINGS_SCHEMA {
             if def.rpc_method == "clipboard.updateSettings" && !def.field_path.is_empty() {
                 let needle = format!("\"{}\"", def.field_path);
                 assert!(
-                    clip_get_blk.contains(&needle),
-                    "clipboard.getSettings missing schema field {}",
-                    def.field_path
-                );
-                assert!(
-                    clip_upd_blk.contains(&needle),
-                    "clipboard.updateSettings missing schema field {}",
+                    patch_blk.contains(&needle),
+                    "t3k-clipboard apply_settings_patch missing schema field {}",
                     def.field_path
                 );
             }
-            if let Some(dep) = def.depends_on {
-                if !dep.parent_id.is_empty() {
+            if let Some(dep) = def.depends_on
+                && !dep.parent_id.is_empty() {
                     assert!(
                         find_setting_by_id(dep.parent_id).is_some(),
                         "Setting {} references missing parent_id {}",
@@ -989,7 +1001,6 @@
                         dep.parent_id
                     );
                 }
-            }
         }
     }
 
@@ -2174,4 +2185,22 @@
             },
         );
         assert!(mod_out.ordered_visible_items.iter().any(|d| d.id == "srch-def-cat"));
+    }
+
+    #[test]
+    fn gen_log_level_defaults_to_trace_and_includes_all_levels() {
+        let def = find_setting_by_id("gen-log-level").expect("gen-log-level must exist");
+        assert_eq!(def.domain, "general");
+        assert_eq!(def.field_path, "logLevel");
+        assert_eq!(default_value(def), json!("trace"));
+
+        let choice_values: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(choice_values, vec!["trace", "debug", "info", "warn", "error"]);
+
+        let mut domains = HashMap::new();
+        domains.insert("general".to_string(), json!({ "logLevel": "trace" }));
+        assert!(!is_modified(&domains, def));
+
+        domains.insert("general".to_string(), json!({ "logLevel": "info" }));
+        assert!(is_modified(&domains, def));
     }

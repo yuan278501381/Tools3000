@@ -728,7 +728,9 @@ impl SettingsAppView {
         &mut self,
         pal: GpuiPalette,
         is_narrow: bool,
-        window: &mut Window,
+        card_container_w: f32,
+        card_metrics: crate::responsive_primitives::ContainerMetrics,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let agg = self.aggregate_stats_view();
@@ -779,13 +781,9 @@ impl SettingsAppView {
             _ => i18n::t_or("", "近 7 个自然日敲击趋势", "7-Day Keystroke Trend"),
         };
 
-        // 实时推算卡片内容区可用宽度（严格匹配 settings_view 侧栏 + max_w(1160) + 内边距，零溢出且满宽舒展）
-        let vp_w: f32 = window.viewport_size().width.into();
-        let sidebar_collapsed = self.sidebar_user_collapsed.unwrap_or(vp_w < 900.0);
-        let sidebar_w = if sidebar_collapsed { 56.0 } else { 224.0 };
-        let paper_w = (vp_w - sidebar_w - 4.0).max(560.0);
-        let inner_pad = if is_narrow { 40.0 } else { 56.0 };
-        let content_stage_w = (paper_w.min(1160.0) - inner_pad - 34.0).clamp(520.0, 1060.0);
+        // 直接消费 settings_view 传入的真实卡片净宽与 ContainerMetrics，取消内部侧栏硬编码扣减与 520px 危险下限
+        let content_stage_w = card_container_w.clamp(200.0, 1060.0);
+        let stack_two_cols = is_narrow || card_metrics.is_compact_or_narrower() || content_stage_w < 680.0;
 
         let left_ratio = if total_clicks > 0 {
             (agg.left_clicks as f32 / total_clicks as f32).clamp(0.05, 0.95)
@@ -966,8 +964,8 @@ impl SettingsAppView {
             .child(
                 div()
                     .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row_dir())
+                    .when(stack_two_cols, |d| d.flex_col())
+                    .when(!stack_two_cols, |d| d.flex_row_dir())
                     .gap(px(12.0))
                     // 左栏：平滑面积趋势图
                     .child(
@@ -1362,11 +1360,10 @@ impl SettingsAppView {
                 max_hits = c;
                 peak_key = Some((primary_canon, spec.label, spec.full_name, c));
             }
-            if let Some(sel) = selected_vk {
-                if spec.vks.iter().any(|vk| vk_to_canonical_entry(*vk).0 == sel) {
+            if let Some(sel) = selected_vk
+                && spec.vks.iter().any(|vk| vk_to_canonical_entry(*vk).0 == sel) {
                     selected_key_info = Some((spec.label, spec.full_name, c, rank_of_vks(spec.vks)));
                 }
-            }
         };
 
         inspect_spec(KB_F_ESC);
@@ -2640,11 +2637,10 @@ impl SettingsAppView {
         match self.stats_range {
             "today" => {
                 accumulate_day_stats(&self.stats_today, &mut agg);
-                if agg.period_keys == 0 && agg.left_clicks == 0 && agg.right_clicks == 0 {
-                    if let Some(last) = self.stats_history.last() {
+                if agg.period_keys == 0 && agg.left_clicks == 0 && agg.right_clicks == 0
+                    && let Some(last) = self.stats_history.last() {
                         accumulate_day_stats(last, &mut agg);
                     }
-                }
             }
             "7d" => {
                 let start = self.stats_history.len().saturating_sub(7);
@@ -2707,6 +2703,7 @@ impl SettingsAppView {
 // 5. 高定原子子件（KPI 瓷卡 / 迷你 3D PBT 键帽徽章）与纯数学辅助函数
 // ─────────────────────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn render_kpi_card(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -2908,7 +2905,7 @@ pub(super) fn format_thousands(n: u64) -> String {
     }
     let mut out = String::with_capacity(len + (len - 1) / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (len - i) % 3 == 0 {
+        if i > 0 && (len - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(b as char);
@@ -2945,12 +2942,11 @@ fn accumulate_day_stats(v: &Value, dst: &mut StatsAggregate) {
         .and_then(Value::as_object)
     {
         for (k, c) in obj {
-            if let (Ok(vk), Some(cnt)) = (k.parse::<u32>(), c.as_u64()) {
-                if cnt > 0 && vk <= 511 {
+            if let (Ok(vk), Some(cnt)) = (k.parse::<u32>(), c.as_u64())
+                && cnt > 0 && vk <= 511 {
                     let entry = dst.vk_counts.entry(vk).or_insert(0);
                     *entry = entry.saturating_add(cnt);
                 }
-            }
         }
     }
 }
@@ -3017,25 +3013,22 @@ fn format_ymd(y: i32, m: u32, d: u32) -> String {
 }
 
 fn local_anchor_ymd(history: &[Value], today: &Value) -> (i32, u32, u32) {
-    if let Some(s) = today.get("date").and_then(Value::as_str) {
-        if let Some(ymd) = parse_ymd(s) {
+    if let Some(s) = today.get("date").and_then(Value::as_str)
+        && let Some(ymd) = parse_ymd(s) {
             return ymd;
         }
-    }
     let sys_days = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| (d.as_secs() as i64 + 8 * 3600) / 86_400)
         .unwrap_or(0);
     let sys_ymd = civil_from_days(sys_days);
-    if let Some(last_s) = history.last().and_then(|d| d.get("date").and_then(Value::as_str)) {
-        if let Some(last_ymd) = parse_ymd(last_s) {
-            if days_from_civil(last_ymd.0, last_ymd.1, last_ymd.2)
+    if let Some(last_s) = history.last().and_then(|d| d.get("date").and_then(Value::as_str))
+        && let Some(last_ymd) = parse_ymd(last_s)
+            && days_from_civil(last_ymd.0, last_ymd.1, last_ymd.2)
                 > days_from_civil(sys_ymd.0, sys_ymd.1, sys_ymd.2)
             {
                 return last_ymd;
             }
-        }
-    }
     sys_ymd
 }
 
@@ -3061,11 +3054,10 @@ pub(super) fn build_trend_series_calendar_filled(
 
     let mut by_date: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for day in history {
-        if let Some(dstr) = day.get("date").and_then(Value::as_str) {
-            if dstr.len() >= 10 {
+        if let Some(dstr) = day.get("date").and_then(Value::as_str)
+            && dstr.len() >= 10 {
                 by_date.insert(dstr[..10].to_string(), read_pair(day));
             }
-        }
     }
     let (tk, tc) = read_pair(today);
     if tk > 0 || tc > 0 {
@@ -3077,13 +3069,12 @@ pub(super) fn build_trend_series_calendar_filled(
     if range == "year" {
         let mut by_month: HashMap<u32, (u64, u64)> = HashMap::new();
         for (dstr, &(k, c)) in &by_date {
-            if let Some((y, m, _)) = parse_ymd(dstr) {
-                if y == ay {
+            if let Some((y, m, _)) = parse_ymd(dstr)
+                && y == ay {
                     let slot = by_month.entry(m).or_insert((0, 0));
                     slot.0 = slot.0.saturating_add(k);
                     slot.1 = slot.1.saturating_add(c);
                 }
-            }
         }
         let mut pts = Vec::with_capacity(12);
         let loc = i18n::locale_code();

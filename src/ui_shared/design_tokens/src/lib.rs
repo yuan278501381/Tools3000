@@ -12,6 +12,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
+pub mod responsive;
+pub use responsive::{
+    resolve_split_pane_layout, ContainerMetrics, ContainerSizeClass, SplitPaneLayout,
+};
+
 /// 引擎无关的 8-bit RGBA 色彩原语
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgba8 {
@@ -142,7 +147,7 @@ pub mod ui_scale {
             const HKEY_CURRENT_USER_RAW: isize = -2147483647_isize; // 0x80000001
             const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
             #[link(name = "advapi32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn RegGetValueW(
                     hkey: isize,
                     sub_key: *const u16,
@@ -210,8 +215,7 @@ pub mod ui_scale {
                 AUTO_LOGICAL_MID_FACTOR
             } else if long_edge >= AUTO_HIDPI_MIN_LONG_EDGE_PX
                 && short_edge >= AUTO_HIDPI_MIN_SHORT_EDGE_PX
-                && safe_dpi >= AUTO_HIDPI_MIN_DPI_SCALE
-                && safe_dpi < AUTO_HIDPI_MAX_DPI_SCALE
+                && (AUTO_HIDPI_MIN_DPI_SCALE..AUTO_HIDPI_MAX_DPI_SCALE).contains(&safe_dpi)
             {
                 AUTO_HIDPI_LAPTOP_FACTOR
             } else {
@@ -235,8 +239,11 @@ pub mod ui_scale {
         )
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct InvalidUiScalePrefError;
+
     /// 解析 `/general/uiScale` 配置项：`None` 表示 `"auto"`，`Some(factor)` 表示用户固定倍率
-    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, ()> {
+    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, InvalidUiScalePrefError> {
         let trimmed = raw.trim().trim_end_matches('%').trim();
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case("auto")
@@ -245,13 +252,13 @@ pub mod ui_scale {
         {
             return Ok(None);
         }
-        let val: f32 = trimmed.parse().map_err(|_| ())?;
+        let val: f32 = trimmed.parse().map_err(|_| InvalidUiScalePrefError)?;
         if !val.is_finite() || val <= 0.0 {
-            return Err(());
+            return Err(InvalidUiScalePrefError);
         }
         let ratio = if val > 3.0 { val / 100.0 } else { val };
         if ratio < MIN_USER_SCALE - 0.001 || ratio > MAX_USER_SCALE + 0.001 {
-            return Err(());
+            return Err(InvalidUiScalePrefError);
         }
         Ok(Some(clamp_user_scale(ratio)))
     }
@@ -362,32 +369,35 @@ pub struct ThemePalette {
     pub accent: AccentPalette,
 }
 
-pub const ACCENT_PRESET_IDS: &[&str] = &["blue", "cyan", "violet", "emerald", "amber", "rose"];
+pub const ACCENT_PRESET_IDS: &[&str] = t3k_color::ACCENT_PRESET_IDS;
 
-/// 解析 6 档全局主题强调色（深海蓝 / 冰川青 / 极光紫 / 翡翠绿 / 琥珀橙 / 绯红玫）
+/// 解析 6 档全局主题强调色（深海蓝 / 极光青 / 曜石金 / 薄荷绿 / 暮霞珊瑚 / 魅紫）。
+///
+/// 以 `t3k-color` 为唯一事实源：浅色态采用 600 精工主色，深色态采用 500 通透色阶，
+/// 并向后兼容 `"emerald" -> "mint"`、`"rose" -> "coral"` 别名归一化。
 pub fn resolve_accent_palette(accent_id: &str, dark: bool) -> AccentPalette {
-    let (id, r, g, b, hr, hg, hb) = match accent_id.trim().to_ascii_lowercase().as_str() {
-        "cyan" => ("cyan", 0x06, 0xB6, 0xD4, 0x08, 0x91, 0xB2),
-        "amber" => ("amber", 0xF5, 0x9E, 0x0B, 0xD9, 0x77, 0x06),
-        "mint" | "emerald" | "green" => ("emerald", 0x10, 0xB9, 0x81, 0x05, 0x96, 0x69),
-        "coral" | "rose" | "red" => ("rose", 0xF4, 0x3F, 0x5E, 0xE1, 0x1D, 0x48),
-        "violet" | "purple" => ("violet", 0x8B, 0x5C, 0xF6, 0x7C, 0x3A, 0xED),
-        _ => ("blue", 0x25, 0x63, 0xEB, 0x1D, 0x4E, 0xD8),
+    let spec = t3k_color::find_accent_spec(accent_id);
+    let (primary_hex, hover_hex) = if dark {
+        (spec.dark_hex, spec.dark_hover_hex)
+    } else {
+        (spec.hex, spec.hover_hex)
     };
-    let lum = 0.2126 * (r as f32 / 255.0)
-        + 0.7152 * (g as f32 / 255.0)
-        + 0.0722 * (b as f32 / 255.0);
+    let primary = Rgba8::from_hex(primary_hex);
+    let hover = Rgba8::from_hex(hover_hex);
+    let lum = 0.2126 * (primary.r as f32 / 255.0)
+        + 0.7152 * (primary.g as f32 / 255.0)
+        + 0.0722 * (primary.b as f32 / 255.0);
     let on_primary = if lum > 0.68 {
         Rgba8::rgb(15, 23, 42)
     } else {
         Rgba8::rgb(255, 255, 255)
     };
     AccentPalette {
-        id,
-        primary: Rgba8::rgb(r, g, b),
-        hover: Rgba8::rgb(hr, hg, hb),
-        soft_bg: Rgba8::rgba(r, g, b, if dark { 42 } else { 24 }),
-        soft_border: Rgba8::rgba(r, g, b, if dark { 112 } else { 86 }),
+        id: spec.id,
+        primary,
+        hover,
+        soft_bg: primary.with_alpha(if dark { 42 } else { 24 }),
+        soft_border: primary.with_alpha(if dark { 112 } else { 86 }),
         on_primary,
     }
 }
@@ -436,120 +446,34 @@ pub fn resolve_theme_palette(dark: bool, accent_id: &str) -> ThemePalette {
     }
 }
 
-/// 通过 Windows 原生 `GetUserDefaultUILanguage()` 精确映射当前系统显示语言到 16 官方语种代码。
-#[cfg(windows)]
+/// 通过 `t3k_i18n` 探测当前系统显示语言并返回 16 官方语种代码（与 `i18n/locales/*.json` 一一对应）。
+#[inline]
 pub fn detect_windows_ui_locale() -> &'static str {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-    }
-    let lang_id = unsafe { GetUserDefaultUILanguage() };
-    map_windows_langid_to_locale(lang_id)
+    t3k_i18n::detect_system_ui_language().bundle_code()
 }
 
-#[cfg(not(windows))]
-pub fn detect_windows_ui_locale() -> &'static str {
-    "en"
-}
-
-/// 将 Win32 LANGID 映射为 16 官方语种单一事实源代码（与 C++ UiI18n::detectSystemLanguage 100% 一致）
+/// 将 Win32 LANGID 映射为 16 官方语种单一事实源代码（收口至 `t3k_i18n::UiLanguage`）。
+#[inline]
 pub fn map_windows_langid_to_locale(lang_id: u16) -> &'static str {
-    let primary = lang_id & 0x03FF;
-    let sub = (lang_id >> 10) & 0x003F;
-    match primary {
-        0x04 => match sub {
-            // 繁体中文 (台湾 / 香港 / 澳门)
-            0x01 | 0x03 | 0x05 => "zh-TW",
-            _ => "zh",
-        },
-        0x11 => "ja",
-        0x12 => "ko",
-        0x19 => "ru",
-        0x16 => "pt-BR",
-        0x0A => "es",
-        0x07 => "de",
-        0x0C => "fr",
-        0x15 => "pl",
-        0x1F => "tr",
-        0x2A => "vi",
-        0x10 => "it",
-        0x21 => "id",
-        0x01 => "ar",
-        _ => "en",
-    }
+    t3k_i18n::UiLanguage::from_windows_langid(lang_id).bundle_code()
 }
 
-/// 16 语种规范化 (与顶层 i18n/locales/*.json 严格一一对应；支持 "auto"/"system"/"" 自动跟随 OS 语言)
+/// 16 语种规范化 (收口至 `t3k_i18n::normalize_bundle_code`；支持 "auto"/"system"/"" 自动跟随 OS 语言)
+#[inline]
 pub fn normalize_locale_code(raw: &str) -> &'static str {
-    let lower = raw.trim().to_ascii_lowercase().replace('_', "-");
-    if lower.is_empty() || lower == "auto" || lower == "system" {
-        return detect_windows_ui_locale();
-    }
-    if lower.starts_with("zh-tw")
-        || lower.starts_with("zh-hk")
-        || lower.starts_with("zh-mo")
-        || lower.starts_with("zh-hant")
-    {
-        return "zh-TW";
-    }
-    if lower.starts_with("zh") {
-        return "zh";
-    }
-    if lower.starts_with("ja") {
-        return "ja";
-    }
-    if lower.starts_with("ko") {
-        return "ko";
-    }
-    if lower.starts_with("ru") {
-        return "ru";
-    }
-    if lower.starts_with("pt") {
-        return "pt-BR";
-    }
-    if lower.starts_with("es") {
-        return "es";
-    }
-    if lower.starts_with("de") {
-        return "de";
-    }
-    if lower.starts_with("fr") {
-        return "fr";
-    }
-    if lower.starts_with("pl") {
-        return "pl";
-    }
-    if lower.starts_with("tr") {
-        return "tr";
-    }
-    if lower.starts_with("vi") {
-        return "vi";
-    }
-    if lower.starts_with("it") {
-        return "it";
-    }
-    if lower.starts_with("id") {
-        return "id";
-    }
-    if lower.starts_with("ar") {
-        return "ar";
-    }
-    "en"
+    t3k_i18n::normalize_bundle_code(raw)
 }
 
 /// 结合后端回传的 `resolvedLanguage` 精确解析最终生效语种代码（兼容 `"custom:<id>"` 扩展语言包）
 pub fn resolve_locale_with_hint(configured: &str, resolved_hint: Option<&str>) -> &'static str {
     let trimmed = configured.trim();
-    if trimmed.to_ascii_lowercase().starts_with("custom:") {
+    if t3k_i18n::is_custom_language_setting(trimmed) {
         if let Some(hint) = resolved_hint.map(str::trim).filter(|s| !s.is_empty()) {
             return normalize_locale_code(hint);
         }
         return "en";
     }
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("auto")
-        || trimmed.eq_ignore_ascii_case("system")
-    {
+    if t3k_i18n::is_follow_system_setting(trimmed) {
         if let Some(hint) = resolved_hint.map(str::trim).filter(|s| !s.is_empty()) {
             return normalize_locale_code(hint);
         }
@@ -558,106 +482,38 @@ pub fn resolve_locale_with_hint(configured: &str, resolved_hint: Option<&str>) -
     normalize_locale_code(trimmed)
 }
 
+#[inline]
 pub fn is_rtl_locale(code: &str) -> bool {
-    let lower = code.trim().to_ascii_lowercase();
-    lower == "ar" || lower.starts_with("ar-") || lower.starts_with("he") || lower.starts_with("fa")
+    t3k_i18n::is_rtl_language_tag(code)
 }
 
-/// 96 DPI 经典低分屏判定上限（`dpi_scale * user_ui_scale <= 1.05` 时优先微软原生 TrueType Hinting 中文字体，
-/// 彻底消除 1080p @ 100% 下无 Hinting 思源黑体笔画发虚问题；>= 125% 或高分屏放大后保持现代思源黑体）
-pub const LOW_DPI_HINTED_FONT_MAX_SCALE: f32 = 1.05;
+/// 96 DPI 经典低分屏判定上限（收口至 `t3k_i18n::constants::LOW_DPI_HINTED_FONT_MAX_SCALE`）
+pub const LOW_DPI_HINTED_FONT_MAX_SCALE: f32 = t3k_i18n::constants::LOW_DPI_HINTED_FONT_MAX_SCALE;
 
 #[inline]
 pub fn should_prefer_hinted_cjk_font(dpi_scale: f32, user_ui_scale: f32) -> bool {
-    let eff = dpi_scale * user_ui_scale;
-    eff.is_finite() && eff > 0.0 && eff <= LOW_DPI_HINTED_FONT_MAX_SCALE
+    t3k_i18n::should_prefer_hinted_cjk_font(dpi_scale, user_ui_scale)
 }
 
 /// 按 16 语种与当前屏幕有效缩放倍率返回最匹配清晰度的 Windows 字族候选序列
+#[inline]
 pub fn preferred_font_stack_for_locale_and_scale(
     code: &str,
     prefer_hinted_cjk: bool,
 ) -> &'static [&'static str] {
-    if prefer_hinted_cjk {
-        match normalize_locale_code(code) {
-            "zh" => &[
-                "Microsoft YaHei UI",
-                "Segoe UI Variable Text",
-                "Segoe UI",
-                "Noto Sans SC",
-                "Source Han Sans SC",
-                "HarmonyOS Sans SC",
-            ],
-            "zh-TW" => &[
-                "Microsoft JhengHei UI",
-                "Microsoft YaHei UI",
-                "Segoe UI",
-                "Noto Sans TC",
-                "Noto Sans SC",
-            ],
-            _ => preferred_font_stack_for_locale(code),
-        }
-    } else {
-        preferred_font_stack_for_locale(code)
-    }
+    t3k_i18n::resolve_ui_language(code).preferred_font_stack(prefer_hinted_cjk)
 }
 
 /// 按 16 语种返回最匹配文字塑形与 ClearType 清晰度的首选 Windows 字族候选序列
+#[inline]
 pub fn preferred_font_stack_for_locale(code: &str) -> &'static [&'static str] {
-    match normalize_locale_code(code) {
-        "zh" => &[
-            "Noto Sans SC",
-            "Source Han Sans SC",
-            "HarmonyOS Sans SC",
-            "Microsoft YaHei UI",
-            "Segoe UI Variable Text",
-            "Segoe UI",
-        ],
-        "zh-TW" => &[
-            "Noto Sans TC",
-            "Noto Sans SC",
-            "Microsoft JhengHei UI",
-            "Source Han Sans SC",
-            "Microsoft YaHei UI",
-            "Segoe UI",
-        ],
-        "ja" => &[
-            "Yu Gothic UI",
-            "Meiryo UI",
-            "Noto Sans JP",
-            "Noto Sans SC",
-            "Segoe UI Variable Text",
-            "Segoe UI",
-        ],
-        "ko" => &[
-            "Malgun Gothic",
-            "Noto Sans KR",
-            "Noto Sans SC",
-            "Segoe UI Variable Text",
-            "Segoe UI",
-        ],
-        "ar" => &[
-            "Segoe UI",
-            "Tahoma",
-            "Segoe UI Variable Text",
-            "Arial",
-        ],
-        _ => &[
-            "Segoe UI Variable Text",
-            "Segoe UI",
-            "Noto Sans SC",
-            "Microsoft YaHei UI",
-        ],
-    }
+    t3k_i18n::resolve_ui_language(code).preferred_font_stack(false)
 }
 
 /// 阿语/越南语等含上下附加音标的文字适当放宽行高系数，彻底避免紧凑行中连写/音标截顶或重叠
+#[inline]
 pub fn locale_line_height_multiplier(code: &str) -> f32 {
-    match normalize_locale_code(code) {
-        "ar" => 1.15,
-        "vi" => 1.06,
-        _ => 1.0,
-    }
+    t3k_i18n::resolve_ui_language(code).line_height_multiplier()
 }
 
 /// 定位随安装目录/仓库内置的思源黑体 500 单文件字体（供 GPUI / Slint 共用）
@@ -761,9 +617,27 @@ mod tests {
         assert!(!light.dark);
         assert!(dark.dark);
         assert_eq!(light.accent.id, "violet");
+        assert_eq!(light.accent.primary, Rgba8::from_hex(0x7C3AED));
+        assert_eq!(dark.accent.primary, Rgba8::from_hex(0x8B5CF6));
         assert_ne!(light.window_bg, dark.window_bg);
-        assert_eq!(typography::MIN_FONT_WEIGHT, 500);
-        assert!(typography::MIN_FONT_SIZE_PX >= 12.0);
+        const { assert!(typography::MIN_FONT_WEIGHT == 500) };
+        const { assert!(typography::MIN_FONT_SIZE_PX >= 12.0) };
+
+        assert_eq!(
+            ACCENT_PRESET_IDS,
+            &["blue", "cyan", "amber", "mint", "coral", "violet"]
+        );
+        let mint_light = resolve_accent_palette("emerald", false);
+        let mint_dark = resolve_accent_palette("mint", true);
+        assert_eq!(mint_light.id, "mint");
+        assert_eq!(mint_light.primary, Rgba8::from_hex(0x059669));
+        assert_eq!(mint_dark.primary, Rgba8::from_hex(0x10B981));
+
+        let coral_light = resolve_accent_palette("rose", false);
+        let coral_dark = resolve_accent_palette("coral", true);
+        assert_eq!(coral_light.id, "coral");
+        assert_eq!(coral_light.primary, Rgba8::from_hex(0xE11D48));
+        assert_eq!(coral_dark.primary, Rgba8::from_hex(0xF43F5E));
     }
 
     #[test]
