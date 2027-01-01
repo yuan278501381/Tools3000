@@ -7,14 +7,15 @@
 # @t3k-e2e-id: v1-7-21-quicklook-stats-dupe
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 52
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Search, ui
-# @t3k-e2e-paths: src/core/stats/KeyPressRepeatFilter.h, src/core/stats/StatsManager.cpp, src/core/hotkey/KeyboardHook.cpp, src/core/utils/OfficeAndPdfPreview.cpp, src/ui/QuickLookOfficePdfWorker.cpp, src/ui/QuickLookVideoHost.cpp, src/ui/QuickLookPreviewHost.cpp, src/ui/QuickLookWindow.cpp, src/service/DuplicateFileEngine.h, src/service/MftParserQuery.cpp, src/service/main.cpp, src/ui_gpui/gpui_host/src/views/quicklook/native_media_host.rs, src/ui_gpui/gpui_host/src/views/stats_policy_bar.rs, src/ui_gpui/gpui_host/src/views/todo/backup_export.rs, scripts/test_v1_7_21_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-service, tools3000_gpui_host, t3k-media-worker, t3k-search, t3k-hooks
+# @t3k-e2e-paths: crates/t3k-search, crates/t3k-service, crates/t3k-hooks, crates/t3k-media-worker, crates/t3k-app, src/ui_gpui/gpui_host/src/views/quicklook, src/ui_gpui/gpui_host/src/views/stats_policy_bar.rs, src/ui_gpui/gpui_host/src/views/todo, scripts/test_v1_7_21_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 v1.7.21 重复文件检索(dupe:/sizedupe:)、搜索服务非法字节抗崩溃、QuickLook PPTX/PPT/MP4 预览与零句柄锁及零孤儿进程、键鼠统计连发默认过滤与本地独立停用闭环
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -28,10 +29,10 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译 Release。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BinDir = Split-Path -Parent $ExePath
@@ -242,9 +243,17 @@ function Get-IdleHotkeyText {
 }
 
 function Get-LogTextSafe([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "" }
+    $resolved = $Path
+    if (-not (Test-Path -LiteralPath $resolved)) {
+        $dir = Split-Path -Parent $resolved
+        if ($dir -and (Test-Path -LiteralPath $dir)) {
+            $fallback = Get-ChildItem -LiteralPath $dir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            if ($fallback) { $resolved = $fallback.FullName }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $resolved)) { return "" }
     try {
-        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.FileStream]::new($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         try {
             $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
             try { return $sr.ReadToEnd() } finally { $sr.Dispose() }
@@ -553,16 +562,20 @@ try {
     $psi1.FileName = $ExePath
     $psi1.WorkingDirectory = $BinDir
     $psi1.UseShellExecute = $false
-    $psi1.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi1.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
     $psi1.EnvironmentVariables["LOCALAPPDATA"] = $s1Local
     $psi1.EnvironmentVariables["APPDATA"] = $s1Roam
+    $psi1.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi1.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $s1Data
     $psi1.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $s1Data
+    $psi1.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi1.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi1.EnvironmentVariables["TOOLS3000_TEST_ONLY_DRIVE"] = $corpusDrive
     $psi1.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $proc1 = [System.Diagnostics.Process]::Start($psi1)
     [void]$activeProcs.Add($proc1)
 
-    $s1LogPath = Join-Path $s1Logs "tools3000.log"
+    $s1LogPath = Join-Path $s1Logs ("{0}_host.log" -f $Namespace)
     $searchHkId = -1
     for ($i = 0; $i -lt 40; $i++) {
         $lt = Get-LogTextSafe $s1LogPath
@@ -678,10 +691,14 @@ try {
     $psi2.FileName = $ExePath
     $psi2.WorkingDirectory = $BinDir
     $psi2.UseShellExecute = $false
-    $psi2.Arguments = "--no-elevate --lifecycle-test-instance --quicklook `"$pptxPath`""
+    $psi2.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace --quicklook `"$pptxPath`""
     $psi2.EnvironmentVariables["LOCALAPPDATA"] = $s2Local
     $psi2.EnvironmentVariables["APPDATA"] = $s2Roam
+    $psi2.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi2.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $s2Data
     $psi2.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $s2Data
+    $psi2.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi2.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi2.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $proc2 = [System.Diagnostics.Process]::Start($psi2)
     [void]$activeProcs.Add($proc2)
@@ -745,7 +762,7 @@ try {
     Assert-ZeroExclusiveFileLock -Path $pptxPath
     Assert-ZeroExclusiveFileLock -Path $pptPath
     Assert-ZeroExclusiveFileLock -Path $mp4Path
-    $s2LogText = Get-LogTextSafe (Join-Path $s2Logs "tools3000.log")
+    $s2LogText = Get-LogTextSafe (Join-Path $s2Logs ("{0}_host.log" -f $Namespace))
     if ($s2LogText -match '\[critical\]|\[FATAL\]') {
         $critLines = ($s2LogText -split "`r?`n" | Where-Object { $_ -match '\[critical\]|\[FATAL\]' }) -join "`n"
         throw "[3/4] QuickLook 日志中发现 CRITICAL/FATAL 级异常:`n$critLines"
@@ -779,10 +796,14 @@ try {
     $psi4a.FileName = $ExePath
     $psi4a.WorkingDirectory = $BinDir
     $psi4a.UseShellExecute = $false
-    $psi4a.Arguments = "--no-elevate --lifecycle-test-instance"
+    $psi4a.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace"
     $psi4a.EnvironmentVariables["LOCALAPPDATA"] = $s4aLocal
     $psi4a.EnvironmentVariables["APPDATA"] = $s4aRoam
+    $psi4a.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi4a.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $s4aData
     $psi4a.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $s4aData
+    $psi4a.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi4a.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi4a.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $psi4a.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
     $proc4a = [System.Diagnostics.Process]::Start($psi4a)
@@ -791,8 +812,8 @@ try {
     # 等待键盘钩子安装完成
     $hookReady = $false
     for ($i = 0; $i -lt 50; $i++) {
-        $lt = Get-LogTextSafe (Join-Path $s4aLogs "tools3000.log")
-        if ($lt -match "键盘钩子|KeyboardHook|按键统计管理器初始化成功") {
+        $lt = Get-LogTextSafe (Join-Path $s4aLogs ("{0}_host.log" -f $Namespace))
+        if ($lt -match "键盘钩子|KeyboardHook|按键统计管理器初始化成功|全局独立高优先级输入线程已启动[^\r\n]*kb_hook=true") {
             $msgCheck = [V1721E2EWin32]::FindMessageWindowForPid([uint32]$proc4a.Id)
             if ($msgCheck -ne [IntPtr]::Zero) { $hookReady = $true; break }
         }
@@ -846,10 +867,14 @@ try {
     $psi4b.FileName = $ExePath
     $psi4b.WorkingDirectory = $BinDir
     $psi4b.UseShellExecute = $false
-    $psi4b.Arguments = "--no-elevate --lifecycle-test-instance"
+    $psi4b.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace"
     $psi4b.EnvironmentVariables["LOCALAPPDATA"] = $s4bLocal
     $psi4b.EnvironmentVariables["APPDATA"] = $s4bRoam
+    $psi4b.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi4b.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $s4bData
     $psi4b.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $s4bData
+    $psi4b.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi4b.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi4b.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $psi4b.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
     $proc4b = [System.Diagnostics.Process]::Start($psi4b)

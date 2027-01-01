@@ -37,12 +37,18 @@ import worker, {
   extractPrefIncrements,
   applyStatMutationsInD1,
   resolveTrustedR2PublicOrigin,
+  resolveCnbMirrorConfig,
+  resolveEdgeRegionHint,
+  shouldAttemptCnbRedirect,
+  isTrustedCnbProbeLocation,
   parseDownloadMirrorRequest,
   handleReleaseAssetMirror,
   sanitizeReleasePayload,
   parseTagFromReleaseRedirect,
   buildReleasePayloadFromChecksums,
   timingSafeEqualStr,
+  timingSafeEqualSha256,
+  isStatsWriteEnabled,
   aggregateStatsRows,
   renderDashboardHtml,
   sha256HexUtf8,
@@ -51,7 +57,10 @@ import worker, {
   redactFeedbackTextServerFallback,
   FEEDBACK_STATUS_MAX_IDS,
   FEEDBACK_STATUS_CACHE_TTL_SEC,
+  FEEDBACK_STATUS_NEGATIVE_CACHE_TTL_SEC,
   FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC,
+  FEEDBACK_STATUS_FRESH_COOLDOWN_SEC,
+  FEEDBACK_STATUS_MAX_FRESH_IDS,
   parseFeedbackStatusIds,
   summarizeFeedbackReplyBody,
   pickLatestHumanReply,
@@ -177,10 +186,18 @@ test('sanitizeReleasePayload strips untrusted URLs and path-traversal asset name
   assert.ok(fromSums.assets.some((a) => a.name === 'SHA256SUMS.txt.sig'));
 });
 
-test('timingSafeEqualStr and stats dashboard rendering behave securely and without emojis', () => {
+test('timingSafeEqualStr, timingSafeEqualSha256 and stats dashboard rendering behave securely and without emojis', async () => {
   assert.equal(timingSafeEqualStr('secret-123', 'secret-123'), true);
   assert.equal(timingSafeEqualStr('secret-123', 'secret-124'), false);
+  assert.equal(timingSafeEqualStr('short', 'much-longer-secret'), false);
   assert.equal(timingSafeEqualStr('', ''), false);
+
+  assert.equal(await timingSafeEqualSha256('secret-123', 'secret-123'), true);
+  assert.equal(await timingSafeEqualSha256('secret-123', 'secret-124'), false);
+  assert.equal(await timingSafeEqualSha256('short', 'much-longer-secret'), false);
+  assert.equal(await timingSafeEqualSha256('much-longer-secret', 'short'), false);
+  assert.equal(await timingSafeEqualSha256('', 'secret-123'), false);
+  assert.equal(await timingSafeEqualSha256('', ''), false);
 
   const now = new Date('2026-11-29T05:00:00Z');
   const stats = aggregateStatsRows([
@@ -1927,6 +1944,193 @@ test('handleReleaseAssetMirror streams GET/HEAD/Range from GitHub and isolates d
   assert.equal(dlStatsBlocked.status, 404);
 });
 
+test('handleReleaseAssetMirror redirects CN binary assets to CNB with Edge Cache probe and keeps manifests direct', async () => {
+  const cacheStore = new Map();
+  const fakeCache = {
+    async match(req) {
+      const hit = cacheStore.get(req.url);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req, resp) {
+      cacheStore.set(req.url, resp.clone());
+    },
+  };
+
+  let cnbProbeCount = 0;
+  let githubCalls = 0;
+  const fakeFetch = async (url, init) => {
+    if (url.startsWith('https://cnb.cool/')) {
+      cnbProbeCount += 1;
+      assert.equal(init.method, 'HEAD');
+      if (url.includes('v1.7.25')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://cos.ap-shanghai.myqcloud.com/t3k/Tools3000-v1.7.25-Setup.exe' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }
+    githubCalls += 1;
+    return new Response('GITHUB_FALLBACK_BYTES', {
+      status: 200,
+      headers: { 'content-length': '21', 'accept-ranges': 'bytes' },
+    });
+  };
+
+  const cnbEnv = {
+    CNB_MIRROR_REPO: 'yuan278501381/Tools3000',
+    CNB_REDIRECT_ENABLED: 'true',
+  };
+
+  // 1. CN 请求大文件 .exe 首次探测 CNB 命中 -> 返回 302 并写入 Edge Cache
+  const cnExeReq1 = new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe', {
+    method: 'GET',
+    headers: { 'cf-ipcountry': 'CN' },
+  });
+  const resp1 = await handleReleaseAssetMirror(
+    cnExeReq1,
+    '/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(resp1.status, 302);
+  assert.equal(
+    resp1.headers.get('location'),
+    'https://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.25/Tools3000-v1.7.25-Setup.exe'
+  );
+  assert.equal(resp1.headers.get('x-tools3000-mirror'), 'cnb-cn-redirect');
+  assert.equal(resp1.headers.get('cache-control'), 'private, no-store');
+  assert.equal(resp1.headers.get('vary'), 'CF-IPCountry');
+  assert.equal(cnbProbeCount, 1);
+  assert.equal(githubCalls, 0);
+
+  // 2. 第二次 CN 同文件请求直接命中 Edge Cache，不再发 HEAD 探活（0ms 决策）
+  const resp2 = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'CN' },
+    }),
+    '/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(resp2.status, 302);
+  assert.equal(cnbProbeCount, 1);
+
+  // 3. 小文件 SHA256SUMS.txt 与 .sig 绝不做 302，保持 CF 200 直吐（保老客户端 3.5s 验签稳健）
+  const manifestResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.25/SHA256SUMS.txt.sig', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'CN' },
+    }),
+    '/releases/v1.7.25/SHA256SUMS.txt.sig',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(manifestResp.status, 200);
+  assert.equal(manifestResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(githubCalls, 1);
+
+  // 4. 非中国大陆请求（如 US）直接走 CF 流式代理，不跳转 CNB
+  const usResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'US' },
+    }),
+    '/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(usResp.status, 200);
+  assert.equal(usResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(githubCalls, 2);
+
+  // 5. CNB 尚未同步（404）时自动无缝回退 CF 流式代理，不向客户端暴露 404
+  const unsyncedResp = await handleReleaseAssetMirror(
+    new Request('https://dl.tools3000.org/releases/v1.7.26/Tools3000-v1.7.26-Setup.exe', {
+      method: 'GET',
+      headers: { 'cf-ipcountry': 'CN' },
+    }),
+    '/releases/v1.7.26/Tools3000-v1.7.26-Setup.exe',
+    cnbEnv,
+    { waitUntil(p) { return p; } },
+    fakeFetch,
+    fakeCache
+  );
+  assert.equal(unsyncedResp.status, 200);
+  assert.equal(unsyncedResp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+  assert.equal(cnbProbeCount, 2);
+  assert.equal(githubCalls, 3);
+
+  // 6. 关闭一键回滚开关 CNB_REDIRECT_ENABLED=false 或非法仓库白名单 -> 立即停用 302
+  assert.equal(resolveCnbMirrorConfig({ CNB_REDIRECT_ENABLED: 'false', CNB_MIRROR_REPO: 'yuan278501381/Tools3000' }).enabled, false);
+  assert.equal(resolveCnbMirrorConfig({ CNB_REDIRECT_ENABLED: 'true', CNB_MIRROR_REPO: 'evil/repo' }).enabled, false);
+  assert.equal(
+    shouldAttemptCnbRedirect(
+      new Request('https://dl.tools3000.org/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe?mirror=cf', {
+        headers: { 'cf-ipcountry': 'CN' },
+      }),
+      parseDownloadMirrorRequest('/releases/v1.7.25/Tools3000-v1.7.25-Setup.exe'),
+      resolveCnbMirrorConfig(cnbEnv)
+    ),
+    false
+  );
+
+  // 7. 港澳台与全球非 CN 地区一律返回 global 区域提示，绝不误导流至 CNB
+  assert.equal(resolveEdgeRegionHint(new Request('https://api.tools3000.org/v1/latest', { headers: { 'cf-ipcountry': 'CN' } })), 'cn');
+  for (const code of ['US', 'JP', 'DE', 'HK', 'TW', 'SG', '']) {
+    const req = code
+      ? new Request('https://api.tools3000.org/v1/latest', { headers: { 'cf-ipcountry': code } })
+      : new Request('https://api.tools3000.org/v1/latest');
+    assert.equal(resolveEdgeRegionHint(req), 'global');
+  }
+
+  // 8. P2-CLD-1: CNB 探活必须拒绝不可信跳转域、/login /auth 风控页及 200 HTML / 零字节响应，且不污染 hit 缓存
+  assert.equal(isTrustedCnbProbeLocation('https://cos.ap-shanghai.myqcloud.com/t3k/a.exe'), true);
+  assert.equal(isTrustedCnbProbeLocation('https://dl.cnb.cool/releases/a.exe'), true);
+  assert.equal(isTrustedCnbProbeLocation('https://cnb.cool/yuan278501381/Tools3000/-/releases/download/v1.7.26/a.exe'), true);
+  assert.equal(isTrustedCnbProbeLocation('https://evil.example/payload.exe'), false);
+  assert.equal(isTrustedCnbProbeLocation('https://cnb.cool/login?next=/foo'), false);
+  assert.equal(isTrustedCnbProbeLocation('https://cnb.cool/auth/oauth'), false);
+  assert.equal(isTrustedCnbProbeLocation('https://cnb.cool/error.html'), false);
+  assert.equal(isTrustedCnbProbeLocation('http://cos.ap-shanghai.myqcloud.com/a.exe'), false);
+
+  for (const [tag, fakeHead] of [
+    ['v1.7.90', () => new Response(null, { status: 302, headers: { location: 'https://evil.example/Tools3000-Setup.exe' } })],
+    ['v1.7.91', () => new Response(null, { status: 307, headers: { location: 'https://cnb.cool/login?redirect=1' } })],
+    ['v1.7.92', () => new Response(null, { status: 200, headers: { 'content-type': 'application/octet-stream', 'content-length': '0' } })],
+    ['v1.7.93', () => new Response('<html>gate</html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': '17' } })],
+  ]) {
+    const resp = await handleReleaseAssetMirror(
+      new Request(`https://dl.tools3000.org/releases/${tag}/Tools3000-${tag}-Setup.exe`, {
+        method: 'GET',
+        headers: { 'cf-ipcountry': 'CN' },
+      }),
+      `/releases/${tag}/Tools3000-${tag}-Setup.exe`,
+      cnbEnv,
+      { waitUntil(p) { return p; } },
+      async (url) => {
+        if (url.startsWith('https://cnb.cool/')) {
+          return fakeHead();
+        }
+        return new Response('GITHUB_FALLBACK', { status: 200, headers: { 'content-length': '15' } });
+      },
+      fakeCache
+    );
+    assert.equal(resp.status, 200, `Expected GitHub fallback for ${tag}`);
+    assert.equal(resp.headers.get('x-tools3000-mirror'), 'cf-worker-stream');
+    assert.equal(cacheStore.has(`https://dl.tools3000.org/__internal/cnb-probe/yuan278501381%2FTools3000/${tag}/Tools3000-${tag}-Setup.exe`), false);
+  }
+});
+
 test('GET /v1/public-stats exposes officialLatestVersion from D1 release_cache so rogue versions cannot hijack latest badge', async () => {
   const mockDb = {
     prepare(sql) {
@@ -2216,8 +2420,8 @@ test('GET /v1/feedback/status supports ?fresh=1 and Cache-Control: no-cache to b
   };
 
   try {
-    const mainKey = 'https://api.tools3000.org/__internal/feedback-status-v1?ids=497';
-    const freshKey = 'https://api.tools3000.org/__internal/feedback-status-fresh-v1?ids=497';
+    const mainKey = 'https://api.tools3000.org/__internal/feedback-issue-v1/497';
+    const freshKey = 'https://api.tools3000.org/__internal/feedback-issue-fresh-v1/497';
 
     // 1. 首次普通请求：命中 GitHub (open/0 评论)，仅写主 300s 缓存键，不污染 fresh 键
     const req1 = new Request('https://api.tools3000.org/v1/feedback/status?ids=497');
@@ -2245,15 +2449,15 @@ test('GET /v1/feedback/status supports ?fresh=1 and Cache-Control: no-cache to b
     const respFresh1 = await handleFeedbackStatusGet(reqFresh1, new URL(reqFresh1.url), {}, ctx, fakeFetch);
     await flushWaitUntils();
     assert.equal(respFresh1.status, 200);
-    assert.equal(respFresh1.headers.get('cache-control'), `public, max-age=${FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC}`);
+    assert.equal(respFresh1.headers.get('cache-control'), `public, max-age=${FEEDBACK_STATUS_FRESH_COOLDOWN_SEC}`);
     const bodyFresh1 = await respFresh1.json();
-    assert.equal(bodyFresh1.cacheTtlSeconds, FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC);
+    assert.equal(bodyFresh1.cacheTtlSeconds, FEEDBACK_STATUS_FRESH_COOLDOWN_SEC);
     assert.equal(bodyFresh1.items['497'].state, 'closed');
     assert.equal(bodyFresh1.items['497'].stateReason, 'not_planned');
     assert.equal(bodyFresh1.items['497'].latestReplyAuthor, 'yuan278501381');
     assert.ok(bodyFresh1.items['497'].latestReplyBody.includes('暂不计划'));
     assert.equal(upstreamCalls, 3); // issue + comments
-    assert.equal(cacheStore.get(freshKey)?.maxAge, FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC);
+    assert.equal(cacheStore.get(freshKey)?.maxAge, FEEDBACK_STATUS_FRESH_COOLDOWN_SEC);
     assert.equal(cacheStore.get(mainKey)?.maxAge, FEEDBACK_STATUS_CACHE_TTL_SEC);
 
     // 4. 10 秒防刷窗口内连续 ?fresh=1 命中防刷微缓存，不消耗 GitHub Token
@@ -2274,7 +2478,7 @@ test('GET /v1/feedback/status supports ?fresh=1 and Cache-Control: no-cache to b
 
     // 6. 超过 10s 防刷窗口后，仅凭 Cache-Control: no-cache 同样绕过主 300s 缓存实时拉取最新状态
     phase = 'reopened';
-    nowSec += FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC + 1;
+    nowSec += FEEDBACK_STATUS_FRESH_COOLDOWN_SEC + 1;
     const reqNoCache = new Request('https://api.tools3000.org/v1/feedback/status?ids=497', {
       headers: { 'Cache-Control': 'no-cache' },
     });
@@ -3723,4 +3927,430 @@ test('POST /v1/feedback auto-appends deduplicated "beta" label for prerelease en
     globalThis.fetch = origFetch;
   }
   await Promise.all(pending);
+});
+
+test('STATS_WRITE_ENABLED kill-switch skips D1 stat_counters writes across all 4 slots while /v1/latest still serves metadata', async () => {
+  assert.equal(isStatsWriteEnabled({}), true);
+  assert.equal(isStatsWriteEnabled({ STATS_WRITE_ENABLED: 'true' }), true);
+  assert.equal(isStatsWriteEnabled({ STATS_WRITE_ENABLED: '1' }), true);
+  assert.equal(isStatsWriteEnabled({ STATS_WRITE_ENABLED: 'false' }), false);
+  assert.equal(isStatsWriteEnabled({ STATS_WRITE_ENABLED: 'FALSE' }), false);
+  assert.equal(isStatsWriteEnabled({ STATS_WRITE_ENABLED: '0' }), false);
+  assert.equal(isStatsWriteEnabled({ STATS_WRITE_ENABLED: false }), false);
+
+  const cachedRelease = JSON.stringify({
+    tag_name: 'v1.7.26',
+    name: 'Tools3000 v1.7.26',
+    html_url: 'https://github.com/yuan278501381/Tools3000/releases/tag/v1.7.26',
+    body: 'Stable release',
+    published_at: '2026-12-26T00:00:00Z',
+    gateway: 'tools3000-api',
+    assets: [],
+  });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const statWrites = [];
+  const mockDb = {
+    prepare(sql) {
+      return {
+        bind(...params) {
+          return {
+            _sql: sql,
+            _params: params,
+            async first() {
+              if (sql.includes('FROM release_cache')) {
+                return { payload: cachedRelease, etag: '"e26"', updated_at: nowSec };
+              }
+              return null;
+            },
+          };
+        },
+      };
+    },
+    async batch(stmts) {
+      statWrites.push(...stmts);
+    },
+  };
+
+  for (const disabledVal of ['false', '0']) {
+    const pending = [];
+    const ctx = { waitUntil(p) { pending.push(p); } };
+    const env = { STATS_DB: mockDb, STATS_WRITE_ENABLED: disabledVal };
+
+    const latestResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/latest?v=1.7.26&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1'),
+      env,
+      ctx
+    );
+    assert.equal(latestResp.status, 200);
+    const latestJson = await latestResp.json();
+    assert.equal(latestJson.tag_name, 'v1.7.26');
+
+    const envResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/env?s=ssd&m=2&dpi=100&ram=16&th=dark&adm=0'),
+      env,
+      ctx
+    );
+    assert.equal(envResp.status, 200);
+
+    const modResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/mod?f=cap,sch&ocr=winml_gpu&idx=lt500k&c=6'),
+      env,
+      ctx
+    );
+    assert.equal(modResp.status, 200);
+
+    const prefResp = await worker.fetch(
+      new Request('https://api.tools3000.org/v1/pref?sh=files&cp=toolbar&sw=0&tm=free&sm=trim&rg=cn'),
+      env,
+      ctx
+    );
+    assert.equal(prefResp.status, 200);
+
+    await Promise.all(pending);
+  }
+  assert.equal(statWrites.length, 0);
+});
+
+test('extractStatMutations rejects high-entropy SemVer segment explosion and leading zeros', () => {
+  const now = new Date('2026-12-26T00:00:00Z');
+  for (const badVer of [
+    '1.999.999',
+    '1.100.0',
+    '1.2.300',
+    '1.2.3-beta.100',
+    '01.2.3',
+    '1.02.3',
+    '1.2.03',
+    '1.2.3-alpha.01',
+    '1.2.3-' + 'a'.repeat(40),
+  ]) {
+    assert.deepEqual(
+      extractStatMutations(
+        new URLSearchParams(`v=${encodeURIComponent(badVer)}&a=x64&o=w11&l=zh&p=setup&d=1&w=1&m=1`),
+        now
+      ),
+      { increments: [], decrements: [] },
+      `Expected rejection for ${badVer}`
+    );
+    assert.deepEqual(
+      extractStatMutations(
+        new URLSearchParams(`v=1.7.26&pv=${encodeURIComponent(badVer)}&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1`),
+        now
+      ),
+      { increments: [], decrements: [] },
+      `Expected rejection for pv=${badVer}`
+    );
+  }
+});
+
+test('POST /v1/feedback validates content-length, JSON, and payload structure BEFORE touching D1 (0 D1 writes on invalid inputs)', async () => {
+  let d1Touches = 0;
+  const trackingDb = {
+    prepare() {
+      d1Touches += 1;
+      return {
+        bind() {
+          return {
+            async run() { d1Touches += 1; return { meta: { changes: 1 } }; },
+            async first() { d1Touches += 1; return null; },
+            async all() { d1Touches += 1; return { results: [] }; },
+          };
+        },
+      };
+    },
+    async batch() {
+      d1Touches += 1;
+      return [];
+    },
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const env = { STATS_DB: trackingDb, FEEDBACK_GITHUB_TOKEN: 'ghp_test_token' };
+  const ctx = { waitUntil() {} };
+
+  // 1. Invalid JSON with valid PoW -> 400 invalid_json, 0 D1 writes/reads
+  const ch1 = `t3k-${nowSec}`;
+  const nc1 = await solvePow(ch1, 4);
+  const badJsonResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tools3000-pow-challenge': ch1,
+        'x-tools3000-pow-nonce': nc1,
+      },
+      body: '{not-valid-json',
+    }),
+    env,
+    ctx
+  );
+  assert.equal(badJsonResp.status, 400);
+  assert.deepEqual(await badJsonResp.json(), { ok: false, error: 'invalid_json' });
+  assert.equal(d1Touches, 0);
+
+  // 2. Invalid payload structure (bad type / missing title / forged image magic) with valid PoW -> 400, 0 D1 writes/reads
+  const ch2 = `t3k-${nowSec - 1}`;
+  const nc2 = await solvePow(ch2, 4);
+  const badTypeResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tools3000-pow-challenge': ch2,
+        'x-tools3000-pow-nonce': nc2,
+      },
+      body: JSON.stringify({ type: 'invalid_kind', title: 'hi' }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(badTypeResp.status, 400);
+  assert.deepEqual(await badTypeResp.json(), { ok: false, error: 'invalid_type' });
+  assert.equal(d1Touches, 0);
+
+  const ch3 = `t3k-${nowSec - 2}`;
+  const nc3 = await solvePow(ch3, 4);
+  const forgedImgResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-tools3000-pow-challenge': ch3,
+        'x-tools3000-pow-nonce': nc3,
+      },
+      body: JSON.stringify({
+        type: 'bug',
+        title: 'Forged png should cause zero D1 writes',
+        screenshots: [{ name: 'bad.png', dataUri: `data:image/png;base64,${Buffer.from('plain text').toString('base64')}` }],
+      }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(forgedImgResp.status, 400);
+  assert.deepEqual(await forgedImgResp.json(), { ok: false, error: 'invalid_screenshot_magic' });
+  assert.equal(d1Touches, 0);
+
+  // 3. Declared oversized Content-Length -> 413 payload_too_large, 0 D1 writes/reads
+  const ch4 = `t3k-${nowSec - 3}`;
+  const nc4 = await solvePow(ch4, 4);
+  const bigHeaderResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/feedback', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(FEEDBACK_MAX_BODY_BYTES + 1024),
+        'x-tools3000-pow-challenge': ch4,
+        'x-tools3000-pow-nonce': nc4,
+      },
+      body: '{}',
+    }),
+    env,
+    ctx
+  );
+  assert.equal(bigHeaderResp.status, 413);
+  assert.deepEqual(await bigHeaderResp.json(), { ok: false, error: 'payload_too_large' });
+  assert.equal(d1Touches, 0);
+});
+
+test('GET /v1/feedback/status uses per-Issue caching, 60s negative cache for 404/410, and blocks fresh=1/no-cache bypass when ids.length > 5', async () => {
+  let nowSec = 1_766_600_000;
+  const cacheStore = new Map();
+  const pendingWaitUntils = [];
+  const flushWaitUntils = async () => {
+    while (pendingWaitUntils.length > 0) {
+      await Promise.all(pendingWaitUntils.splice(0));
+    }
+  };
+  const ctx = {
+    waitUntil(p) {
+      pendingWaitUntils.push(Promise.resolve(p));
+    },
+  };
+
+  const fetchedIds = [];
+  const fakeFetch = async (url) => {
+    const m = /\/issues\/(\d+)$/.exec(String(url));
+    if (!m) return new Response('Not Found', { status: 404 });
+    const id = Number(m[1]);
+    fetchedIds.push(id);
+    if (id === 4041) return new Response('Not Found', { status: 404 });
+    if (id === 4101) return new Response('Gone', { status: 410 });
+    return new Response(JSON.stringify({
+      number: id,
+      state: 'open',
+      title: `Issue #${id}`,
+      html_url: `https://github.com/yuan278501381/Tools3000/issues/${id}`,
+      labels: [],
+      comments: 0,
+      updated_at: '2026-12-26T00:00:00Z',
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  const origCaches = globalThis.caches;
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const entry = cacheStore.get(req.url);
+        if (!entry) return undefined;
+        if (nowSec >= entry.expiresAt) {
+          cacheStore.delete(req.url);
+          return undefined;
+        }
+        return entry.response.clone();
+      },
+      async put(req, resp) {
+        const cc = resp.headers.get('cache-control') || '';
+        const m = /max-age=(\d+)/i.exec(cc);
+        const maxAge = m ? Number.parseInt(m[1], 10) : 0;
+        cacheStore.set(req.url, {
+          response: resp.clone(),
+          maxAge,
+          expiresAt: nowSec + maxAge,
+        });
+      },
+    },
+  };
+
+  try {
+    // 1. Fetch 101 and 4041 -> 101 cached 300s, 4041 negative-cached 60s
+    const r1 = new Request('https://api.tools3000.org/v1/feedback/status?ids=101,4041');
+    const resp1 = await handleFeedbackStatusGet(r1, new URL(r1.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.equal(resp1.status, 200);
+    assert.deepEqual(Object.keys((await resp1.json()).items), ['101']);
+    assert.deepEqual(fetchedIds.sort((a, b) => a - b), [101, 4041]);
+    assert.equal(cacheStore.get('https://api.tools3000.org/__internal/feedback-issue-v1/101')?.maxAge, FEEDBACK_STATUS_CACHE_TTL_SEC);
+    assert.equal(cacheStore.get('https://api.tools3000.org/__internal/feedback-issue-v1/4041')?.maxAge, FEEDBACK_STATUS_NEGATIVE_CACHE_TTL_SEC);
+
+    // 2. Requesting ids=101,102,4041,4101 only fetches missed IDs [102, 4101] (101 & 4041 served from per-Issue cache!)
+    fetchedIds.length = 0;
+    const r2 = new Request('https://api.tools3000.org/v1/feedback/status?ids=101,102,4041,4101');
+    const resp2 = await handleFeedbackStatusGet(r2, new URL(r2.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.equal(resp2.status, 200);
+    const body2 = await resp2.json();
+    assert.deepEqual(Object.keys(body2.items).sort(), ['101', '102']);
+    assert.deepEqual(fetchedIds.sort((a, b) => a - b), [102, 4101]);
+    assert.equal(cacheStore.get('https://api.tools3000.org/__internal/feedback-issue-v1/4101')?.maxAge, FEEDBACK_STATUS_NEGATIVE_CACHE_TTL_SEC);
+
+    // 3. Re-querying 4041 and 4101 within 60s hits negative cache with 0 upstream calls
+    fetchedIds.length = 0;
+    nowSec += 30;
+    const r3 = new Request('https://api.tools3000.org/v1/feedback/status?ids=4041,4101');
+    const resp3 = await handleFeedbackStatusGet(r3, new URL(r3.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.equal(resp3.status, 200);
+    assert.deepEqual((await resp3.json()).items, {});
+    assert.deepEqual(fetchedIds, []);
+
+    // 4. After 60s negative cache expires, 4041 is re-checked while 101 (300s TTL) stays cached
+    nowSec += 35;
+    fetchedIds.length = 0;
+    const r4 = new Request('https://api.tools3000.org/v1/feedback/status?ids=101,4041');
+    await handleFeedbackStatusGet(r4, new URL(r4.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.deepEqual(fetchedIds, [4041]);
+
+    // 5. Populate issues 201..206 into main cache, then request ids=201,202,203,204,205,206 with ?fresh=1 or no-cache
+    //    Because ids.length (6) > FEEDBACK_STATUS_MAX_FRESH_IDS (5), fresh bypass MUST be rejected and fall back to main cache!
+    const rSeed = new Request('https://api.tools3000.org/v1/feedback/status?ids=201,202,203,204,205,206');
+    await handleFeedbackStatusGet(rSeed, new URL(rSeed.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+
+    fetchedIds.length = 0;
+    const rTooManyFresh = new Request('https://api.tools3000.org/v1/feedback/status?ids=201,202,203,204,205,206&fresh=1');
+    const respTooManyFresh = await handleFeedbackStatusGet(rTooManyFresh, new URL(rTooManyFresh.url), {}, ctx, fakeFetch);
+    await flushWaitUntils();
+    assert.equal(respTooManyFresh.status, 200);
+    const bodyTooManyFresh = await respTooManyFresh.json();
+    assert.equal(bodyTooManyFresh.cacheTtlSeconds, FEEDBACK_STATUS_CACHE_TTL_SEC);
+    assert.deepEqual(fetchedIds, []);
+    assert.equal(cacheStore.has('https://api.tools3000.org/__internal/feedback-issue-fresh-v1/201'), false);
+
+    const rTooManyNoCache = new Request('https://api.tools3000.org/v1/feedback/status?ids=201,202,203,204,205,206', {
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    const respTooManyNoCache = await handleFeedbackStatusGet(rTooManyNoCache, new URL(rTooManyNoCache.url), {}, ctx, fakeFetch);
+    assert.equal(respTooManyNoCache.status, 200);
+    assert.equal((await respTooManyNoCache.json()).cacheTtlSeconds, FEEDBACK_STATUS_CACHE_TTL_SEC);
+    assert.deepEqual(fetchedIds, []);
+    assert.equal(FEEDBACK_STATUS_MAX_FRESH_IDS, 5);
+  } finally {
+    globalThis.caches = origCaches;
+  }
+});
+
+test('Admin JSON and write endpoints strictly reject ?token= query param and accept only Authorization: Bearer', async () => {
+  const mockDb = {
+    prepare() {
+      return {
+        async all() { return { results: [] }; },
+        bind() {
+          return {
+            async first() { return null; },
+            async run() { return { success: true }; },
+          };
+        },
+      };
+    },
+  };
+  const env = { STATS_DB: mockDb, STATS_TOKEN: 'bearer-only-secret' };
+  const ctx = { waitUntil() {} };
+
+  // 1. POST /v1/admin/refresh-release?token=... -> 401
+  const refreshQueryResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/refresh-release?token=bearer-only-secret', {
+      method: 'POST',
+    }),
+    env,
+    ctx
+  );
+  assert.equal(refreshQueryResp.status, 401);
+
+  // 2. GET /v1/admin/rollout?token=... & POST /v1/admin/rollout?token=... -> 401
+  const rolloutGetQueryResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/rollout?token=bearer-only-secret'),
+    env,
+    ctx
+  );
+  assert.equal(rolloutGetQueryResp.status, 401);
+
+  const rolloutPostQueryResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/rollout?token=bearer-only-secret', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'clear' }),
+    }),
+    env,
+    ctx
+  );
+  assert.equal(rolloutPostQueryResp.status, 401);
+
+  // 3. GET /v1/stats?token=... -> 401 (Bearer-only for JSON API), while Bearer succeeds 200
+  const statsJsonQueryResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/stats?token=bearer-only-secret'),
+    env,
+    ctx
+  );
+  assert.equal(statsJsonQueryResp.status, 401);
+
+  const statsJsonBearerResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/stats', {
+      headers: { Authorization: 'Bearer bearer-only-secret' },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(statsJsonBearerResp.status, 200);
+
+  // 4. GET /v1/admin/rollout with Authorization: Bearer -> 200
+  const rolloutGetBearerResp = await worker.fetch(
+    new Request('https://api.tools3000.org/v1/admin/rollout', {
+      headers: { Authorization: 'Bearer bearer-only-secret' },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(rolloutGetBearerResp.status, 200);
 });

@@ -52,8 +52,8 @@ scripts/e2e/
 # @t3k-e2e-profile: capture-studio
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 46
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/MyFeature.cpp, scripts/e2e/specs/my-new-feature.e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-capture-grab
+# @t3k-e2e-paths: crates/t3k-capture-grab, crates/t3k-overlay-host, scripts/e2e/specs/my-new-feature.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: 一句话说明本 E2E 验证的核心业务闭环
 
@@ -84,9 +84,9 @@ node scripts/cat-tia/engine.mjs --mode plan --scope e2e
 # 2. 直接单跑某一个共享会话或多个指定 Spec
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/e2e/harness/Run-T3kE2ESession.ps1 `
   -SessionName capture-studio `
-  -ExePath build/bin/Release/Tools3000.exe `
+  -ExePath deploy_dist/Tools3000.exe `
   -SpecFiles scripts/e2e/specs/pin-autofit-border-and-guide.e2e.ps1,scripts/e2e/specs/pin-note-focus-avoidance.e2e.ps1
 
 # 3. 通过 CAT-TIA 引擎执行全量或缓存增量 E2E
-node scripts/cat-tia/engine.mjs --mode release --scope e2e --exe build/bin/Release/Tools3000.exe
+node scripts/cat-tia/engine.mjs --mode release --scope e2e --exe deploy_dist/Tools3000.exe
 ```

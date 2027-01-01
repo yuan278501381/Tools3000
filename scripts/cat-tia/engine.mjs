@@ -5,7 +5,7 @@
  * 统一服务开发态、AI 迭代态、deploy.ps1 与 release.ps1：
  *   - 同一业务内容指纹在同一工具链下永远只测一次；
  *   - 支持 smart / affected / release / full-nocache / status / prune / plan 七大模式；
- *   - 内置独立沙箱目录 (TOOLS3000_DATA_ROOT) + 只读 OCR 模型目录联接 + GTest 全量用例数学对账。
+ *   - 内置独立沙箱目录 (TOOLS3000_DATA_ROOT) + 纯 Rust 50 Crate 全量并发验证。
  */
 
 import crypto from 'node:crypto';
@@ -39,7 +39,6 @@ const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
 const RUST_WORKSPACE_TEST_TIMEOUT_MS = 600_000;
-const CI_CPP_UNIT_TIMEOUT_MS = 240_000;
 let rustWorkspaceSerialChain = Promise.resolve();
 
 function withRustWorkspaceLock(fn) {
@@ -47,9 +46,7 @@ function withRustWorkspaceLock(fn) {
   rustWorkspaceSerialChain = next.then(() => {}, () => {});
   return next;
 }
-const CI_HEARTBEAT_INTERVAL_MS = 15_000;
 const EXIT_PIPE_GRACE_MS = 1500;
-const GTEST_LIST_TIMEOUT_MS = 30_000;
 const TIMEOUT_DIAG_TAIL_LINES = 40;
 const STACK_DUMP_WAIT_MS = 4500;
 
@@ -329,147 +326,6 @@ function spawnCapture(
       });
     });
   });
-}
-
-function parseGtestEnabledList(exePath) {
-  const out = execFileSync(exePath, ['--gtest_list_tests'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-    maxBuffer: 16 * 1024 * 1024,
-    timeout: GTEST_LIST_TIMEOUT_MS,
-  });
-  const tests = [];
-  let suite = '';
-  for (const line of out.split(/\r?\n/)) {
-    const sm = line.match(/^(\S+)\.\s*(?:#.*)?$/);
-    if (sm) {
-      suite = sm[1];
-      continue;
-    }
-    const cm = line.match(/^\s+(\S+)/);
-    if (cm && suite) {
-      const caseName = cm[1].replace(/#.*$/, '').trim();
-      if (!suite.startsWith('DISABLED_') && !caseName.startsWith('DISABLED_')) {
-        tests.push(`${suite}.${caseName}`);
-      }
-    }
-  }
-  return tests;
-}
-
-function createSandboxDir(tag) {
-  const dir = path.join(
-    os.tmpdir(),
-    `tools3000_cattia_${tag.replace(/[^a-zA-Z0-9_-]/g, '_')}_${process.pid}_${crypto.randomBytes(3).toString('hex')}`
-  );
-  fs.mkdirSync(dir, { recursive: true });
-  const hostModels = path.join(process.env.LOCALAPPDATA || '', 'Tools3000', 'models');
-  if (hostModels && fs.existsSync(hostModels)) {
-    const juncPath = path.join(dir, 'models');
-    try {
-      fs.symlinkSync(hostModels, juncPath, 'junction');
-    } catch {
-      // 若无权限创建 junction，忽略并由单测按需降级
-    }
-  }
-  return dir;
-}
-
-function cleanupSandboxDir(dir) {
-  if (!dir || !fs.existsSync(dir)) return;
-  const juncPath = path.join(dir, 'models');
-  if (fs.existsSync(juncPath)) {
-    try { fs.rmdirSync(juncPath); } catch {}
-  }
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-}
-
-/**
- * 执行单个 C++ GTest 领域可执行文件（带独立沙箱 + 全量用例数学防漏对账）
- */
-async function executeCppUnit(unit) {
-  if (!fs.existsSync(unit.exePath)) {
-    return {
-      passed: false,
-      durationMs: 0,
-      passedCount: 0,
-      stdout: '',
-      stderr: `[ERROR] 找不到已编译的 C++ 测试可执行文件: ${unit.exePath}（请先编译目标 ${unit.targetName}）`,
-    };
-  }
-
-  let expectedTests;
-  try {
-    expectedTests = parseGtestEnabledList(unit.exePath);
-  } catch (err) {
-    return {
-      passed: false,
-      durationMs: 0,
-      passedCount: 0,
-      stdout: '',
-      stderr: `[ERROR] 列举 GTest 用例失败 (${unit.targetName}): ${err.message}`,
-    };
-  }
-
-  const sandboxDir = createSandboxDir(unit.domain);
-  const isCi = process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true';
-  const gtestArgs = isCi ? ['--gtest_print_time=1'] : ['--gtest_brief=1'];
-  const timeoutMs = isCi ? CI_CPP_UNIT_TIMEOUT_MS : DEFAULT_SPAWN_TIMEOUT_MS;
-  try {
-    const res = await spawnCapture(unit.exePath, gtestArgs, {
-      cwd: path.dirname(unit.exePath),
-      env: {
-        TOOLS3000_DATA_ROOT: sandboxDir,
-        TOOLS3000_TEST_MODE: '1',
-      },
-      timeoutMs,
-      heartbeatMs: isCi ? CI_HEARTBEAT_INTERVAL_MS : 0,
-      onHeartbeat: isCi
-        ? (elapsedMs, activeTest) => {
-            const sec = Math.round(elapsedMs / 1000);
-            const cur = activeTest ? ` | active=${activeTest}` : '';
-            console.log(`[WAIT]      ${unit.id.padEnd(28)} (elapsed=${sec}s${cur})`);
-          }
-        : null,
-    });
-
-    const ranMatch = res.stdout.match(/\[==========\]\s+(\d+)\s+tests?\s+from\s+\d+\s+test\s+suites?\s+ran/);
-    const ranCount = ranMatch ? Number(ranMatch[1]) : 0;
-
-    if (res.code !== 0) {
-      return {
-        passed: false,
-        durationMs: res.durationMs,
-        passedCount: ranCount,
-        expectedCount: expectedTests.length,
-        stdout: res.stdout,
-        stderr: res.stderr,
-      };
-    }
-
-    if (expectedTests.length > 0 && ranCount !== expectedTests.length) {
-      return {
-        passed: false,
-        durationMs: res.durationMs,
-        passedCount: ranCount,
-        expectedCount: expectedTests.length,
-        stdout: res.stdout,
-        stderr: `${res.stderr}\n[ERROR] GTest 数学防漏守卫触发 (${unit.targetName}): 实际运行 ${ranCount} != 预期 ${expectedTests.length}`,
-      };
-    }
-
-    return {
-      passed: true,
-      durationMs: res.durationMs,
-      passedCount: ranCount,
-      expectedCount: expectedTests.length,
-      stdout: res.stdout,
-      stderr: res.stderr,
-    };
-  } finally {
-    cleanupSandboxDir(sandboxDir);
-  }
 }
 
 async function executeRustUnit(unit, { arch, projectRoot }) {
@@ -1130,7 +986,6 @@ async function main() {
         resourcePool: u.resourcePool,
         e2eSession: u.e2eSession || null,
         inputFileCount: u.inputFiles.length,
-        tlogMode: u.tlogMode || null,
       })),
     };
     if (opts.json) {
@@ -1141,9 +996,7 @@ async function main() {
       console.log(`[INFO] [CAT-TIA] 环境指纹: ${envFp.baseEnvKey} (Arch=${opts.arch}, Config=${opts.config}, OcrModels=${envFp.ocrModelsFingerprint})`);
       console.log(`[INFO] [CAT-TIA] 自发现测试单元 (${units.length} 个):`);
       for (const u of units) {
-        const extra = u.tlogMode
-          ? ` [${u.tlogMode}]`
-          : (u.e2eSession ? ` [session=${u.e2eSession}]` : '');
+        const extra = u.e2eSession ? ` [session=${u.e2eSession}]` : '';
         console.log(`  - ${u.id.padEnd(28)} kind=${u.kind.padEnd(11)} pool=${u.resourcePool.padEnd(17)} files=${u.inputFiles.length}${extra}`);
       }
     }
@@ -1290,7 +1143,6 @@ async function main() {
       action: p.action,
       digest: p.digest.slice(0, 12),
       fileCount: p.fileCount,
-      tlogMode: p.unit.tlogMode || null,
     })),
   });
 
@@ -1316,7 +1168,6 @@ async function main() {
         e2eSession: e.unit.e2eSession || null,
         digest: e.digest.slice(0, 12),
         fileCount: e.fileCount,
-        tlogMode: e.unit.tlogMode || null,
         cachedPassedCount: e.receipt?.passedCount ?? null,
         cachedAgeMs: e.receipt?.ageMs ?? null,
       })),
@@ -1441,9 +1292,7 @@ async function main() {
         console.log(`[START]     ${u.id.padEnd(28)} (pool=${u.resourcePool})`);
       }
       let result;
-      if (u.kind === 'cpp') {
-        result = await executeCppUnit(u);
-      } else if (u.kind === 'rust') {
+      if (u.kind === 'rust') {
         result = await executeRustUnit(u, { arch: opts.arch, projectRoot: opts.projectRoot });
       } else if (u.kind === 'static-gate') {
         result = await executeStaticGateUnit(u, { projectRoot: opts.projectRoot });
@@ -1466,7 +1315,6 @@ async function main() {
           gitHead,
           meta: {
             kind: u.kind,
-            tlogMode: u.tlogMode || null,
           },
         });
       }
@@ -1510,18 +1358,6 @@ async function main() {
   const totalWallMs = Date.now() - wallStart;
   const totalSavedMs = hits.reduce((acc, e) => acc + (e.receipt.durationMs || 0), 0);
 
-  let cppVerifiedTests = 0;
-  for (const e of hits) {
-    if (e.unit.kind === 'cpp' && typeof e.receipt.passedCount === 'number') {
-      cppVerifiedTests += e.receipt.passedCount;
-    }
-  }
-  for (const r of flatResults) {
-    if (r?.entry?.unit?.kind === 'cpp' && r.passed && typeof r.passedCount === 'number') {
-      cppVerifiedTests += r.passedCount;
-    }
-  }
-
   const summary = {
     passed: failed.length === 0,
     mode: opts.mode,
@@ -1533,7 +1369,6 @@ async function main() {
     executed: toRun.length,
     failedCount: failed.length,
     failedUnits: failed.map((f) => f?.entry?.unit?.id || 'unknown'),
-    cppVerifiedTests,
     savedMs: totalSavedMs,
     wallMs: totalWallMs,
   };
@@ -1541,9 +1376,8 @@ async function main() {
   if (opts.json) {
     console.log(JSON.stringify(summary, null, 2));
   } else if (failed.length === 0) {
-    const cppInfo = cppVerifiedTests > 0 ? ` | C++总校验用例=${cppVerifiedTests}` : '';
     console.log(
-      `[OK] [CAT-TIA] 验证全部通过 (${planEntries.length} 单元: ${hits.length} 缓存命中 + ${toRun.length} 实时执行${cppInfo} | 墙钟 ${(totalWallMs / 1000).toFixed(2)}s, 节省 ~${(totalSavedMs / 1000).toFixed(1)}s)`
+      `[OK] [CAT-TIA] 验证全部通过 (${planEntries.length} 单元: ${hits.length} 缓存命中 + ${toRun.length} 实时执行 | 墙钟 ${(totalWallMs / 1000).toFixed(2)}s, 节省 ~${(totalSavedMs / 1000).toFixed(1)}s)`
     );
   } else {
     console.error(`[ERROR] [CAT-TIA] 共 ${failed.length}/${toRun.length} 个验证单元失败: ${summary.failedUnits.join(', ')}`);

@@ -35,20 +35,15 @@ const IGNORED_DIRS = new Set([
 // ── 1. 权威单一事实源 (SSOT) 路径解析器白名单 ─────────────────────────────────
 // 仅这些核心解析模块允许直接访问系统 LOCALAPPDATA / APPDATA 以实现标准安装回退与一次性无损迁移。
 const SSOT_PATH_RESOLVER_FILES = new Set([
-  'src/core/utils/WinUtilsPaths.cpp',
+  'crates/t3k-system/src/paths.rs',
+  'crates/t3k-service/src/query/history.rs',
   'src/ui_shared/win32_shell/src/portable_paths.rs',
-  'src/service/db/DatabaseManager.cpp',
-  'src/service/db/SearchHistoryManager.cpp',
-  'src/service/db/RunHistoryManager.cpp',
   'src/cli/src/config.rs',
   'src/cli/src/todo_store/wal.rs',
 ]);
 
 // ── 2. 明确只读历史探测白名单（仅读不写，绝不向 C 盘创建或落盘） ───────────────
-const READONLY_LEGACY_PROBE_CEILINGS = {
-  // UpdateChecker::readLocalIndexTotalRecordsReadOnly 仅只读探测旧版/标准版 Tools3000.db 文件头
-  'src/core/update/UpdateChecker.cpp': 1,
-};
+const READONLY_LEGACY_PROBE_CEILINGS = {};
 
 // ── 3. 待主代理统一收尾的既有泄漏单向棘轮（全部归零清扫完毕，永久 0 容忍） ──────
 const PENDING_MIGRATION_RATCHET = {};
@@ -232,7 +227,10 @@ function scanFileForPortableLeaks(relPath, rawContent) {
 }
 
 function main() {
-  const files = walkSourceFiles(SRC_ROOT);
+  const files = [
+    ...walkSourceFiles(path.join(REPO_ROOT, 'crates')),
+    ...walkSourceFiles(SRC_ROOT),
+  ];
   const violations = [];
   const ratchetNotices = [];
   let scannedFiles = 0;
@@ -300,6 +298,12 @@ function main() {
         `[INFO] 便携路径棘轮可收紧: ${rel} 当前命中 ${actual} 处（原上限 ${cap}），建议更新 PENDING_MIGRATION_RATCHET`,
       );
     }
+  }
+
+  if (files.length === 0 || scannedFiles === 0 || ssotSkipped === 0) {
+    violations.push(
+      `[Fail-Closed] 便携路径门禁扫描异常 (files=${files.length}, scanned=${scannedFiles}, ssot=${ssotSkipped})，禁止空扫描放行`,
+    );
   }
 
   if (violations.length > 0) {

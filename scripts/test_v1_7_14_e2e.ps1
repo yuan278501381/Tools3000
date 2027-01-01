@@ -4,14 +4,15 @@
 # @t3k-e2e-id: v1-7-14-everything-hotcorner-pin-workflow-viewer
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 48
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Gesture, Plugin_Search, ui
-# @t3k-e2e-paths: src/search/EverythingIpcBridge.cpp, src/search/SearchPlugin.cpp, src/service/SearchExpression.cpp, src/gesture/HotCornerConfigCodec.h, src/capture/PinBorderChromeWindow.cpp, src/capture/PinWindow.cpp, src/capture/CaptureInputMouse.cpp, src/core/commands/ActionPipelineEngine.cpp, src/core/update/UpdateChecker.cpp, src/ui_gpui/gpui_host/src/window_placement.rs, src/viewer/src/print.rs, scripts/test_v1_7_14_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-service, tools3000_gpui_host, t3k-overlay-host, tools3000_picasa_viewer, t3k-search, t3k-gesture, t3k-capture-pin, t3k-actions, t3k-translate, t3k-update
+# @t3k-e2e-paths: crates/t3k-search, crates/t3k-service, crates/t3k-gesture, crates/t3k-capture-pin, crates/t3k-actions, crates/t3k-translate, crates/t3k-update, crates/t3k-overlay-host, src/ui_gpui/gpui_host/src/window_placement.rs, src/viewer/src/print.rs, scripts/test_v1_7_14_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 #416 触发角清空冷重启不复活、#418 Directory Opus Everything 1.4 IPC 兼容桥 (WM_USER 零唤醒 + WM_COPYDATA 查询)、独立翻译窗居中记忆、动作流 2.0 新积木与 #417 无边框贴图 B 键速切、#414 Picasa 看图器与设置中心渲染
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -23,18 +24,24 @@ Write-Host "====================================================================
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $c1 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译 Release。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $ExeDir = Split-Path -Parent $ExePath
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
 
 Add-Type @"
 using System;
@@ -179,16 +186,73 @@ public static class V1714E2E {
         SendInput(2, arr, Marshal.SizeOf(typeof(INPUT)));
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    public static HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var visited = new HashSet<uint>();
+        if (rootPid == 0) return visited;
+        visited.Add(rootPid);
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return visited;
+        try {
+            var pairs = new List<KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return visited;
+    }
+
     public static IntPtr FindWindowByClassForPid(string className, uint targetPid, bool requireVisible) {
+        bool isMsgWindow = (className == "Tools3000_MessageWindow");
+        var tree = (targetPid == 0 || isMsgWindow) ? null : GetProcessTreeSet(targetPid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
             if (requireVisible && !IsWindowVisible(h)) return true;
             uint pid = 0;
             GetWindowThreadProcessId(h, out pid);
-            if (targetPid != 0 && pid != targetPid) return true;
+            if (targetPid != 0) {
+                if (isMsgWindow ? (pid != targetPid) : (!tree.Contains(pid))) return true;
+            }
             StringBuilder cls = new StringBuilder(160);
             GetClassNameW(h, cls, cls.Capacity);
-            if (cls.ToString() == className) {
+            string actual = cls.ToString();
+            if (actual == className ||
+                (isMsgWindow && actual.IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0)) {
                 found = h;
                 return false;
             }
@@ -421,8 +485,16 @@ function Set-ClipboardSolidBitmap([int]$Width, [int]$Height, [int]$R, [int]$G, [
 }
 
 function Get-LogTextSafe([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "" }
-    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $resolved = $Path
+    if (-not (Test-Path -LiteralPath $resolved)) {
+        $dir = Split-Path -Parent $resolved
+        if ($dir -and (Test-Path -LiteralPath $dir)) {
+            $fallback = Get-ChildItem -LiteralPath $dir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            if ($fallback) { $resolved = $fallback.FullName }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $resolved)) { return "" }
+    $fs = [System.IO.File]::Open($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
     try {
         $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
         return $sr.ReadToEnd()
@@ -515,12 +587,16 @@ function Stop-ChildProcessTree([int]$ParentPid) {
 function Start-IsolatedTools3000([string]$HarnessLocal, [string]$HarnessRoaming, [string]$HarnessData, [string]$PipeToken, [string]$TargetDrive, [string]$EverythingClass) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = "--no-elevate --lifecycle-test-instance --force-portable-search-service"
+    $psi.Arguments = "--no-elevate --lifecycle-test-instance --force-portable-search-service --namespace $Namespace"
     $psi.WorkingDirectory = $ExeDir
     $psi.UseShellExecute = $false
     $psi.Environment["LOCALAPPDATA"] = $HarnessLocal
     $psi.Environment["APPDATA"] = $HarnessRoaming
+    $psi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.Environment["TOOLS3000_DATA_DIR"] = $HarnessData
     $psi.Environment["TOOLS3000_DATA_ROOT"] = $HarnessData
+    $psi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.Environment["TOOLS3000_E2E"] = "1"
     $psi.Environment["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
     $psi.Environment["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
@@ -603,7 +679,7 @@ $hkWfDedupe   = $freeHks[1].Text
 $hkPinPaste   = $freeHks[2].Text
 
 $HarnessCfgPath = Join-Path $HarnessCfgDir "config.json"
-$HarnessLogFile = Join-Path $HarnessLogDir "tools3000.log"
+$HarnessLogFile = Join-Path $HarnessLogDir ("{0}_host.log" -f $Namespace)
 
 $emptyZone = @{
     hover  = @{ actionType = "none"; commandIndex = -1; keyStroke = ""; commandParam = "" }

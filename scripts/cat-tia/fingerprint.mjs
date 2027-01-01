@@ -63,11 +63,11 @@ export function normalizeContentForFingerprint(posixRelPath, rawBuffer, { versio
     return Buffer.from(normalized, 'utf8');
   }
 
-  // 2. src/**/Cargo.lock: 仅剥离自有 tools3000_* 主包条目中的 version
+  // 2. src/**/Cargo.lock: 仅剥离自有 tools3000* 与 t3k-* 主包条目中的 version
   if (lower.endsWith('/cargo.lock') || lower === 'cargo.lock') {
     const raw = rawBuffer.toString('utf8');
     const normalized = raw.replace(
-      /(name\s*=\s*"tools3000[^"]*"\r?\nversion\s*=\s*")[^"]+(")/gm,
+      /(name\s*=\s*"(?:tools3000|t3k-)[^"]*"\r?\nversion\s*=\s*")[^"]+(")/gm,
       '$1__SELF__$2'
     );
     return Buffer.from(normalized, 'utf8');
@@ -262,13 +262,6 @@ export function computeEnvironmentFingerprint({ arch = 'x64', config = 'Release'
     }
   }
 
-  // 检查 vcpkg_installed 的锁指纹（若存在）
-  let vcpkgDigest = 'none';
-  const vcpkgJson = path.join(projectRoot, 'vcpkg.json');
-  if (fs.existsSync(vcpkgJson)) {
-    vcpkgDigest = sha256Buffer(fs.readFileSync(vcpkgJson)).slice(0, 16);
-  }
-
   const baseEnvKey = sha256Text(
     JSON.stringify({
       schema: CACHE_SCHEMA_VERSION,
@@ -279,13 +272,12 @@ export function computeEnvironmentFingerprint({ arch = 'x64', config = 'Release'
       nodeVer,
       rustcVer,
       cargoVer,
-      vcpkgDigest,
     })
   ).slice(0, 24);
 
   return {
     baseEnvKey,
     ocrModelsFingerprint,
-    details: { arch, config, osKey, nodeVer, rustcVer, cargoVer, vcpkgDigest, ocrModelsFingerprint },
+    details: { arch, config, osKey, nodeVer, rustcVer, cargoVer, ocrModelsFingerprint },
   };
 }

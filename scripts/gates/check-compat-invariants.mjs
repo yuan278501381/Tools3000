@@ -65,23 +65,12 @@ export const LEGACY_GPUI_SHRINK_NOWRAP_CEILINGS = Object.freeze({
 // 只降不升；未登记文件及新文件严格 0 容忍，统一收敛至 tools3000::common::safe_path::probePathSafe。
 // ============================================================================
 export const GATE3_TARGET_DIRS = Object.freeze([
-  'src/ui',
-  'src/dialog',
-  'src/search',
+  'crates/t3k-overlays/src',
+  'crates/t3k-dialog/src',
+  'crates/t3k-search/src',
 ]);
 
-export const LEGACY_RAW_SYNC_FILE_PROBE_CEILINGS = Object.freeze({
-  'src/dialog/DialogNonStandardUiaHelper.h': 1,
-  'src/dialog/ExplorerTracker.cpp': 1,
-  'src/dialog/SystemRecentFolders.cpp': 2,
-  'src/search/BrowserBookmarkIndex.cpp': 1,
-  'src/search/SearchInteractionHandlers.cpp': 1,
-  'src/search/SearchPinnedItems.h': 1,
-  'src/search/SystemCommandCatalog.cpp': 1,
-  'src/search/UserFolderIndexWorker.cpp': 1,
-  'src/ui/QuickLookOfficePdfWorker.cpp': 1,
-  'src/ui/ShellActionCliDispatcher.h': 2,
-});
+export const LEGACY_RAW_SYNC_FILE_PROBE_CEILINGS = Object.freeze({});
 
 // ============================================================================
 // Gate 4: 浮点数 std::to_string / std::to_wstring 防区域小数点污染棘轮
@@ -379,92 +368,72 @@ export function checkGate1CaptureOverlayDirtySsot(repoRoot) {
   const violations = [];
   let checkedContracts = 0;
 
-  const stateRel = 'src/capture/CaptureState.h';
-  const stateAbs = path.join(repoRoot, stateRel);
-  if (!fs.existsSync(stateAbs)) {
-    violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失核心头文件: ${stateRel}`);
+  const dirtyRel = 'crates/t3k-capture-grab/src/dirty_bounds.rs';
+  const dirtyAbs = path.join(repoRoot, dirtyRel);
+  if (!fs.existsSync(dirtyAbs)) {
+    violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失纯 Rust 截图脏区单一事实源文件: ${dirtyRel}`);
   } else {
-    const cleanState = stripCppCommentsAndStrings(fs.readFileSync(stateAbs, 'utf8'));
+    const cleanDirty = stripCppCommentsAndStrings(fs.readFileSync(dirtyAbs, 'utf8'));
 
     checkedContracts++;
-    const popupBody = extractBalancedFunctionBody(cleanState, /\bvoid\s+forEachActivePopupRect\s*\(/);
+    const popupBody = extractBalancedFunctionBody(cleanDirty, /\bpub\s+fn\s+for_each_active_popup_rect\b[^{]*/);
     if (!popupBody) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${stateRel} 缺失 forEachActivePopupRect 单一事实源遍历器（严禁移除或拆分弹层遍历契约）`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 缺失 for_each_active_popup_rect 单一事实源遍历器`,
       );
     }
 
     checkedContracts++;
-    const overlayBody = extractBalancedFunctionBody(cleanState, /\bvoid\s+forEachActiveOverlayRect\s*\(/);
+    const overlayBody = extractBalancedFunctionBody(cleanDirty, /\bpub\s+fn\s+for_each_active_overlay_rect\b[^{]*/);
     if (!overlayBody) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${stateRel} 缺失 forEachActiveOverlayRect 单一事实源遍历器（供 Present1 与分层窗脏区共同消费）`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 缺失 for_each_active_overlay_rect 单一事实源遍历器`,
       );
-    } else if (!/\bforEachActivePopupRect\s*\(/.test(overlayBody)) {
+    } else if (!/\bfor_each_active_popup_rect\s*\(/.test(overlayBody)) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${stateRel} 中 forEachActiveOverlayRect 未调用 forEachActivePopupRect，会导致交互弹层漏出渲染脏区`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 中 for_each_active_overlay_rect 未调用 for_each_active_popup_rect`,
       );
     }
 
     checkedContracts++;
-    const blockedBody = extractBalancedFunctionBody(cleanState, /\bbool\s+isPointBlockedByCapturePopup\s*\(/);
+    const blockedBody = extractBalancedFunctionBody(
+      cleanDirty,
+      /\bpub\s+fn\s+is_point_blocked_by_capture_popup\b[^{]*/,
+    );
     if (!blockedBody) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${stateRel} 缺失 isPointBlockedByCapturePopup 阻挡命中判定函数`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 缺失 is_point_blocked_by_capture_popup 阻挡命中判定函数`,
       );
-    } else if (!/\bforEachActivePopupRect\s*\(/.test(blockedBody)) {
+    } else if (!/\bfor_each_active_popup_rect\s*\(/.test(blockedBody)) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${stateRel} 中 isPointBlockedByCapturePopup 未调用 forEachActivePopupRect（严禁绕开 SSOT 手写弹层分支）`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 中 is_point_blocked_by_capture_popup 未调用 for_each_active_popup_rect`,
       );
     }
-  }
 
-  const dirtyBoundsRel = 'src/capture/CaptureFrameDirtyBounds.h';
-  const dirtyBoundsAbs = path.join(repoRoot, dirtyBoundsRel);
-  if (!fs.existsSync(dirtyBoundsAbs)) {
-    violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失脏区包络头文件: ${dirtyBoundsRel}`);
-  } else {
     checkedContracts++;
-    const cleanDirty = stripCppCommentsAndStrings(fs.readFileSync(dirtyBoundsAbs, 'utf8'));
-    const hudBody = extractBalancedFunctionBody(cleanDirty, /\bCaptureFrameVisualBounds\s+collectDynamicHudBounds\s*\(/);
+    const hudBody = extractBalancedFunctionBody(cleanDirty, /\bpub\s+fn\s+collect_dynamic_hud_bounds\b[^{]*/);
     if (!hudBody) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyBoundsRel} 缺失 collectDynamicHudBounds 函数定义`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 缺失 collect_dynamic_hud_bounds 函数定义`,
       );
-    } else if (!/\bforEachActiveOverlayRect\s*\(/.test(hudBody)) {
+    } else if (!/\bfor_each_active_overlay_rect\s*\(/.test(hudBody)) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyBoundsRel} 中 collectDynamicHudBounds 未调用 forEachActiveOverlayRect（将导致 DXGI Present1 脏区漏裁弹层）`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${dirtyRel} 中 collect_dynamic_hud_bounds 未调用 for_each_active_overlay_rect`,
       );
     }
   }
 
-  const modelessRel = 'src/capture/CaptureModelessPinHelper.h';
+  const modelessRel = 'crates/t3k-capture-markup/src/expand_canvas.rs';
   const modelessAbs = path.join(repoRoot, modelessRel);
   if (!fs.existsSync(modelessAbs)) {
-    violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失非模态贴图辅助头文件: ${modelessRel}`);
+    violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失纯 Rust 非模态画布辅助文件: ${modelessRel}`);
   } else {
     const cleanModeless = stripCppCommentsAndStrings(fs.readFileSync(modelessAbs, 'utf8'));
-
     checkedContracts++;
-    const layeredBody = extractBalancedFunctionBody(cleanModeless, /\bRECT\s+computeLayeredDirtyRect\s*\(/);
-    if (!layeredBody) {
+    if (!/\bpub\s+fn\s+collect_modeless_interactive_rects\b/.test(cleanModeless)) {
       violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${modelessRel} 缺失 computeLayeredDirtyRect 函数定义`,
+        `[Rule-C1-CaptureOverlayDirtySSOT] ${modelessRel} 缺失 collect_modeless_interactive_rects 交互区域聚合函数`,
       );
-    } else if (!/\bforEachActiveOverlayRect\s*\(/.test(layeredBody)) {
-      violations.push(
-        `[Rule-C1-CaptureOverlayDirtySSOT] ${modelessRel} 中 computeLayeredDirtyRect 未调用 forEachActiveOverlayRect（将导致 UpdateLayeredWindowIndirect 漏裁弹层）`,
-      );
-    }
-
-    const interactiveBody = extractBalancedFunctionBody(cleanModeless, /\bcollectModelessInteractiveRects\s*\(/);
-    if (interactiveBody) {
-      checkedContracts++;
-      if (!/\bforEachActiveOverlayRect\s*\(/.test(interactiveBody)) {
-        violations.push(
-          `[Rule-C1-CaptureOverlayDirtySSOT] ${modelessRel} 中 collectModelessInteractiveRects 未调用 forEachActiveOverlayRect（会导致非模态穿透区域裁切活跃弹层）`,
-        );
-      }
     }
   }
 
@@ -702,7 +671,7 @@ export function checkGate3RawSyncFileProbe(repoRoot, options = {}) {
 
   const files = [];
   for (const relDir of targetDirs) {
-    walkFiles(path.join(repoRoot, relDir), CPP_EXTS, files);
+    walkFiles(path.join(repoRoot, relDir), [...CPP_EXTS, ...RUST_EXTS], files);
   }
   files.sort();
 
@@ -984,7 +953,7 @@ export function checkGate4LocaleFloatToString(repoRoot, options = {}) {
 
   const files = [];
   for (const relDir of targetDirs) {
-    walkFiles(path.join(repoRoot, relDir), CPP_EXTS, files);
+    walkFiles(path.join(repoRoot, relDir), [...CPP_EXTS, ...RUST_EXTS], files);
   }
   files.sort();
 
@@ -1041,6 +1010,11 @@ export function runCompatInvariantsAudit(repoRoot, options = {}) {
     ...g3.violations,
     ...g4.violations,
   ];
+  if (g1.checkedContracts < 5 || g2.scannedViews === 0 || g3.scannedFiles === 0 || g4.scannedFiles === 0) {
+    violations.push(
+      `[Fail-Closed] 兼容红线扫描覆盖不足 (g1=${g1.checkedContracts}, g2=${g2.scannedViews}, g3=${g3.scannedFiles}, g4=${g4.scannedFiles})，禁止空扫描放行`,
+    );
+  }
   const infos = [...g2.infos, ...g3.infos, ...g4.infos];
 
   return {

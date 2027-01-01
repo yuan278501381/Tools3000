@@ -14,9 +14,9 @@ License: GPL-3.0-only
 LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
 Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
 CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
-ShortDescription: Suite nativa leggera in C++20/Rust per la produttività su Windows con ricerca istantanea di file e contenuti, cronologia appunti, SnapZones, interfaccia in 16 lingue, OCR offline in 50 lingue, registrazione schermo e gesti del mouse.
+ShortDescription: Suite nativa leggera in puro Rust 2024 per la produttività su Windows con ricerca istantanea di file e contenuti, cronologia appunti, SnapZones, interfaccia in 16 lingue, OCR offline in 50 lingue, registrazione schermo e gesti del mouse.
 Description: |-
-  Tools3000 riunisce le utilità quotidiane di Windows in un'unica applicazione nativa leggera in C++20 e Rust (~2-6 MB di RAM): ricerca NTFS istantanea di file, app, segnalibri e testo completo nei documenti (con CLI/MCP Rust da 350 KB), anteprima QuickLook, cronologia persistente degli appunti, gestore finestre SnapZones e Aree di lavoro, Espansore di testo, salto rapido nelle finestre di dialogo file, Sblocco file, cattura a scorrimento, annotazioni precise, pin raggruppati sul desktop, interfaccia in 16 lingue con OCR offline in 50 lingue e traduzione sul posto, studio di registrazione schermo con zoom automatico, gesti del mouse globali e visualizzatore foto Picasa autonomo in Rust (<2 MB). Locale prima di tutto, zero tracciamento PII, open source GPL-3.0.
+  Tools3000 riunisce le utilità quotidiane di Windows in un'unica applicazione nativa leggera in puro Rust 2024 (~2-6 MB di RAM): ricerca NTFS istantanea di file, app, segnalibri e testo completo nei documenti (con CLI/MCP Rust da 350 KB), anteprima QuickLook, cronologia persistente degli appunti, gestore finestre SnapZones e Aree di lavoro, Espansore di testo, salto rapido nelle finestre di dialogo file, Sblocco file, cattura a scorrimento, annotazioni precise, pin raggruppati sul desktop, interfaccia in 16 lingue con OCR offline in 50 lingue e traduzione sul posto, studio di registrazione schermo con zoom automatico, gesti del mouse globali e visualizzatore foto Picasa autonomo in Rust (<2 MB). Locale prima di tutto, zero tracciamento PII, open source GPL-3.0.
 Tags:
 - ricerca-file
 - appunti

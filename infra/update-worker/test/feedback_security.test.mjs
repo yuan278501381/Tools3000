@@ -6,11 +6,13 @@ import zlib from 'node:zlib';
 import cryptoNode from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+import { containsExecutableMagic } from '../src/media_security.js';
 import worker, {
   MAX_IMAGE_DIM,
   MAX_IMAGE_PIXELS,
   MAX_ANIM_DIM,
   MAX_ANIM_PIXELS,
+  MAX_ANIM_FRAMES,
   validateAndSanitizeFeedbackMedia,
   resolveFeedbackAssetOrigin,
   getFeedbackMediaBaseOrigin,
@@ -203,21 +205,92 @@ function makeValidMp4(extraBoxes = []) {
   return concatBytes(ftyp, ...extraBoxes, moov, mdat);
 }
 
-function makeEbmlWebm({ docType = 'webm', unknownSegmentSize = false, trailing = new Uint8Array(0), clusterPayload = null } = {}) {
-  const docTypeBytes = ascii(docType);
-  const docTypeElem = concatBytes(new Uint8Array([0x42, 0x82, 0x80 | docTypeBytes.length]), docTypeBytes);
-  const ebmlHeader = concatBytes(new Uint8Array([0x1A, 0x45, 0xDF, 0xA3, 0x80 | docTypeElem.length]), docTypeElem);
+function encodeEbmlVintSize(value) {
+  let width = 1;
+  while (width <= 6) {
+    const maxVal = (2 ** (7 * width)) - 2;
+    if (value <= maxVal) break;
+    width += 1;
+  }
+  const out = new Uint8Array(width);
+  let rem = value;
+  for (let i = width - 1; i >= 0; i--) {
+    out[i] = rem % 256;
+    rem = Math.floor(rem / 256);
+  }
+  out[0] |= 0x80 >>> (width - 1);
+  return out;
+}
 
-  // Valid Track/Cluster child inside Segment
-  const clusterBody = clusterPayload || new Uint8Array([0xE7, 0x81, 0x00]); // Timecode=0
-  const cluster = concatBytes(
-    new Uint8Array([0x1F, 0x43, 0xB6, 0x75, 0x80 | clusterBody.length]),
-    clusterBody
-  );
-  const segSizeByte = unknownSegmentSize
+function makeEbmlElement(idBytes, payload) {
+  return concatBytes(new Uint8Array(idBytes), encodeEbmlVintSize(payload.byteLength), payload);
+}
+
+function makeMinimalPeBytes() {
+  const pe = new Uint8Array(96);
+  pe[0] = 0x4D; // 'M'
+  pe[1] = 0x5A; // 'Z'
+  // e_lfanew = 0x40 at offset 0x3C
+  pe[0x3C] = 0x40;
+  pe[0x40] = 0x50; // 'P'
+  pe[0x41] = 0x45; // 'E'
+  pe[0x42] = 0x00;
+  pe[0x43] = 0x00;
+  return pe;
+}
+
+function makeMinimalElfBytes() {
+  const elf = new Uint8Array(64);
+  elf[0] = 0x7F;
+  elf[1] = 0x45; // 'E'
+  elf[2] = 0x4C; // 'L'
+  elf[3] = 0x46; // 'F'
+  elf[4] = 2; // EI_CLASS = ELFCLASS64
+  elf[5] = 1; // EI_DATA = ELFDATA2LSB
+  elf[6] = 1; // EI_VERSION = EV_CURRENT
+  return elf;
+}
+
+function makeEbmlWebm({
+  docType = 'webm',
+  unknownSegmentSize = false,
+  unknownClusterSize = false,
+  includeInfo = true,
+  includeTracks = true,
+  includeCluster = true,
+  extraElements = [],
+  trailing = new Uint8Array(0),
+  clusterPayload = null,
+} = {}) {
+  const docTypeBytes = ascii(docType);
+  const docTypeElem = makeEbmlElement([0x42, 0x82], docTypeBytes);
+  const ebmlHeader = makeEbmlElement([0x1A, 0x45, 0xDF, 0xA3], docTypeElem);
+
+  const segChildren = [];
+  if (includeInfo) {
+    // Info (0x1549A966): TimecodeScale (0x2AD7B1) = 1000000
+    segChildren.push(makeEbmlElement([0x15, 0x49, 0xA9, 0x66], new Uint8Array([0x2A, 0xD7, 0xB1, 0x83, 0x0F, 0x42, 0x40])));
+  }
+  if (includeTracks) {
+    // Tracks (0x1654AE6B): TrackEntry (0xAE) with TrackNumber=1, TrackType=1 (video)
+    segChildren.push(makeEbmlElement([0x16, 0x54, 0xAE, 0x6B], new Uint8Array([0xAE, 0x86, 0xD7, 0x81, 0x01, 0x83, 0x81, 0x01])));
+  }
+  for (const elem of extraElements) {
+    segChildren.push(elem);
+  }
+  if (includeCluster) {
+    const clusterBody = clusterPayload || new Uint8Array([0xE7, 0x81, 0x00]); // Timecode=0
+    const cluster = unknownClusterSize
+      ? concatBytes(new Uint8Array([0x1F, 0x43, 0xB6, 0x75, 0xFF]), clusterBody)
+      : makeEbmlElement([0x1F, 0x43, 0xB6, 0x75], clusterBody);
+    segChildren.push(cluster);
+  }
+
+  const segBody = concatBytes(...segChildren);
+  const segSizeBytes = unknownSegmentSize
     ? new Uint8Array([0xFF]) // 1-byte unknown-size VINT
-    : new Uint8Array([0x80 | cluster.length]);
-  const segment = concatBytes(new Uint8Array([0x18, 0x53, 0x80, 0x67]), segSizeByte, cluster);
+    : encodeEbmlVintSize(segBody.byteLength);
+  const segment = concatBytes(new Uint8Array([0x18, 0x53, 0x80, 0x67]), segSizeBytes, segBody);
   return concatBytes(ebmlHeader, segment, trailing);
 }
 
@@ -491,6 +564,22 @@ test('PNG sanitizer strips metadata losslessly while preserving exact pixels, bl
   const okApngRes = validateAndSanitizeFeedbackMedia('image/png', okApng);
   assert.equal(okApngRes.ok, true);
   assert.equal(okApngRes.isAnimated, true);
+  assert.equal(okApngRes.bytes, okApng);
+
+  // APNG frame count cap (P2-CLD-3): acTL num_frames == 0 invalid, > MAX_ANIM_FRAMES rejected
+  assert.equal(MAX_ANIM_FRAMES, 600);
+  const zeroFrameApng = makeValidPng({
+    width: 16,
+    height: 16,
+    extraChunks: [{ type: 'acTL', data: concatBytes(u32be(0), u32be(0)) }],
+  });
+  assert.equal(validateAndSanitizeFeedbackMedia('image/png', zeroFrameApng).error, 'invalid_media_structure');
+  const hugeFrameApng = makeValidPng({
+    width: 16,
+    height: 16,
+    extraChunks: [{ type: 'acTL', data: concatBytes(u32be(MAX_ANIM_FRAMES + 1), u32be(0)) }],
+  });
+  assert.equal(validateAndSanitizeFeedbackMedia('image/png', hugeFrameApng).error, 'media_too_many_frames');
 
   // 4. Malformed header / missing IEND
   const truncatedPng = makeValidPng().subarray(0, 40);
@@ -646,17 +735,57 @@ test('GIF sanitizer strips comments/unknown app extensions, enforces zero traili
 
   // GIF pixel bomb (>4096)
   assert.equal(validateAndSanitizeFeedbackMedia('image/gif', makeValidGif({ width: 4097, height: 10 })).error, 'media_pixel_bomb');
+
+  // GIF frame count cap (> MAX_ANIM_FRAMES = 600)
+  const gifFrame = new Uint8Array([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00]);
+  const gifHeaderOnly = concatBytes(
+    ascii('GIF89a'),
+    u16le(2),
+    u16le(2),
+    new Uint8Array([0x80, 0x00, 0x00, 0, 0, 0, 255, 255, 255])
+  );
+  const gif601Frames = concatBytes(
+    gifHeaderOnly,
+    ...Array.from({ length: MAX_ANIM_FRAMES + 1 }, () => gifFrame),
+    new Uint8Array([0x3B])
+  );
+  assert.equal(validateAndSanitizeFeedbackMedia('image/gif', gif601Frames).error, 'media_too_many_frames');
+
+  // Clean GIF returns original buffer reference (zero-copy optimization)
+  const cleanGif = makeValidGif({ width: 8, height: 8 });
+  const cleanGifRes = validateAndSanitizeFeedbackMedia('image/gif', cleanGif);
+  assert.equal(cleanGifRes.ok, true);
+  assert.equal(cleanGifRes.bytes, cleanGif);
 });
 
-test('MP4 validator enforces ISO BMFF box chain, largesize, metadata cap, archive scan and zero trailing bytes', () => {
-  // 1. Valid standard & 64-bit largesize MP4
-  assert.equal(validateAndSanitizeFeedbackMedia('video/mp4', makeValidMp4()).ok, true);
+test('MP4 validator enforces ISO BMFF box chain, largesize, metadata cap, meta/udta stripping, archive scan and zero trailing bytes', () => {
+  // 1. Valid standard & 64-bit largesize MP4 (zero-copy when unmodified)
+  const cleanMp4 = makeValidMp4();
+  const cleanMp4Res = validateAndSanitizeFeedbackMedia('video/mp4', cleanMp4);
+  assert.equal(cleanMp4Res.ok, true);
+  assert.equal(cleanMp4Res.bytes, cleanMp4);
   const largeMdatMp4 = concatBytes(
     makeMp4Box('ftyp', concatBytes(ascii('isom'), u32be(0))),
     makeMp4Box('moov', new Uint8Array(16).fill(1)),
     makeMp4Box('mdat', new Uint8Array(32).fill(2), true)
   );
   assert.equal(validateAndSanitizeFeedbackMedia('video/mp4', largeMdatMp4).ok, true);
+
+  // 1b. Strip meta and udta metadata boxes cleanly keeping valid box chain and 0 trailing bytes
+  const dirtyMp4 = makeValidMp4([
+    makeMp4Box('meta', ascii('GPS_LatLon_Secret_Meta')),
+    makeMp4Box('udta', ascii('UserData_Author_Secret')),
+  ]);
+  const strippedMp4Res = validateAndSanitizeFeedbackMedia('video/mp4', dirtyMp4);
+  assert.equal(strippedMp4Res.ok, true);
+  assert.deepEqual(strippedMp4Res.strippedChunks, ['meta', 'udta']);
+  const strippedMp4Text = new TextDecoder('latin1').decode(strippedMp4Res.bytes);
+  assert.equal(strippedMp4Text.includes('GPS_LatLon_Secret_Meta'), false);
+  assert.equal(strippedMp4Text.includes('UserData_Author_Secret'), false);
+  assert.equal(strippedMp4Res.bytes.length, cleanMp4.length);
+  const recheckMp4 = validateAndSanitizeFeedbackMedia('video/mp4', strippedMp4Res.bytes);
+  assert.equal(recheckMp4.ok, true);
+  assert.deepEqual(recheckMp4.strippedChunks, []);
 
   // 2. MP4 + RAR / MP4 + EXE trailing polyglot -> invalid_media_trailing_bytes
   const mp4PlusRar = concatBytes(makeValidMp4(), ascii('Rar!\x1A\x07\x00hidden_archive'));
@@ -687,20 +816,89 @@ test('MP4 validator enforces ISO BMFF box chain, largesize, metadata cap, archiv
   assert.equal(validateAndSanitizeFeedbackMedia('video/mp4', unknownBox).error, 'invalid_media_structure');
 });
 
-test('WebM validator requires DocType=="webm", enforces Segment boundary and blocks MKV spoof & trailing archives', () => {
-  // 1. Valid fixed-size & streaming unknown-size WebM
+test('WebM validator requires DocType=="webm", Info+Tracks+Cluster, strips Attachments/Tags to Void, and blocks archives/PE/ELF across full stream', () => {
+  // 1. Valid fixed-size & streaming unknown-size WebM (including compressed stream with Mach-O-like 4-byte patterns)
   assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm()).ok, true);
   assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ unknownSegmentSize: true })).ok, true);
+  const machoLookalikeStream = concatBytes(
+    new Uint8Array([0xE7, 0x81, 0x00]),
+    new Uint8Array([0xFE, 0xED, 0xFA, 0xCE, 0xCF, 0xFA, 0xED, 0xFE, 0xCA, 0xFE, 0xBA, 0xBE]),
+    new Uint8Array([0x4D, 0x5A, 0x00, 0x00]), // bare MZ without valid e_lfanew->PE\0\0
+    new Uint8Array([0x7F, 0x45, 0x4C, 0x46, 0x01, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]) // invalid EI_VERSION=0
+  );
+  assert.equal(containsExecutableMagic(machoLookalikeStream), false);
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ clusterPayload: machoLookalikeStream })).ok, true);
 
   // 2. Reject MKV ("matroska") masquerading as WebM
   const mkvSpoof = makeEbmlWebm({ docType: 'matroska' });
   assert.equal(validateAndSanitizeFeedbackMedia('video/webm', mkvSpoof).error, 'invalid_media_structure');
 
-  // 3. Reject fixed-size WebM with trailing bytes
+  // 3. Reject WebM missing Info, Tracks, or Cluster (both known-length and unknown-length)
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ includeInfo: false })).error, 'invalid_media_structure');
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ includeTracks: false })).error, 'invalid_media_structure');
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ includeCluster: false })).error, 'invalid_media_structure');
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ unknownSegmentSize: true, includeInfo: false })).error, 'invalid_media_structure');
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ unknownSegmentSize: true, includeTracks: false })).error, 'invalid_media_structure');
+
+  // 4. Reject non-whitelisted Segment child element in known-length WebM
+  const rogueChild = makeEbmlElement([0x42, 0x86], new Uint8Array([0x01]));
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', makeEbmlWebm({ extraElements: [rogueChild] })).error, 'invalid_media_structure');
+
+  // 5. Strip Attachments (0x1941A469) & Tags (0x1254C367) in-place to EBML Void (0xEC) with zero offset shift
+  const attachmentsElem = makeEbmlElement([0x19, 0x41, 0xA4, 0x69], ascii('AttachedFile_Secret_Filename.txt'));
+  const tagsElem = makeEbmlElement([0x12, 0x54, 0xC3, 0x67], new Uint8Array(200).fill(0x54)); // >128B tests multi-byte Void VINT
+  const cuesElem = makeEbmlElement([0x1C, 0x53, 0xBB, 0x6B], new Uint8Array([0xBB, 0x82, 0x00, 0x00]));
+  const dirtyWebm = makeEbmlWebm({ extraElements: [attachmentsElem, tagsElem, cuesElem] });
+  const cuesOffsetBefore = dirtyWebm.indexOf(0x1C);
+  const stripRes = validateAndSanitizeFeedbackMedia('video/webm', dirtyWebm);
+  assert.equal(stripRes.ok, true);
+  assert.deepEqual(stripRes.strippedChunks, ['Attachments', 'Tags']);
+  assert.equal(stripRes.bytes.length, dirtyWebm.length);
+  assert.equal(stripRes.bytes.indexOf(0x1C), cuesOffsetBefore);
+  assert.equal(new TextDecoder('latin1').decode(stripRes.bytes).includes('Secret_Filename'), false);
+  // Stripped output must re-validate cleanly with zero strippedChunks
+  const recheckWebm = validateAndSanitizeFeedbackMedia('video/webm', stripRes.bytes);
+  assert.equal(recheckWebm.ok, true);
+  assert.deepEqual(recheckWebm.strippedChunks, []);
+  assert.deepEqual(recheckWebm.bytes, stripRes.bytes);
+
+  // 6. Reject known-length WebM carrying embedded ZIP / RAR / 7z / PE / ELF inside Cluster
+  for (const evilPayload of [
+    concatBytes(new Uint8Array([0xE7, 0x81, 0x00]), ascii('PK\x03\x04embedded_zip')),
+    concatBytes(new Uint8Array([0xE7, 0x81, 0x00]), ascii('Rar!\x1A\x07\x00embedded_rar')),
+    concatBytes(new Uint8Array([0xE7, 0x81, 0x00]), new Uint8Array([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])),
+    concatBytes(new Uint8Array([0xE7, 0x81, 0x00]), makeMinimalPeBytes()),
+    concatBytes(new Uint8Array([0xE7, 0x81, 0x00]), makeMinimalElfBytes()),
+  ]) {
+    const evilKnownWebm = makeEbmlWebm({ clusterPayload: evilPayload });
+    assert.equal(validateAndSanitizeFeedbackMedia('video/webm', evilKnownWebm).error, 'invalid_media_embedded_archive');
+  }
+
+  // 7. Reject unknown-length Cluster stream (>64KB) carrying embedded archive, PE, ELF, or second EBML header early in stream
+  for (const earlyStreamEvil of [
+    ascii('PK\x03\x04early_stream_zip'),
+    makeMinimalPeBytes(),
+    makeMinimalElfBytes(),
+    new Uint8Array([0x1A, 0x45, 0xDF, 0xA3, 0x81, 0x00]),
+  ]) {
+    const largeStreamPayload = concatBytes(
+      new Uint8Array([0xE7, 0x81, 0x00]),
+      earlyStreamEvil,
+      new Uint8Array(80 * 1024).fill(0x22)
+    );
+    const evilStreamWebm = makeEbmlWebm({
+      unknownSegmentSize: true,
+      unknownClusterSize: true,
+      clusterPayload: largeStreamPayload,
+    });
+    assert.equal(validateAndSanitizeFeedbackMedia('video/webm', evilStreamWebm).error, 'invalid_media_trailing_bytes');
+  }
+
+  // 8. Reject fixed-size WebM with trailing bytes
   const webmTrailing = makeEbmlWebm({ trailing: ascii('Rar!\x1A\x07\x00') });
   assert.equal(validateAndSanitizeFeedbackMedia('video/webm', webmTrailing).error, 'invalid_media_trailing_bytes');
 
-  // 4. Reject unknown-size streaming WebM with trailing archive or malformed second top-level element
+  // 9. Reject unknown-size streaming WebM with trailing archive or malformed second top-level element
   const streamWithZip = makeEbmlWebm({ unknownSegmentSize: true, trailing: ascii('PK\x03\x04zip_payload') });
   assert.equal(validateAndSanitizeFeedbackMedia('video/webm', streamWithZip).error, 'invalid_media_trailing_bytes');
 
@@ -709,6 +907,50 @@ test('WebM validator requires DocType=="webm", enforces Segment boundary and blo
     trailing: new Uint8Array([0x1A, 0x45, 0xDF, 0xA3, 0x81, 0x00]),
   });
   assert.equal(validateAndSanitizeFeedbackMedia('video/webm', streamWithSecondEbml).error, 'invalid_media_trailing_bytes');
+
+  // 10. Unknown-size Cluster followed by Attachments/Tags and a second Cluster in unknown-length Segment:
+  //     must walk Cluster children, resume Segment loop, strip Attachments/Tags to Void, and allow second Cluster
+  const unknownClusterPayload = concatBytes(
+    new Uint8Array([0xE7, 0x81, 0x00]), // Timecode=0
+    new Uint8Array([0xA3, 0x84, 0x81, 0x00, 0x00, 0x80]) // SimpleBlock
+  );
+  const secondCluster = makeEbmlElement([0x1F, 0x43, 0xB6, 0x75], new Uint8Array([0xE7, 0x81, 0x10]));
+  const streamUnknownClusterWithTrailingMeta = makeEbmlWebm({
+    unknownSegmentSize: true,
+    unknownClusterSize: true,
+    clusterPayload: unknownClusterPayload,
+    trailing: concatBytes(
+      makeEbmlElement([0x19, 0x41, 0xA4, 0x69], ascii('StreamAttachment_Secret')),
+      makeEbmlElement([0x12, 0x54, 0xC3, 0x67], ascii('StreamTag_Secret')),
+      secondCluster
+    ),
+  });
+  const streamStripRes = validateAndSanitizeFeedbackMedia('video/webm', streamUnknownClusterWithTrailingMeta);
+  assert.equal(streamStripRes.ok, true);
+  assert.deepEqual(streamStripRes.strippedChunks, ['Attachments', 'Tags']);
+  assert.equal(streamStripRes.bytes.length, streamUnknownClusterWithTrailingMeta.length);
+  assert.equal(new TextDecoder('latin1').decode(streamStripRes.bytes).includes('StreamAttachment_Secret'), false);
+  assert.equal(new TextDecoder('latin1').decode(streamStripRes.bytes).includes('StreamTag_Secret'), false);
+  const streamRecheck = validateAndSanitizeFeedbackMedia('video/webm', streamStripRes.bytes);
+  assert.equal(streamRecheck.ok, true);
+  assert.deepEqual(streamRecheck.strippedChunks, []);
+
+  // 11. Unknown-size Cluster followed by rogue non-Cluster element (0x4286) must be rejected with invalid_media_structure
+  const streamUnknownClusterWithRogue = makeEbmlWebm({
+    unknownSegmentSize: true,
+    unknownClusterSize: true,
+    clusterPayload: unknownClusterPayload,
+    trailing: makeEbmlElement([0x42, 0x86], new Uint8Array([0x01])),
+  });
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', streamUnknownClusterWithRogue).error, 'invalid_media_structure');
+
+  // 12. Unknown-size Cluster inside a known-length Segment must be rejected with invalid_media_structure
+  const knownSegUnknownCluster = makeEbmlWebm({
+    unknownSegmentSize: false,
+    unknownClusterSize: true,
+    clusterPayload: unknownClusterPayload,
+  });
+  assert.equal(validateAndSanitizeFeedbackMedia('video/webm', knownSegUnknownCluster).error, 'invalid_media_structure');
 });
 
 test('FEEDBACK_ASSET_ORIGIN enforces strict bidirectional host isolation, 308 redirect from API host, and sanitized D1 storage', async () => {

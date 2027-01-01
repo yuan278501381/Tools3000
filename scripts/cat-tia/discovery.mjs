@@ -1,16 +1,16 @@
 /**
- * discovery.mjs — 面向未来增删功能的零配置多语言自发现与编译期 TIA 依赖图引擎
+ * discovery.mjs — Tools3000 纯 Rust 2024 零配置多维自发现与 TIA 依赖图引擎
  *
  * 设计哲学 (Zero-Drift Auto-Discovery + Fail-Closed):
- *   1. C++: 读取 CMake 自动生成的 build/tools3000_test_registry.json + CMake File API
- *      (codemodel-v2) + MSVC MSBuild 真实的 CL.read.1.tlog / link.read.1.tlog，
- *      自动获得编译器精确级文件依赖图；.tlog 不存在时自动安全回退到目录保守闭包；
- *   2. Rust: 自动递归发现 src/**\/Cargo.toml 所有 crate（含本地 path 依赖传递），
- *      增删 crate 零脚本改动；
- *   3. Static Gates: 自动发现 scripts/gates/check-*.mjs 所有静态门禁，按各自监听域分片算指纹，
- *      未登记的新增静态门禁自动保守全仓纳管；
- *   4. E2E: 自动扫描 scripts/ 中含 `# @t3k-e2e-id:` 声明头的脚本，随脚本增删自动纳管；
- *   5. Fail-Closed 守卫: 检测 Git 变更中未归属任何单元的受控源码，强制触发保守重跑。
+ *   1. Rust Workspace: 自动递归发现 crates/**\/Cargo.toml 与 src/**\/Cargo.toml 全部 46+ Crate，
+ *      解析 Cargo path 传递闭包并映射到 7 大终局可执行产物 (Tools3000.exe, Tools3000_GpuiHost.exe,
+ *      Tools3000_Overlay.exe, Tools3000_Worker.exe, Tools3000_Service.exe, Tools3000_Picasa_Viewer.exe,
+ *      tools3000-cli.exe)，增删 crate 零脚本改动；
+ *   2. Static Gates: 自动发现 scripts/gates/check-*.mjs 全部静态门禁（含 check-rpc-parity / check-sbom-licenses），
+ *      按各自监听域分片算指纹，未登记的新增静态门禁自动保守全仓纳管；
+ *   3. E2E: 自动扫描 scripts/ 与 scripts/e2e/specs/ 下含 `# @t3k-e2e-id:` 声明头的脚本，
+ *      按纯 Rust 7 大终局产物与 crate 依赖闭包计算精确输入集合；
+ *   4. Fail-Closed 守卫: 检测 Git 变更中未归属任何单元的受控源码，强制触发保守重跑。
  */
 
 import fs from 'node:fs';
@@ -25,38 +25,62 @@ import {
 } from './constants.mjs';
 import { isVersionOnlyIgnoredPath, toPosixRel, walkFiles } from './fingerprint.mjs';
 
-const CPP_SOURCE_EXTS = new Set(['.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.in', '.rc']);
-const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock', '.slint', '.svg']);
+const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock', '.svg', '.rc', '.manifest']);
 
 /**
- * 智能解码 MSBuild .tlog（Windows 下通常为 UTF-16LE 带 BOM，也兼容 UTF-8）
+ * 终局 7 大纯 Rust 可执行文件与主入口 Crate 映射表 (SSOT)
  */
-export function readTextSmartEncoding(filePath) {
-  const buf = fs.readFileSync(filePath);
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return buf.subarray(2).toString('utf16le');
-  }
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    // UTF-16BE -> swap bytes
-    const swapped = Buffer.allocUnsafe(buf.length - 2);
-    for (let i = 2; i + 1 < buf.length; i += 2) {
-      swapped[i - 2] = buf[i + 1];
-      swapped[i - 1] = buf[i];
-    }
-    return swapped.toString('utf16le');
-  }
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
-    return buf.subarray(3).toString('utf8');
-  }
-  return buf.toString('utf8');
-}
+export const FINAL_BINARY_CRATES = Object.freeze({
+  't3k-app': 'Tools3000.exe',
+  'tools3000_gpui_host': 'Tools3000_GpuiHost.exe',
+  't3k-overlay-host': 'Tools3000_Overlay.exe',
+  't3k-media-worker': 'Tools3000_Worker.exe',
+  't3k-service': 'Tools3000_Service.exe',
+  'tools3000_picasa_viewer': 'Tools3000_Picasa_Viewer.exe',
+  'tools3000_cli': 'tools3000-cli.exe',
+});
 
 /**
- * 构建仓库小写路径 -> 真实路径索引，将 MSBuild .tlog 中的全大写路径还原为精确磁盘路径
+ * E2E @t3k-e2e-depends 逻辑名/二进制名到纯 Rust Crate 的映射表
+ */
+const E2E_DEPENDENCY_TO_CRATES = Object.freeze({
+  tools3000: ['t3k-app'],
+  't3k-app': ['t3k-app'],
+  tools3000_gpuihost: ['tools3000_gpui_host'],
+  tools3000_gpui_host: ['tools3000_gpui_host'],
+  gpui: ['tools3000_gpui_host'],
+  ui: ['tools3000_gpui_host'],
+  tools3000_overlay: ['t3k-overlay-host'],
+  't3k-overlay-host': ['t3k-overlay-host'],
+  overlay: ['t3k-overlay-host'],
+  tools3000_worker: ['t3k-media-worker'],
+  't3k-media-worker': ['t3k-media-worker'],
+  worker: ['t3k-media-worker'],
+  tools3000_service: ['t3k-service'],
+  't3k-service': ['t3k-service'],
+  search: ['t3k-search', 't3k-service'],
+  tools3000_picasa_viewer: ['tools3000_picasa_viewer'],
+  viewer: ['tools3000_picasa_viewer'],
+  'tools3000-cli': ['tools3000_cli'],
+  tools3000_cli: ['tools3000_cli'],
+  't3k-protocol': ['t3k-protocol'],
+  't3k-screen-selector': ['t3k-screen-selector'],
+  't3k-window-manager': ['t3k-window-manager'],
+  'window-manager': ['t3k-window-manager', 't3k-overlay-host'],
+  capture: ['t3k-capture-grab', 't3k-capture-markup', 't3k-capture-pin', 't3k-capture-record', 't3k-capture-scroll', 't3k-screen-selector', 't3k-overlay-host'],
+  ocr: ['t3k-ocr', 't3k-media-worker'],
+  gesture: ['t3k-gesture', 't3k-hooks', 't3k-overlay-host'],
+  keycast: ['t3k-keycast', 't3k-hooks', 't3k-overlay-host'],
+  dialog: ['t3k-dialog', 't3k-overlay-host'],
+  clipboard: ['t3k-clipboard', 't3k-clipboard-ui-core', 'tools3000_clipboard_rs'],
+});
+
+/**
+ * 构建仓库小写路径 -> 真实路径索引
  */
 function buildRepoCaseMap(projectRoot) {
   const caseMap = new Map();
-  const rootDirs = ['src', 'tests', 'resources', 'scripts', 'i18n', 'packaging'];
+  const rootDirs = ['crates', 'src', 'tests', 'resources', 'scripts', 'i18n', 'packaging'];
   for (const sub of rootDirs) {
     const absSub = path.join(projectRoot, sub);
     if (!fs.existsSync(absSub)) continue;
@@ -64,152 +88,13 @@ function buildRepoCaseMap(projectRoot) {
       caseMap.set(f.toLowerCase(), f);
     }
   }
-  for (const rootFile of ['CMakeLists.txt', 'vcpkg.json', 'VERSION', 'Cargo.toml', 'Cargo.lock']) {
+  for (const rootFile of ['VERSION', 'Cargo.toml', 'Cargo.lock']) {
     const abs = path.join(projectRoot, rootFile);
     if (fs.existsSync(abs)) caseMap.set(abs.toLowerCase(), abs);
   }
   const rootCargoCfg = path.join(projectRoot, '.cargo', 'config.toml');
   if (fs.existsSync(rootCargoCfg)) caseMap.set(rootCargoCfg.toLowerCase(), rootCargoCfg);
   return caseMap;
-}
-
-/**
- * 解析指定 CMake Target 目录下 MSBuild 产出的真实 .tlog 读取文件依赖集合
- * @returns {{ files: string[], hasTlog: boolean }}
- */
-export function parseTargetTlogInputs(projectRoot, buildDir, config, targetName, caseMap) {
-  const tlogDir = path.join(buildDir, `${targetName}.dir`, config, `${targetName}.tlog`);
-  if (!fs.existsSync(tlogDir)) {
-    return { files: [], hasTlog: false };
-  }
-
-  let tlogFiles;
-  try {
-    tlogFiles = fs.readdirSync(tlogDir).filter((f) =>
-      /^(cl|link|lib)\.read\.\d+\.tlog$/i.test(f)
-    );
-  } catch {
-    return { files: [], hasTlog: false };
-  }
-
-  if (tlogFiles.length === 0) {
-    return { files: [], hasTlog: false };
-  }
-
-  const rootLower = path.resolve(projectRoot).toLowerCase().replace(/[\\/]+$/, '') + path.sep;
-  const buildLower = path.resolve(buildDir).toLowerCase().replace(/[\\/]+$/, '') + path.sep;
-  const vcpkgLower = path.resolve(projectRoot, 'vcpkg_installed').toLowerCase() + path.sep;
-  const found = new Set();
-
-  for (const tf of tlogFiles) {
-    let text;
-    try {
-      text = readTextSmartEncoding(path.join(tlogDir, tf));
-    } catch {
-      continue;
-    }
-    const lines = text.split(/\r?\n/);
-    for (let rawLine of lines) {
-      rawLine = rawLine.trim();
-      if (!rawLine || rawLine.startsWith('#')) continue;
-      if (rawLine.startsWith('^')) {
-        // ^ 行可能包含以 | 分隔的多个编译输入文件
-        const parts = rawLine.slice(1).split('|');
-        for (const p of parts) {
-          const norm = p.trim().replace(/\//g, path.sep);
-          const lower = norm.toLowerCase();
-          if (lower.startsWith(rootLower) && !lower.startsWith(buildLower) && !lower.startsWith(vcpkgLower)) {
-            const canonical = caseMap.get(lower);
-            if (canonical) found.add(canonical);
-          }
-        }
-        continue;
-      }
-      const norm = rawLine.replace(/\//g, path.sep);
-      const lower = norm.toLowerCase();
-      if (lower.startsWith(rootLower) && !lower.startsWith(buildLower) && !lower.startsWith(vcpkgLower)) {
-        const canonical = caseMap.get(lower);
-        if (canonical) found.add(canonical);
-      }
-    }
-  }
-
-  return { files: [...found], hasTlog: found.size > 0 };
-}
-
-/**
- * 读取 CMake File API (codemodel-v2) 提取真实 Target 依赖拓扑图（若可用）
- */
-export function readCmakeFileApiGraph(buildDir) {
-  const replyDir = path.join(buildDir, '.cmake', 'api', 'v1', 'reply');
-  if (!fs.existsSync(replyDir)) return null;
-
-  try {
-    const indices = fs.readdirSync(replyDir)
-      .filter((f) => f.startsWith('index-') && f.endsWith('.json'))
-      .sort()
-      .reverse();
-    if (indices.length === 0) return null;
-
-    const indexJson = JSON.parse(fs.readFileSync(path.join(replyDir, indices[0]), 'utf8'));
-    const codemodelRef = indexJson?.objects?.find((o) => o.kind === 'codemodel');
-    if (!codemodelRef?.jsonFile) return null;
-
-    const codemodel = JSON.parse(fs.readFileSync(path.join(replyDir, codemodelRef.jsonFile), 'utf8'));
-    const cfg = codemodel?.configurations?.find((c) => c.name === 'Release') || codemodel?.configurations?.[0];
-    if (!cfg || !Array.isArray(cfg.targets)) return null;
-
-    const idToName = new Map();
-    const targetInfos = new Map();
-
-    for (const tRef of cfg.targets) {
-      const tPath = path.join(replyDir, tRef.jsonFile);
-      if (!fs.existsSync(tPath)) continue;
-      const tJson = JSON.parse(fs.readFileSync(tPath, 'utf8'));
-      idToName.set(tJson.id, tJson.name);
-      targetInfos.set(tJson.name, tJson);
-    }
-
-    const graph = new Map();
-    for (const [name, tJson] of targetInfos.entries()) {
-      const deps = [];
-      for (const d of tJson.dependencies || []) {
-        const depName = idToName.get(d.id);
-        if (depName) deps.push(depName);
-      }
-      const sources = (tJson.sources || []).map((s) => s.path).filter(Boolean);
-      graph.set(name, { name, type: tJson.type, deps, sources });
-    }
-    return graph;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 确保 CMake File API query 哨兵存在，下次 cmake configure 将自动生成 codemodel-v2
- */
-export function ensureCmakeFileApiQuery(buildDir) {
-  try {
-    const queryDir = path.join(buildDir, '.cmake', 'api', 'v1', 'query', 'client-tools3000');
-    fs.mkdirSync(queryDir, { recursive: true });
-    const qFile = path.join(queryDir, 'codemodel-v2');
-    if (!fs.existsSync(qFile)) {
-      fs.writeFileSync(qFile, '', 'utf8');
-    }
-  } catch {
-    // 忽略只读构建目录异常
-  }
-}
-
-function collectTransitiveDeps(targetName, depMap, visited = new Set()) {
-  if (visited.has(targetName)) return visited;
-  visited.add(targetName);
-  const direct = depMap.get(targetName) || [];
-  for (const d of direct) {
-    collectTransitiveDeps(d, depMap, visited);
-  }
-  return visited;
 }
 
 function expandDirList(projectRoot, relEntries, extensions = null) {
@@ -229,267 +114,190 @@ function expandDirList(projectRoot, relEntries, extensions = null) {
 }
 
 /**
- * 1. 自发现原生 C++ 领域单元测试套件
+ * 构建全仓 Rust Workspace Crate 元信息与传递依赖图
  */
-export function discoverCppUnits(projectRoot, { arch = 'x64', config = 'Release' } = {}, caseMap) {
-  const buildDirName = arch === 'x64' ? 'build' : `build-${arch}`;
-  const buildDir = path.join(projectRoot, buildDirName);
-  ensureCmakeFileApiQuery(buildDir);
+function buildRustCrateGraph(projectRoot) {
+  const roots = [
+    path.join(projectRoot, 'crates'),
+    path.join(projectRoot, 'src'),
+  ].filter((d) => fs.existsSync(d));
 
-  const registryPath = path.join(buildDir, 'tools3000_test_registry.json');
-  const fileApiGraph = readCmakeFileApiGraph(buildDir);
-
-  // 构建目标依赖邻接表（CMake File API 优先，并结合 registry 声明）
-  const depMap = new Map();
-  if (fileApiGraph) {
-    for (const [tName, info] of fileApiGraph.entries()) {
-      depMap.set(tName, info.deps);
-    }
-  }
-
-  const rootFiles = GLOBAL_CPP_ROOT_FILES
-    .map((r) => path.join(projectRoot, r))
-    .filter((p) => fs.existsSync(p));
-
-  const units = [];
-
-  if (fs.existsSync(registryPath)) {
-    let registry;
-    try {
-      registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
-    } catch {
-      registry = null;
-    }
-
-    if (registry && Array.isArray(registry.suites) && registry.suites.length > 0) {
-      for (const s of registry.suites) {
-        const targetName = s.target;
-        const binDir = path.join(buildDir, 'bin', config);
-        const exeCandidates = [
-          path.join(binDir, `${targetName}.exe`),
-          path.join(buildDir, 'bin', `${targetName}.exe`),
-        ];
-        const exePath = exeCandidates.find((p) => fs.existsSync(p)) || exeCandidates[0];
-
-        // 合并 CMake 声明依赖与 File API 传递依赖
-        const declaredDeps = Array.isArray(s.cmakeDeps) ? s.cmakeDeps : [];
-        const mergedDeps = new Set([...(depMap.get(targetName) || []), ...declaredDeps]);
-        depMap.set(targetName, [...mergedDeps]);
-        const allTargets = collectTransitiveDeps(targetName, depMap);
-
-        // 1) 优先采集编译器真实 .tlog 读取集合（100% 精确头文件与源码级真值）
-        const tlogInputs = new Set();
-        let tlogHitTargets = 0;
-        for (const t of allTargets) {
-          const parsed = parseTargetTlogInputs(projectRoot, buildDir, config, t, caseMap);
-          if (parsed.hasTlog) {
-            tlogHitTargets++;
-            for (const f of parsed.files) tlogInputs.add(f);
-          }
-        }
-
-        // 2) 并入 CMake 声明的 ownedDirs / testSources / fixtureDirs（确保新增尚未重编的新文件立即可感知！）
-        const declaredInputs = expandDirList(projectRoot, [
-          ...(s.ownedDirs || []),
-          ...(s.testSources || []),
-          ...(s.fixtureDirs || []),
-          'tests/unit/test_harness_main.cpp',
-          'tests/unit/test_harness_hooks.h',
-          'tests/unit/test_uia_helpers.h',
-        ], CPP_SOURCE_EXTS);
-
-        // 若未命中任何 .tlog（例如首次冷编前），自动启用保守回退（纳入 fallbackDirs + src/core + src/common）
-        let tlogMode = 'compiler-tlog';
-        const conservativeExtras = [];
-        if (tlogHitTargets === 0) {
-          tlogMode = 'conservative-dir-fallback';
-          conservativeExtras.push(
-            ...expandDirList(projectRoot, [
-              ...(s.fallbackDirs || []),
-              'src/core',
-              'src/common',
-              'resources/locales',
-            ])
-          );
-        }
-
-        // 若依赖 Rust 静态库，自动纳入对应 Rust 源码
-        if (allTargets.has('tools3000_content_rs_target') || declaredDeps.includes('service_objects')) {
-          conservativeExtras.push(...expandDirList(projectRoot, ['src/service/rust_content'], RUST_SOURCE_EXTS));
-        }
-        if (allTargets.has('tools3000_clipboard_rs_target') || declaredDeps.includes('ui_objects')) {
-          conservativeExtras.push(...expandDirList(projectRoot, ['src/clipboard/rust_clipboard'], RUST_SOURCE_EXTS));
-        }
-        if (allTargets.has('tools3000_kbd_remap_rs_target') || declaredDeps.includes('ui_objects')) {
-          conservativeExtras.push(...expandDirList(projectRoot, ['src/keyboard_remapper/rust_engine'], RUST_SOURCE_EXTS));
-        }
-
-        const inputFiles = [...new Set([...rootFiles, ...tlogInputs, ...declaredInputs, ...conservativeExtras])];
-
-        const pool = s.resourcePool || (
-          s.tier === TEST_TIER.HEAVY
-            ? RESOURCE_POOL.OCR_HEAVY
-            : s.desktopExclusive
-              ? RESOURCE_POOL.DESKTOP_EXCLUSIVE
-              : RESOURCE_POOL.CPU_PARALLEL
-        );
-
-        units.push({
-          id: `cpp:${s.domain}`,
-          kind: 'cpp',
-          domain: s.domain,
-          targetName,
-          exePath,
-          tier: s.tier || TEST_TIER.STANDARD,
-          resourcePool: pool,
-          desktopExclusive: Boolean(s.desktopExclusive),
-          usesOcrModels: Boolean(s.usesOcrModels || s.tier === TEST_TIER.HEAVY),
-          versionSensitive: Boolean(s.versionSensitive),
-          tlogMode,
-          cmakeTargets: [...allTargets],
-          inputFiles,
-        });
-      }
-      return units;
-    }
-  }
-
-  // 向后兼容回退：如果尚未重新配置 CMake，平滑发现传统单体 Tools3000Tests.exe
-  const legacyExeCandidates = [
-    path.join(buildDir, 'bin', config, 'Tools3000Tests.exe'),
-    path.join(buildDir, 'bin', 'Tools3000Tests.exe'),
-  ];
-  const legacyExe = legacyExeCandidates.find((p) => fs.existsSync(p));
-  if (legacyExe) {
-    const allCpp = [
-      ...rootFiles,
-      ...walkFiles(path.join(projectRoot, 'src'), { extensions: CPP_SOURCE_EXTS }),
-      ...walkFiles(path.join(projectRoot, 'tests', 'unit'), { extensions: CPP_SOURCE_EXTS }),
-    ];
-    units.push({
-      id: 'cpp:monolith-legacy',
-      kind: 'cpp',
-      domain: 'monolith-legacy',
-      targetName: 'Tools3000Tests',
-      exePath: legacyExe,
-      tier: TEST_TIER.HEAVY,
-      resourcePool: RESOURCE_POOL.DESKTOP_EXCLUSIVE,
-      desktopExclusive: true,
-      usesOcrModels: true,
-      versionSensitive: false,
-      tlogMode: 'legacy-monolith',
-      cmakeTargets: ['Tools3000Tests'],
-      inputFiles: allCpp,
-    });
-  }
-
-  return units;
-}
-
-/**
- * 2. 自发现全部 Rust Crate（递归扫描 src/**\/Cargo.toml，0 硬编码）
- */
-export function discoverRustUnits(projectRoot) {
-  const srcDir = path.join(projectRoot, 'src');
-  if (!fs.existsSync(srcDir)) return [];
-
-  const workspaceRootInputs = [
-    path.join(projectRoot, 'Cargo.toml'),
-    path.join(projectRoot, 'Cargo.lock'),
-    path.join(projectRoot, '.cargo', 'config.toml'),
-  ].filter((p) => fs.existsSync(p));
-
-  const cargoTomls = walkFiles(srcDir, { extensions: new Set(['.toml']) })
+  const cargoTomls = roots
+    .flatMap((dir) => walkFiles(dir, { extensions: new Set(['.toml']) }))
     .filter((f) => path.basename(f).toLowerCase() === 'cargo.toml')
     .sort();
 
-  const units = [];
+  const crateByDir = new Map();
+  const crateByName = new Map();
+
   for (const tomlPath of cargoTomls) {
-    const crateDir = path.dirname(tomlPath);
-    const relCrateDir = toPosixRel(projectRoot, crateDir);
+    const crateDir = path.resolve(path.dirname(tomlPath));
     const rawToml = fs.readFileSync(tomlPath, 'utf8');
-    // 跳过纯虚拟 [workspace] 清单，只纳管真实带 [package] 的成员 crate
     if (!/^\[package\]/m.test(rawToml)) continue;
+
     const nameMatch = rawToml.match(/^\[package\][^\[]*?^name\s*=\s*"([^"]+)"/ms);
     const crateName = nameMatch ? nameMatch[1] : path.basename(crateDir);
-
-    // 自动探测本地 path 依赖（防止跨 crate 依赖变更漏测）
-    const extraPathInputs = [];
+    const directDepDirs = [];
     for (const pm of rawToml.matchAll(/path\s*=\s*"([^"]+)"/g)) {
       const depAbs = path.resolve(crateDir, pm[1]);
       if (fs.existsSync(depAbs)) {
-        extraPathInputs.push(...walkFiles(depAbs, { extensions: RUST_SOURCE_EXTS }));
+        directDepDirs.push(depAbs);
       }
     }
 
-    // 若 build.rs 编译期读取共享多语言字典 (i18n/locales)，将其纳入输入集合
+    const binMatch = rawToml.match(/\[\[bin\]\][^\[]*?^name\s*=\s*"([^"]+)"/ms);
+    const hasMainRs = fs.existsSync(path.join(crateDir, 'src', 'main.rs'));
+    const hasBinMain = hasMainRs || Boolean(binMatch) || /crate-type\s*=\s*\[[^\]]*"cdylib"/.test(rawToml);
+    const finalBinary = FINAL_BINARY_CRATES[crateName] || (binMatch ? `${binMatch[1]}.exe` : null);
+
+    const ownFiles = walkFiles(crateDir, { extensions: RUST_SOURCE_EXTS });
     const buildRsPath = path.join(crateDir, 'build.rs');
+    const extraResourceFiles = [];
     if (fs.existsSync(buildRsPath)) {
       const buildRsRaw = fs.readFileSync(buildRsPath, 'utf8');
       if (buildRsRaw.includes('i18n') && buildRsRaw.includes('locales')) {
         const sharedLocalesDir = path.join(projectRoot, 'i18n', 'locales');
         if (fs.existsSync(sharedLocalesDir)) {
-          extraPathInputs.push(...walkFiles(sharedLocalesDir, { extensions: new Set(['.json']) }));
+          extraResourceFiles.push(...walkFiles(sharedLocalesDir, { extensions: new Set(['.json']) }));
         }
       }
     }
 
-    const ownFiles = walkFiles(crateDir, { extensions: RUST_SOURCE_EXTS });
-    const inputFiles = [...new Set([...workspaceRootInputs, ...ownFiles, ...extraPathInputs])];
-
-    // 判断是否为需要产出独立可执行文件或动态库的产物 crate
-    const hasBinMain =
-      fs.existsSync(path.join(crateDir, 'src', 'main.rs')) ||
-      /\[\[bin\]\]/.test(rawToml) ||
-      /crate-type\s*=\s*\[[^\]]*"cdylib"/.test(rawToml);
-
-    units.push({
-      id: `rust:${crateName}`,
-      kind: 'rust',
+    const meta = {
       crateName,
       crateDir,
-      relCrateDir,
+      relCrateDir: toPosixRel(projectRoot, crateDir),
       hasBinMain,
+      finalBinary,
+      directDepDirs,
+      ownFiles,
+      extraResourceFiles,
+    };
+    crateByDir.set(crateDir.toLowerCase(), meta);
+    crateByName.set(crateName.toLowerCase(), meta);
+  }
+
+  // 解析每个 crate 的传递本地 path 依赖闭包
+  const collectTransitiveCrates = (startMeta) => {
+    const visited = new Set();
+    const queue = [startMeta];
+    const closureCrates = [];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      const key = cur.crateDir.toLowerCase();
+      if (visited.has(key)) continue;
+      visited.add(key);
+      closureCrates.push(cur);
+      for (const depDir of cur.directDepDirs) {
+        const depMeta = crateByDir.get(depDir.toLowerCase());
+        if (depMeta && !visited.has(depMeta.crateDir.toLowerCase())) {
+          queue.push(depMeta);
+        }
+      }
+    }
+    return closureCrates;
+  };
+
+  return { crateByDir, crateByName, collectTransitiveCrates };
+}
+
+/**
+ * 1. 自发现全部纯 Rust Crate（覆盖 crates/** 与 src/** 全量成员及 7 大终局二进制传递闭包）
+ */
+export function discoverRustUnits(projectRoot) {
+  const { crateByName, collectTransitiveCrates } = buildRustCrateGraph(projectRoot);
+  if (crateByName.size === 0) return [];
+
+  const workspaceRootInputs = [
+    path.join(projectRoot, 'Cargo.toml'),
+    path.join(projectRoot, 'Cargo.lock'),
+    path.join(projectRoot, 'rust-toolchain.toml'),
+    path.join(projectRoot, '.cargo', 'config.toml'),
+  ].filter((p) => fs.existsSync(p));
+
+  const units = [];
+  for (const meta of crateByName.values()) {
+    const closure = collectTransitiveCrates(meta);
+    const inputSet = new Set(workspaceRootInputs);
+    const workspaceDeps = [];
+
+    for (const c of closure) {
+      workspaceDeps.push(c.crateName);
+      for (const f of c.ownFiles) inputSet.add(f);
+      for (const rf of c.extraResourceFiles) inputSet.add(rf);
+    }
+
+    // 对未建 Cargo 索引的直连 path 目录做保底兜底扫描
+    for (const depDir of meta.directDepDirs) {
+      for (const f of walkFiles(depDir, { extensions: RUST_SOURCE_EXTS })) {
+        inputSet.add(f);
+      }
+    }
+
+    units.push({
+      id: `rust:${meta.crateName}`,
+      kind: 'rust',
+      crateName: meta.crateName,
+      crateDir: meta.crateDir,
+      relCrateDir: meta.relCrateDir,
+      hasBinMain: meta.hasBinMain,
+      finalBinary: meta.finalBinary,
+      workspaceDeps: workspaceDeps.sort(),
       tier: TEST_TIER.FAST,
       resourcePool: RESOURCE_POOL.CPU_PARALLEL,
       versionSensitive: false,
-      inputFiles,
+      inputFiles: [...inputSet],
     });
   }
+
+  units.sort((a, b) => a.id.localeCompare(b.id));
   return units;
 }
 
 /**
- * 3. 自发现仓库级静态质量门禁（扫描 scripts/gates/check-*.mjs，按监听域分片缓存）
+ * 2. 自发现仓库级静态质量门禁（扫描 scripts/gates/check-*.mjs，按监听域分片缓存）
  */
 export function discoverStaticGateUnits(projectRoot) {
   const gatesDir = path.join(projectRoot, 'scripts', 'gates');
   if (!fs.existsSync(gatesDir)) return [];
 
-  const cppSourceFiles = walkFiles(path.join(projectRoot, 'src'), { extensions: CPP_SOURCE_EXTS });
-  const rustSourceFiles = walkFiles(path.join(projectRoot, 'src'), { extensions: RUST_SOURCE_EXTS });
+  const rustSourceFiles = [
+    ...walkFiles(path.join(projectRoot, 'crates'), { extensions: RUST_SOURCE_EXTS }),
+    ...walkFiles(path.join(projectRoot, 'src'), { extensions: RUST_SOURCE_EXTS }),
+  ];
+  const cargoRootFiles = [
+    path.join(projectRoot, 'Cargo.toml'),
+    path.join(projectRoot, 'Cargo.lock'),
+    path.join(projectRoot, '.cargo', 'config.toml'),
+  ].filter((p) => fs.existsSync(p));
   const localeResourceFiles = walkFiles(path.join(projectRoot, 'resources', 'locales'));
   const i18nFiles = walkFiles(path.join(projectRoot, 'i18n'));
 
   // 为已知门禁赋予精准最小输入域；
-  // 未来新增任何 check-*.{js,mjs} 未登记在此表时，自动保守绑定 src + i18n（Fail-Closed）！
+  // 未来新增任何 check-*.{js,mjs} 未登记在此表时，自动保守绑定全仓 Rust 源码 + i18n（Fail-Closed）！
   const gateInputMap = {
     'check-i18n.mjs': () => [...i18nFiles, ...rustSourceFiles],
-    'check-native-i18n.mjs': () => [
-      ...cppSourceFiles,
-      ...localeResourceFiles,
-      ...walkFiles(path.join(projectRoot, 'src', 'core', 'i18n')),
-      ...i18nFiles,
-    ],
-    'check-logger.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
-    'check-trim-workingset.mjs': () => [...cppSourceFiles],
-    'check-dpi-scale-ssot.mjs': () => [...cppSourceFiles],
-    'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
-    'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
-    'check-resilience.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
-    'check-compat-invariants.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-native-i18n.mjs': () => [...localeResourceFiles, ...i18nFiles, ...rustSourceFiles],
+    'check-logger.mjs': () => [...rustSourceFiles],
+    'check-trim-workingset.mjs': () => [...rustSourceFiles],
+    'check-dpi-scale-ssot.mjs': () => [...rustSourceFiles],
+    'check-path-encoding.mjs': () => [...rustSourceFiles],
+    'check-module-insights-sync.mjs': () => [...rustSourceFiles],
+    'check-architecture-boundaries.mjs': () => [...cargoRootFiles, ...rustSourceFiles],
+    'check-resilience.mjs': () => [...rustSourceFiles],
+    'check-compat-invariants.mjs': () => [...rustSourceFiles],
+    'check-rpc-parity.mjs': () => [
+      ...rustSourceFiles,
+      path.join(projectRoot, 'scripts', 'gates', 'rpc_baseline_main.json'),
+    ].filter((p) => fs.existsSync(p)),
+    'check-sbom-licenses.mjs': () => [
+      ...cargoRootFiles,
+      ...rustSourceFiles.filter((f) => path.basename(f).toLowerCase() === 'cargo.toml'),
+      path.join(projectRoot, 'third_party', 'dependency-metadata.json'),
+      path.join(projectRoot, 'LICENSE'),
+      path.join(projectRoot, 'LICENSE-EXCEPTION.md'),
+    ].filter((p) => fs.existsSync(p)),
     'check-resource-hygiene.mjs': () => [
-      ...cppSourceFiles,
       ...rustSourceFiles,
       path.join(projectRoot, 'tests', 'benchmark', 'scenarios_registry.json'),
       path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'measure_memory.ps1'),
@@ -497,13 +305,13 @@ export function discoverStaticGateUnits(projectRoot) {
       path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'results', 'benchmark_records.csv'),
       path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
     ].filter((p) => fs.existsSync(p)),
-    'check-portable-paths.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-portable-paths.mjs': () => [...rustSourceFiles],
     'check-settings-contract.mjs': () => [
       path.join(projectRoot, 'src', 'ui_shared', 'settings_model', 'src', 'schema.rs'),
-      path.join(projectRoot, 'src', 'core', 'config', 'ConfigDomainSyncBridge.cpp'),
+      ...walkFiles(path.join(projectRoot, 'src', 'ui_shared', 'settings_model', 'src', 'schema'), { extensions: RUST_SOURCE_EXTS }),
+      ...walkFiles(path.join(projectRoot, 'crates', 't3k-config', 'src'), { extensions: RUST_SOURCE_EXTS }),
       path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_domain_sync.rs'),
-      path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_view.rs'),
-      ...cppSourceFiles,
+      ...walkFiles(path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_view'), { extensions: RUST_SOURCE_EXTS }),
       ...rustSourceFiles,
     ].filter((p) => fs.existsSync(p)),
     'check-asset-boundaries.mjs': () => [
@@ -523,7 +331,7 @@ export function discoverStaticGateUnits(projectRoot) {
   for (const scriptName of gateScripts) {
     const scriptAbs = path.join(gatesDir, scriptName);
     const resolver = gateInputMap[scriptName];
-    const scopedInputs = resolver ? resolver() : [...cppSourceFiles, ...rustSourceFiles, ...i18nFiles];
+    const scopedInputs = resolver ? resolver() : [...cargoRootFiles, ...rustSourceFiles, ...i18nFiles];
     const gateId = scriptName.replace(/^check-/, '').replace(/\.(js|mjs)$/i, '');
     units.push({
       id: `gate:${gateId}`,
@@ -577,20 +385,10 @@ export function parseE2eHeaderMetadata(scriptPath) {
 }
 
 /**
- * 4. 自发现 E2E 脚本（扫描 scripts/、scripts/e2e/ 以及递归扫描 scripts/e2e/specs/ 下含 `# @t3k-e2e-id:` 的脚本）
+ * 3. 自发现 E2E 脚本（按纯 Rust 7 大终局产物与 Crate 传递依赖闭包绑定输入）
  */
-export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release' } = {}, caseMap) {
-  const buildDirName = arch === 'x64' ? 'build' : `build-${arch}`;
-  const buildDir = path.join(projectRoot, buildDirName);
-  const fileApiGraph = readCmakeFileApiGraph(buildDir);
-
-  const depMap = new Map();
-  if (fileApiGraph) {
-    for (const [tName, info] of fileApiGraph.entries()) {
-      depMap.set(tName, info.deps);
-    }
-  }
-
+export function discoverE2eUnits(projectRoot) {
+  const { crateByName, collectTransitiveCrates } = buildRustCrateGraph(projectRoot);
   const candidateDirs = [
     path.join(projectRoot, 'scripts'),
     path.join(projectRoot, 'scripts', 'e2e'),
@@ -613,7 +411,6 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
   }
 
   const ps1Files = [...ps1Set].sort();
-
   const rootFiles = GLOBAL_CPP_ROOT_FILES
     .map((r) => path.join(projectRoot, r))
     .filter((p) => fs.existsSync(p));
@@ -644,42 +441,20 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
     }
     if (meta.session !== 'isolated') {
       for (const hf of sharedHarnessFiles) {
-        inputSet.add(hf);
+        if (fs.existsSync(hf)) inputSet.add(hf);
       }
     }
 
-    // 根据 @t3k-e2e-depends 自动收集目标 .tlog 与对应源码
+    // 根据 @t3k-e2e-depends 自动收集对应 Rust crate 及其传递依赖闭包源码
     for (const dep of meta.depends) {
-      if (dep.toLowerCase() === 'ui' || dep.toLowerCase() === 'gpui') {
-        for (const f of expandDirList(projectRoot, ['src/ui_gpui', 'src/ui_shared', 'i18n'])) {
-          inputSet.add(f);
-        }
-        continue;
-      }
-      const transitive = collectTransitiveDeps(dep, depMap);
-      let anyTlog = false;
-      for (const t of transitive) {
-        const parsed = parseTargetTlogInputs(projectRoot, buildDir, config, t, caseMap);
-        if (parsed.hasTlog) {
-          anyTlog = true;
-          for (const f of parsed.files) inputSet.add(f);
-        }
-      }
-      if (!anyTlog) {
-        // 安全回退：映射到对应逻辑目录
-        const dirGuess = {
-          Tools3000: ['src/main.cpp', 'src/ui', 'src/tray', 'src/core', 'src/clipboard', 'src/keyboard_remapper', 'src/text_expander'],
-          Tools3000_GpuiHost: ['src/ui_gpui', 'src/ui_shared', 'i18n'],
-          Tools3000Core: ['src/core', 'src/common'],
-          Tools3000_Service: ['src/service'],
-          Plugin_Capture: ['src/capture', 'src/ocr'],
-          Plugin_Gesture: ['src/gesture'],
-          Plugin_Keycast: ['src/keycast'],
-          Plugin_Search: ['src/search'],
-          Plugin_DialogEnhancer: ['src/dialog'],
-        }[dep];
-        if (dirGuess) {
-          for (const f of expandDirList(projectRoot, dirGuess)) inputSet.add(f);
+      const depKey = dep.toLowerCase().replace(/\.exe$/i, '');
+      const mappedCrates = E2E_DEPENDENCY_TO_CRATES[depKey] || (crateByName.has(depKey) ? [depKey] : []);
+      for (const crateId of mappedCrates) {
+        const cMeta = crateByName.get(crateId.toLowerCase());
+        if (!cMeta) continue;
+        for (const depCrate of collectTransitiveCrates(cMeta)) {
+          for (const f of depCrate.ownFiles) inputSet.add(f);
+          for (const rf of depCrate.extraResourceFiles) inputSet.add(rf);
         }
       }
     }
@@ -739,7 +514,6 @@ export function getGitChangedFiles(projectRoot, { baseRef = '' } = {}) {
     }
   }
 
-  // 工作区改动（已暂存 + 未暂存 + 新增未跟踪）
   const statusOut = runGit(['status', '--porcelain', '--untracked-files=all']);
   for (const line of statusOut.split(/\r?\n/)) {
     if (!line || line.length < 4) continue;
@@ -755,11 +529,8 @@ export function getGitChangedFiles(projectRoot, { baseRef = '' } = {}) {
 
 /**
  * Fail-Closed 守卫：检查变更文件是否 100% 被已发现单元的输入图覆盖。
- * 若存在未映射的受控源码/构建脚本改动（如未来新增了全新目录但尚未建测试），
- * 返回 unmapped 列表，由引擎自动触发保守重跑并给出明确提示。
  */
 export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
-  const coveredRels = new Set();
   const unitRelSets = new Map();
 
   for (const u of units) {
@@ -767,7 +538,6 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
     for (const f of u.inputFiles) {
       const rel = toPosixRel(projectRoot, f);
       s.add(rel);
-      coveredRels.add(rel);
     }
     unitRelSets.set(u.id, s);
   }
@@ -779,7 +549,6 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
   for (const rel of changedRelFiles) {
     if (isVersionOnlyIgnoredPath(rel)) continue;
     if (NON_CODE_DOC_PATTERNS.some((rx) => rx.test(rel))) continue;
-    // 忽略纯构建产物目录
     const firstSeg = rel.split('/')[0];
     if (IGNORED_DIR_NAMES.has(firstSeg)) continue;
 
@@ -794,13 +563,11 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
     }
 
     if (!matchedAny) {
-      // 检查是否属于受控源码/构建路径（src/、tests/、i18n/、CMakeLists.txt、vcpkg.json、根 Cargo.toml/Cargo.lock/.cargo/config.toml）
       const isCodeLike =
+        rel.startsWith('crates/') ||
         rel.startsWith('src/') ||
         rel.startsWith('tests/') ||
         rel.startsWith('i18n/') ||
-        rel === 'CMakeLists.txt' ||
-        rel === 'vcpkg.json' ||
         rel === 'Cargo.toml' ||
         rel === 'Cargo.lock' ||
         rel === '.cargo/config.toml';
@@ -810,7 +577,6 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
     }
   }
 
-  // Fail-Closed：一旦出现未映射源码改动，强制标记所有单元受影响（宁多跑，绝不漏测！）
   const conservativeFallback = unmappedCodeChanges.length > 0;
   if (conservativeFallback) {
     for (const u of units) affectedUnitIds.add(u.id);
@@ -824,76 +590,193 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
   };
 }
 
+function collectLocalJsImports(fileAbs) {
+  const deps = [];
+  let src = '';
+  try {
+    src = fs.readFileSync(fileAbs, 'utf8');
+  } catch {
+    return deps;
+  }
+  const dir = path.dirname(fileAbs);
+  for (const m of src.matchAll(/from\s+['"](\.[^'"]+)['"]|import\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+    const relSpec = m[1] || m[2];
+    if (!relSpec) continue;
+    const candidate = path.resolve(dir, relSpec);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      deps.push(candidate);
+    }
+  }
+  return deps;
+}
+
 /**
- * 全仓自发现总入口
+ * 4. 自发现全仓 Node 原生测试单元（覆盖 tests/cat-tia/*.test.mjs、infra/update-worker/test/*.test.mjs、scripts/**\/*.test.mjs）
  */
-export function discoverAllUnits(projectRoot, { arch = 'x64', config = 'Release', scopes = null } = {}) {
+export function discoverNodeTestUnits(projectRoot) {
+  const units = [];
+  const seenFiles = new Set();
+
+  const catTiaTestDir = path.join(projectRoot, 'tests', 'cat-tia');
+  const engineTestFile = path.join(catTiaTestDir, 'engine.test.mjs');
+  if (fs.existsSync(engineTestFile)) {
+    seenFiles.add(path.resolve(engineTestFile).toLowerCase());
+    const engineInputs = [
+      ...walkFiles(path.join(projectRoot, 'scripts', 'cat-tia')),
+      ...walkFiles(catTiaTestDir),
+      path.join(projectRoot, 'scripts', 'WorkspaceLock.ps1'),
+      path.join(projectRoot, 'scripts', 'ReleaseHelpers.ps1'),
+      path.join(projectRoot, 'scripts', 'release.ps1'),
+      path.join(projectRoot, 'scripts', 'test.ps1'),
+      path.join(projectRoot, 'scripts', 'gates', 'check-compat-invariants.mjs'),
+      path.join(projectRoot, 'scripts', 'gates', 'run-static-gates.mjs'),
+    ].filter((p) => fs.existsSync(p));
+    units.push({
+      id: 'engine:cat-tia',
+      kind: 'node-test',
+      testFileAbs: engineTestFile,
+      tier: TEST_TIER.FAST,
+      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+      versionSensitive: false,
+      inputFiles: [...new Set(engineInputs)],
+    });
+  }
+
+  const hygieneTestFile = path.join(catTiaTestDir, 'resource-hygiene.test.mjs');
+  if (fs.existsSync(hygieneTestFile)) {
+    seenFiles.add(path.resolve(hygieneTestFile).toLowerCase());
+    const hygieneInputs = [
+      hygieneTestFile,
+      path.join(projectRoot, 'scripts', 'gates', 'check-resource-hygiene.mjs'),
+      path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1'),
+      path.join(projectRoot, 'scripts', 'gates', 'run-static-gates.mjs'),
+      path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
+      path.join(projectRoot, 'scripts', 'verify-packaged-smoke.ps1'),
+      path.join(projectRoot, 'tests', 'benchmark', 'scenarios_registry.json'),
+      path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'measure_memory.ps1'),
+      path.join(projectRoot, 'scripts', 'cat-tia', 'discovery.mjs'),
+      path.join(projectRoot, 'scripts', 'cat-tia', 'engine.mjs'),
+    ].filter((p) => fs.existsSync(p));
+    units.push({
+      id: 'engine:resource-hygiene',
+      kind: 'node-test',
+      testFileAbs: hygieneTestFile,
+      tier: TEST_TIER.FAST,
+      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+      versionSensitive: false,
+      inputFiles: [...new Set(hygieneInputs)],
+    });
+  }
+
+  for (const extraCatTest of walkFiles(catTiaTestDir, { extensions: new Set(['.mjs']) })
+    .filter((f) => f.endsWith('.test.mjs'))
+    .sort()) {
+    const key = path.resolve(extraCatTest).toLowerCase();
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+    const relNoExt = toPosixRel(projectRoot, extraCatTest).replace(/\.test\.mjs$/, '');
+    units.push({
+      id: `node-test:${relNoExt}`,
+      kind: 'node-test',
+      testFileAbs: extraCatTest,
+      tier: TEST_TIER.FAST,
+      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+      versionSensitive: false,
+      inputFiles: [...new Set([extraCatTest, ...collectLocalJsImports(extraCatTest)])],
+    });
+  }
+
+  // infra/update-worker/test/*.test.mjs
+  const workerDir = path.join(projectRoot, 'infra', 'update-worker');
+  const workerTestDir = path.join(workerDir, 'test');
+  const workerTests = walkFiles(workerTestDir, { extensions: new Set(['.mjs']) })
+    .filter((f) => f.endsWith('.test.mjs'))
+    .sort();
+  if (fs.existsSync(workerTestDir) && workerTests.length === 0) {
+    throw new Error('[ERROR] [CAT-TIA] Fail-Closed: infra/update-worker/test 存在但未发现 *.test.mjs');
+  }
+  const workerAllInputs = walkFiles(workerDir);
+  for (const tf of workerTests) {
+    const key = path.resolve(tf).toLowerCase();
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+    const relNoExt = toPosixRel(projectRoot, tf).replace(/\.test\.mjs$/, '');
+    units.push({
+      id: `node-test:${relNoExt}`,
+      kind: 'node-test',
+      testFileAbs: tf,
+      tier: TEST_TIER.FAST,
+      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+      versionSensitive: false,
+      inputFiles: [...new Set([tf, ...workerAllInputs])],
+    });
+  }
+
+  // scripts/**/*.test.mjs
+  const scriptsDir = path.join(projectRoot, 'scripts');
+  const scriptTests = walkFiles(scriptsDir, { extensions: new Set(['.mjs']) })
+    .filter((f) => f.endsWith('.test.mjs'))
+    .sort();
+  if (fs.existsSync(path.join(scriptsDir, 'github')) && scriptTests.length === 0) {
+    throw new Error('[ERROR] [CAT-TIA] Fail-Closed: scripts/ 存在但未发现 *.test.mjs');
+  }
+  for (const tf of scriptTests) {
+    const key = path.resolve(tf).toLowerCase();
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+    const rel = toPosixRel(projectRoot, tf);
+    const relNoExt = rel.replace(/\.test\.mjs$/, '');
+    const siblingFiles = walkFiles(path.dirname(tf), { extensions: new Set(['.mjs', '.js']) })
+      .filter((f) => !f.endsWith('.test.mjs'));
+    const inputs = new Set([tf, ...collectLocalJsImports(tf), ...siblingFiles]);
+    const isIssueTriage = rel.endsWith('scripts/github/issue-triage.test.mjs');
+    if (isIssueTriage) {
+      const versionFile = path.join(projectRoot, 'VERSION');
+      if (fs.existsSync(versionFile)) inputs.add(versionFile);
+    }
+    units.push({
+      id: `node-test:${relNoExt}`,
+      kind: 'node-test',
+      testFileAbs: tf,
+      tier: TEST_TIER.FAST,
+      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+      versionSensitive: isIssueTriage,
+      inputFiles: [...inputs],
+    });
+  }
+
+  if (
+    fs.existsSync(catTiaTestDir) &&
+    fs.existsSync(workerTestDir) &&
+    fs.existsSync(path.join(scriptsDir, 'github')) &&
+    units.length < 12
+  ) {
+    throw new Error(
+      `[ERROR] [CAT-TIA] Fail-Closed: Node 测试自发现数量不足 (${units.length} < 12)`,
+    );
+  }
+
+  return units;
+}
+
+/**
+ * 全仓纯 Rust 自发现总入口
+ */
+export function discoverAllUnits(projectRoot, { scopes = null } = {}) {
   const scopeSet = scopes && scopes.length > 0 ? new Set(scopes) : null;
   const want = (s) => !scopeSet || scopeSet.has('all') || scopeSet.has(s);
-  const caseMap = buildRepoCaseMap(projectRoot);
+  buildRepoCaseMap(projectRoot);
 
   const units = [];
-  if (want('cpp')) {
-    units.push(...discoverCppUnits(projectRoot, { arch, config }, caseMap));
-  }
   if (want('rust')) {
     units.push(...discoverRustUnits(projectRoot));
   }
   if (want('gates')) {
     units.push(...discoverStaticGateUnits(projectRoot));
-  }
-  if (want('gates')) {
-    const catTiaTestDir = path.join(projectRoot, 'tests', 'cat-tia');
-    const engineTestFile = path.join(catTiaTestDir, 'engine.test.mjs');
-    if (fs.existsSync(engineTestFile)) {
-      const engineInputs = [
-        ...walkFiles(path.join(projectRoot, 'scripts', 'cat-tia')),
-        ...walkFiles(catTiaTestDir),
-        path.join(projectRoot, 'scripts', 'WorkspaceLock.ps1'),
-        path.join(projectRoot, 'scripts', 'ReleaseHelpers.ps1'),
-        path.join(projectRoot, 'scripts', 'release.ps1'),
-        path.join(projectRoot, 'scripts', 'test.ps1'),
-        path.join(projectRoot, 'scripts', 'gates', 'check-compat-invariants.mjs'),
-        path.join(projectRoot, 'scripts', 'gates', 'run-static-gates.mjs'),
-      ].filter((p) => fs.existsSync(p));
-      units.push({
-        id: 'engine:cat-tia',
-        kind: 'node-test',
-        testFileAbs: engineTestFile,
-        tier: TEST_TIER.FAST,
-        resourcePool: RESOURCE_POOL.CPU_PARALLEL,
-        versionSensitive: false,
-        inputFiles: [...new Set(engineInputs)],
-      });
-    }
-
-    const hygieneTestFile = path.join(catTiaTestDir, 'resource-hygiene.test.mjs');
-    if (fs.existsSync(hygieneTestFile)) {
-      const hygieneInputs = [
-        hygieneTestFile,
-        path.join(projectRoot, 'scripts', 'gates', 'check-resource-hygiene.mjs'),
-        path.join(projectRoot, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1'),
-        path.join(projectRoot, 'scripts', 'gates', 'run-static-gates.mjs'),
-        path.join(projectRoot, 'scripts', 'benchmark_auto.ps1'),
-        path.join(projectRoot, 'scripts', 'verify-packaged-smoke.ps1'),
-        path.join(projectRoot, 'tests', 'benchmark', 'scenarios_registry.json'),
-        path.join(projectRoot, 'tests', 'benchmark', 'memory_bench', 'measure_memory.ps1'),
-        path.join(projectRoot, 'scripts', 'cat-tia', 'discovery.mjs'),
-        path.join(projectRoot, 'scripts', 'cat-tia', 'engine.mjs'),
-      ].filter((p) => fs.existsSync(p));
-      units.push({
-        id: 'engine:resource-hygiene',
-        kind: 'node-test',
-        testFileAbs: hygieneTestFile,
-        tier: TEST_TIER.FAST,
-        resourcePool: RESOURCE_POOL.CPU_PARALLEL,
-        versionSensitive: false,
-        inputFiles: [...new Set(hygieneInputs)],
-      });
-    }
+    units.push(...discoverNodeTestUnits(projectRoot));
   }
   if (want('e2e')) {
-    units.push(...discoverE2eUnits(projectRoot, { arch, config }, caseMap));
+    units.push(...discoverE2eUnits(projectRoot));
   }
 
   return units;

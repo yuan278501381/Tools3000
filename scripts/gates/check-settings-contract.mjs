@@ -6,35 +6,34 @@
  * 强制守护以下 6 重前后端设置单一事实源 (SSOT) 契约红线：
  *   - Rule S1（Schema -> Page Fetch & RPC 注册闭环）：
  *       解析 src/ui_shared/settings_model/src/schema.rs 全部 SettingDef（含宏与结构体），
- *       验证每条设置的 domain 已被 settings_view.rs::fetch_domain_for_page（按 page_id）拉取
- *       （autoStart.set 除外），且全部写回 RPC 与 fetch_domain_for_page 拉取 RPC 在 src/ 中存在
- *       真实 register*Handler(...) 注册。
+ *       验证每条设置的 domain 已被 settings_view::fetch_domain_for_page（按 page_id）拉取
+ *       （autoStart.set 除外），且全部写回 RPC 与 fetch_domain_for_page 拉取 RPC 在 crates/ 中存在
+ *       真实 register* 注册。
  *   - Rule S2（Schema 双向同步域闭环）：
  *       验证 schema.rs 全部配置域（action 除外）100% 同时注册于
- *       src/core/config/ConfigDomainSyncBridge.cpp 与
+ *       crates/t3k-config/src/domain_sync.rs 与
  *       src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs（归一化、消费页、只读拉取、
- *       全局搜索水合），并检验 C++ 桥接域 100% 被 Rust 消费端识别。
- *   - Rule S3（C++ 配置前缀 -> 脏域桥零漏网）：
- *       扫描 src/ 全部 .cpp/.h 中 ConfigManager::get/set/has/remove/mergePatch 的一级配置前缀
- *       （含本文件 constexpr 键常量解析），排除 ConfigDomainSyncBridge.cpp 显式声明忽略的内部前缀
- *       与窄审计瞬态/内部状态键后，验证所有业务配置根前缀均已映射到 ConfigDomainSyncBridge.cpp。
+ *       全局搜索水合），并检验 Rust 桥接域 100% 被 GPUI 消费端识别。
+ *   - Rule S3（Rust 配置前缀 -> 脏域桥零漏网）：
+ *       扫描 crates/ 全部生产 .rs 中 ConfigStore::get_or/get_value/set_value/has_key/remove_key/merge_patch
+ *       的一级配置前缀（含常量解析），排除 domain_sync.rs 显式声明忽略的内部前缀与窄审计
+ *       瞬态/内部状态键后，验证所有业务配置根前缀均已映射到 domain_sync.rs。
  *   - Rule S4（前后端简单默认值一致性与同路径零分裂）：
- *       (S4a) 检验同一 C++ 配置路径在不同 .cpp/.h 中的 .get<T>("/path", literal) 简单字面量默认值
- *             无冲突（函数作用域放行 schema 迁移探针 ensureCaptureBeautyDefaultsV2 /
- *             ensureStudioStageDefaultsV3 及窄白名单空串探针）；
- *       (S4b) 检验 schema.rs 中各设置项的 default_json 与对应 C++ 配置路径的简单默认字面量一致。
+ *       (S4a) 检验同一 Rust 配置路径在不同 .rs 中的 .get_or("/path", literal) 简单字面量默认值
+ *             无冲突（窄白名单放行审计核实过的探针与迁移回退）；
+ *       (S4b) 检验 schema.rs 中各设置项的 default_json 与对应 Rust 配置路径的简单默认字面量一致。
  *   - Rule S5（Schema 依赖图完整 + 自定义页无悬空键 + 全局搜索按需域水合防回退）：
  *       (S5a) 检验 .with_dep("target_id", ...) 目标 ID 100% 存在且无自环/环路，
  *             page_id / tab_id / .with_domain_dep 均合法；
  *       (S5b) 检验 GPUI 自定义设置页中的 find_setting_by_id / render_setting_row_by_id /
  *             toggle_wm_schema_switch / setting_id / build_rows 与 self.domains.get("...") 零悬空；
- *       (S5c) 检验 settings_view.rs 存在全局搜索/已修改筛选的按需域水合调用，防止重构误删导致
+ *       (S5c) 检验 settings_view 存在全局搜索/已修改筛选的按需域水合调用，防止重构误删导致
  *             全局搜设置显示假默认值。
  *   - Rule S6（后端枚举白名单 vs GPUI 设置页前端可选项全覆盖契约）：
- *       自动从 C++/Rust 后端校验源码（capture/recording/ocr/translate/general/gesture/
- *       clipboard/dialog/keycast/spotlight/search/window_kit）抽取所有枚举设置项的合法取值集合，
- *       与 schema.rs (`*_CHOICES`) 及 GPUI 自定义设置页源码中实际露出的 UI 可选项逐一比对，
- *       杜绝类似 #568-2「后端已支持 N 档枚举、设置页却遗漏其中档位」的失步回退。
+ *       自动从纯 Rust 后端校验源码（t3k-capture-record/t3k-tray/t3k-graphics/t3k-clipboard/
+ *       t3k-dialog/t3k-keycast/t3k-gesture/t3k-ocr/t3k-translate/t3k-app/t3k-window-manager）
+ *       抽取枚举设置项的合法取值白名单，与 schema.rs (`*_CHOICES`) 及 GPUI 自定义设置页源码中
+ *       实际露出的 UI 可选项逐一比对，杜绝失步回退。
  */
 
 import fs from 'node:fs';
@@ -90,85 +89,120 @@ const TRANSIENT_OR_INTERNAL_KEY_PATTERNS = [
     reason: '历史插件启停镜像键（始终与 /plugins/todo/enabled 同步写入并经 plugins 域推送，To Do 数据独立落盘）',
   },
   {
-    pattern: /^\/update\/(?:last[A-Z][A-Za-z0-9_]*|dismissedVersion|rolloutSeed)$/,
-    reason: '更新检查器内部节流时间戳、版本忽略态与纯本地灰度随机种子（用户更新偏好统一归属 /general/*）',
+    pattern: /^\/update\/(?:channel|downloadUrl|stagedInstallerPath|stagedInstallerSha256|stagedInstallerTrustMode|last[A-Z][A-Za-z0-9_]*|dismissedVersion|rolloutSeed)$/,
+    reason: '更新检查器内部节流时间戳、暂存包路径与纯本地灰度随机种子（用户更新偏好统一归属 /general/*）',
   },
   {
     pattern: /^\/engagement\/(?:starPrompt[A-Z][A-Za-z0-9_]*|activeDays|lastActiveDay|coreActionCount)$/,
     reason: '纯本地 GitHub Star 克制引导状态机与离线陪伴里程碑计数（零上传、非设置中心配置域）',
   },
-];
-
-// Rule S4 函数级 Schema 迁移探针白名单（严格限定到具体文件 + 具体函数体 + 具体路径）
-const MIGRATION_PROBE_FUNCTIONS = [
   {
-    file: 'src/capture/PluginEntry.cpp',
-    fnName: 'ensureCaptureBeautyDefaultsV2',
-    paths: new Set(['/capture/beautyShellTheme']),
-    reason: 'v2 截图美化主题一次性迁移探针（探测空串或旧主题后升级写入 sunrise_coral）',
+    pattern: /^\/network(?:\/(?:allowLoopbackInAirgap|proxyUrl|airgapMode))?$/,
+    reason: '企业 GPO 合规与离线气隙网络门控键（非设置中心 UI 域）',
   },
   {
-    file: 'src/capture/PluginEntry.cpp',
-    fnName: 'ensureStudioStageDefaultsV3',
-    paths: new Set([
-      '/recording/studioInsetBorder',
-      '/recording/studioPaddingRatio',
-      '/recording/studioShadow',
-      '/recording/studioCornerRadius',
-      '/recording/studioTheme',
-    ]),
-    reason: 'v3 演播室舞台参数一次性迁移探针（探测旧默认值阈值后平滑升级至 v3 默认值）',
+    pattern: /^\/mcp(?:\/(?:l1ClipboardEnabled|l1OcrEnabled))?$/,
+    reason: '本地 MCP 协议能力开关（非设置中心 UI 域）',
   },
   {
-    file: 'src/capture/CaptureMarkupPreferences.h',
-    fnName: 'loadBeautyShellPreferencesFromConfig',
-    paths: new Set(['/capture/beautyShellTheme']),
-    onlyValue: '""',
-    reason: '内联 v2 美化主题迁移探针（紧随其后统一以 sunrise_coral 为默认值读取）',
+    pattern: /^\/features\/[a-z_]+\/enabled$/,
+    reason: 'R3.1 功能总开关镜像键（随 /plugins/* 与 /capture/enabled 同步）',
+  },
+  {
+    pattern: /^\/(?:actions\/workflows|hotCorners)$/,
+    reason: '历史配置兼容迁移只读探测键（hot_corner.rs 迁移回退）',
   },
 ];
 
-// Rule S4 窄审计空串回退探针白名单（每条均经源码核实：读 "" 后立即判空/比对并回落至规范默认值）
-const EMPTY_STRING_PROBE_WHITELIST = [
+// Rule S4 函数级 Schema 迁移探针白名单（保留结构，按需挂载）
+const MIGRATION_PROBE_FUNCTIONS = [];
+
+// Rule S4 窄审计 Rust 回退/空串/历史漂移白名单（严格绑定文件 + 键路径 + 精确字面量）
+const RUST_FALLBACK_PROBE_WHITELIST = [
   {
-    file: 'src/capture/ScreenCapture.cpp',
-    keyPath: '/capture/filenameTemplate',
-    reason: '空串探测覆盖：非空时覆盖 m_activeOptions.filenameTemplate，空时回落 "Tools3000_{datetime}"',
+    file: 'crates/t3k-app/src/rpc_domains/update_ops.rs',
+    keyPath: '/translate/openaiBaseUrl',
+    allowedDisplays: new Set(['""']),
+    reason: '空串探测：检测是否配置自定义 OpenAI 端点',
   },
   {
-    file: 'src/capture/ScreenRecorder.cpp',
-    keyPath: '/capture/filenameTemplate',
-    reason: '录屏命名模板二级回退探针：/recording/filenameTemplate 为空时再探测 /capture/filenameTemplate，最终回落 "Tools3000_Rec_{datetime}"',
+    file: 'crates/t3k-config/src/persistence.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['""']),
+    reason: '持久化初始化空串探针（空串表示未写入，写回时回落默认）',
   },
   {
-    file: 'src/core/hotkey/KeyboardHook.cpp',
-    keyPath: '/keycast/filterMode',
-    reason: '空串探测旧键迁移：为空时回退读取历史 /general/keycastOnlyShortcuts 映射为 "smart_shortcuts"/"all_keys"',
+    file: 'crates/t3k-config/src/persistence.rs',
+    keyPath: '/general/theme',
+    allowedDisplays: new Set(['""']),
+    reason: '持久化初始化空串探针（空串表示未写入，写回时回落默认）',
   },
   {
-    file: 'src/core/ipc/MessageBridgeSystemHandlers.cpp',
-    keyPath: '/picasa_viewer/defaultWindowMode',
-    reason: '注册表同步写前去重比对（!= *regVal），回退分支显式使用规范默认值 "overlay"',
+    file: 'crates/t3k-config/src/store.rs',
+    keyPath: '/general/theme',
+    allowedDisplays: new Set(['""']),
+    reason: '内存存储只读空串探针',
   },
   {
-    file: 'src/core/ipc/MessageBridgeSystemHandlers.cpp',
-    keyPath: '/picasa_viewer/defaultZoomMode',
-    reason: '注册表同步写前去重比对（!= *regVal），回退分支显式使用规范默认值 "auto_dpi"',
+    file: 'crates/t3k-capture-record/src/module.rs',
+    keyPath: '/recording/fps',
+    allowedDisplays: new Set(['0']),
+    reason: '哨兵值 0 探针（读取到 <= 0 时回退默认 30 FPS）',
   },
   {
-    file: 'src/core/update/PrefInsightPolicy.h',
-    keyPath: '/translate/claudeBaseUrl',
-    reason: '只读偏好统计探针（检测是否配置自定义 Claude 端点，运行期默认值由 TranslationProfileStore 使用 kDefaultClaudeBaseUrl）',
+    file: 'crates/t3k-overlay-host/src/capture/live_window/prefs_io.rs',
+    keyPath: '/recording/format',
+    allowedDisplays: new Set(['"mp4"']),
+    reason: '短别名探测（读取后立即经 record_format_str_to_idx 映射为 mp4_h264）',
+  },
+  // 遥测与 i18n 辅助函数对历史默认 "zh-CN" 的显式回退（非主设置读写）
+  {
+    file: 'crates/t3k-app/src/builtin_commands_wiring/mod.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '辅助语言判别回退默认值',
   },
   {
-    file: 'src/search/SearchPlugin.cpp',
-    keyPath: '/search/defaultSearchMode',
-    reason: '空串探测兼容回退：未配置或非法值时立即回退 uiPreferences.value("searchMode", "name") -> "name"',
+    file: 'crates/t3k-app/src/builtin_commands_wiring/pipeline_wiring.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '辅助语言判别回退默认值',
   },
   {
-    file: 'src/ocr/OcrEngine.cpp',
-    keyPath: '/ocr/lastActiveBackend',
-    reason: '持久化写前去重比对（!= bucket），仅当后端桶名变化时落盘',
+    file: 'crates/t3k-app/src/rpc_domains/shell_menu_ops.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '壳菜单语言判定回退默认值',
+  },
+  {
+    file: 'crates/t3k-app/src/rpc_domains/update_ops.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '更新提示语言判定回退默认值',
+  },
+  {
+    file: 'crates/t3k-app/src/rpc_domains/window_picasa_rpc.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '看图语言判定回退默认值',
+  },
+  {
+    file: 'crates/t3k-app/src/runtime_inbound/input_bridges.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '输入桥语言判定回退默认值',
+  },
+  {
+    file: 'crates/t3k-app/src/update_gateway.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '更新网关语言判定回退默认值',
+  },
+  {
+    file: 'crates/t3k-update/src/module.rs',
+    keyPath: '/general/language',
+    allowedDisplays: new Set(['"zh-CN"']),
+    reason: '更新模块语言判定回退默认值',
   },
 ];
 
@@ -211,6 +245,18 @@ const ENUM_CONTRACT_ALLOWED_BACKEND_ALIASES = Object.freeze({
   'window_manager.snapZones.triggerMode': {
     values: new Set(['rightclick', 'right-click', 'topedge', 'top_edge', 'top-edge']),
     reason: 'WindowKitController / config.rs 对 right_click 与 edge 的大小写/连字符兼容别名',
+  },
+  'keycast.filterMode': {
+    values: new Set(['shortcuts_only']),
+    reason: 'smart_shortcuts 的历史兼容别名（t3k-keycast/src/style.rs::is_valid_filter_mode）',
+  },
+  'gesture.bypassModifier': {
+    values: new Set(['win']),
+    reason: 'GestureBypassModifier::Win 仅保留序列化兼容（is_active_in_mask 恒返回 false，不暴露 UI 选项）',
+  },
+  'gesture.targetMode': {
+    values: new Set(['endPointer']),
+    reason: 'GestureTargetMode::EndPointer 历史手势收尾点模式兼容枚举值（UI 仅暴露 underPointer / foreground）',
   },
 });
 
@@ -382,58 +428,180 @@ export function stripCommentsKeepLines(src, lang = 'cpp') {
 /**
  * 裁剪 Rust 源码中的 `#[cfg(test)]` 单元测试块（保留换行符以维持行号一致）
  */
-export function maskRustCfgTestBlocks(cleanSrc) {
-  const lines = cleanSrc.split('\n');
-  let inCfgTest = false;
-  let waitingOpen = false;
-  let braceDepth = 0;
+export function maskRustCfgTestBlocks(src) {
+  const n = src.length;
+  let i = 0;
+  let out = '';
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (!inCfgTest && /^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(line)) {
-      inCfgTest = true;
-      waitingOpen = true;
-      braceDepth = 0;
-      lines[i] = '';
-      continue;
-    }
-    if (inCfgTest) {
-      // 处理 #[cfg(test)] #[path = "..."] mod tests; 单行分号声明
-      if (waitingOpen && /;\s*$/.test(line.trim()) && !line.includes('{')) {
-        lines[i] = '';
-        inCfgTest = false;
-        waitingOpen = false;
+  const skipWsAndComments = (pos) => {
+    let p = pos;
+    while (p < n) {
+      const c = src[p];
+      if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { p++; continue; }
+      if (c === '/' && src[p + 1] === '/') {
+        while (p < n && src[p] !== '\n') p++;
         continue;
       }
-      let inStr = false;
-      let esc = false;
-      for (let k = 0; k < line.length; k += 1) {
-        const c = line[k];
-        if (inStr) {
-          if (esc) esc = false;
-          else if (c === '\\') esc = true;
-          else if (c === '"') inStr = false;
-          continue;
+      if (c === '/' && src[p + 1] === '*') {
+        let depth = 1; p += 2;
+        while (p < n && depth > 0) {
+          if (src[p] === '/' && src[p + 1] === '*') { depth++; p += 2; continue; }
+          if (src[p] === '*' && src[p + 1] === '/') { depth--; p += 2; continue; }
+          p++;
         }
-        if (c === '"') {
-          inStr = true;
-          continue;
-        }
-        if (c === '{') {
-          braceDepth += 1;
-          waitingOpen = false;
-        } else if (c === '}') {
-          braceDepth -= 1;
-        }
+        continue;
       }
-      lines[i] = '';
-      if (!waitingOpen && braceDepth <= 0) {
-        inCfgTest = false;
+      break;
+    }
+    return p;
+  };
+
+  const skipStringOrCharOrComment = (pos) => {
+    const c = src[pos];
+    if (c === '/' && src[pos + 1] === '/') {
+      let p = pos + 2;
+      while (p < n && src[p] !== '\n') p++;
+      return p;
+    }
+    if (c === '/' && src[pos + 1] === '*') {
+      let depth = 1; let p = pos + 2;
+      while (p < n && depth > 0) {
+        if (src[p] === '/' && src[p + 1] === '*') { depth++; p += 2; continue; }
+        if (src[p] === '*' && src[p + 1] === '/') { depth--; p += 2; continue; }
+        p++;
+      }
+      return p;
+    }
+    if ((c === 'r' || (c === 'b' && src[pos + 1] === 'r')) &&
+        (pos === 0 || !/[A-Za-z0-9_]/.test(src[pos - 1]))) {
+      let p = c === 'b' ? pos + 2 : pos + 1;
+      let hashes = 0;
+      while (src[p] === '#') { hashes++; p++; }
+      if (src[p] === '"') {
+        p++;
+        while (p < n) {
+          if (src[p] === '"') {
+            let h = 0;
+            while (h < hashes && src[p + 1 + h] === '#') h++;
+            if (h === hashes) return p + 1 + h;
+          }
+          p++;
+        }
+        return n;
       }
     }
+    if (c === '"') {
+      let p = pos + 1;
+      while (p < n) {
+        if (src[p] === '\\' && p + 1 < n) { p += 2; continue; }
+        if (src[p] === '"') return p + 1;
+        p++;
+      }
+      return n;
+    }
+    if (c === '\'') {
+      if (src[pos + 1] === '\\') {
+        let p = pos + 2;
+        while (p < n && src[p] !== '\'' && src[p] !== '\n') p++;
+        if (src[p] === '\'') return p + 1;
+      } else if (pos + 2 < n && src[pos + 2] === '\'' && src[pos + 1] !== '\n') {
+        return pos + 3;
+      }
+      return pos + 1;
+    }
+    return pos;
+  };
+
+  const skipBracketGroup = (pos, openCh, closeCh) => {
+    let p = pos + 1;
+    let depth = 1;
+    while (p < n && depth > 0) {
+      const next = skipStringOrCharOrComment(p);
+      if (next !== p) { p = next; continue; }
+      if (src[p] === openCh) depth++;
+      else if (src[p] === closeCh) depth--;
+      p++;
+    }
+    return p;
+  };
+
+  const preserveNewlines = (start, end) => {
+    let nl = '';
+    for (let k = start; k < end; k++) {
+      if (src[k] === '\n') nl += '\n';
+    }
+    return nl;
+  };
+
+  const cfgTestRe = /^#\[\s*cfg\s*\(\s*test\s*\)\s*\]/;
+
+  while (i < n) {
+    const next = skipStringOrCharOrComment(i);
+    if (next !== i) {
+      out += src.slice(i, next);
+      i = next;
+      continue;
+    }
+    if (src[i] === '#' && src[i + 1] === '[') {
+      const m = cfgTestRe.exec(src.slice(i, Math.min(n, i + 40)));
+      if (m) {
+        const attrStart = i;
+        let p = i + m[0].length;
+        while (p < n) {
+          p = skipWsAndComments(p);
+          if (src[p] === '#' && src[p + 1] === '[') {
+            p = skipBracketGroup(p + 1, '[', ']');
+            continue;
+          }
+          break;
+        }
+        const headWordMatch = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(p, Math.min(n, p + 32)));
+        const headWord = headWordMatch ? headWordMatch[0] : '';
+        const isItem = /^(?:pub|async|unsafe|const|fn|mod|impl|struct|enum|trait|type|use|static|extern|macro_rules)$/.test(headWord);
+
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        let endPos = p;
+        let finished = false;
+        while (endPos < n && !finished) {
+          const skip = skipStringOrCharOrComment(endPos);
+          if (skip !== endPos) { endPos = skip; continue; }
+          const ch = src[endPos];
+          if (ch === '(') { parenDepth++; endPos++; continue; }
+          if (ch === ')') { if (parenDepth > 0) parenDepth--; endPos++; continue; }
+          if (ch === '[') { bracketDepth++; endPos++; continue; }
+          if (ch === ']') { if (bracketDepth > 0) bracketDepth--; endPos++; continue; }
+          if (parenDepth === 0 && bracketDepth === 0) {
+            if (ch === '{') {
+              endPos = skipBracketGroup(endPos, '{', '}');
+              finished = true;
+              continue;
+            }
+            if (ch === ';') {
+              endPos++;
+              finished = true;
+              continue;
+            }
+            if (!isItem && ch === ',') {
+              endPos++;
+              finished = true;
+              continue;
+            }
+          }
+          endPos++;
+        }
+        out += preserveNewlines(attrStart, endPos);
+        i = endPos;
+        continue;
+      }
+    }
+    out += src[i];
+    i++;
   }
-  return lines.join('\n');
+  return out;
 }
+
+const stripRustCfgTestItems = maskRustCfgTestBlocks;
 
 function buildLineStarts(src) {
   const starts = [0];
@@ -565,6 +733,46 @@ function unquoteStringLiteral(expr) {
   } catch {
     return null;
   }
+}
+
+function isTestRustRelPath(rel) {
+  return (
+    /(?:^|\/)tests\//i.test(rel) ||
+    /(?:^|\/)tests\.rs$/i.test(rel) ||
+    /_tests?\.rs$/i.test(rel)
+  );
+}
+
+/**
+ * 解析简单 Rust 字面量（bool / number / string / "..." .to_string() / String::new()）
+ */
+function parseSimpleRustLiteral(expr) {
+  if (!expr) return null;
+  let e = expr.trim();
+  if (e === 'String::new()' || e === '"".to_string()' || e === '"".to_owned()') {
+    return { kind: 'string', value: '', display: '""' };
+  }
+  const strWrap = e.match(/^("(?:[^"\\]|\\.)*")(?:\.(?:to_string|to_owned)\(\))?$/);
+  if (strWrap) {
+    try {
+      const s = JSON.parse(strWrap[1]);
+      return { kind: 'string', value: s, display: JSON.stringify(s) };
+    } catch {
+      return null;
+    }
+  }
+  if (e === 'true') return { kind: 'bool', value: true, display: 'true' };
+  if (e === 'false') return { kind: 'bool', value: false, display: 'false' };
+  const numM = e.match(
+    /^([+-]?(?:\d[\d_]*\.?\d*|\.\d+))(?:_?(?:i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64))?$/,
+  );
+  if (numM) {
+    const v = Number(numM[1].replace(/_/g, ''));
+    if (Number.isFinite(v)) {
+      return { kind: 'number', value: v, display: String(v) };
+    }
+  }
+  return null;
 }
 
 /**
@@ -831,10 +1039,64 @@ function parseSchemaRs(rawSchemaSrc) {
   return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
 }
 
-// ── 2. settings_view.rs::fetch_domain_for_page 解析器 ───────────────────────
+// ── 2. settings_view 模块::fetch_domain_for_page 解析器 ────────────────────
 
-function parseFetchDomainForPage(rawSettingsViewSrc) {
-  const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(rawSettingsViewSrc, 'rust'));
+const SETTINGS_VIEW_SPLIT_FILES = [
+  'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/hotkeys_and_input.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/primitives.rs',
+];
+
+function loadSettingsViewSources(repoRoot) {
+  const splitParts = [];
+  const missingCore = [];
+  const coreFiles = [
+    'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  ];
+  const splitDirExists = fs.existsSync(
+    path.join(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view'),
+  );
+  if (splitDirExists) {
+    for (const rel of SETTINGS_VIEW_SPLIT_FILES) {
+      const content = readUtf8Safe(repoRoot, rel);
+      if (content !== null) {
+        splitParts.push(content);
+      } else if (coreFiles.includes(rel)) {
+        missingCore.push(rel);
+      }
+    }
+    if (missingCore.length === 0 && splitParts.length > 0) {
+      return { ok: true, sources: splitParts, missing: [] };
+    }
+    return { ok: false, sources: splitParts, missing: missingCore };
+  }
+
+  const legacy = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  if (legacy !== null) {
+    return { ok: true, sources: [legacy], missing: [] };
+  }
+  return {
+    ok: false,
+    sources: [],
+    missing: ['src/ui_gpui/gpui_host/src/views/settings_view/{mod.rs,ipc_sync.rs,...}'],
+  };
+}
+
+function parseFetchDomainForPage(rawSettingsViewSources) {
+  const rawList = Array.isArray(rawSettingsViewSources)
+    ? rawSettingsViewSources
+    : [rawSettingsViewSources];
+  const clean = rawList
+    .map((src) => maskRustCfgTestBlocks(stripCommentsKeepLines(src, 'rust')))
+    .join('\n');
   const fnBlock = extractFunctionBody(clean, /\bfn\s+fetch_domain_for_page\s*\(/);
   if (!fnBlock) {
     return { ok: false, pageMap: new Map(), cleanSrc: clean };
@@ -909,25 +1171,29 @@ function parseFetchDomainForPage(rawSettingsViewSrc) {
   return { ok: true, pageMap, cleanSrc: clean };
 }
 
-// ── 3. ConfigDomainSyncBridge.cpp 解析器 ─────────────────────────────────────
+// ── 3. Rust ConfigDomainSyncBridge (crates/t3k-config/src/domain_sync.rs) 解析器 ──
 
 function parseConfigDomainSyncBridge(rawBridgeSrc) {
-  const clean = stripCommentsKeepLines(rawBridgeSrc, 'cpp');
+  const clean = stripCommentsKeepLines(rawBridgeSrc, 'rust');
   const prefixToDomain = new Map();
   const bridgeDomains = new Set();
   const ignoredInternalPrefixes = new Set();
 
-  const tableM = clean.match(/\bkDomainPrefixTable\s*=\s*\{\{([\s\S]*?)\}\}\s*;/);
+  const tableM =
+    clean.match(/\bDOMAIN_PREFIX_TABLE[^=]*=\s*&\[([\s\S]*?)\]\s*;/) ||
+    clean.match(/\bkDomainPrefixTable\s*=\s*\{\{([\s\S]*?)\}\}\s*;/);
   if (tableM) {
-    for (const m of tableM[1].matchAll(/\{\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\}/g)) {
+    for (const m of tableM[1].matchAll(/[({]\s*"([^"]+)"\s*,\s*"([^"]+)"\s*[)}]/g)) {
       prefixToDomain.set(m[1], m[2]);
       bridgeDomains.add(m[2]);
     }
   }
 
-  const ignoredFn = extractFunctionBody(clean, /\bisIgnoredInternalPrefix\s*\(/);
+  const ignoredFn =
+    extractFunctionBody(clean, /\bfn\s+is_ignored_internal_prefix\s*\(/) ||
+    extractFunctionBody(clean, /\bisIgnoredInternalPrefix\s*\(/);
   if (ignoredFn) {
-    for (const m of ignoredFn.body.matchAll(/\bfirstSegment\s*==\s*"([^"]+)"/g)) {
+    for (const m of ignoredFn.body.matchAll(/"([A-Za-z0-9_]+)"/g)) {
       ignoredInternalPrefixes.add(m[1]);
     }
   }
@@ -1002,55 +1268,89 @@ function parseSettingsDomainSyncRs(rawSyncSrc) {
   };
 }
 
-// ── 5. C++ 全仓扫描器（RPC 注册 + ConfigManager 前缀 + 简单字面量默认值） ────
+// ── 5. 纯 Rust 后端全仓扫描器（RPC 注册 + ConfigStore 前缀 + 简单字面量默认值） ──
 
 function scanCppContracts(repoRoot) {
-  const srcRoot = path.join(repoRoot, 'src');
-  const cppExts = new Set(['.cpp', '.cc', '.cxx', '.h', '.hpp', '.hxx']);
-  const files = walkFilesByExt(srcRoot, cppExts);
+  const cratesRoot = path.join(repoRoot, 'crates');
+  const allRustFiles = walkFilesByExt(cratesRoot, new Set(['.rs']));
+  const prodRustFiles = allRustFiles.filter((absPath) => !isTestRustRelPath(toRelPosix(repoRoot, absPath)));
 
   const registeredRpcs = new Set();
   const configKeyUsages = []; // { rel, line, op, keyPath }
   const literalDefaultsByPath = new Map(); // keyPath -> [{ rel, line, type, lit, exemptReason }]
 
-  // 预先按文件索引迁移探针函数规则
+  const rustRpcConsts = new Map();
+  const cleanFiles = [];
+  for (const absPath of prodRustFiles) {
+    const rel = toRelPosix(repoRoot, absPath);
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const clean = stripRustCfgTestItems(stripCommentsKeepLines(raw, 'rust'));
+    cleanFiles.push({ rel, clean });
+    for (const m of clean.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([A-Za-z0-9_.-]+)"\s*;/g)) {
+      rustRpcConsts.set(m[1], m[2]);
+      if (m[2].includes('.')) {
+        registeredRpcs.add(m[2]);
+      }
+    }
+  }
+
+  for (const { clean } of cleanFiles) {
+    for (const m of clean.matchAll(/\bregister_host_fn\s*\(\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+    }
+    for (const m of clean.matchAll(/\bregister_domain_get_update\s*\(\s*[^,]+,\s*"([^"]+)"\s*,\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+      registeredRpcs.add(m[2]);
+    }
+    for (const m of clean.matchAll(/\bregister_fn\s*\(\s*[^,]+,\s*"([^"]+)"/g)) {
+      registeredRpcs.add(m[1]);
+    }
+    for (const m of clean.matchAll(/\bregister_fn\s*\(\s*[^,]+,\s*([A-Z][A-Z0-9_]*)\b/g)) {
+      const resolved = rustRpcConsts.get(m[1]);
+      if (resolved) registeredRpcs.add(resolved);
+    }
+  }
+
+  // 预先按 file::keyPath 索引窄审计白名单
+  const fallbackProbeMap = new Map();
+  for (const spec of RUST_FALLBACK_PROBE_WHITELIST) {
+    const key = `${spec.file}::${spec.keyPath}`;
+    if (!fallbackProbeMap.has(key)) fallbackProbeMap.set(key, []);
+    fallbackProbeMap.get(key).push(spec);
+  }
+
   const migrationByFile = new Map();
   for (const spec of MIGRATION_PROBE_FUNCTIONS) {
     if (!migrationByFile.has(spec.file)) migrationByFile.set(spec.file, []);
     migrationByFile.get(spec.file).push(spec);
   }
 
-  // 预先按 file::keyPath 索引空串探针白名单
-  const emptyProbeMap = new Map();
-  for (const spec of EMPTY_STRING_PROBE_WHITELIST) {
-    emptyProbeMap.set(`${spec.file}::${spec.keyPath}`, spec.reason);
-  }
-
-  for (const absPath of files) {
-    const rel = toRelPosix(repoRoot, absPath);
-    const raw = fs.readFileSync(absPath, 'utf8');
-    const touchesHandler = raw.includes('Handler');
-    const touchesConfig = raw.includes('ConfigManager');
-    if (!touchesHandler && !touchesConfig) continue;
-
-    const clean = stripCommentsKeepLines(raw, 'cpp');
+  for (const { rel, clean } of cleanFiles) {
+    if (
+      !clean.includes('get_or') &&
+      !clean.includes('get_value') &&
+      !clean.includes('set_value') &&
+      !clean.includes('has_key') &&
+      !clean.includes('remove_key') &&
+      !clean.includes('merge_patch')
+    ) {
+      continue;
+    }
     const lineStarts = buildLineStarts(clean);
 
-    // 5a. 提取所有 register*Handler("method", ...)
-    if (touchesHandler) {
-      for (const m of clean.matchAll(/\bregister[A-Za-z0-9_]*Handler\s*\(\s*"([^"]+)"/g)) {
-        registeredRpcs.add(m[1]);
-      }
+    // 收集本文件局部 `&str` 路径常量
+    const localKeyConsts = new Map();
+    for (const m of clean.matchAll(
+      /\b(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"(\/[^"]+)"\s*;/g,
+    )) {
+      localKeyConsts.set(m[1], m[2]);
     }
 
-    if (!touchesConfig) continue;
-
-    // 5b. 计算该文件内已声明迁移探针函数的精确字符范围
     const migrationRanges = [];
     const fileMigSpecs = migrationByFile.get(rel);
     if (fileMigSpecs) {
       for (const spec of fileMigSpecs) {
-        const rx = new RegExp(`\\b${spec.fnName}\\s*\\(`);
+        const rx = new RegExp(`\\bfn\\s+${spec.fnName}\\s*\\(`);
         const fnBody = extractFunctionBody(clean, rx);
         if (fnBody) {
           migrationRanges.push({
@@ -1062,27 +1362,18 @@ function scanCppContracts(repoRoot) {
       }
     }
 
-    // 5c. 收集本文件 constexpr const char* / std::string_view 配置路径常量
-    const localKeyConsts = new Map();
-    for (const m of clean.matchAll(
-      /\b(?:static\s+)?constexpr\s+(?:const\s+char\s*\*|std::string_view)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"(\/[^"]+)"/g,
-    )) {
-      localKeyConsts.set(m[1], m[2]);
-    }
-
-    // 5d. 扫描所有 .get<T>(...) / .set(...) / .has(...) / .remove(...) / .mergePatch(...)
-    const callRe = /(?:\.|->)\s*(get|set|has|remove|mergePatch)\s*(?:<([^>]+)>)?\s*\(/g;
+    const callRe = /(?:\.|::)\s*(get_or|get_value|set_value|has_key|remove_key|merge_patch)\s*(?:::<([^>]+)>)?\s*\(/g;
     let m;
     while ((m = callRe.exec(clean)) !== null) {
       const op = m[1];
-      const tplType = (m[2] || '').trim();
+      const tplType = (m[2] || '').trim() || 'auto';
       const openParen = m.index + m[0].length - 1;
       const parsed = parseBalancedArgs(clean, openParen);
       if (!parsed || parsed.args.length === 0) continue;
 
       const line = lineNumberAt(lineStarts, m.index);
 
-      if (op === 'mergePatch') {
+      if (op === 'merge_patch') {
         if (parsed.args.length >= 2) {
           const notifKey = unquoteStringLiteral(parsed.args[1]);
           if (notifKey && notifKey.startsWith('/')) {
@@ -1092,7 +1383,7 @@ function scanCppContracts(repoRoot) {
         continue;
       }
 
-      const rawArg0 = parsed.args[0];
+      const rawArg0 = parsed.args[0].trim();
       let keyPath = null;
       const litKey = unquoteStringLiteral(rawArg0);
       if (litKey && litKey.startsWith('/')) {
@@ -1101,23 +1392,15 @@ function scanCppContracts(repoRoot) {
         keyPath = localKeyConsts.get(rawArg0);
       }
 
-      if (!keyPath) continue;
+      if (!keyPath || keyPath === '/') continue;
 
-      // 跳过空指针 "/" 或仅作前缀拼接片段（如 "/hotkeys/" 末尾带斜杠）的键名
-      if (keyPath === '/') continue;
+      configKeyUsages.push({ rel, line, op, keyPath });
 
-      if (op === 'get' || op === 'set' || op === 'has' || op === 'remove') {
-        configKeyUsages.push({ rel, line, op, keyPath });
-      }
-
-      // Rule S4 仅采集带模板参数且第二参为简单字面量的 .get<T>("/path", literal)
-      if (op === 'get' && tplType && parsed.args.length >= 2) {
-        const lit = parseSimpleCppLiteral(parsed.args[1]);
+      if (op === 'get_or' && parsed.args.length >= 2) {
+        const lit = parseSimpleRustLiteral(parsed.args[1]);
         if (!lit) continue;
 
         let exemptReason = null;
-
-        // 检查是否落在审计通过的迁移探针函数体内
         for (const mr of migrationRanges) {
           if (m.index >= mr.start && m.index <= mr.end && mr.spec.paths.has(keyPath)) {
             if (!mr.spec.onlyValue || mr.spec.onlyValue === lit.display) {
@@ -1127,11 +1410,13 @@ function scanCppContracts(repoRoot) {
           }
         }
 
-        // 检查是否命中窄审计空串回退探针白名单
-        if (!exemptReason && lit.kind === 'string' && lit.value === '') {
-          const reason = emptyProbeMap.get(`${rel}::${keyPath}`);
-          if (reason) {
-            exemptReason = `[empty-probe] ${reason}`;
+        if (!exemptReason) {
+          const specs = fallbackProbeMap.get(`${rel}::${keyPath}`);
+          if (specs) {
+            const hit = specs.find((s) => !s.allowedDisplays || s.allowedDisplays.has(lit.display));
+            if (hit) {
+              exemptReason = `[rust-probe] ${hit.reason}`;
+            }
           }
         }
 
@@ -1150,7 +1435,7 @@ function scanCppContracts(repoRoot) {
   }
 
   return {
-    scannedFiles: files.length,
+    scannedFiles: prodRustFiles.length,
     registeredRpcs,
     configKeyUsages,
     literalDefaultsByPath,
@@ -1259,426 +1544,293 @@ function extractHandlerBody(cleanSrc, rpcName) {
 }
 
 /**
- * 从 C++/Rust 后端源码自动抽取全部枚举型设置项的合法取值白名单（零手抄、真实解析源码）
+ * 从纯 Rust 后端源码自动抽取全部枚举型设置项的合法取值白名单（零手抄、真实解析源码）
  */
 function extractBackendEnumContracts(repoRoot) {
   const contracts = []; // { key, source, line, values: Set<string> }
   const seenKeys = new Set();
 
   const addContract = (key, source, line, values) => {
-    const arr = [...new Set(values)];
+    const arr = [...new Set(values)].filter((v) => typeof v === 'string' && v.length > 0);
     if (arr.length < 2 || seenKeys.has(key)) return;
     seenKeys.add(key);
     contracts.push({ key, source, line, values: new Set(arr) });
   };
 
-  // Helper: 解析函数内所有 static const std::unordered_set<std::string> var = { ... };
-  const parseUnorderedStringSets = (body) => {
-    const map = new Map();
-    const re = /\bstd::unordered_set\s*<\s*std::string\s*>\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{([^}]*)\}/g;
-    for (const m of body.matchAll(re)) {
-      map.set(m[1], extractQuotedStringsFromBlock(m[2]));
-    }
-    return map;
+  const readCleanRust = (rel) => {
+    const raw = readUtf8Safe(repoRoot, rel);
+    return raw ? stripRustCfgTestItems(stripCommentsKeepLines(raw, 'rust')) : null;
   };
 
-  // Helper: 提取 return var == "a" || var == "b" ... 或 if (var != "a" && var != "b" ...)
-  const parseComparisonValues = (block, varName) => {
+  const extractImplBlock = (cleanSrc, typeName) => {
+    const rx = new RegExp(`\\bimpl\\s+${typeName}\\s*\\{`);
+    const m = rx.exec(cleanSrc);
+    if (!m) return null;
+    const openB = m.index + m[0].length - 1;
+    const closeB = findMatchingDelimiter(cleanSrc, openB, '{', '}');
+    if (closeB === -1) return null;
+    return {
+      body: cleanSrc.slice(openB + 1, closeB),
+      startOffset: openB + 1,
+    };
+  };
+
+  // 提取 match arm 右侧返回字符串 `=> "val"` 或 `"val".to_string()`
+  const extractMatchRhsStrings = (body) => {
     const vals = [];
-    const re = new RegExp(`\\b${varName}\\s*(?:==|!=)\\s*("(?:[^"\\\\]|\\\\.)*")`, 'g');
-    for (const m of block.matchAll(re)) {
+    for (const m of body.matchAll(/=>\s*(?:\{\s*)?(?:Some\s*\(\s*)?("(?:[^"\\]|\\.)*")/g)) {
       const s = unquoteStringLiteral(m[1]);
       if (s !== null) vals.push(s);
     }
     return vals;
   };
 
-  // Helper: 严格按圆括号配对遍历每一条独立 `if (...)` 条件，彻底杜绝跨语句串位
-  const forEachIfCondition = (body, cb) => {
-    const ifRe = /\bif\s*\(/g;
-    let m;
-    while ((m = ifRe.exec(body)) !== null) {
-      const openP = m.index + m[0].length - 1;
-      const closeP = findMatchingDelimiter(body, openP, '(', ')');
-      if (closeP === -1) continue;
-      cb(body.slice(openP + 1, closeP), m.index);
-    }
-  };
-
-  // 1. src/capture/PluginEntry.cpp — capture.updateSettings (inSv), recording.updateSettings (unordered_set), ocr.updateSettings (if !=)
-  const capRel = 'src/capture/PluginEntry.cpp';
-  const capRaw = readUtf8Safe(repoRoot, capRel);
-  if (capRaw) {
-    const clean = stripCommentsKeepLines(capRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-
-    const capHandler = extractHandlerBody(clean, 'capture.updateSettings');
-    if (capHandler) {
-      forEachIfCondition(capHandler.body, (cond, offset) => {
-        const km = cond.match(/^\s*key\s*==\s*"([A-Za-z0-9_]+)"/);
-        if (!km) return;
-        const sm = cond.match(/!inSv\s*\(\s*\{([\s\S]*?)\}/);
-        if (!sm) return;
-        const field = km[1];
-        const vals = extractQuotedStringsFromBlock(sm[1]);
-        const line = lineNumberAt(lineStarts, capHandler.startOffset + offset);
-        addContract(`capture.${field}`, capRel, line, vals);
-      });
-    }
-
-    const recHandler = extractHandlerBody(clean, 'recording.updateSettings');
-    if (recHandler) {
-      const sets = parseUnorderedStringSets(recHandler.body);
-      forEachIfCondition(recHandler.body, (cond, offset) => {
-        const km = cond.match(/^\s*key\s*==\s*"([A-Za-z0-9_]+)"/);
-        if (!km) return;
-        const cm = cond.match(/!([A-Za-z_][A-Za-z0-9_]*)\.contains\s*\(/);
-        if (!cm) return;
-        const vals = sets.get(cm[1]);
-        if (vals && vals.length > 0) {
-          const line = lineNumberAt(lineStarts, recHandler.startOffset + offset);
-          addContract(`recording.${km[1]}`, capRel, line, vals);
-        }
-      });
-    }
-
-    const ocrHandler = extractHandlerBody(clean, 'ocr.updateSettings');
-    if (ocrHandler) {
-      const branchRe = /\bkey\s*==\s*"([A-Za-z0-9_]+)"\s*\)\s*\{/g;
-      for (const m of ocrHandler.body.matchAll(branchRe)) {
-        const field = m[1];
-        const openBrace = m.index + m[0].length - 1;
-        const closeBrace = findMatchingDelimiter(ocrHandler.body, openBrace, '{', '}');
-        if (closeBrace === -1) continue;
-        const bText = ocrHandler.body.slice(openBrace + 1, closeBrace);
-        const cmpVarM = bText.match(/\bif\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*!=\s*"[^"]+"\s*&&/);
-        if (cmpVarM) {
-          const vals = parseComparisonValues(bText, cmpVarM[1]);
-          const line = lineNumberAt(lineStarts, ocrHandler.startOffset + m.index);
-          addContract(`ocr.${field}`, capRel, line, vals);
-        }
-      }
-    }
-  }
-
-  // 2. src/core/ipc/MessageBridgeConfigHandlers.cpp — general.updateSettings (unordered_set)
-  const genRel = 'src/core/ipc/MessageBridgeConfigHandlers.cpp';
-  const genRaw = readUtf8Safe(repoRoot, genRel);
-  if (genRaw) {
-    const clean = stripCommentsKeepLines(genRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const genHandler = extractHandlerBody(clean, 'general.updateSettings');
-    if (genHandler) {
-      const sets = parseUnorderedStringSets(genHandler.body);
-      forEachIfCondition(genHandler.body, (cond, offset) => {
-        const km = cond.match(/^\s*key\s*==\s*"([A-Za-z0-9_]+)"/);
-        if (!km) return;
-        const cm = cond.match(/!([A-Za-z_][A-Za-z0-9_]*)\.contains\s*\(/);
-        if (!cm) return;
-        const vals = sets.get(cm[1]);
-        if (vals && vals.length > 0) {
-          const line = lineNumberAt(lineStarts, genHandler.startOffset + offset);
-          addContract(`general.${km[1]}`, genRel, line, vals);
-        }
-      });
-    }
-  }
-
-  // 3. src/core/config/TrayClickPolicy.h — trayLeftClickAction / trayLeftClickFeature
-  const trayRel = 'src/core/config/TrayClickPolicy.h';
-  const trayRaw = readUtf8Safe(repoRoot, trayRel);
-  if (trayRaw) {
-    const clean = stripCommentsKeepLines(trayRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    for (const [arrName, field] of [
-      ['kValidTrayLeftClickActions', 'trayLeftClickAction'],
-      ['kValidTrayLeftClickFeatures', 'trayLeftClickFeature'],
+  // 1. recording.format & recording.encoderMode (crates/t3k-capture-record/src/encoder_policy.rs)
+  const recRel = 'crates/t3k-capture-record/src/encoder_policy.rs';
+  const recClean = readCleanRust(recRel);
+  if (recClean) {
+    const recLines = buildLineStarts(recClean);
+    for (const [typeName, key] of [
+      ['RecordFormat', 'recording.format'],
+      ['RecordEncoderMode', 'recording.encoderMode'],
     ]) {
-      const m = new RegExp(`\\b${arrName}\\s*=\\s*\\{([\\s\\S]*?)\\}`).exec(clean);
-      if (m) {
-        addContract(
-          `general.${field}`,
-          trayRel,
-          lineNumberAt(lineStarts, m.index),
-          extractQuotedStringsFromBlock(m[1]),
-        );
-      }
-    }
-  }
-
-  // 4. src/core/utils/SeasonalDecorations.cpp — seasonalDecorations / seasonalMotionMode
-  const seaRel = 'src/core/utils/SeasonalDecorations.cpp';
-  const seaRaw = readUtf8Safe(repoRoot, seaRel);
-  if (seaRaw) {
-    const clean = stripCommentsKeepLines(seaRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    for (const [fnName, field] of [
-      ['isValidSeasonalDecorationsSetting', 'seasonalDecorations'],
-      ['isValidSeasonalMotionModeSetting', 'seasonalMotionMode'],
-    ]) {
-      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
-      if (fn) {
-        addContract(
-          `general.${field}`,
-          seaRel,
-          lineNumberAt(lineStarts, fn.startOffset),
-          parseComparisonValues(fn.body, 'raw'),
-        );
-      }
-    }
-  }
-
-  // 5. src/capture/OcrPresentationPolicy.h — ocr.capturePresentation / translate.capturePresentation
-  const ocrPresRel = 'src/capture/OcrPresentationPolicy.h';
-  const ocrPresRaw = readUtf8Safe(repoRoot, ocrPresRel);
-  if (ocrPresRaw) {
-    const clean = stripCommentsKeepLines(ocrPresRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    for (const [fnName, key] of [
-      ['isValidOcrPresentationString', 'ocr.capturePresentation'],
-      ['isValidTranslatePresentationString', 'translate.capturePresentation'],
-    ]) {
-      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      const implB = extractImplBlock(recClean, typeName);
+      if (!implB) continue;
+      const fn = extractFunctionBody(implB.body, /\bfn\s+as_str\s*\(/);
       if (fn) {
         addContract(
           key,
-          ocrPresRel,
-          lineNumberAt(lineStarts, fn.startOffset),
-          parseComparisonValues(fn.body, 'value'),
+          recRel,
+          lineNumberAt(recLines, implB.startOffset + fn.startOffset),
+          extractQuotedStringsFromBlock(fn.body),
         );
       }
     }
   }
 
-  // 6. src/ocr/OcrEngine.h — ocr.lineBreakMode
-  const ocrEngRel = 'src/ocr/OcrEngine.h';
-  const ocrEngRaw = readUtf8Safe(repoRoot, ocrEngRel);
-  if (ocrEngRaw) {
-    const clean = stripCommentsKeepLines(ocrEngRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const vals = [];
-    let firstLine = 1;
-    for (const m of clean.matchAll(/\bkLineBreakMode(?!ConfigKey)[A-Za-z0-9_]*\s*=\s*"([^"]+)"/g)) {
-      if (vals.length === 0) firstLine = lineNumberAt(lineStarts, m.index);
-      vals.push(m[1]);
-    }
-    addContract('ocr.lineBreakMode', ocrEngRel, firstLine, vals);
-  }
-
-  // 7. src/capture/PluginTranslateBridge.cpp — translate.promptPreset
-  const trRel = 'src/capture/PluginTranslateBridge.cpp';
-  const trRaw = readUtf8Safe(repoRoot, trRel);
-  if (trRaw) {
-    const clean = stripCommentsKeepLines(trRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const pm = clean.match(/key\s*==\s*"promptPreset"\s*\)\s*\{/);
-    if (pm) {
-      const openB = pm.index + pm[0].length - 1;
-      const closeB = findMatchingDelimiter(clean, openB, '{', '}');
-      if (closeB !== -1) {
-        const body = clean.slice(openB + 1, closeB);
-        addContract(
-          'translate.promptPreset',
-          trRel,
-          lineNumberAt(lineStarts, pm.index),
-          parseComparisonValues(body, 'p'),
-        );
-      }
-    }
-  }
-
-  // 8. src/gesture/PluginEntry.cpp + GestureInputPolicy.h + BuiltinCommandBus.h
-  const gstRel = 'src/gesture/PluginEntry.cpp';
-  const gstRaw = readUtf8Safe(repoRoot, gstRel);
-  if (gstRaw) {
-    const clean = stripCommentsKeepLines(gstRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const gstHandler = extractHandlerBody(clean, 'gesture.updateSettings');
-    if (gstHandler) {
-      for (const [varName, field] of [
-        ['trigger', 'triggerButton'],
-        ['targetMode', 'targetMode'],
-        ['trailColorMode', 'trailColorMode'],
-        ['webSearchEngine', 'webSearchEngine'],
-        ['injectedMousePolicy', 'injectedMousePolicy'],
-      ]) {
-        const rx = new RegExp(`if\\s*\\(\\s*${varName}\\s*!=\\s*"[^"]+"[\\s\\S]*?\\)\\s*\\{`);
-        const m = rx.exec(gstHandler.body);
-        if (m) {
-          addContract(
-            `gesture.${field}`,
-            gstRel,
-            lineNumberAt(lineStarts, gstHandler.startOffset + m.index),
-            parseComparisonValues(m[0], varName),
-          );
-        }
-      }
-    }
-  }
-
-  const gstPolRel = 'src/gesture/GestureInputPolicy.h';
-  const gstPolRaw = readUtf8Safe(repoRoot, gstPolRel);
-  if (gstPolRaw) {
-    const clean = stripCommentsKeepLines(gstPolRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    for (const [fnName, field] of [
-      ['isValidBypassModifierString', 'bypassModifier'],
-      ['isValidHudPositionString', 'hudPosition'],
+  // 2. general.trayLeftClickAction & general.trayLeftClickFeature (crates/t3k-tray/src/click_policy.rs)
+  const trayRel = 'crates/t3k-tray/src/click_policy.rs';
+  const trayClean = readCleanRust(trayRel);
+  if (trayClean) {
+    const trayLines = buildLineStarts(trayClean);
+    for (const [typeName, field] of [
+      ['TrayLeftClickAction', 'trayLeftClickAction'],
+      ['TrayLeftClickFeature', 'trayLeftClickFeature'],
     ]) {
-      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      const implB = extractImplBlock(trayClean, typeName);
+      if (!implB) continue;
+      const fn = extractFunctionBody(implB.body, /\bfn\s+parse_or_default\s*\(/);
       if (fn) {
         addContract(
-          `gesture.${field}`,
-          gstPolRel,
-          lineNumberAt(lineStarts, fn.startOffset),
-          parseComparisonValues(fn.body, 'value'),
+          `general.${field}`,
+          trayRel,
+          lineNumberAt(trayLines, implB.startOffset + fn.startOffset),
+          extractQuotedStringsFromBlock(fn.body),
         );
       }
     }
   }
 
-  const cmdBusRel = 'src/core/commands/BuiltinCommandBus.h';
-  const cmdBusRaw = readUtf8Safe(repoRoot, cmdBusRel);
-  if (cmdBusRaw) {
-    const clean = stripCommentsKeepLines(cmdBusRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const fn = extractFunctionBody(clean, /\bisValidCloseTabFallbackPolicyString\s*\(/);
-    if (fn) {
-      addContract(
-        'gesture.closeTabFallbackPolicy',
-        cmdBusRel,
-        lineNumberAt(lineStarts, fn.startOffset),
-        parseComparisonValues(fn.body, 'value'),
+  // 3. general.seasonalDecorations & general.seasonalMotionMode (crates/t3k-graphics/src/seasonal.rs)
+  const seaRel = 'crates/t3k-graphics/src/seasonal.rs';
+  const seaClean = readCleanRust(seaRel);
+  if (seaClean) {
+    const seaLines = buildLineStarts(seaClean);
+    const toSnake = (name) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+    for (const [enumName, field] of [
+      ['SeasonalDecorationsMode', 'seasonalDecorations'],
+      ['SeasonalMotionMode', 'seasonalMotionMode'],
+    ]) {
+      const em = new RegExp(`\\bpub\\s+enum\\s+${enumName}\\s*\\{`).exec(seaClean);
+      if (!em) continue;
+      const openB = em.index + em[0].length - 1;
+      const closeB = findMatchingDelimiter(seaClean, openB, '{', '}');
+      if (closeB === -1) continue;
+      const block = seaClean.slice(openB + 1, closeB);
+      const variants = [...block.matchAll(/(?:^|\n)\s*(?:#\[[^\]]*\]\s*)*([A-Z][A-Za-z0-9]*)\s*,/g)].map(
+        (m) => toSnake(m[1]),
       );
+      addContract(`general.${field}`, seaRel, lineNumberAt(seaLines, em.index), variants);
     }
   }
 
-  // 9. src/clipboard/ClipboardManager.h — hoverPreviewMode / windowPositionMode / listDensity
-  const clipRel = 'src/clipboard/ClipboardManager.h';
-  const clipRaw = readUtf8Safe(repoRoot, clipRel);
-  if (clipRaw) {
-    const clean = stripCommentsKeepLines(clipRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    for (const [fnName, field, varName] of [
-      ['normalizeHoverPreviewMode', 'hoverPreviewMode', 'raw'],
-      ['normalizeWindowPositionMode', 'windowPositionMode', 'raw'],
+  // 4. clipboard.{listDensity, hoverPreviewMode, windowPositionMode} (crates/t3k-clipboard/src/policy.rs)
+  const clipRel = 'crates/t3k-clipboard/src/policy.rs';
+  const clipClean = readCleanRust(clipRel);
+  if (clipClean) {
+    const clipLines = buildLineStarts(clipClean);
+    for (const [fnName, field] of [
+      ['normalize_list_density', 'listDensity'],
+      ['normalize_hover_preview_mode', 'hoverPreviewMode'],
+      ['normalize_window_position_mode', 'windowPositionMode'],
     ]) {
-      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      const fn = extractFunctionBody(clipClean, new RegExp(`\\bfn\\s+${fnName}\\s*\\(`));
       if (fn) {
         addContract(
           `clipboard.${field}`,
           clipRel,
-          lineNumberAt(lineStarts, fn.startOffset),
-          parseComparisonValues(fn.body, varName),
+          lineNumberAt(clipLines, fn.startOffset),
+          extractMatchRhsStrings(fn.body),
         );
       }
     }
-    const densFn = extractFunctionBody(clean, /\bnormalizeListDensity\s*\(/);
-    if (densFn) {
-      const vals = parseComparisonValues(densFn.body, 'lower');
-      const retM = densFn.body.match(/return\s+"([^"]+)"\s*;/);
-      if (retM) vals.push(retM[1]);
-      addContract(
-        'clipboard.listDensity',
-        clipRel,
-        lineNumberAt(lineStarts, densFn.startOffset),
-        vals,
-      );
-    }
   }
 
-  // 10. src/dialog/PathMemoryManager.cpp — dialog.ribbonPosition
-  const dlgRel = 'src/dialog/PathMemoryManager.cpp';
-  const dlgRaw = readUtf8Safe(repoRoot, dlgRel);
-  if (dlgRaw) {
-    const clean = stripCommentsKeepLines(dlgRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const fn = extractFunctionBody(clean, /\bPathMemoryManager::sanitizeRibbonPosition\s*\(/);
+  // 5. dialog.ribbonPosition (crates/t3k-dialog/src/path_memory.rs)
+  const dlgRel = 'crates/t3k-dialog/src/path_memory.rs';
+  const dlgClean = readCleanRust(dlgRel);
+  if (dlgClean) {
+    const dlgLines = buildLineStarts(dlgClean);
+    const fn = extractFunctionBody(dlgClean, /\bfn\s+sanitize_ribbon_position\s*\(/);
     if (fn) {
       addContract(
         'dialog.ribbonPosition',
         dlgRel,
-        lineNumberAt(lineStarts, fn.startOffset),
-        parseComparisonValues(fn.body, 'pos'),
+        lineNumberAt(dlgLines, fn.startOffset),
+        extractQuotedStringsFromBlock(fn.body),
       );
     }
   }
 
-  // 11. src/keycast/KeycastStyle.h — keycast.position (3x3 九宫格)
-  const kcRel = 'src/keycast/KeycastStyle.h';
-  const kcRaw = readUtf8Safe(repoRoot, kcRel);
-  if (kcRaw) {
-    const clean = stripCommentsKeepLines(kcRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const m = clean.match(/\bCanonicalPositions\s*=\s*\{([\s\S]*?)\}/);
+  // 6. keycast.{position, filterMode, keyAnimation} (crates/t3k-keycast/src/{constants.rs,style.rs})
+  const kcConstRel = 'crates/t3k-keycast/src/constants.rs';
+  const kcConstClean = readCleanRust(kcConstRel);
+  if (kcConstClean) {
+    const kcConstLines = buildLineStarts(kcConstClean);
+    const m = kcConstClean.match(/\bCANONICAL_POSITIONS\s*:[^=]+=\s*\[([\s\S]*?)\]/);
     if (m) {
       addContract(
         'keycast.position',
-        kcRel,
-        lineNumberAt(lineStarts, m.index),
+        kcConstRel,
+        lineNumberAt(kcConstLines, m.index),
         extractQuotedStringsFromBlock(m[1]),
       );
     }
   }
-
-  // 12. src/ui/SpotlightOverlay.cpp — spotlight.doubleCtrlMode
-  const spRel = 'src/ui/SpotlightOverlay.cpp';
-  const spRaw = readUtf8Safe(repoRoot, spRel);
-  if (spRaw) {
-    const clean = stripCommentsKeepLines(spRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const m = clean.match(/if\s*\(\s*mode\s*==\s*"cinema_zoom"[\s\S]*?\)/);
-    if (m) {
+  const kcStyleRel = 'crates/t3k-keycast/src/style.rs';
+  const kcStyleClean = readCleanRust(kcStyleRel);
+  if (kcStyleClean) {
+    const kcStyleLines = buildLineStarts(kcStyleClean);
+    const fmFn = extractFunctionBody(kcStyleClean, /\bfn\s+is_valid_filter_mode\s*\(/);
+    if (fmFn) {
       addContract(
-        'spotlight.doubleCtrlMode',
-        spRel,
-        lineNumberAt(lineStarts, m.index),
-        parseComparisonValues(m[0], 'mode'),
+        'keycast.filterMode',
+        kcStyleRel,
+        lineNumberAt(kcStyleLines, fmFn.startOffset),
+        extractQuotedStringsFromBlock(fmFn.body),
       );
+    }
+    const animFn = extractFunctionBody(kcStyleClean, /\bfn\s+is_valid_key_anim\s*\(/);
+    if (animFn) {
+      const animVals = extractQuotedStringsFromBlock(animFn.body);
+      const animLine = lineNumberAt(kcStyleLines, animFn.startOffset);
+      addContract('keycast.firstKeyAnim', kcStyleRel, animLine, animVals);
+      addContract('keycast.subsequentKeyAnim', kcStyleRel, animLine, animVals);
     }
   }
 
-  // 13. src/window_kit/src/core/config.rs — window_manager.snapZones.triggerMode
-  const wkRel = 'src/window_kit/src/core/config.rs';
-  const wkRaw = readUtf8Safe(repoRoot, wkRel);
-  if (wkRaw) {
-    const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(wkRaw, 'rust'));
-    const lineStarts = buildLineStarts(clean);
-    const implM = clean.match(/impl\s+SnapTriggerMode\s*\{/);
-    if (implM) {
-      const openB = implM.index + implM[0].length - 1;
-      const closeB = findMatchingDelimiter(clean, openB, '{', '}');
-      if (closeB !== -1) {
-        const implBody = clean.slice(openB + 1, closeB);
-        const fn = extractFunctionBody(implBody, /\bfn\s+from_str_value\s*\(/);
-        if (fn) {
-          const vals = extractQuotedStringsFromBlock(fn.body);
-          vals.push('shift'); // default arm `_ => SnapTriggerMode::Shift`
-          addContract(
-            'window_manager.snapZones.triggerMode',
-            wkRel,
-            lineNumberAt(lineStarts, openB + 1 + fn.startOffset),
-            vals,
-          );
-        }
+  // 7. gesture.{hudPosition, bypassModifier, targetMode, trailColorMode, injectedMousePolicy}
+  const gstPolRel = 'crates/t3k-gesture/src/input_policy.rs';
+  const gstPolClean = readCleanRust(gstPolRel);
+  if (gstPolClean) {
+    const gstPolLines = buildLineStarts(gstPolClean);
+    for (const [typeName, field] of [
+      ['GestureHudPosition', 'hudPosition'],
+      ['GestureBypassModifier', 'bypassModifier'],
+      ['GestureTargetMode', 'targetMode'],
+    ]) {
+      const implB = extractImplBlock(gstPolClean, typeName);
+      if (!implB) continue;
+      const fn = extractFunctionBody(implB.body, /\bfn\s+as_str\s*\(/);
+      if (fn) {
+        addContract(
+          `gesture.${field}`,
+          gstPolRel,
+          lineNumberAt(gstPolLines, implB.startOffset + fn.startOffset),
+          extractQuotedStringsFromBlock(fn.body),
+        );
       }
     }
   }
-
-  // 14. src/search/SearchPlugin.cpp — search.defaultSearchMode
-  const srchRel = 'src/search/SearchPlugin.cpp';
-  const srchRaw = readUtf8Safe(repoRoot, srchRel);
-  if (srchRaw) {
-    const clean = stripCommentsKeepLines(srchRaw, 'cpp');
-    const lineStarts = buildLineStarts(clean);
-    const m = clean.match(/if\s*\(\s*defaultSearchMode\s*!=\s*"name"[^)]*\)/);
-    if (m) {
+  const gstModRel = 'crates/t3k-gesture/src/module.rs';
+  const gstModClean = readCleanRust(gstModRel);
+  if (gstModClean) {
+    const gstModLines = buildLineStarts(gstModClean);
+    const tcM = gstModClean.match(/s\.trail_color_mode\s*=\s*if\s+[^\{]+\{\s*"([^"]+)"\.to_string\(\)\s*\}\s*else\s*\{\s*"([^"]+)"\.to_string\(\)\s*\}/);
+    if (tcM) {
+      addContract('gesture.trailColorMode', gstModRel, lineNumberAt(gstModLines, tcM.index), [tcM[1], tcM[2]]);
+    }
+    const injM = gstModClean.match(/s\.injected_mouse_policy\s*=\s*match\s+[^{]+\{([\s\S]*?)\};/);
+    if (injM) {
       addContract(
-        'search.defaultSearchMode',
-        srchRel,
-        lineNumberAt(lineStarts, m.index),
-        parseComparisonValues(m[0], 'defaultSearchMode'),
+        'gesture.injectedMousePolicy',
+        gstModRel,
+        lineNumberAt(gstModLines, injM.index),
+        extractMatchRhsStrings(injM[1]),
       );
+    }
+  }
+
+  // 8. ocr.lineBreakMode (crates/t3k-ocr/src/policy/paragraph_merge.rs) & ocr.scriptMode (ocr_models_mgr.rs)
+  const ocrLbRel = 'crates/t3k-ocr/src/policy/paragraph_merge.rs';
+  const ocrLbClean = readCleanRust(ocrLbRel);
+  if (ocrLbClean) {
+    const ocrLbLines = buildLineStarts(ocrLbClean);
+    const vals = [];
+    let firstLine = 1;
+    for (const m of ocrLbClean.matchAll(/\bpub\s+const\s+LINE_BREAK_MODE_(?!CONFIG_KEY)[A-Z0-9_]+\s*:\s*&str\s*=\s*"([^"]+)"/g)) {
+      if (vals.length === 0) firstLine = lineNumberAt(ocrLbLines, m.index);
+      vals.push(m[1]);
+    }
+    addContract('ocr.lineBreakMode', ocrLbRel, firstLine, vals);
+  }
+  const ocrScriptRel = 'crates/t3k-app/src/rpc_domains/ocr_models_mgr.rs';
+  const ocrScriptClean = readCleanRust(ocrScriptRel);
+  if (ocrScriptClean) {
+    const ocrScriptLines = buildLineStarts(ocrScriptClean);
+    const fn = extractFunctionBody(ocrScriptClean, /\bfn\s+normalize_script_mode\s*\(/);
+    if (fn) {
+      addContract(
+        'ocr.scriptMode',
+        ocrScriptRel,
+        lineNumberAt(ocrScriptLines, fn.startOffset),
+        extractMatchRhsStrings(fn.body),
+      );
+    }
+  }
+
+  // 9. translate.promptPreset (crates/t3k-translate/src/constants.rs)
+  const trConstRel = 'crates/t3k-translate/src/constants.rs';
+  const trConstClean = readCleanRust(trConstRel);
+  if (trConstClean) {
+    const trConstLines = buildLineStarts(trConstClean);
+    const vals = [];
+    let firstLine = 1;
+    for (const m of trConstClean.matchAll(/\bpub\s+const\s+PROMPT_PRESET_[A-Z0-9_]+\s*:\s*&str\s*=\s*"([^"]+)"/g)) {
+      if (vals.length === 0) firstLine = lineNumberAt(trConstLines, m.index);
+      vals.push(m[1]);
+    }
+    addContract('translate.promptPreset', trConstRel, firstLine, vals);
+  }
+
+  // 10. window_manager.snapZones.triggerMode (crates/t3k-window-manager/src/core/config/mod.rs)
+  const wkRel = 'crates/t3k-window-manager/src/core/config/mod.rs';
+  const wkClean = readCleanRust(wkRel);
+  if (wkClean) {
+    const wkLines = buildLineStarts(wkClean);
+    const implB = extractImplBlock(wkClean, 'SnapTriggerMode');
+    if (implB) {
+      const fn = extractFunctionBody(implB.body, /\bfn\s+from_str_value\s*\(/);
+      if (fn) {
+        const vals = extractQuotedStringsFromBlock(fn.body);
+        vals.push('shift'); // default arm `_ => SnapTriggerMode::Shift`
+        addContract(
+          'window_manager.snapZones.triggerMode',
+          wkRel,
+          lineNumberAt(wkLines, implB.startOffset + fn.startOffset),
+          vals,
+        );
+      }
     }
   }
 
@@ -1753,8 +1905,8 @@ function collectFrontendEnumOptions(repoRoot, schema) {
     }
   }
 
-  // B3. general.accentColor (src/color/accents.rs::ACCENT_PRESETS)
-  const accRel = 'src/color/accents.rs';
+  // B3. general.accentColor (crates/t3k-color/src/accents.rs::ACCENT_PRESETS)
+  const accRel = 'crates/t3k-color/src/accents.rs';
   const accSrc = readCleanRust(accRel);
   if (accSrc) {
     const decl = accSrc.match(/pub\s+const\s+ACCENT_PRESETS\s*:\s*&\[AccentSpec\]\s*=\s*&\[/);
@@ -1894,6 +2046,35 @@ function collectFrontendEnumOptions(repoRoot, schema) {
 
 // ── 7. 6 重前后端设置契约审计主引擎 ──────────────────────────────────────────
 
+function loadSchemaSources(repoRoot) {
+  const schemaDirRel = 'src/ui_shared/settings_model/src/schema';
+  const schemaDirAbs = path.join(repoRoot, schemaDirRel);
+  if (fs.existsSync(schemaDirAbs) && fs.statSync(schemaDirAbs).isDirectory()) {
+    const required = ['mod.rs', 'choices.rs', 'defs.rs'];
+    const parts = [];
+    const missing = [];
+    for (const f of required) {
+      const rel = `${schemaDirRel}/${f}`;
+      const raw = readUtf8Safe(repoRoot, rel);
+      if (raw == null) {
+        missing.push(rel);
+      } else {
+        parts.push(`// === ${rel} ===\n${raw}`);
+      }
+    }
+    if (missing.length > 0) {
+      return { ok: false, raw: null, missing };
+    }
+    return { ok: true, raw: parts.join('\n'), missing: [] };
+  }
+  const legacyRel = 'src/ui_shared/settings_model/src/schema.rs';
+  const legacyRaw = readUtf8Safe(repoRoot, legacyRel);
+  if (legacyRaw == null) {
+    return { ok: false, raw: null, missing: [`${schemaDirRel}/{mod,choices,defs}.rs`] };
+  }
+  return { ok: true, raw: legacyRaw, missing: [] };
+}
+
 export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   const startMs = Date.now();
   const violationsByRule = {
@@ -1905,17 +2086,24 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     S6: [],
   };
 
-  const schemaRaw = readUtf8Safe(repoRoot, 'src/ui_shared/settings_model/src/schema.rs');
-  const settingsViewRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
-  const bridgeRaw = readUtf8Safe(repoRoot, 'src/core/config/ConfigDomainSyncBridge.cpp');
+  const schemaRes = loadSchemaSources(repoRoot);
+  const schemaRaw = schemaRes.raw;
+  const settingsViewRes = loadSettingsViewSources(repoRoot);
+  const bridgeRaw = readUtf8Safe(repoRoot, 'crates/t3k-config/src/domain_sync.rs');
   const domainSyncRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
-  if (!schemaRaw) violationsByRule.S1.push('缺少单一事实源文件: src/ui_shared/settings_model/src/schema.rs');
-  if (!settingsViewRaw) violationsByRule.S1.push('缺少页面拉取文件: src/ui_gpui/gpui_host/src/views/settings_view.rs');
-  if (!bridgeRaw) violationsByRule.S2.push('缺少 C++ 脏域同步桥: src/core/config/ConfigDomainSyncBridge.cpp');
+  if (!schemaRes.ok) {
+    violationsByRule.S1.push(`缺少单一事实源文件: ${schemaRes.missing.join(', ')}`);
+  }
+  if (!settingsViewRes.ok) {
+    violationsByRule.S1.push(
+      `缺少设置中心页面拉取文件: ${settingsViewRes.missing.join(', ')}`,
+    );
+  }
+  if (!bridgeRaw) violationsByRule.S2.push('缺少 Rust 脏域同步桥: crates/t3k-config/src/domain_sync.rs');
   if (!domainSyncRaw) violationsByRule.S2.push('缺少 Rust 脏域消费路由: src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
-  if (!schemaRaw || !settingsViewRaw || !bridgeRaw || !domainSyncRaw) {
+  if (!schemaRaw || !settingsViewRes.ok || !bridgeRaw || !domainSyncRaw) {
     const violations = Object.values(violationsByRule).flat();
     return { passed: false, elapsedMs: Date.now() - startMs, stats: {}, violationsByRule, violations };
   }
@@ -1930,10 +2118,10 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     );
   }
 
-  const pageFetch = parseFetchDomainForPage(settingsViewRaw);
+  const pageFetch = parseFetchDomainForPage(settingsViewRes.sources);
   if (!pageFetch.ok || pageFetch.pageMap.size < 10) {
     violationsByRule.S1.push(
-      `Fail-Closed 守卫触发：settings_view.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
+      `Fail-Closed 守卫触发：settings_view/ipc_sync.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
     );
   }
 
@@ -1952,13 +2140,23 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   }
 
   const cpp = scanCppContracts(repoRoot);
+  if (cpp.scannedFiles <= 500) {
+    violationsByRule.S1.push(
+      `Fail-Closed 守卫触发：crates/ 扫描生产 .rs 文件数异常偏低（${cpp.scannedFiles} <= 500）`,
+    );
+  }
   if (cpp.registeredRpcs.size < 50) {
     violationsByRule.S1.push(
-      `Fail-Closed 守卫触发：src/ 扫描到的 register*Handler 数量异常偏低（${cpp.registeredRpcs.size}）`,
+      `Fail-Closed 守卫触发：crates/ 扫描到的注册 RPC 数量异常偏低（${cpp.registeredRpcs.size} < 50）`,
     );
   }
 
   const views = scanCustomViewReferences(repoRoot);
+  if (views.scannedFiles === 0) {
+    violationsByRule.S5.push(
+      'Fail-Closed 守卫触发：GPUI views/ 扫描文件数为 0，请检查路径与目录配置',
+    );
+  }
 
   // ── Rule S1: Schema -> Page Fetch & RPC 注册闭环 ──────────────────────────
   const seenIds = new Map();
@@ -2084,7 +2282,12 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
       .join(', ');
     const more = usages.length > 4 ? ` 等共 ${usages.length} 处` : '';
     violationsByRule.S3.push(
-      `C++ 业务配置根前缀 "/${seg}/..." 未映射到 ConfigDomainSyncBridge.cpp::kDomainPrefixTable: ${sample}${more}`,
+      `Rust 业务配置根前缀 "/${seg}/..." 未映射到 crates/t3k-config/src/domain_sync.rs: ${sample}${more}`,
+    );
+  }
+  if (mappedPrefixesSeen.size < 20) {
+    violationsByRule.S3.push(
+      `Fail-Closed 守卫触发：crates/ ConfigStore 实际命中映射前缀数异常偏低（${mappedPrefixesSeen.size} < 20），请检查 S3 扫描器`,
     );
   }
 
@@ -2173,6 +2376,11 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
       }
     }
     if (matchedAny) schemaCppMatchedCount += 1;
+  }
+  if (schemaCppMatchedCount < 10) {
+    violationsByRule.S4.push(
+      `Fail-Closed 守卫触发：schema.rs 与 crates/ ConfigStore 默认值直验命中数异常偏低（${schemaCppMatchedCount} < 10），请检查 S4 扫描器`,
+    );
   }
 
   // ── Rule S5: Schema 依赖图完整 + 自定义页无悬空键 + 全局搜索水合防回退 ───
@@ -2306,9 +2514,9 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   let enumContractsVerified = 0;
   let enumValuesVerified = 0;
 
-  if (backendEnums.length < 35) {
+  if (backendEnums.length < 10 || frontendEnums.size < 35) {
     violationsByRule.S6.push(
-      `Fail-Closed 守卫触发：仅从后端解析出 ${backendEnums.length} 项枚举契约（预期 >= 35），请检查 Rule S6 后端白名单解析器是否失效`,
+      `Fail-Closed 守卫触发：枚举契约覆盖不足（backend=${backendEnums.length} < 10, frontend=${frontendEnums.size} < 35），请检查 Rule S6 解析器`,
     );
   }
 
@@ -2341,6 +2549,11 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
           `但 GPUI 设置页 (${[...exposed.sources].join(', ')}) 仅露出 [${[...exposed.values].join(', ')}]`,
       );
     }
+  }
+  if (enumContractsVerified < 10) {
+    violationsByRule.S6.push(
+      `Fail-Closed 守卫触发：Rule S6 实际校验通过枚举契约数不足（${enumContractsVerified} < 10）`,
+    );
   }
 
   const violations = [
@@ -2408,8 +2621,8 @@ function main() {
     }
     console.log(
       `[INFO] 扫描摘要: Schema=${res.stats.schemaSettings ?? 0} 项/${res.stats.schemaDomains ?? 0} 域, ` +
-        `C++ RPC=${res.stats.registeredRpcs ?? 0}, 同步桥前缀=${res.stats.bridgePrefixes ?? 0}, ` +
-        `C++ 字面量路径=${res.stats.cppLiteralPaths ?? 0} (Schema 对齐校验=${res.stats.schemaCppMatchedCount ?? 0}, 审计探针豁免=${res.stats.exemptProbesCount ?? 0}), ` +
+        `Rust RPC=${res.stats.registeredRpcs ?? 0}, 同步桥前缀=${res.stats.bridgePrefixes ?? 0}, ` +
+        `Rust 字面量路径=${res.stats.cppLiteralPaths ?? 0} (Schema 对齐校验=${res.stats.schemaCppMatchedCount ?? 0}, 审计探针豁免=${res.stats.exemptProbesCount ?? 0}), ` +
         `依赖边=${res.stats.depEdgeCount ?? 0}, 自定义页设置引用=${res.stats.customSettingRefs ?? 0}, ` +
         `枚举全端覆盖=${res.stats.enumContractsVerified ?? 0} 项/${res.stats.enumValuesVerified ?? 0} 档位`,
     );
@@ -2419,9 +2632,9 @@ function main() {
   console.log(
     `[OK] 前后端设置契约 6 重门禁全部通过 ` +
       `(Schema=${res.stats.schemaSettings} 项/${res.stats.schemaDomains} 域, ` +
-      `PageFetch=${res.stats.pageFetchPages} 页, C++ RPC=${res.stats.registeredRpcs}, ` +
+      `PageFetch=${res.stats.pageFetchPages} 页, Rust RPC=${res.stats.registeredRpcs}, ` +
       `同步桥=${res.stats.bridgePrefixes} 前缀/${res.stats.bridgeDomains} 域, ` +
-      `C++ 默认值路径=${res.stats.cppLiteralPaths}/前后端直验=${res.stats.schemaCppMatchedCount}, ` +
+      `Rust 默认值路径=${res.stats.cppLiteralPaths}/前后端直验=${res.stats.schemaCppMatchedCount}, ` +
       `依赖边=${res.stats.depEdgeCount}, 自定义页引用=${res.stats.customSettingRefs} ID/${res.stats.customDomainRefs} 域键, ` +
       `枚举全端覆盖=${res.stats.enumContractsVerified} 项/${res.stats.enumValuesVerified} 档位, ` +
       `${res.elapsedMs}ms)`,

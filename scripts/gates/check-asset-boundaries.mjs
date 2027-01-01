@@ -167,6 +167,10 @@ function formatKB(bytes) {
 
 function main() {
   const trackedFiles = listTrackedFiles();
+  if (trackedFiles.length === 0) {
+    console.error('[ERROR] [Fail-Closed] git ls-files 未返回任何受控文件，禁止空扫描放行！');
+    process.exit(1);
+  }
   const violations = [];
 
   let ocrFixtureCount = 0;

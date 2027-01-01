@@ -8,14 +8,15 @@
 // - JPEG : strict marker/entropy walk, SOF dims, zero trailing EOI, EXIF/COM/APP3..15 strip
 // - WebP : strict RIFF size == bytes.length, VP8/VP8L/VP8X dims, EXIF/XMP strip + flag clear
 // - GIF  : strict LSD/image/extension sub-block walk, zero trailing 0x3B, comment strip
-// - MP4  : strict ISO BMFF top-level box chain, ftyp+moov+mdat, zero trailing, archive scan
-// - WebM : strict EBML header DocType=="webm", Segment boundary & trailing archive scan
+// - MP4  : strict ISO BMFF top-level box chain, ftyp+moov+mdat, meta/udta strip, zero trailing, archive scan
+// - WebM : strict EBML header DocType=="webm", full Segment walk (Info/Tracks/Cluster required), Attachments/Tags Void strip, full archive/PE/ELF scan
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const MAX_IMAGE_DIM = 8192;
 export const MAX_IMAGE_PIXELS = 33_554_432;
 export const MAX_ANIM_DIM = 4096;
 export const MAX_ANIM_PIXELS = 16_777_216;
+export const MAX_ANIM_FRAMES = 600;
 export const MAX_JPEG_ICC_BYTES = 65_536;
 export const MAX_MP4_METADATA_BYTES = 256 * 1024;
 export const WEBM_TAIL_SCAN_BYTES = 65_536;
@@ -46,8 +47,9 @@ const WEBP_SAFE_CHUNKS = new Set([
 ]);
 
 const MP4_SAFE_TOP_BOXES = new Set([
-  'ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'meta', 'styp', 'sidx', 'moof',
+  'ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'styp', 'sidx', 'moof',
 ]);
+const MP4_STRIP_TOP_BOXES = new Set(['meta', 'udta']);
 
 const WEBM_SEGMENT_CHILD_IDS = new Set([
   0x114D9B74, // SeekHead
@@ -55,11 +57,25 @@ const WEBM_SEGMENT_CHILD_IDS = new Set([
   0x1654AE6B, // Tracks
   0x1F43B675, // Cluster
   0x1C53BB6B, // Cues
-  0x1254C367, // Tags
   0x1043A770, // Chapters
-  0x1941A469, // Attachments
   0xEC,       // Void
   0xBF,       // CRC-32
+]);
+
+const WEBM_STRIP_CHILD_NAMES = new Map([
+  [0x1941A469, 'Attachments'],
+  [0x1254C367, 'Tags'],
+]);
+
+const WEBM_CLUSTER_CHILD_IDS = new Set([
+  0xE7,   // Timecode
+  0xA7,   // Position
+  0xAB,   // PrevSize
+  0xA3,   // SimpleBlock
+  0xA0,   // BlockGroup
+  0x5854, // SilentTracks
+  0xEC,   // Void
+  0xBF,   // CRC-32
 ]);
 
 function fail(error) {
@@ -182,6 +198,56 @@ export function containsArchiveMagic(bytes, start = 0, end = bytes.length) {
   return false;
 }
 
+/**
+ * 扫描指定字节区间是否夹带真实可执行文件头特征（仅多字段严格校验 PE 与 ELF，
+ * 绝不匹配 4 字节 Mach-O 魔数以防止压缩视频熵流误报）。
+ */
+export function containsExecutableMagic(bytes, start = 0, end = bytes.length) {
+  const from = Math.max(0, start);
+  const limitEnd = Math.min(bytes.length, end);
+
+  for (let i = from; i <= limitEnd - 4; i++) {
+    const b0 = bytes[i];
+
+    // PE: "MZ" + 界内合法 e_lfanew -> "PE\0\0"
+    if (b0 === 0x4D && bytes[i + 1] === 0x5A && i + 0x40 <= limitEnd) {
+      const eLfanew = readU32LE(bytes, i + 0x3C);
+      if (eLfanew >= 0x40 && eLfanew <= 0x100000 && i + eLfanew + 4 <= limitEnd) {
+        const peOff = i + eLfanew;
+        if (
+          bytes[peOff] === 0x50 &&
+          bytes[peOff + 1] === 0x45 &&
+          bytes[peOff + 2] === 0x00 &&
+          bytes[peOff + 3] === 0x00
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // ELF: "\x7FELF" + 合法 EI_CLASS (1|2) / EI_DATA (1|2) / EI_VERSION (1)
+    if (
+      b0 === 0x7F &&
+      bytes[i + 1] === 0x45 &&
+      bytes[i + 2] === 0x4C &&
+      bytes[i + 3] === 0x46 &&
+      i + 16 <= limitEnd
+    ) {
+      const eiClass = bytes[i + 4];
+      const eiData = bytes[i + 5];
+      const eiVersion = bytes[i + 6];
+      if (
+        (eiClass === 1 || eiClass === 2) &&
+        (eiData === 1 || eiData === 2) &&
+        eiVersion === 1
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function containsEbmlHeaderSignature(bytes, start, end) {
   const from = Math.max(0, start);
   const limit = Math.min(bytes.length, end) - 4;
@@ -217,6 +283,7 @@ function sanitizePng(bytes) {
   let width = 0;
   let height = 0;
   let isAnimated = false;
+  let fctlCount = 0;
   let hasIdat = false;
   let sawIend = false;
   let totalIccpBytes = 0;
@@ -268,9 +335,22 @@ function sanitizePng(bytes) {
       if (chunkLen !== 8) {
         return fail('invalid_media_structure');
       }
+      const numFrames = readU32BE(bytes, dataOff);
+      if (numFrames === 0) {
+        return fail('invalid_media_structure');
+      }
+      if (numFrames > MAX_ANIM_FRAMES) {
+        return fail('media_too_many_frames');
+      }
       isAnimated = true;
-    } else if (type === 'fcTL' && chunkLen !== 26) {
-      return fail('invalid_media_structure');
+    } else if (type === 'fcTL') {
+      if (chunkLen !== 26) {
+        return fail('invalid_media_structure');
+      }
+      fctlCount += 1;
+      if (fctlCount > MAX_ANIM_FRAMES) {
+        return fail('media_too_many_frames');
+      }
     }
 
     if (type === 'IEND') {
@@ -280,7 +360,9 @@ function sanitizePng(bytes) {
       if (chunkEnd !== bytes.length) {
         return fail('invalid_media_trailing_bytes');
       }
-      keptParts.push(bytes.subarray(offset, chunkEnd));
+      if (strippedChunks.length > 0) {
+        keptParts.push(bytes.subarray(offset, chunkEnd));
+      }
       sawIend = true;
       offset = chunkEnd;
       break;
@@ -314,7 +396,7 @@ function sanitizePng(bytes) {
     return fail(finalDimCheck.error);
   }
 
-  const out = strippedChunks.length === 0 ? bytes.slice() : concatUint8Arrays(keptParts);
+  const out = strippedChunks.length === 0 ? bytes : concatUint8Arrays(keptParts);
   return succeed(out, width, height, isAnimated, strippedChunks);
 }
 
@@ -333,7 +415,7 @@ function sanitizeJpeg(bytes) {
     return fail('invalid_screenshot_magic');
   }
 
-  const keptParts = [new Uint8Array([0xFF, 0xD8])];
+  const keptParts = [bytes.subarray(0, 2)];
   const strippedChunks = [];
   let offset = 2;
   let width = 0;
@@ -343,6 +425,7 @@ function sanitizeJpeg(bytes) {
   let sawEoi = false;
   let totalIccBytes = 0;
   let markerCount = 0;
+  let collapsedFfPadding = false;
 
   while (offset < bytes.length) {
     if (markerCount >= MAX_CONTAINER_CHUNKS) {
@@ -351,14 +434,19 @@ function sanitizeJpeg(bytes) {
     if (bytes[offset] !== 0xFF) {
       return fail('invalid_media_structure');
     }
+    const ffRunStart = offset;
     while (offset < bytes.length && bytes[offset] === 0xFF) {
       offset += 1;
     }
     if (offset >= bytes.length) {
       return fail('invalid_media_structure');
     }
+    if (offset - ffRunStart > 1) {
+      collapsedFfPadding = true;
+    }
 
     const marker = bytes[offset++];
+    const markerStart = offset - 2;
     markerCount += 1;
 
     if (marker === 0x00 || marker === 0xD8) {
@@ -369,7 +457,9 @@ function sanitizeJpeg(bytes) {
       if (offset !== bytes.length) {
         return fail('invalid_media_trailing_bytes');
       }
-      keptParts.push(new Uint8Array([0xFF, 0xD9]));
+      keptParts.push(
+        offset - ffRunStart === 2 ? bytes.subarray(markerStart, offset) : new Uint8Array([0xFF, 0xD9])
+      );
       sawEoi = true;
       break;
     }
@@ -389,6 +479,13 @@ function sanitizeJpeg(bytes) {
     const segEnd = offset + segLen;
     const payloadOff = offset + 2;
     const payloadLen = segLen - 2;
+    const pushSeg = () => {
+      if (offset - ffRunStart === 2) {
+        keptParts.push(bytes.subarray(markerStart, segEnd));
+      } else {
+        keptParts.push(new Uint8Array([0xFF, marker]), bytes.subarray(offset, segEnd));
+      }
+    };
 
     if (JPEG_SOF_MARKERS.has(marker)) {
       if (segLen < 8) {
@@ -403,7 +500,7 @@ function sanitizeJpeg(bytes) {
       width = w;
       height = h;
       sawSof = true;
-      keptParts.push(new Uint8Array([0xFF, marker]), bytes.subarray(offset, segEnd));
+      pushSeg();
       offset = segEnd;
       continue;
     }
@@ -414,7 +511,6 @@ function sanitizeJpeg(bytes) {
         return fail('invalid_media_structure');
       }
       sawSos = true;
-      keptParts.push(new Uint8Array([0xFF, 0xDA]), bytes.subarray(offset, segEnd));
 
       let scanPos = segEnd;
       let entropyEnd = -1;
@@ -450,7 +546,11 @@ function sanitizeJpeg(bytes) {
       if (entropyEnd < 0) {
         return fail('invalid_media_structure');
       }
-      keptParts.push(bytes.subarray(segEnd, entropyEnd));
+      if (offset - ffRunStart === 2) {
+        keptParts.push(bytes.subarray(markerStart, entropyEnd));
+      } else {
+        keptParts.push(new Uint8Array([0xFF, 0xDA]), bytes.subarray(offset, entropyEnd));
+      }
       offset = entropyEnd;
       continue;
     }
@@ -468,7 +568,7 @@ function sanitizeJpeg(bytes) {
         !containsArchiveMagic(bytes, payloadOff, segEnd)
       ) {
         totalIccBytes += payloadLen;
-        keptParts.push(new Uint8Array([0xFF, 0xE2]), bytes.subarray(offset, segEnd));
+        pushSeg();
       } else {
         strippedChunks.push('APP2');
       }
@@ -482,7 +582,7 @@ function sanitizeJpeg(bytes) {
       if (marker === 0xE0 && containsArchiveMagic(bytes, payloadOff, segEnd)) {
         strippedChunks.push('APP0');
       } else {
-        keptParts.push(new Uint8Array([0xFF, marker]), bytes.subarray(offset, segEnd));
+        pushSeg();
       }
     } else {
       strippedChunks.push(`MARKER_0x${marker.toString(16).toUpperCase()}`);
@@ -495,7 +595,10 @@ function sanitizeJpeg(bytes) {
     return fail('invalid_media_structure');
   }
 
-  return succeed(concatUint8Arrays(keptParts), width, height, false, strippedChunks);
+  const out = (strippedChunks.length === 0 && !collapsedFfPadding)
+    ? bytes
+    : concatUint8Arrays(keptParts);
+  return succeed(out, width, height, false, strippedChunks);
 }
 
 // ── WebP (RIFF) 严格边界、宽高校验与 EXIF/XMP 剥离 ───────────────────────────
@@ -523,7 +626,9 @@ function sanitizeWebp(bytes) {
 
   const keptChunks = [];
   const strippedChunks = [];
-  let vp8xChunkRef = null;
+  let vp8xChunkIndex = -1;
+  let vp8xNeedsClear = false;
+  let needsPaddingFix = false;
   let offset = 12;
   let width = 0;
   let height = 0;
@@ -557,6 +662,14 @@ function sanitizeWebp(bytes) {
     if (paddedEnd > bytes.length && dataEnd !== bytes.length) {
       return fail('invalid_media_structure');
     }
+    const pushRiffChunkView = () => {
+      if (paddedEnd <= bytes.length) {
+        keptChunks.push(bytes.subarray(offset, paddedEnd));
+      } else {
+        needsPaddingFix = true;
+        keptChunks.push(buildEvenPaddedRiffChunk(bytes, offset, chunkSize));
+      }
+    };
 
     if (fourCC === 'VP8 ') {
       if (chunkSize < 10) {
@@ -597,6 +710,9 @@ function sanitizeWebp(bytes) {
       if ((flags & 0x02) !== 0) {
         isAnimated = true;
       }
+      if ((flags & (0x08 | 0x04)) !== 0) {
+        vp8xNeedsClear = true;
+      }
       width = readU24LE(bytes, dataOff + 4) + 1;
       height = readU24LE(bytes, dataOff + 7) + 1;
     } else if (fourCC === 'ANIM') {
@@ -625,14 +741,15 @@ function sanitizeWebp(bytes) {
         strippedChunks.push('ICCP');
         strippedIcc = true;
       } else {
-        keptChunks.push(buildEvenPaddedRiffChunk(bytes, offset, chunkSize));
+        pushRiffChunkView();
       }
     } else if (WEBP_SAFE_CHUNKS.has(fourCC)) {
-      const copy = buildEvenPaddedRiffChunk(bytes, offset, chunkSize);
       if (fourCC === 'VP8X') {
-        vp8xChunkRef = copy;
+        vp8xChunkIndex = keptChunks.length;
+        keptChunks.push(buildEvenPaddedRiffChunk(bytes, offset, chunkSize));
+      } else {
+        pushRiffChunkView();
       }
-      keptChunks.push(copy);
     } else {
       strippedChunks.push(fourCC.trim() || 'UNKNOWN');
     }
@@ -650,8 +767,13 @@ function sanitizeWebp(bytes) {
     return fail(dimCheck.error);
   }
 
-  if (vp8xChunkRef) {
+  if (strippedChunks.length === 0 && !vp8xNeedsClear && !needsPaddingFix) {
+    return succeed(bytes, width, height, isAnimated, strippedChunks);
+  }
+
+  if (vp8xChunkIndex >= 0) {
     // 清除 EXIF (bit 3 = 0x08) 与 XMP (bit 2 = 0x04) 标志位；若剥离了 ICCP 同步清除 bit 5 (0x20)
+    const vp8xChunkRef = keptChunks[vp8xChunkIndex];
     let flags = vp8xChunkRef[8];
     flags &= ~(0x08 | 0x04);
     if (strippedIcc) {
@@ -740,6 +862,7 @@ function sanitizeGif(bytes) {
   const keptParts = [bytes.subarray(0, headerEnd)];
   const strippedChunks = [];
   let offset = headerEnd;
+  let frameCount = 0;
   let hasImage = false;
   let sawTrailer = false;
   let blockCount = 0;
@@ -756,7 +879,9 @@ function sanitizeGif(bytes) {
       if (offset !== bytes.length) {
         return fail('invalid_media_trailing_bytes');
       }
-      keptParts.push(new Uint8Array([0x3B]));
+      if (strippedChunks.length > 0) {
+        keptParts.push(bytes.subarray(offset - 1, offset));
+      }
       sawTrailer = true;
       break;
     }
@@ -765,6 +890,10 @@ function sanitizeGif(bytes) {
       // Image Descriptor (10 bytes) + optional LCT + LZW min code size + data sub-blocks
       if (offset + 10 > bytes.length) {
         return fail('invalid_media_structure');
+      }
+      frameCount += 1;
+      if (frameCount > MAX_ANIM_FRAMES) {
+        return fail('media_too_many_frames');
       }
       const imgW = readU16LE(bytes, offset + 5);
       const imgH = readU16LE(bytes, offset + 7);
@@ -830,11 +959,11 @@ function sanitizeGif(bytes) {
     return fail('invalid_media_structure');
   }
 
-  const out = strippedChunks.length === 0 ? bytes.slice() : concatUint8Arrays(keptParts);
+  const out = strippedChunks.length === 0 ? bytes : concatUint8Arrays(keptParts);
   return succeed(out, width, height, true, strippedChunks);
 }
 
-// ── MP4 (ISO BMFF) 严格顶层 Box 链校验与零尾随拒收 ────────────────────────────
+// ── MP4 (ISO BMFF) 严格顶层 Box 链校验、meta/udta 剥离与零尾随拒收 ──────────
 
 function sanitizeMp4(bytes) {
   if (
@@ -844,6 +973,8 @@ function sanitizeMp4(bytes) {
     return fail('invalid_screenshot_magic');
   }
 
+  const keptParts = [];
+  const strippedChunks = [];
   let offset = 0;
   let boxIndex = 0;
   let hasFtyp = false;
@@ -876,7 +1007,8 @@ function sanitizeMp4(bytes) {
       return fail('invalid_media_structure');
     }
 
-    if (!MP4_SAFE_TOP_BOXES.has(boxType)) {
+    const isStrippedMetaBox = MP4_STRIP_TOP_BOXES.has(boxType);
+    if (!MP4_SAFE_TOP_BOXES.has(boxType) && !isStrippedMetaBox) {
       return fail(completeContainer ? 'invalid_media_trailing_bytes' : 'invalid_media_structure');
     }
 
@@ -916,7 +1048,7 @@ function sanitizeMp4(bytes) {
       hasMoov = true;
     } else if (boxType === 'mdat') {
       hasMdat = true;
-    } else if (boxType === 'free' || boxType === 'skip' || boxType === 'meta') {
+    } else if (boxType === 'free' || boxType === 'skip' || isStrippedMetaBox) {
       metadataBytes += boxSize;
       if (metadataBytes > MAX_MP4_METADATA_BYTES) {
         return fail('invalid_media_structure');
@@ -927,6 +1059,12 @@ function sanitizeMp4(bytes) {
       return fail('invalid_media_embedded_archive');
     }
 
+    if (isStrippedMetaBox) {
+      strippedChunks.push(boxType);
+    } else {
+      keptParts.push(bytes.subarray(offset, boxEnd));
+    }
+
     offset = boxEnd;
     boxIndex += 1;
   }
@@ -935,7 +1073,8 @@ function sanitizeMp4(bytes) {
     return fail('invalid_media_structure');
   }
 
-  return succeed(bytes.slice(), 0, 0, true, []);
+  const out = strippedChunks.length === 0 ? bytes : concatUint8Arrays(keptParts);
+  return succeed(out, 0, 0, true, strippedChunks);
 }
 
 // ── WebM (EBML) 严格头解析、DocType=="webm" 与边界守卫 ────────────────────────
@@ -987,6 +1126,31 @@ function readEbmlDataSize(bytes, pos, end = bytes.length) {
     return null;
   }
   return { unknown: false, value, nextPos: pos + len };
+}
+
+function writeEbmlVoidInPlace(outBytes, start, length) {
+  if (length < 2) return false;
+  let vintWidth = 1;
+  let payloadLen = length - 2;
+  while (vintWidth <= 6) {
+    const maxVal = (2 ** (7 * vintWidth)) - 2;
+    payloadLen = length - 1 - vintWidth;
+    if (payloadLen >= 0 && payloadLen <= maxVal) {
+      break;
+    }
+    vintWidth += 1;
+  }
+  if (vintWidth > 6 || payloadLen < 0) return false;
+
+  outBytes[start] = 0xEC; // EBML Void
+  let rem = payloadLen;
+  for (let i = vintWidth - 1; i >= 0; i--) {
+    outBytes[start + 1 + i] = rem % 256;
+    rem = Math.floor(rem / 256);
+  }
+  outBytes[start + 1] |= 0x80 >>> (vintWidth - 1);
+  outBytes.fill(0x00, start + 1 + vintWidth, start + length);
+  return true;
 }
 
 function sanitizeWebm(bytes) {
@@ -1057,8 +1221,10 @@ function sanitizeWebm(bytes) {
     return fail('invalid_media_structure');
   }
 
+  const segBodyStart = segSize.nextPos;
+  let segLimit = bytes.length;
   if (!segSize.unknown) {
-    const segEnd = segSize.nextPos + segSize.value;
+    const segEnd = segBodyStart + segSize.value;
     if (segEnd > bytes.length) {
       return fail('invalid_media_structure');
     }
@@ -1068,53 +1234,130 @@ function sanitizeWebm(bytes) {
     if (segSize.value === 0) {
       return fail('invalid_media_structure');
     }
-    return succeed(bytes.slice(), 0, 0, true, []);
-  }
-
-  // 流式 unknown-size Segment：拒绝空载荷、尾部 64KB 压缩包特征与后续第二个非 Segment 畸形顶层块
-  const segBodyStart = segSize.nextPos;
-  if (segBodyStart >= bytes.length) {
+    segLimit = segEnd;
+  } else if (segBodyStart >= bytes.length) {
     return fail('invalid_media_structure');
   }
 
-  const tailStart = Math.max(segBodyStart, bytes.length - WEBM_TAIL_SCAN_BYTES);
-  if (containsArchiveMagic(bytes, tailStart, bytes.length)) {
-    return fail('invalid_media_trailing_bytes');
+  // 全量扫描 WebM 头与 Segment 全载荷（含未知长度流式 Cluster 至 bytes.length）：
+  // 拦截压缩包魔数、严格多字段校验的 PE/ELF 可执行体以及嵌入的第二个 EBML Header
+  if (
+    containsArchiveMagic(bytes, 0, segBodyStart) ||
+    containsExecutableMagic(bytes, 0, segBodyStart)
+  ) {
+    return fail('invalid_media_embedded_archive');
   }
-  if (containsEbmlHeaderSignature(bytes, segBodyStart, bytes.length)) {
-    return fail('invalid_media_trailing_bytes');
+  if (
+    containsArchiveMagic(bytes, segBodyStart, segLimit) ||
+    containsExecutableMagic(bytes, segBodyStart, segLimit) ||
+    containsEbmlHeaderSignature(bytes, segBodyStart, segLimit)
+  ) {
+    return fail(segSize.unknown ? 'invalid_media_trailing_bytes' : 'invalid_media_embedded_archive');
   }
 
+  // 统一遍历已知长度与未知长度 Segment 顶层子元素，延迟拷贝仅在存在 Attachments/Tags 时才分配缓冲原地 Void 剥离
+  const voidPatches = [];
+  const strippedChunks = [];
   let cur = segBodyStart;
   let topChildren = 0;
-  while (cur < bytes.length) {
+  let hasInfo = false;
+  let hasTracks = false;
+  let hasCluster = false;
+
+  while (cur < segLimit) {
     if (topChildren >= MAX_CONTAINER_CHUNKS) {
       return fail('invalid_media_structure');
     }
-    const idInfo = readEbmlElementId(bytes, cur, bytes.length);
-    if (!idInfo || !WEBM_SEGMENT_CHILD_IDS.has(idInfo.id)) {
-      return fail('invalid_media_trailing_bytes');
+    const idInfo = readEbmlElementId(bytes, cur, segLimit);
+    const stripName = idInfo ? WEBM_STRIP_CHILD_NAMES.get(idInfo.id) : undefined;
+    const isSafeAllowed = idInfo ? WEBM_SEGMENT_CHILD_IDS.has(idInfo.id) : false;
+    if (!idInfo || (!isSafeAllowed && !stripName)) {
+      return fail(segSize.unknown && hasCluster ? 'invalid_media_trailing_bytes' : 'invalid_media_structure');
     }
-    const szInfo = readEbmlDataSize(bytes, idInfo.nextPos, bytes.length);
+
+    const szInfo = readEbmlDataSize(bytes, idInfo.nextPos, segLimit);
     if (!szInfo) {
       return fail('invalid_media_structure');
     }
     if (szInfo.unknown) {
-      // 仅允许流式 Cluster (0x1F43B675) 声明 unknown-size
-      if (idInfo.id !== 0x1F43B675) {
+      // 仅允许未知长度 Segment 中的流式 Cluster (0x1F43B675) 声明 unknown-size
+      if (!segSize.unknown || idInfo.id !== 0x1F43B675) {
         return fail('invalid_media_structure');
       }
-      break;
+      hasCluster = true;
+
+      let clusterPos = szInfo.nextPos;
+      let clusterChildren = 0;
+      while (clusterPos < segLimit) {
+        if (clusterChildren >= MAX_CONTAINER_CHUNKS) {
+          return fail('invalid_media_structure');
+        }
+        const childIdInfo = readEbmlElementId(bytes, clusterPos, segLimit);
+        if (!childIdInfo) {
+          return fail('invalid_media_structure');
+        }
+        // 遇到 4 字节 Segment 级元素 ID (首字节 0x10..0x1F) 时结束当前未知长度 Cluster 并恢复 Segment 顶层遍历
+        if (childIdInfo.nextPos - clusterPos === 4) {
+          break;
+        }
+        if (!WEBM_CLUSTER_CHILD_IDS.has(childIdInfo.id)) {
+          return fail('invalid_media_structure');
+        }
+        const childSzInfo = readEbmlDataSize(bytes, childIdInfo.nextPos, segLimit);
+        if (!childSzInfo || childSzInfo.unknown) {
+          return fail('invalid_media_structure');
+        }
+        const childElemEnd = childSzInfo.nextPos + childSzInfo.value;
+        if (childElemEnd > segLimit) {
+          return fail('invalid_media_structure');
+        }
+        clusterPos = childElemEnd;
+        clusterChildren += 1;
+      }
+
+      cur = clusterPos;
+      topChildren += 1;
+      continue;
     }
+
     const childEnd = szInfo.nextPos + szInfo.value;
-    if (childEnd > bytes.length) {
+    if (childEnd > segLimit) {
       return fail('invalid_media_structure');
     }
+
+    if (stripName) {
+      const elemLen = childEnd - cur;
+      if (elemLen < 2) {
+        return fail('invalid_media_structure');
+      }
+      voidPatches.push({ start: cur, len: elemLen });
+      strippedChunks.push(stripName);
+    } else if (idInfo.id === 0x1549A966) {
+      hasInfo = true;
+    } else if (idInfo.id === 0x1654AE6B) {
+      hasTracks = true;
+    } else if (idInfo.id === 0x1F43B675) {
+      hasCluster = true;
+    }
+
     cur = childEnd;
     topChildren += 1;
   }
 
-  return succeed(bytes.slice(), 0, 0, true, []);
+  if (!hasInfo || !hasTracks || !hasCluster) {
+    return fail('invalid_media_structure');
+  }
+
+  if (voidPatches.length === 0) {
+    return succeed(bytes, 0, 0, true, strippedChunks);
+  }
+  const outBytes = bytes.slice();
+  for (let i = 0; i < voidPatches.length; i++) {
+    if (!writeEbmlVoidInPlace(outBytes, voidPatches[i].start, voidPatches[i].len)) {
+      return fail('invalid_media_structure');
+    }
+  }
+  return succeed(outBytes, 0, 0, true, strippedChunks);
 }
 
 /**

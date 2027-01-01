@@ -4,8 +4,8 @@
 # @t3k-e2e-id: capture-recording
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 40
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture, src/ocr, scripts/test_capture_recording_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-media-worker, t3k-capture-grab, t3k-capture-markup, t3k-capture-pin, t3k-capture-record, t3k-ocr
+# @t3k-e2e-paths: crates/t3k-capture-grab, crates/t3k-capture-markup, crates/t3k-capture-pin, crates/t3k-capture-record, crates/t3k-ocr, crates/t3k-overlay-host, crates/t3k-media-worker, scripts/test_capture_recording_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 截图、贴图、录屏、倒计时与演播室全链路端到端门禁
@@ -19,7 +19,8 @@
 # [6/6] 演播室切片拆分 (S) + 点击右上角导出按钮 + 异步合成导出成片 (Enter) -> MP4 成片落盘、原位交付卡常驻与 Enter 完成收起
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -33,21 +34,27 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $candidate1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $candidate2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $candidate2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $candidate1) {
         $ExePath = $candidate1
     } elseif (Test-Path -LiteralPath $candidate2) {
         $ExePath = $candidate2
     } else {
-        Write-Host "[ERROR] 未找到 Tools3000.exe，请先执行编译或部署！" -ForegroundColor Red
+        Write-Host "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先执行编译或部署！" -ForegroundColor Red
         exit 1
     }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
 
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Windows.Forms
+}
 
 Add-Type @"
 using System;
@@ -121,12 +128,64 @@ public static class CaptureE2EHarness {
         return (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    public static System.Collections.Generic.HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var visited = new System.Collections.Generic.HashSet<uint>();
+        if (rootPid == 0) return visited;
+        visited.Add(rootPid);
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return visited;
+        try {
+            var pairs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new System.Collections.Generic.KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return visited;
+    }
+
     public static IntPtr FindByClassForProcess(string wantedClass, uint pid, bool requireVisible = false) {
+        var tree = GetProcessTreeSet(pid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, l) => {
             uint wndPid;
             GetWindowThreadProcessId(h, out wndPid);
-            if (wndPid != pid) return true;
+            if (!tree.Contains(wndPid)) return true;
             if (requireVisible && !IsWindowVisible(h)) return true;
             var sb = new StringBuilder(256);
             GetClassNameW(h, sb, 256);
@@ -284,9 +343,14 @@ $ConfigPayload = @{
 [System.IO.File]::WriteAllText($HarnessConfigPath, $ConfigPayload, [System.Text.UTF8Encoding]::new($false))
 
 function Get-LogTextSafe([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "" }
+    $resolved = $Path
+    if (-not (Test-Path -LiteralPath $resolved) -and (Test-Path -LiteralPath $HarnessLogsDir)) {
+        $fallback = Get-ChildItem -LiteralPath $HarnessLogsDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($fallback) { $resolved = $fallback.FullName }
+    }
+    if (-not (Test-Path -LiteralPath $resolved)) { return "" }
     try {
-        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.FileStream]::new($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
         $txt = $sr.ReadToEnd()
         $sr.Dispose()
@@ -349,7 +413,7 @@ function Test-Mp4ContainerSignature([string]$FilePath) {
     return ($bytes[4] -eq 0x66 -and $bytes[5] -eq 0x74 -and $bytes[6] -eq 0x79 -and $bytes[7] -eq 0x70)
 }
 
-$HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
+$HarnessLogFile = Join-Path $HarnessLogsDir ("{0}_host.log" -f $Namespace)
 $decoyForm = $null
 $proc = $null
 
@@ -358,10 +422,14 @@ try {
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.UseShellExecute = $false
-    $psi.Arguments = "--no-elevate --lifecycle-test-instance"
+    $psi.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace"
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
     # 使用 TOOLS3000_E2E + TOOLS3000_DISABLE_UPDATE_CHECK 阻断线上统计，
@@ -706,7 +774,7 @@ finally {
             [void]$proc.WaitForExit(3000)
         }
         if (-not $proc.HasExited) {
-            try { $proc.Kill(); [void]$proc.WaitForExit(2000) } catch {}
+            try { $proc.Kill($true); [void]$proc.WaitForExit(2000) } catch { try { $proc.Kill() } catch {} }
         }
     }
     try {

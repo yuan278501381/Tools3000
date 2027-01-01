@@ -7,11 +7,11 @@
  *   2. 所有 forbidHanScript 语种 0 汉字污染，全语种 0 Unicode Emoji；
  *   3. 中文包 (zh.json / zh-TW.json) 0 未翻译英文泄漏；
  *   4. 动态插值占位符 {{param}} 100% 双向对齐；
- *   5. C++ PluginManager 内置模块 ID 在全 16 语种均有 plugins.items.<id>.{name,description}；
+ *   5. crates/t3k-app/src/rpc_domains/system_ops.rs 内置模块 ID (>= 10) 在全 16 语种均有 plugins.items.<id>.{name,description}；
  *   6. 根目录 VERSION 存在且符合 SemVer 规范；
  *   7. Rust GPUI / settings_model 显式字典键引用存在性校验 + GPUI `tr_zh*`（含多行调用）100% 词典收录防回退门禁；
  *   8. 翻译锚点残留（ZXQ）与索引占位符（{0}/{1}）完整性防损坏门禁；
- *   9. C++ 后端数据预设（`GestureProfile.cpp` / `ActionPipelineEngine.cpp`）100% 16 语种词典收录防漏译门禁；
+ *   9. Rust 后端数据预设（`crates/t3k-gesture/src/` / `crates/t3k-actions/src/`）100% 16 语种词典收录防漏译门禁；
  *  10. Rust GPUI 视图生产代码裸中文泄漏与预设渲染接线回归门禁；
  *  11. Rust GPUI 热切语言输入框/文本域 Placeholder 同步架构门禁（固定字段 1:1 校验 + 惰性缓存工厂防早退漏刷）。
  */
@@ -77,6 +77,11 @@ for (const file of localeFiles) {
     console.error(`[ERROR] [Invalid JSON] 语言文件解析失败: ${file}`, err);
     process.exit(1);
   }
+}
+
+if (allLocalesData.size === 0 || Object.keys(enData).length === 0) {
+  console.error('[ERROR] [Fatal] Zero-Scan Fail-Closed: 未加载到任何有效语种词典或 en.json 为空');
+  process.exit(1);
 }
 
 let hasError = false;
@@ -237,27 +242,54 @@ function checkVersionSingleSourceOfTruth() {
 }
 
 function checkBackendContractInternationalization() {
-  const pluginMgrPath = path.join(REPO_ROOT, 'src', 'core', 'plugin', 'PluginManager.cpp');
-  if (fs.existsSync(pluginMgrPath)) {
-    const pmText = fs.readFileSync(pluginMgrPath, 'utf8');
-    const pluginIds = new Set();
-    const pmRe = /patch\["plugins"\]\["([a-z0-9_]+)"\]\["enabled"\]/g;
-    let m;
-    while ((m = pmRe.exec(pmText)) !== null) {
-      pluginIds.add(m[1]);
-    }
-    for (const pid of pluginIds) {
-      for (const field of ['name', 'description']) {
-        const keyPath = `plugins.items.${pid}.${field}`;
-        for (const [localeFile, localeData] of allLocalesData.entries()) {
-          if (!hasJsonPath(localeData, keyPath)) {
-            console.error(`[ERROR] [Backend Plugin i18n Gate] C++ 内置模块 "${pid}" 缺少多语言键 "${keyPath}" (${localeFile})！`);
-            hasError = true;
-          }
+  const sysOpsPath = path.join(REPO_ROOT, 'crates', 't3k-app', 'src', 'rpc_domains', 'system_ops.rs');
+  if (!fs.existsSync(sysOpsPath)) {
+    console.error(`[ERROR] [Backend Plugin i18n Gate] Fail-Closed: 缺失真源文件 ${sysOpsPath}`);
+    hasError = true;
+    return 0;
+  }
+
+  const prodSrc = stripRustCfgTestItems(fs.readFileSync(sysOpsPath, 'utf8'));
+  const handlerMatch = prodSrc.match(
+    /register_host_fn\s*\(\s*"plugins\.setEnabled"[\s\S]*?Ok\s*\(\s*json!\s*\(\s*\{\s*"success"\s*:\s*true/,
+  );
+  if (!handlerMatch) {
+    console.error('[ERROR] [Backend Plugin i18n Gate] Fail-Closed: 未在 system_ops.rs 中找到 plugins.setEnabled 注册逻辑');
+    hasError = true;
+    return 0;
+  }
+
+  const body = handlerMatch[0];
+  const pluginIds = new Set();
+  for (const m of body.matchAll(/=>\s*"([a-z0-9_]+)"/g)) {
+    pluginIds.add(m[1]);
+  }
+  for (const m of body.matchAll(/^\s*"([a-z0-9_]+)"\s*=>\s*\{/gm)) {
+    pluginIds.add(m[1]);
+  }
+  // todo 拥有独立的顶层 todo.* 多语言命名空间，不归入 plugins.items.*
+  pluginIds.delete('todo');
+
+  if (pluginIds.size < 10) {
+    console.error(
+      `[ERROR] [Backend Plugin i18n Gate] Fail-Closed: system_ops.rs 提取内置插件数量异常 (${pluginIds.size} < 10)`,
+    );
+    hasError = true;
+    return pluginIds.size;
+  }
+
+  for (const pid of pluginIds) {
+    for (const field of ['name', 'description']) {
+      const keyPath = `plugins.items.${pid}.${field}`;
+      for (const [localeFile, localeData] of allLocalesData.entries()) {
+        if (!hasJsonPath(localeData, keyPath)) {
+          console.error(`[ERROR] [Backend Plugin i18n Gate] Rust 内置模块 "${pid}" 缺少多语言键 "${keyPath}" (${localeFile})！`);
+          hasError = true;
         }
       }
     }
   }
+  return pluginIds.size;
 }
 
 function getRustFiles(dir, out = []) {
@@ -330,48 +362,77 @@ function unescapeCppLiteral(s) {
   });
 }
 
-/// 第 9 重门禁：校验 C++ 后端写入配置/下发前端的数据预设（默认手势与动作流/超级面板）100% 收录于 16 语种词典
+/// 第 9 重门禁：校验 Rust 后端写入配置/下发前端的数据预设（crates/t3k-gesture/src/ 与 crates/t3k-actions/src/）100% 收录于 16 语种词典
 function checkBackendDataPresetsInternationalization() {
   const zhData = allLocalesData.get('zh.json');
-  if (!zhData) return;
+  if (!zhData) {
+    console.error('[ERROR] [Backend Data Preset i18n Gate] Fail-Closed: 缺失 zh.json');
+    hasError = true;
+    return;
+  }
   const zhValueSet = collectAllStringValues(zhData);
 
-  // 1. GestureProfile.cpp 中全部默认预置手势的中文名与描述
-  const gpPath = path.join(REPO_ROOT, 'src', 'gesture', 'GestureProfile.cpp');
-  if (fs.existsSync(gpPath)) {
-    const clean = stripCppComments(fs.readFileSync(gpPath, 'utf8'));
-    const re = /trUtf8CstrFor\s*\(\s*zh\s*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)/g;
+  // 1. crates/t3k-gesture/src/default_presets.rs 中全部默认预置手势的中文名与描述
+  const gestureDir = path.join(REPO_ROOT, 'crates', 't3k-gesture', 'src');
+  const gesturePresetPath = path.join(gestureDir, 'default_presets.rs');
+  if (!fs.existsSync(gestureDir) || !fs.existsSync(gesturePresetPath)) {
+    console.error(`[ERROR] [Backend Data Preset i18n Gate] Fail-Closed: 缺失手势预设真源 ${gesturePresetPath}`);
+    hasError = true;
+  } else {
+    const prod = stripRustCfgTestItems(fs.readFileSync(gesturePresetPath, 'utf8'));
+    const re = /add_(?:keys|builtin|script)_mapping\s*\(\s*&mut\s+\w+\s*,\s*[^,]+,\s*"((?:[^"\\]|\\.)*)"\s*,\s*[^,]+,\s*"((?:[^"\\]|\\.)*)"/g;
     let m;
-    while ((m = re.exec(clean)) !== null) {
-      const zhText = unescapeCppLiteral(m[1]);
-      if (/[\u4e00-\u9fff]/.test(zhText) && !zhValueSet.has(zhText)) {
-        console.error(
-          `[ERROR] [Backend Data Preset i18n Gate] src/gesture/GestureProfile.cpp 预设文案未收录于 i18n/locales/zh.json: "${zhText}"`,
-        );
-        hasError = true;
+    let gesturePresetCount = 0;
+    while ((m = re.exec(prod)) !== null) {
+      for (const rawLit of [m[1], m[2]]) {
+        const zhText = unescapeRustLiteral(rawLit);
+        if (!/[\u4e00-\u9fff]/.test(zhText)) continue;
+        gesturePresetCount++;
+        if (!zhValueSet.has(zhText)) {
+          console.error(
+            `[ERROR] [Backend Data Preset i18n Gate] crates/t3k-gesture/src/default_presets.rs 预设文案未收录于 i18n/locales/zh.json: "${zhText}"`,
+          );
+          hasError = true;
+        }
       }
+    }
+    if (gesturePresetCount < 50) {
+      console.error(
+        `[ERROR] [Backend Data Preset i18n Gate] Fail-Closed: t3k-gesture 预设中文条目数量异常 (${gesturePresetCount} < 50)`,
+      );
+      hasError = true;
     }
   }
 
-  // 2. ActionPipelineEngine.cpp 中全部内置动作流与超级面板预设中文文案
-  const apPath = path.join(REPO_ROOT, 'src', 'core', 'commands', 'ActionPipelineEngine.cpp');
-  if (fs.existsSync(apPath)) {
-    const clean = stripCppComments(fs.readFileSync(apPath, 'utf8'));
-    const allowedFragmentLiterals = new Set(['已选 ', ' 个文件']);
-    const strRe = /"((?:[^"\\]|\\.)*)"/g;
-    let m;
-    while ((m = strRe.exec(clean)) !== null) {
-      const zhText = unescapeCppLiteral(m[1]);
-      if (!/[\u4e00-\u9fff]/.test(zhText)) continue;
-      if (allowedFragmentLiterals.has(zhText)) continue;
-      const before = clean.slice(Math.max(0, m.index - 100), m.index);
-      if (/LOG_(?:TRACE|DEBUG|INFO|WARN|ERROR|CRITICAL)\s*\([^;]*$/.test(before)) continue;
-      if (!zhValueSet.has(zhText)) {
-        console.error(
-          `[ERROR] [Backend Data Preset i18n Gate] src/core/commands/ActionPipelineEngine.cpp 预设文案未收录于 i18n/locales/zh.json: "${zhText}"`,
-        );
-        hasError = true;
+  // 2. crates/t3k-actions/src/{pipeline.rs,pipeline_catalog.rs} 中全部内置动作流与超级面板预设中文文案
+  const actionsDir = path.join(REPO_ROOT, 'crates', 't3k-actions', 'src');
+  const actionFiles = ['pipeline.rs', 'pipeline_catalog.rs'].map((f) => path.join(actionsDir, f));
+  if (!fs.existsSync(actionsDir) || actionFiles.some((f) => !fs.existsSync(f))) {
+    console.error(`[ERROR] [Backend Data Preset i18n Gate] Fail-Closed: 缺失动作流预设真源 ${actionsDir}`);
+    hasError = true;
+  } else {
+    const allowedFragmentLiterals = new Set(['已选 {} 个文件']);
+    let actionPresetCount = 0;
+    for (const f of actionFiles) {
+      const rel = path.relative(REPO_ROOT, f).replace(/\\/g, '/');
+      const lits = scanRustProdHanLiterals(fs.readFileSync(f, 'utf8'));
+      for (const x of lits) {
+        if (allowedFragmentLiterals.has(x.text)) continue;
+        if (/\bt3k_(?:trace|debug|info|warn|error|critical)!\s*\([^;]*$/.test(x.before)) continue;
+        actionPresetCount++;
+        if (!zhValueSet.has(x.text)) {
+          console.error(
+            `[ERROR] [Backend Data Preset i18n Gate] ${rel}:${x.line} 预设文案未收录于 i18n/locales/zh.json: ${JSON.stringify(x.text)}`,
+          );
+          hasError = true;
+        }
       }
+    }
+    if (actionPresetCount < 30) {
+      console.error(
+        `[ERROR] [Backend Data Preset i18n Gate] Fail-Closed: t3k-actions 预设中文条目数量异常 (${actionPresetCount} < 30)`,
+      );
+      hasError = true;
     }
   }
 }
@@ -650,13 +711,22 @@ function checkGpuiViewsNoBareChineseLeak() {
 
   // 1. 架构接线守卫：确保手势列表/摘要始终经 localize_gesture_preset_text 实时本地化
   const ghPath = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_control', 'gesture_helpers.rs');
-  const grPath = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_control', 'gesture_rules.rs');
+  const grDir = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_control', 'gesture_rules');
+  const grLegacyPath = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_control', 'gesture_rules.rs');
+  const grFiles = fs.existsSync(grDir)
+    ? getRustFiles(grDir)
+    : fs.existsSync(grLegacyPath)
+      ? [grLegacyPath]
+      : [];
   if (fs.existsSync(ghPath) && !fs.readFileSync(ghPath, 'utf8').includes('localize_gesture_preset_text(raw_name)')) {
     console.error('[ERROR] [GPUI Preset Localization Gate] gesture_helpers.rs 缺失 localize_gesture_preset_text(raw_name) 调用！');
     hasError = true;
   }
-  if (fs.existsSync(grPath) && !fs.readFileSync(grPath, 'utf8').includes('localize_gesture_preset_text(')) {
-    console.error('[ERROR] [GPUI Preset Localization Gate] gesture_rules.rs 缺失 localize_gesture_preset_text(...) 描述本地化调用！');
+  if (grFiles.length === 0) {
+    console.error('[ERROR] [GPUI Preset Localization Gate] Fail-Closed: 未找到 gesture_rules/ 目录或 gesture_rules.rs！');
+    hasError = true;
+  } else if (!grFiles.some((f) => fs.readFileSync(f, 'utf8').includes('localize_gesture_preset_text('))) {
+    console.error('[ERROR] [GPUI Preset Localization Gate] gesture_rules/ 缺失 localize_gesture_preset_text(...) 描述本地化调用！');
     hasError = true;
   }
 
@@ -691,7 +761,15 @@ function checkGpuiViewsNoBareChineseLeak() {
   ]);
 
   const viewsDir = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views');
-  for (const file of getRustFiles(viewsDir)) {
+  const viewFiles = getRustFiles(viewsDir);
+  if (viewFiles.length === 0) {
+    console.error(`[ERROR] [GPUI Bare Chinese Leak Gate] Fail-Closed: 未扫描到任何 GPUI 视图文件 (${viewsDir})`);
+    hasError = true;
+    return;
+  }
+  for (const file of viewFiles) {
+    const baseName = path.basename(file);
+    if (baseName === 'tests.rs' || baseName.endsWith('_tests.rs')) continue;
     const raw = fs.readFileSync(file, 'utf8');
     const rel = path.relative(REPO_ROOT, file);
     const lits = scanRustProdHanLiterals(raw);
@@ -723,13 +801,18 @@ function checkRustKeyReferences() {
   const zhData = allLocalesData.get('zh.json');
   const zhValueSet = zhData ? collectAllStringValues(zhData) : new Set();
   const missingTrZh = new Map();
+  let scannedFiles = 0;
+  let checkedKeyRefs = 0;
+  let checkedTrZh = 0;
 
   for (const dir of dirs) {
     for (const file of getRustFiles(dir)) {
+      scannedFiles++;
       const raw = fs.readFileSync(file, 'utf8');
       const prodOnly = stripRustCfgTestItems(raw);
       let m;
       while ((m = keyCallRe.exec(prodOnly)) !== null) {
+        checkedKeyRefs++;
         const key = m[1];
         if (!hasJsonPath(enData, key)) {
           console.error(`[ERROR] [Broken Rust i18n Key Gate] ${path.relative(REPO_ROOT, file)} 引用了字典中不存在的键 "${key}"`);
@@ -738,6 +821,7 @@ function checkRustKeyReferences() {
       }
       if (zhValueSet.size > 0 && dir.includes('gpui_host')) {
         while ((m = trZhRe.exec(prodOnly)) !== null) {
+          checkedTrZh++;
           const lit = unescapeRustLiteral(m[1]);
           if (!zhValueSet.has(lit) && !missingTrZh.has(lit)) {
             missingTrZh.set(lit, path.relative(REPO_ROOT, file));
@@ -745,6 +829,13 @@ function checkRustKeyReferences() {
         }
       }
     }
+  }
+
+  if (scannedFiles === 0 || checkedKeyRefs === 0 || checkedTrZh === 0) {
+    console.error(
+      `[ERROR] [Rust i18n Key Gate] Fail-Closed: Zero-Scan 异常 (files=${scannedFiles}, keyRefs=${checkedKeyRefs}, trZh=${checkedTrZh})`,
+    );
+    hasError = true;
   }
 
   for (const [lit, relFile] of missingTrZh.entries()) {
@@ -756,6 +847,12 @@ function checkRustKeyReferences() {
 function checkGpuiHotSwitchPlaceholderSync() {
   const viewsDir = path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src', 'views');
   const allFiles = getRustFiles(viewsDir);
+  if (allFiles.length === 0) {
+    console.error(`[ERROR] [GPUI Hot-Switch Placeholder Sync Gate] Fail-Closed: 未扫描到任何 GPUI 视图文件 (${viewsDir})`);
+    hasError = true;
+    return;
+  }
+  let checkedInitFields = 0;
 
   // 按视图所属模块分组（子目录 views/<dir>/ 为一组，顶层文件 views/<file>.rs 各自为一组）
   const moduleGroups = new Map();
@@ -789,6 +886,7 @@ function checkGpuiHotSwitchPlaceholderSync() {
       const initRe = /let\s+(?:mut\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*cx\.new\s*\([^;]{0,280}?(?:InputState|TextareaState)::new\s*\([^;]{0,260}?\.placeholder\s*\(([^;]{1,220}?)\)/g;
       let m;
       while ((m = initRe.exec(prod)) !== null) {
+        checkedInitFields++;
         const varName = m[1];
         const phArg = m[2];
         if (FACTORY_LOCAL_VARS.has(varName)) continue;
@@ -848,6 +946,10 @@ function checkGpuiHotSwitchPlaceholderSync() {
       }
     }
   }
+  if (checkedInitFields === 0) {
+    console.error('[ERROR] [GPUI Hot-Switch Placeholder Sync Gate] Fail-Closed: 未匹配到任何输入框/文本域占位符初始化声明');
+    hasError = true;
+  }
 }
 
 console.log('[INFO] [i18n Gate] 正在执行 Tools3000 16 语种单一事实源矩阵与跨边界多语言门禁审查...');
@@ -856,7 +958,7 @@ for (const [file, data] of allLocalesData.entries()) {
   checkLocaleMatrix(file, data);
 }
 checkVersionSingleSourceOfTruth();
-checkBackendContractInternationalization();
+const pluginCount = checkBackendContractInternationalization();
 checkRustKeyReferences();
 checkBackendDataPresetsInternationalization();
 checkGpuiViewsNoBareChineseLeak();
@@ -871,10 +973,10 @@ if (hasError) {
   console.log('   2. 所有 forbidHanScript 语种 0 汉字污染，全语种 0 Unicode Emoji');
   console.log('   3. 中文包 0 未翻译英文泄漏');
   console.log('   4. 动态变量插值 {{param}} 100% 双向对齐');
-  console.log('   5. 根目录 VERSION 与 C++ 内置模块多语言契约 100% 完整');
+  console.log(`   5. 根目录 VERSION 与 Rust 内置模块 (${pluginCount} 项) 多语言契约 100% 完整`);
   console.log('   6. Rust/GPUI 静态字典键引用与全部 tr_zh*（含多行）文案 100% 收录于单一事实源词典');
   console.log('   7. 全量 16 语种 0 翻译锚点残留、索引占位符 100% 完整对齐');
-  console.log('   8. C++ 后端数据预设（GestureProfile / ActionPipelineEngine）100% 收录于 16 语种词典');
+  console.log('   8. Rust 后端数据预设（t3k-gesture / t3k-actions）100% 收录于 16 语种词典');
   console.log('   9. Rust GPUI 视图生产代码 0 裸中文泄漏，手势预设实时多语言接线 100% 完整');
   console.log('  10. Rust GPUI 全 7 窗热切语言输入框/文本域 Placeholder 同步架构 100% 完整');
 }

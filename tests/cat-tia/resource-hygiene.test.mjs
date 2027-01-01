@@ -81,29 +81,49 @@ test('1. Rule-H1: 多行平衡括号精确识别 SHGFI_USEFILEATTRIBUTES，无�
 });
 
 test('2. Rule-H1: Worker 文件级/函数级白名单精确隔离，且同文件函数外违规必拦截', () => {
+  // 2.1 默认纯 Rust 文件级白名单（crates/t3k-media-worker/src/watchdog.rs）精确放行
   const workerFileRes = scanFileH1InprocShell(
-    'src/core/utils/OutOfProcessFileDialog.cpp',
-    'void f() { CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)); }'
+    'crates/t3k-media-worker/src/watchdog.rs',
+    'fn run_worker() { let _ = CLSID_FileOpenDialog; }'
   );
   assert.equal(workerFileRes.fileExempt, true);
   assert.equal(workerFileRes.hits.length, 0);
 
-  const mainCppSrc = `
-    int runMultiImageDialogWorkerFromJobFile(const wchar_t* job) {
-      if (true) {
-        CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d));
+  // 2.2 非白名单 Rust 文件不得享受文件级豁免，违规调用必拦截
+  const nonExemptFileRes = scanFileH1InprocShell(
+    'crates/t3k-media-worker/src/other.rs',
+    'fn run_other() { let _ = CLSID_FileOpenDialog; }'
+  );
+  assert.equal(nonExemptFileRes.fileExempt, false);
+  assert.equal(nonExemptFileRes.hits.length, 1);
+
+  // 2.3 函数级白名单（经 options.workerExemptFunctions 显式注入）仅豁免目标函数体，同文件函数外违规必拦截
+  const mixedRustSrc = `
+    fn run_isolated_dialog_worker(_job: &str) -> i32 {
+      if true {
+        let _ = CLSID_FileOpenDialog;
       }
-      return 0;
+      0
     }
-    void regularMainFunc() {
-      OPENFILENAMEW ofn{};
-      GetOpenFileNameW(&ofn);
-      GetSaveFileNameW(&ofn);
+    fn regular_main_func() {
+      let mut ofn = 0;
+      GetOpenFileNameW(&mut ofn);
+      GetSaveFileNameW(&mut ofn);
     }
   `;
-  const mainRes = scanFileH1InprocShell('src/main.cpp', mainCppSrc);
-  assert.equal(mainRes.exemptCount, 1, 'Worker 隔离函数体内的 CLSID_FileOpenDialog 应豁免');
-  assert.equal(mainRes.hits.length, 2, '函数体外的 GetOpenFileNameW / GetSaveFileNameW 必须全部检出');
+  const funcExemptRes = scanFileH1InprocShell('crates/t3k-host/src/dialog_worker.rs', mixedRustSrc, {
+    workerExemptFunctions: {
+      'crates/t3k-host/src/dialog_worker.rs': ['run_isolated_dialog_worker'],
+    },
+  });
+  assert.equal(funcExemptRes.fileExempt, false);
+  assert.equal(funcExemptRes.exemptCount, 1, 'Worker 隔离函数体内的 CLSID_FileOpenDialog 应豁免');
+  assert.equal(funcExemptRes.hits.length, 2, '函数体外的 GetOpenFileNameW / GetSaveFileNameW 必须全部检出');
+
+  // 2.4 默认配置下函数级白名单为空（历史 C++ 豁免已彻底清零），全部 3 处均必须检出
+  const defaultRes = scanFileH1InprocShell('crates/t3k-host/src/dialog_worker.rs', mixedRustSrc);
+  assert.equal(defaultRes.exemptCount, 0, '默认函数级白名单为空，不得隐式豁免未登记函数');
+  assert.equal(defaultRes.hits.length, 3, '默认配置下函数内外全部 3 处违规必须全部检出');
 });
 
 test('3. Rule-H1: 单向棘轮（只允许减少、绝不允许增加；支持总上限与收紧提示）', () => {
@@ -312,11 +332,13 @@ test('7. CAT-TIA 映射校验：全部新文件均被精确纳管且 E2E 自动�
   assert.ok(ids.has('gate:resource-hygiene'), '必须自动发现 gate:resource-hygiene');
   assert.ok(ids.has('engine:resource-hygiene'), '必须自动发现 engine:resource-hygiene');
 
+  const localMeasureMemoryRel = 'tests/benchmark/memory_bench/measure_memory.ps1';
+  const hasLocalMeasureMemory = fs.existsSync(path.join(REPO_ROOT, localMeasureMemoryRel));
   const newAndEditedFiles = [
     'scripts/gates/check-resource-hygiene.mjs',
     'scripts/gates/Invoke-KernelResourceHygieneAudit.ps1',
     'tests/benchmark/scenarios_registry.json',
-    'tests/benchmark/memory_bench/measure_memory.ps1',
+    ...(hasLocalMeasureMemory ? [localMeasureMemoryRel] : []),
     'scripts/benchmark_auto.ps1',
     'tests/cat-tia/resource-hygiene.test.mjs',
   ];
@@ -372,12 +394,13 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
     assert.equal(emojiRx.test(txt), false, `文件 ${rel} 严禁包含任何 Unicode Emoji`);
   }
 
-  // 6.3 PowerShell AST 语法零错校验（涵盖全部新增与修改的 .ps1）
+  // 6.3 PowerShell AST 语法零错校验（涵盖全部新增与修改的 .ps1；gitignored 本地压测脚本仅在存在时校验）
+  const localMeasureMemoryRel = 'tests/benchmark/memory_bench/measure_memory.ps1';
   const ps1Files = [
     'scripts/gates/Invoke-KernelResourceHygieneAudit.ps1',
     'scripts/verify-packaged-smoke.ps1',
     'scripts/benchmark_auto.ps1',
-    'tests/benchmark/memory_bench/measure_memory.ps1',
+    ...(fs.existsSync(path.join(REPO_ROOT, localMeasureMemoryRel)) ? [localMeasureMemoryRel] : []),
   ].map((rel) => path.join(REPO_ROOT, rel));
 
   const psCheckCmd = `
@@ -398,24 +421,27 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
   });
   assert.match(astOut, /PS1_AST_OK/);
 
-  // 6.4 离线 -DryRun 模式全量结构与动作原语校验（零 GUI 启动）
-  const dryRunOut = execFileSync(
-    'pwsh.exe',
-    [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      path.join(REPO_ROOT, 'scripts', 'benchmark_auto.ps1'),
-      '-DryRun',
-    ],
-    {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      windowsHide: true,
-    }
-  );
-  assert.match(dryRunOut, /\[OK\] \[DRY-RUN\]/);
+  // 6.4 离线 -DryRun 模式全量结构与动作原语校验（零 GUI 启动；本地存在 gitignored assets_kit 时执行）
+  const assetsKitDir = path.join(REPO_ROOT, 'tests', 'benchmark', 'memory_bench', 'assets_kit');
+  if (fs.existsSync(assetsKitDir)) {
+    const dryRunOut = execFileSync(
+      'pwsh.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        path.join(REPO_ROOT, 'scripts', 'benchmark_auto.ps1'),
+        '-DryRun',
+      ],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        windowsHide: true,
+      }
+    );
+    assert.match(dryRunOut, /\[OK\] \[DRY-RUN\]/);
+  }
 
   // 6.5 验证 Invoke-KernelResourceHygieneAudit.ps1 内置 C# P/Invoke 成功编译，并在空隔离域返回合法 JSON（绝不启动 GUI）
   const hygieneProbeCmd = `

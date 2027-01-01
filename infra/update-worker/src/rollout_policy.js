@@ -28,9 +28,11 @@ export const PUBLIC_STATS_CACHE_URL = 'https://api.tools3000.org/__internal/publ
 // Cloudflare 官方加速下载域名白名单（严禁透传任意未授权第三方镜像源）
 export const ALLOWED_R2_PUBLIC_ORIGINS = new Set(['https://dl.tools3000.org']);
 
-// 严格 SemVer 白名单：支持正式版 X.Y.Z 与预发布版 X.Y.Z-(alpha|beta|rc).N
-export const SEMVER_RE = /^\d{1,2}\.\d{1,3}\.\d{1,3}(?:-(?:alpha|beta|rc)\.\d{1,3})?$/;
-export const PRERELEASE_SUFFIX_RE = /-(?:alpha|beta|rc)\.\d{1,3}$/i;
+export const MAX_SEMVER_INPUT_CHARS = 32;
+
+// 严格 SemVer 白名单：支持正式版 X.Y.Z 与预发布版 X.Y.Z-(alpha|beta|rc).N（禁止前导零与超长段）
+export const SEMVER_RE = /^(?:0|[1-9]\d?)\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d{0,2}))?$/;
+export const PRERELEASE_SUFFIX_RE = /-(?:alpha|beta|rc)\.(?:0|[1-9]\d{0,2})$/i;
 
 export const ALLOWED_UPDATE_CHANNELS = new Set(['stable', 'beta']);
 export const ALLOWED_UPDATE_CAPS = new Set(['rollout1']);
@@ -83,7 +85,12 @@ export function isSafeReleasePathSegment(seg) {
  * 校验并标准化可信 SemVer 版本号（含正式版与 alpha/beta/rc 预发布版，拦截爬虫脏包与离谱主版本）。
  */
 export function parsePlausibleSemVer(raw) {
-  const cleaned = String(raw || '').trim().replace(/^v/i, '').toLowerCase();
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_SEMVER_INPUT_CHARS) {
+    return '';
+  }
+  const cleaned = trimmed.replace(/^v/i, '').toLowerCase();
   if (!SEMVER_RE.test(cleaned)) {
     return '';
   }
@@ -1242,7 +1249,7 @@ export async function handleAdminRollout(request, url, env, _ctx, authCheck, fet
   if (request.method !== 'GET' && request.method !== 'POST') {
     return makeJsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, POST, OPTIONS' });
   }
-  const auth = authCheck(request, url, env);
+  const auth = await authCheck(request, url, env, { allowQueryToken: false });
   if (!auth.ok) {
     return makeJsonResponse({ ok: false, error: auth.message }, auth.status);
   }

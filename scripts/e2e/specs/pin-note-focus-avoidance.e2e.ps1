@@ -6,8 +6,8 @@
 # @t3k-e2e-profile: capture-studio
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 42
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/PinNotePopup.h, src/capture/PinNotePopup.cpp, src/capture/PinNoteCaptionWindow.h, src/capture/PinNoteCaptionWindow.cpp, src/capture/PinWindowInlineAnnotate.cpp, src/capture/CaptureOverlay.cpp, src/capture/CaptureRenderer.cpp, src/capture/PinWindowRender.cpp, src/capture/PinFloatingBarWindow.cpp, src/capture/PinWindowNote.cpp, scripts/e2e/specs/pin-note-focus-avoidance.e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-capture-grab, t3k-capture-pin, t3k-capture-markup
+# @t3k-e2e-paths: crates/t3k-capture-grab, crates/t3k-capture-pin, crates/t3k-capture-markup, crates/t3k-overlay-host, scripts/e2e/specs/pin-note-focus-avoidance.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: 贴图备注现代弹窗与正下方字幕胶囊 + 非模态复用 F1 截屏工具栏穿透交互全闭环 E2E
 # -----------------------------------------------------------------------------

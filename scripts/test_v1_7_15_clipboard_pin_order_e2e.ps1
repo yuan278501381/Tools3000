@@ -4,14 +4,15 @@
 # @t3k-e2e-id: v1-7-15-clipboard-pin-order
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 49
-# @t3k-e2e-depends: Tools3000, Tools3000Core, ui
-# @t3k-e2e-paths: src/clipboard/rust_clipboard, src/clipboard/ClipboardPinOrderBridge.cpp, src/clipboard/ClipboardManager.h, src/clipboard/ClipboardRustFfi.h, src/clipboard_ui, src/ui/SlintClipboardWindow.cpp, src/ui/ClipboardPopupPolicy.h, scripts/test_v1_7_15_clipboard_pin_order_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-clipboard, t3k-clipboard-ui-core, tools3000_clipboard_rs, tools3000_gpui_host
+# @t3k-e2e-paths: crates/t3k-clipboard, crates/t3k-clipboard-ui-core, src/clipboard, src/ui_gpui/gpui_host/src/views/clipboard, scripts/test_v1_7_15_clipboard_pin_order_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 #81 剪贴板多条置顶自定义上下调序（舒适卡片/标准双行/紧凑单行全兼容、右键菜单+Alt+Up/Down/Home+左侧独立拖拽排序把手零按钮遮挡、复用置顶项顺序纹丝不动、重启后100%持久化）
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -23,22 +24,28 @@ Write-Host "====================================================================
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $c1 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先执行 cargo build --release 或 deploy.ps1。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $ExeDir = Split-Path -Parent $ExePath
-$ClipUiDll = Join-Path $ExeDir "Tools3000_ClipboardUi.dll"
-if (-not (Test-Path -LiteralPath $ClipUiDll)) {
-    throw "[ERROR] 缺少原生剪贴板 UI 动态库: $ClipUiDll"
+$GpuiHostExe = Join-Path $ExeDir "Tools3000_GpuiHost.exe"
+if (-not (Test-Path -LiteralPath $GpuiHostExe)) {
+    throw "[ERROR] 缺少纯 Rust 剪贴板 GPUI 宿主: $GpuiHostExe"
 }
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
-Write-Host "[INFO] 剪贴板 UI: $ClipUiDll" -ForegroundColor Gray
+Write-Host "[INFO] 剪贴板宿主: $GpuiHostExe" -ForegroundColor Gray
 
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Drawing
+}
 
 Add-Type @"
 using System;
@@ -222,6 +229,57 @@ public static class ClipPinOrderE2E {
         SendInput(1, up, Marshal.SizeOf(typeof(INPUT)));
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    public static HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var visited = new HashSet<uint>();
+        if (rootPid == 0) return visited;
+        visited.Add(rootPid);
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return visited;
+        try {
+            var pairs = new List<KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return visited;
+    }
+
     public static IntPtr FindWindowByClassForPid(string className, uint targetPid, bool requireVisible) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
@@ -231,7 +289,9 @@ public static class ClipPinOrderE2E {
             if (targetPid != 0 && pid != targetPid) return true;
             StringBuilder cls = new StringBuilder(160);
             GetClassNameW(h, cls, cls.Capacity);
-            if (cls.ToString() == className) {
+            string actual = cls.ToString();
+            if (actual == className ||
+                (className == "Tools3000_MessageWindow" && actual.IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0)) {
                 found = h;
                 return false;
             }
@@ -241,12 +301,13 @@ public static class ClipPinOrderE2E {
     }
 
     public static IntPtr FindVisibleWindowByTitleExactForPid(string exactTitle, uint targetPid) {
+        var tree = GetProcessTreeSet(targetPid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
             if (!IsWindowVisible(h)) return true;
             uint pid = 0;
             GetWindowThreadProcessId(h, out pid);
-            if (targetPid != 0 && pid != targetPid) return true;
+            if (targetPid != 0 && !tree.Contains(pid)) return true;
             StringBuilder ttl = new StringBuilder(256);
             GetWindowTextW(h, ttl, ttl.Capacity);
             if (string.Equals(ttl.ToString(), exactTitle, StringComparison.Ordinal)) {
@@ -440,11 +501,22 @@ function Get-FreeHotkey {
     throw "[ERROR] 无法分配空闲测试热键。"
 }
 
+function Resolve-IsolatedLogPath {
+    $nsLog = Join-Path $HarnessLogDir ("{0}_host.log" -f $Namespace)
+    if (Test-Path -LiteralPath $nsLog) { return $nsLog }
+    $legacyLog = Join-Path $HarnessLogDir "tools3000.log"
+    if (Test-Path -LiteralPath $legacyLog) { return $legacyLog }
+    $anyLog = Get-ChildItem -LiteralPath $HarnessLogDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if ($anyLog) { return $anyLog.FullName }
+    return $nsLog
+}
+
 function Get-RegisteredHotkeyId([string]$LogPath, [string]$HotkeyName, [int]$TimeoutMs = 15000) {
     $pattern = 'name=' + [regex]::Escape($HotkeyName) + ',\s*def=.*\bid=(\d+)'
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        $text = Get-LogTextSafe $LogPath
+        $resolved = Resolve-IsolatedLogPath
+        $text = Get-LogTextSafe $resolved
         if ($text) {
             $m = [regex]::Matches($text, $pattern)
             if ($m.Count -gt 0) { return [int]$m[$m.Count - 1].Groups[1].Value }
@@ -544,18 +616,20 @@ function Start-IsolatedInstance([string]$Density) {
     $cfgJson = $cfgObj | ConvertTo-Json -Depth 10
     [System.IO.File]::WriteAllText($HarnessCfgPath, $cfgJson, [System.Text.UTF8Encoding]::new($false))
 
-    if (Test-Path -LiteralPath $HarnessLogFile) {
-        Remove-Item -LiteralPath $HarnessLogFile -Force -ErrorAction SilentlyContinue
-    }
+    Get-ChildItem -LiteralPath $HarnessLogDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = "--no-elevate --lifecycle-test-instance"
+    $psi.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace"
     $psi.WorkingDirectory = $ExeDir
     $psi.UseShellExecute = $false
     $psi.Environment["LOCALAPPDATA"] = $HarnessLocal
     $psi.Environment["APPDATA"] = $HarnessRoaming
+    $psi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.Environment["TOOLS3000_DATA_DIR"] = $HarnessData
     $psi.Environment["TOOLS3000_DATA_ROOT"] = $HarnessData
+    $psi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.Environment["TOOLS3000_E2E"] = "1"
     $psi.Environment["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
     $psi.Environment["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
@@ -603,7 +677,7 @@ function Show-ClipboardWindow([System.Diagnostics.Process]$Proc) {
         }
         Start-Sleep -Milliseconds 80
     }
-    throw "[ERROR] 呼出真实 Slint 剪贴板窗口 Tools3000_ClipboardUi 超时。"
+    throw "[ERROR] 呼出纯 Rust GPUI 剪贴板窗口 Tools3000_ClipboardUi 超时。"
 }
 
 function DipToScreenPoint([IntPtr]$Hwnd, [double]$DipX, [double]$DipY) {
@@ -689,7 +763,7 @@ $HarnessData = Join-Path $HarnessRoot "Tools3000Data"
 $HarnessCfgDir = Join-Path $HarnessData "config"
 $HarnessLogDir = Join-Path $HarnessData "logs"
 $HarnessCfgPath = Join-Path $HarnessCfgDir "config.json"
-$HarnessLogFile = Join-Path $HarnessLogDir "tools3000.log"
+$HarnessLogFile = Join-Path $HarnessLogDir ("{0}_host.log" -f $Namespace)
 $HistoryPath = Join-Path $HarnessData "clipboard\history.t3k"
 New-Item -ItemType Directory -Path $HarnessLocal, $HarnessRoaming, $HarnessData, $HarnessCfgDir, $HarnessLogDir -Force | Out-Null
 

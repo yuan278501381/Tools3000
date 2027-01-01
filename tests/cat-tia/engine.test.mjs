@@ -7,7 +7,7 @@
  *   1. 版本无关指纹稳定器 (Version-Invariant Normalization) 防版本号雪崩；
  *   2. 真实业务代码/三方依赖变更 100% 触发 Digest 失效；
  *   3. Receipt 凭证原子落盘、损坏 JSON 自愈、TTL 过期淘汰与 LRU 数量上限；
- *   4. MSBuild UTF-16LE CL.read.1.tlog 精确编译器依赖图解析；
+ *   4. 纯 Rust Workspace、schema/ 目录与全仓 12+ Node 测试自发现对齐；
  *   5. 面向未来增删功能的零配置自发现 (动态增删 Rust Crate / E2E 脚本 / 静态门禁)；
  *   6. Fail-Closed 守卫：未映射受控源码变更强制保守全失效 (0 假绿灯)；
  *   7. 资源池调度器：desktop-exclusive 严格互斥串行 + cpu-parallel 真并行；
@@ -31,9 +31,9 @@ import {
   analyzeImpactAndSafety,
   discoverAllUnits,
   discoverE2eUnits,
+  discoverNodeTestUnits,
   discoverRustUnits,
   discoverStaticGateUnits,
-  parseTargetTlogInputs,
 } from '../../scripts/cat-tia/discovery.mjs';
 import {
   runCompatInvariantsAudit,
@@ -107,14 +107,14 @@ test('1. 版本无关指纹剥离自身版本号，但真实业务或三方依�
     assert.equal(wsA, wsB, '根 Cargo.toml [workspace.package] 纯版本号变更不得导致缓存失效');
     assert.notEqual(wsB, wsC, '根 Cargo.toml 第三方依赖变更必须立即导致缓存失效');
 
-    // 验证 Cargo.lock 自有包版本规范化
+    // 验证 Cargo.lock 自有包版本规范化（涵盖 tools3000* 与 t3k-* 全部自研包）
     const lockA = normalizeContentForFingerprint(
       'Cargo.lock',
-      Buffer.from('[[package]]\nname = "tools3000_picasa_viewer"\nversion = "1.6.18"\n[[package]]\nname = "serde"\nversion = "1.0.1"\n')
+      Buffer.from('[[package]]\nname = "tools3000_picasa_viewer"\nversion = "1.6.18"\n[[package]]\nname = "t3k-app"\nversion = "1.7.25"\n[[package]]\nname = "serde"\nversion = "1.0.1"\n')
     ).toString('utf8');
     const lockB = normalizeContentForFingerprint(
       'Cargo.lock',
-      Buffer.from('[[package]]\nname = "tools3000_picasa_viewer"\nversion = "1.6.19"\n[[package]]\nname = "serde"\nversion = "1.0.1"\n')
+      Buffer.from('[[package]]\nname = "tools3000_picasa_viewer"\nversion = "1.6.19"\n[[package]]\nname = "t3k-app"\nversion = "1.7.26"\n[[package]]\nname = "serde"\nversion = "1.0.1"\n')
     ).toString('utf8');
     assert.equal(lockA, lockB);
   } finally {
@@ -166,37 +166,31 @@ test('2. Receipt 仓库原子读写、损坏 JSON 自愈、TTL 过期失效与 L
   }
 });
 
-test('3. MSBuild UTF-16LE CL.read.1.tlog 解析器精准提取仓库内文件并过滤 SDK/build', () => {
-  const tmp = makeTempDir('tlog');
+test('3. 纯 Rust Workspace 自发现、schema/ 目录监听与全仓 Node 测试单元全覆盖', () => {
+  const tmp = makeTempDir('schema_dir');
   try {
-    const f1 = path.join(tmp, 'src', 'search', 'Foo.cpp');
-    const f2 = path.join(tmp, 'src', 'core', 'WinUtils.h');
-    writeFile(f1, '// cpp');
-    writeFile(f2, '// h');
+    const schemaMod = path.join(tmp, 'src', 'ui_shared', 'settings_model', 'src', 'schema', 'mod.rs');
+    const schemaPart = path.join(tmp, 'src', 'ui_shared', 'settings_model', 'src', 'schema', 'general.rs');
+    const gateFile = path.join(tmp, 'scripts', 'gates', 'check-settings-contract.mjs');
+    writeFile(schemaMod, 'pub mod general;\n');
+    writeFile(schemaPart, 'pub const ITEMS: &[&str] = &[];\n');
+    writeFile(gateFile, 'console.log("ok");\n');
 
-    const tlogDir = path.join(tmp, 'build', 'Tools3000Tests_Search.dir', 'Release', 'Tools3000Tests_Search.tlog');
-    fs.mkdirSync(tlogDir, { recursive: true });
-    const tlogText = [
-      `^${f1.toUpperCase()}`,
-      f2.toUpperCase(),
-      'C:\\PROGRAM FILES (X86)\\WINDOWS KITS\\10\\INCLUDE\\WINDOWS.H',
-      path.join(tmp, 'build', 'generated', 'Tools3000Version.h').toUpperCase(),
-      path.join(tmp, 'vcpkg_installed', 'x64-windows', 'include', 'gtest', 'gtest.h').toUpperCase(),
-    ].join('\r\n');
-    const utf16Buf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(tlogText, 'utf16le')]);
-    fs.writeFileSync(path.join(tlogDir, 'CL.read.1.tlog'), utf16Buf);
-
-    const caseMap = new Map([
-      [f1.toLowerCase(), f1],
-      [f2.toLowerCase(), f2],
-    ]);
-
-    const res = parseTargetTlogInputs(tmp, path.join(tmp, 'build'), 'Release', 'Tools3000Tests_Search', caseMap);
-    assert.equal(res.hasTlog, true);
-    assert.deepEqual(res.files.sort(), [f2, f1].sort());
+    const gateUnits = discoverStaticGateUnits(tmp);
+    const scGate = gateUnits.find((u) => u.id === 'gate:settings-contract');
+    assert.ok(scGate, '必须发现 gate:settings-contract');
+    assert.ok(scGate.inputFiles.some((f) => path.resolve(f) === path.resolve(schemaMod)), 'gate:settings-contract 必须监听 schema/mod.rs');
+    assert.ok(scGate.inputFiles.some((f) => path.resolve(f) === path.resolve(schemaPart)), 'gate:settings-contract 必须监听 schema/ 子文件');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+
+  const realRust = discoverRustUnits(REPO_ROOT);
+  assert.ok(realRust.length >= 50, `应发现 >= 50 个纯 Rust Crate，实际=${realRust.length}`);
+  assert.ok(realRust.some((u) => u.id === 'rust:t3k-color'), 'Workspace 必须包含 t3k-color');
+
+  const nodeUnits = discoverNodeTestUnits(REPO_ROOT);
+  assert.ok(nodeUnits.length >= 12, `Node 测试单元必须 >= 12 套，实际=${nodeUnits.length}`);
 });
 
 test('4. 面向未来增删功能的零配置自发现 (Rust Crate + E2E 脚本 + 自定义静态门禁)', () => {
@@ -597,47 +591,6 @@ test('spawnCapture 实时心跳追踪：长耗时用例执行中应周期上报�
   );
 });
 
-test('Invoke-ParallelNativeTests Job Object 隔离执行器：物理阻断管道继承并原子收割孤儿孙进程', () => {
-  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const scriptPath = path.join(repoRoot, 'scripts', 'Invoke-ParallelNativeTests.ps1');
-  // 从脚本中仅加载 Invoke-IsolatedJobProcess 定义，验证真实 Windows Job + HANDLE_LIST 隔离能力
-  const psDriver = `
-    $ErrorActionPreference = 'Stop'
-    $src = Get-Content -LiteralPath '${scriptPath.replace(/'/g, "''")}' -Raw
-    $startIdx = $src.IndexOf('function Invoke-IsolatedJobProcess')
-    $endIdx = $src.IndexOf('# 1. 优先走多领域 CAT-TIA')
-    if ($startIdx -lt 0 -or $endIdx -le $startIdx) { throw 'Cannot locate Invoke-IsolatedJobProcess' }
-    Invoke-Expression $src.Substring($startIdx, $endIdx - $startIdx)
-
-    $childScript = 'const { spawn } = require("node:child_process"); const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true }); console.log("GC_PID=" + gc.pid); gc.unref(); process.exit(0);'
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $code = Invoke-IsolatedJobProcess -FilePath '${process.execPath.replace(/'/g, "''")}' -ArgumentList @('-e', $childScript) -WorkingDirectory '${repoRoot.replace(/'/g, "''")}' -TimeoutSeconds 15
-    $sw.Stop()
-    Write-Host "ISOLATED_EXIT=$code ELAPSED_MS=$([int]$sw.ElapsedMilliseconds)"
-  `;
-  const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', psDriver], {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 20_000,
-  });
-  assert.match(out, /ISOLATED_EXIT=0/, `隔离执行器退出码异常: ${out}`);
-  const m = out.match(/GC_PID=(\d+)/);
-  assert.ok(m, `未捕获到实时流式输出 GC_PID: ${out}`);
-  const gcPid = Number(m[1]);
-  // 校验孤儿孙进程已被 Windows Job Object 原子收割（不再存活）
-  let stillAlive = false;
-  try {
-    process.kill(gcPid, 0);
-    stillAlive = true;
-  } catch {
-    stillAlive = false;
-  }
-  if (stillAlive) {
-    killProcessTree(gcPid);
-  }
-  assert.equal(stillAlive, false, `孤儿孙进程 PID=${gcPid} 必须被 Job Object 自动回收`);
-});
-
 test('10. 双仓资产边界静态门禁：精准拦截 docs/images、禁用媒体/模型、散落位图与本地相对图片链接回潮', () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const gateScript = path.join(repoRoot, 'scripts', 'gates', 'check-asset-boundaries.mjs');
@@ -827,41 +780,35 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
   try {
     // 1. 构造合规最小仓库骨架 -> 4 重红线应全部绿灯通过
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureState.h'),
+      path.join(tmp, 'crates', 't3k-capture-grab', 'src', 'dirty_bounds.rs'),
       `
-        class CaptureState {
-          template <typename Fn>
-          void forEachActivePopupRect(Fn&& fn) const { fn(D2D1_RECT_F{}); }
-          template <typename Fn>
-          void forEachActiveOverlayRect(Fn&& fn) const { forEachActivePopupRect(fn); }
-          bool isPointBlockedByCapturePopup(POINT pt) const noexcept {
-            bool b = false;
-            forEachActivePopupRect([&](const D2D1_RECT_F&) { b = true; });
-            return b;
+        pub struct ActivePopupOverlayState;
+        pub struct CaptureState;
+        pub struct CaptureFrameVisualBounds;
+        impl ActivePopupOverlayState {
+          pub fn for_each_active_popup_rect<F: FnMut(RectF)>(&self, mut emit: F) {
+            let _ = &mut emit;
           }
-        };
-      `
-    );
-    writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
-      `
-        inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState& state) {
-          CaptureFrameVisualBounds b{};
-          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
-          return b;
+          pub fn for_each_active_overlay_rect<F: FnMut(RectF)>(&self, _dpi_scale: f32, _history_mode: bool, mut emit: F) {
+            self.for_each_active_popup_rect(&mut emit);
+          }
+        }
+        pub fn is_point_blocked_by_capture_popup(popups: &ActivePopupOverlayState, _pt: PointF) -> bool {
+          let mut b = false;
+          popups.for_each_active_popup_rect(|_| { b = true; });
+          b
+        }
+        pub fn collect_dynamic_hud_bounds(popups: &ActivePopupOverlayState) -> CaptureFrameVisualBounds {
+          popups.for_each_active_overlay_rect(1.0, false, |_| {});
+          CaptureFrameVisualBounds
         }
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
+      path.join(tmp, 'crates', 't3k-capture-markup', 'src', 'expand_canvas.rs'),
       `
-        inline RECT computeLayeredDirtyRect(const CaptureState& state) noexcept {
-          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
-          return RECT{};
-        }
-        inline std::vector<RECT> collectModelessInteractiveRects(const CaptureState& state) {
-          state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
-          return {};
+        pub fn collect_modeless_interactive_rects() -> Vec<RectF> {
+          Vec::new()
         }
       `
     );
@@ -893,18 +840,17 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'ui', 'LegacyProbe.cpp'),
+      path.join(tmp, 'crates', 't3k-overlays', 'src', 'legacy_probe.rs'),
       `
         // 注释里的 GetFileAttributesW(p) 与字符串 "SHGetFileInfoW(p)" 不得误报
-        void legacyFn(const wchar_t* p) {
-          const char* s = "GetFileAttributesW(fake)";
-          DWORD a = GetFileAttributesW(p);
-          (void)s; (void)a;
+        fn legacy_fn(p: *const u16) {
+          let _s = "GetFileAttributesW(fake)";
+          unsafe { GetFileAttributesW(p); }
         }
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'ui', 'SafePathProbe.h'),
+      path.join(tmp, 'crates', 't3k-overlays', 'src', 'SafePathProbe.h'),
       'inline DWORD probePathSafe(const wchar_t* p) { return GetFileAttributesW(p); }\n'
     );
     writeFile(
@@ -923,24 +869,29 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     const okAudit = runCompatInvariantsAudit(tmp, {
       gpuiShrinkNowrapCeilings: {},
-      rawSyncFileProbeCeilings: { 'src/ui/LegacyProbe.cpp': 2 },
+      rawSyncFileProbeCeilings: { 'crates/t3k-overlays/src/legacy_probe.rs': 2 },
       localeFloatToStringCeilings: {},
     });
     assert.equal(okAudit.passed, true, `合规骨架必须通过，实际违规=${okAudit.violations.join('\n')}`);
     assert.equal(okAudit.stats.gate3RawProbeTotal, 1, '注释/字符串/SafePathProbe.h 不得误计');
     assert.ok(
-      okAudit.infos.some((l) => l.includes('[Ratchet-Tighten]') && l.includes('src/ui/LegacyProbe.cpp')),
+      okAudit.infos.some((l) => l.includes('[Ratchet-Tighten]') && l.includes('crates/t3k-overlays/src/legacy_probe.rs')),
       '低于棘轮上限时应输出收紧提示'
     );
 
-    // 2. Gate 1 负用例：绕过 forEachActiveOverlayRect / forEachActivePopupRect 必须精准拦截
+    // 2. Gate 1 负用例：绕过 for_each_active_overlay_rect / for_each_active_popup_rect 必须精准拦截
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
-      'inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState&) { return {}; }\n'
+      path.join(tmp, 'crates', 't3k-capture-grab', 'src', 'dirty_bounds.rs'),
+      `
+        pub fn for_each_active_popup_rect() {}
+        pub fn for_each_active_overlay_rect() {}
+        pub fn is_point_blocked_by_capture_popup() -> bool { false }
+        pub fn collect_dynamic_hud_bounds() {}
+      `
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
-      'inline RECT computeLayeredDirtyRect(const CaptureState&) noexcept { return RECT{}; }\n'
+      path.join(tmp, 'crates', 't3k-capture-markup', 'src', 'expand_canvas.rs'),
+      'pub fn helper_only() {}\n'
     );
 
     // 3. Gate 2 负用例：whats_new.rs #547 回归 + 新 view 文件无护栏挤压必须拦截
@@ -963,8 +914,8 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     // 4. Gate 3 负用例：新文件裸调用 GetFileAttributesW / SHGetFileInfoW 必须 0 容忍拦截
     writeFile(
-      path.join(tmp, 'src', 'dialog', 'NewRawProbe.cpp'),
-      'void f(const wchar_t* p) { GetFileAttributesW(p); SHGetFileInfoW(p, 0, nullptr, 0, 0); }\n'
+      path.join(tmp, 'crates', 't3k-dialog', 'src', 'new_raw_probe.rs'),
+      'unsafe fn f(p: *const u16) { GetFileAttributesW(p); SHGetFileInfoW(p, 0, core::ptr::null_mut(), 0, 0); }\n'
     );
 
     // 5. Gate 4 负用例：浮点字面量/强转/局部 float/纯浮点成员 std::to_string 必须拦截
@@ -985,17 +936,17 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     const badAudit = runCompatInvariantsAudit(tmp, {
       gpuiShrinkNowrapCeilings: {},
-      rawSyncFileProbeCeilings: { 'src/ui/LegacyProbe.cpp': 1 },
+      rawSyncFileProbeCeilings: { 'crates/t3k-overlays/src/legacy_probe.rs': 1 },
       localeFloatToStringCeilings: {},
     });
     assert.equal(badAudit.passed, false, '4 重负用例必须全部触发拦截');
     const joined = badAudit.violations.join('\n');
-    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collectDynamicHudBounds/);
-    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*computeLayeredDirtyRect/);
+    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collect_dynamic_hud_bounds/);
+    assert.match(joined, /\[Rule-C1-CaptureOverlayDirtySSOT\].*collect_modeless_interactive_rects/);
     assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*choose_attribution_layout/);
     assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*inline_attr_el/);
     assert.match(joined, /\[Rule-C2-GpuiFlexNoCrushTitle\].*new_crushing_view\.rs/);
-    assert.match(joined, /\[Rule-C3-RawSyncFileProbe\].*NewRawProbe\.cpp/);
+    assert.match(joined, /\[Rule-C3-RawSyncFileProbe\].*new_raw_probe\.rs/);
     assert.match(joined, /\[Rule-C4-LocaleFloatToString\].*BadFloatJson\.cpp/);
 
     // 精确校验单文件扫描器命中数（5 处浮点 std::to_string 全部命中）

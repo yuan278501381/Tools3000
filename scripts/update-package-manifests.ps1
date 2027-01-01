@@ -15,13 +15,17 @@ Tools3000 包管理器清单单一事实源生成与官方门禁校验工具 (Sc
   - 纯权威 SHA-256 零重编模式：传入 -SetupSha256 与 -PortableSha256（来自已发布的不可变 GitHub Release
     权威 SHA256SUMS.txt），完全跳过本地二进制读取，供灰度全量转正 (rollout.ps1 -Action promote) 零重编同步清单。
 
+可选传入 ARM64 产物路径或哈希（-Arm64SetupExePath / -Arm64SetupSha256 与
+-Arm64PortableZipPath / -Arm64PortableSha256）：传入时同步生成 Scoop arm64 与 Winget arm64 条目；
+省略时 100% 向后兼容仅输出 x64/64bit。
+
 内置 -Validate 门禁：同时校验 Scoop JSON 结构、autoupdate 模板、64 位 SHA-256、16 语种 SSOT 对齐，并调用系统
 winget validate --manifest packaging/winget 执行微软官方 Schema 与策略验证。
 
 .EXAMPLE
 pwsh scripts/update-package-manifests.ps1 -Version 1.8.0 -SetupExePath Output\Tools3000-v1.8.0-Setup.exe -PortableZipPath Output\Tools3000-v1.8.0-win-x64-portable.zip -Validate
 .EXAMPLE
-pwsh scripts/update-package-manifests.ps1 -Version 1.8.0 -SetupSha256 <64-hex> -PortableSha256 <64-hex> -Validate
+pwsh scripts/update-package-manifests.ps1 -Version 1.8.0 -SetupSha256 <64-hex> -PortableSha256 <64-hex> -Arm64SetupSha256 <64-hex> -Arm64PortableSha256 <64-hex> -Validate
 #>
 param(
     [string]$Version = "",
@@ -29,6 +33,10 @@ param(
     [string]$PortableZipPath = "",
     [string]$SetupSha256 = "",
     [string]$PortableSha256 = "",
+    [string]$Arm64SetupExePath = "",
+    [string]$Arm64PortableZipPath = "",
+    [string]$Arm64SetupSha256 = "",
+    [string]$Arm64PortableSha256 = "",
     [string]$ReleaseDate = "",
     [switch]$Validate
 )
@@ -113,10 +121,14 @@ if ($ReleaseDate -notmatch '^\d{4}-\d{2}-\d{2}$') {
     throw "无效的发布日期格式: '$ReleaseDate'（期望格式 YYYY-MM-DD）"
 }
 
-$HasSetupPath    = -not [string]::IsNullOrWhiteSpace($SetupExePath)
-$HasSetupSha     = -not [string]::IsNullOrWhiteSpace($SetupSha256)
-$HasPortablePath = -not [string]::IsNullOrWhiteSpace($PortableZipPath)
-$HasPortableSha  = -not [string]::IsNullOrWhiteSpace($PortableSha256)
+$HasSetupPath         = -not [string]::IsNullOrWhiteSpace($SetupExePath)
+$HasSetupSha          = -not [string]::IsNullOrWhiteSpace($SetupSha256)
+$HasPortablePath      = -not [string]::IsNullOrWhiteSpace($PortableZipPath)
+$HasPortableSha       = -not [string]::IsNullOrWhiteSpace($PortableSha256)
+$HasArm64SetupPath    = -not [string]::IsNullOrWhiteSpace($Arm64SetupExePath)
+$HasArm64SetupSha     = -not [string]::IsNullOrWhiteSpace($Arm64SetupSha256)
+$HasArm64PortablePath = -not [string]::IsNullOrWhiteSpace($Arm64PortableZipPath)
+$HasArm64PortableSha  = -not [string]::IsNullOrWhiteSpace($Arm64PortableSha256)
 
 if ($HasSetupPath -and $HasSetupSha) {
     throw "参数冲突：-SetupExePath 与 -SetupSha256 互斥，请仅指定其中之一。"
@@ -124,12 +136,21 @@ if ($HasSetupPath -and $HasSetupSha) {
 if ($HasPortablePath -and $HasPortableSha) {
     throw "参数冲突：-PortableZipPath 与 -PortableSha256 互斥，请仅指定其中之一。"
 }
+if ($HasArm64SetupPath -and $HasArm64SetupSha) {
+    throw "参数冲突：-Arm64SetupExePath 与 -Arm64SetupSha256 互斥，请仅指定其中之一。"
+}
+if ($HasArm64PortablePath -and $HasArm64PortableSha) {
+    throw "参数冲突：-Arm64PortableZipPath 与 -Arm64PortableSha256 互斥，请仅指定其中之一。"
+}
 if (-not $HasSetupPath -and -not $HasSetupSha) {
     throw "缺少安装包校验来源：请提供 -SetupExePath（本地安装包路径）或 -SetupSha256（权威 64 位 SHA-256）。"
 }
 if (-not $HasPortablePath -and -not $HasPortableSha) {
     throw "缺少便携包校验来源：请提供 -PortableZipPath（本地便携包路径）或 -PortableSha256（权威 64 位 SHA-256）。"
 }
+
+$IncludeArm64Setup    = ($HasArm64SetupPath -or $HasArm64SetupSha)
+$IncludeArm64Portable = ($HasArm64PortablePath -or $HasArm64PortableSha)
 
 if ($HasSetupPath) {
     if (-not (Test-Path -LiteralPath $SetupExePath)) {
@@ -152,16 +173,47 @@ if ($HasPortablePath) {
 Assert-Sha256Hex -Value $SetupSha256 -Label "SetupSha256"
 Assert-Sha256Hex -Value $PortableSha256 -Label "PortableSha256"
 
-if (-not $HasSetupPath -and -not $HasPortablePath) {
+$Arm64SetupSha256Upper    = ""
+$Arm64PortableSha256Lower = ""
+
+if ($HasArm64SetupPath) {
+    if (-not (Test-Path -LiteralPath $Arm64SetupExePath)) {
+        throw "找不到 ARM64 安装包文件: $Arm64SetupExePath"
+    }
+    $Arm64SetupSha256 = (Get-FileHash -LiteralPath $Arm64SetupExePath -Algorithm SHA256).Hash.ToUpperInvariant()
+} elseif ($HasArm64SetupSha) {
+    $Arm64SetupSha256 = $Arm64SetupSha256.Trim()
+}
+if ($IncludeArm64Setup) {
+    Assert-Sha256Hex -Value $Arm64SetupSha256 -Label "Arm64SetupSha256"
+    $Arm64SetupSha256Upper = $Arm64SetupSha256.ToUpperInvariant()
+}
+
+if ($HasArm64PortablePath) {
+    if (-not (Test-Path -LiteralPath $Arm64PortableZipPath)) {
+        throw "找不到 ARM64 便携包文件: $Arm64PortableZipPath"
+    }
+    $Arm64PortableSha256 = (Get-FileHash -LiteralPath $Arm64PortableZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+} elseif ($HasArm64PortableSha) {
+    $Arm64PortableSha256 = $Arm64PortableSha256.Trim()
+}
+if ($IncludeArm64Portable) {
+    Assert-Sha256Hex -Value $Arm64PortableSha256 -Label "Arm64PortableSha256"
+    $Arm64PortableSha256Lower = $Arm64PortableSha256.ToLowerInvariant()
+}
+
+if (-not $HasSetupPath -and -not $HasPortablePath -and -not $HasArm64SetupPath -and -not $HasArm64PortablePath) {
     Write-Host "[INFO] 纯权威 SHA-256 零重编模式：跳过本地二进制读取，直接以权威哈希更新 $Tag 清单。" -ForegroundColor Cyan
 }
 
 $SetupSha256Upper    = $SetupSha256.ToUpperInvariant()
 $PortableSha256Lower = $PortableSha256.ToLowerInvariant()
 
-$SetupUrl    = "$REPO_URL/releases/download/$Tag/Tools3000-$Tag-Setup.exe"
-$PortableUrl = "$REPO_URL/releases/download/$Tag/Tools3000-$Tag-win-x64-portable.zip"
-$ReleaseUrl  = "$REPO_URL/releases/tag/$Tag"
+$SetupUrl         = "$REPO_URL/releases/download/$Tag/Tools3000-$Tag-Setup.exe"
+$PortableUrl      = "$REPO_URL/releases/download/$Tag/Tools3000-$Tag-win-x64-portable.zip"
+$Arm64SetupUrl    = "$REPO_URL/releases/download/$Tag/Tools3000-$Tag-Setup-arm64.exe"
+$Arm64PortableUrl = "$REPO_URL/releases/download/$Tag/Tools3000-$Tag-win-arm64-portable.zip"
+$ReleaseUrl       = "$REPO_URL/releases/tag/$Tag"
 
 # ── 1. 生成 Scoop 清单 (bucket/tools3000.json) ──────────────────────────────────
 # 使用显式 List[object] 包装单元素二维数组，避免 PowerShell @(@(...)) 解包导致 ConvertTo-Json 展平为一维数组
@@ -171,21 +223,45 @@ $ScoopBinEntries.Add([string[]]@("Tools3000.exe", "tools3000"))
 $ScoopShortcutEntries = [System.Collections.Generic.List[object]]::new()
 $ScoopShortcutEntries.Add([string[]]@("Tools3000.exe", "Tools3000"))
 
+$ScoopArch = [ordered]@{
+    "64bit" = [ordered]@{
+        url  = $PortableUrl
+        hash = $PortableSha256Lower
+    }
+}
+$ScoopAutoupdateArch = [ordered]@{
+    "64bit" = [ordered]@{
+        url  = "$REPO_URL/releases/download/v`$version/Tools3000-v`$version-win-x64-portable.zip"
+        hash = [ordered]@{
+            url  = "$REPO_URL/releases/download/v`$version/SHA256SUMS.txt"
+            mode = "extract"
+        }
+    }
+}
+if ($IncludeArm64Portable) {
+    $ScoopArch["arm64"] = [ordered]@{
+        url  = $Arm64PortableUrl
+        hash = $Arm64PortableSha256Lower
+    }
+    $ScoopAutoupdateArch["arm64"] = [ordered]@{
+        url  = "$REPO_URL/releases/download/v`$version/Tools3000-v`$version-win-arm64-portable.zip"
+        hash = [ordered]@{
+            url  = "$REPO_URL/releases/download/v`$version/SHA256SUMS.txt"
+            mode = "extract"
+        }
+    }
+}
+
 $ScoopManifestObj = [ordered]@{
     version      = $Version
-    description  = "Lightweight native C++20/Rust all-in-one Windows productivity suite: instant NTFS file & content search (CLI/MCP), QuickLook, persistent clipboard, SnapZones & Workspaces, Text Expander, file dialog jump, File Locksmith, screenshots with 16-language UI & 50-language offline OCR & translation, auto-zoom screen recorder, mouse gestures, and Rust Picasa photo viewer."
+    description  = "Lightweight native Rust 2024 all-in-one Windows productivity suite: instant NTFS file & content search (CLI/MCP), QuickLook, persistent clipboard, SnapZones & Workspaces, Text Expander, file dialog jump, File Locksmith, screenshots with 16-language UI & 50-language offline OCR & translation, auto-zoom screen recorder, mouse gestures, and Rust Picasa photo viewer."
     homepage     = "https://tools3000.org"
     license      = $LICENSE_ID
     notes        = @(
         "Tools3000 runs in portable mode under Scoop with user settings persisted in 'data'.",
         "Run 'tools3000' from terminal or launch Tools3000 from the Start Menu shortcut."
     )
-    architecture = [ordered]@{
-        "64bit" = [ordered]@{
-            url  = $PortableUrl
-            hash = $PortableSha256Lower
-        }
-    }
+    architecture = $ScoopArch
     bin          = $ScoopBinEntries
     shortcuts    = $ScoopShortcutEntries
     persist      = "data"
@@ -193,15 +269,7 @@ $ScoopManifestObj = [ordered]@{
         github = $REPO_URL
     }
     autoupdate   = [ordered]@{
-        architecture = [ordered]@{
-            "64bit" = [ordered]@{
-                url  = "$REPO_URL/releases/download/v`$version/Tools3000-v`$version-win-x64-portable.zip"
-                hash = [ordered]@{
-                    url  = "$REPO_URL/releases/download/v`$version/SHA256SUMS.txt"
-                    mode = "extract"
-                }
-            }
-        }
+        architecture = $ScoopAutoupdateArch
     }
 }
 
@@ -263,6 +331,21 @@ ManifestType: version
 ManifestVersion: $WINGET_SCHEMA_VERSION
 "@
 
+$InstallerEntries = [System.Collections.Generic.List[string]]::new()
+$InstallerEntries.Add(@"
+- Architecture: x64
+  InstallerUrl: $SetupUrl
+  InstallerSha256: $SetupSha256Upper
+"@.TrimEnd("`r", "`n"))
+if ($IncludeArm64Setup) {
+    $InstallerEntries.Add(@"
+- Architecture: arm64
+  InstallerUrl: $Arm64SetupUrl
+  InstallerSha256: $Arm64SetupSha256Upper
+"@.TrimEnd("`r", "`n"))
+}
+$InstallersBlock = $InstallerEntries -join "`n"
+
 $WingetInstallerYaml = @"
 # Created using Tools3000 update-package-manifests.ps1
 # yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.$WINGET_SCHEMA_VERSION.schema.json
@@ -284,9 +367,7 @@ AppsAndFeaturesEntries:
   ProductCode: $PRODUCT_CODE
   InstallerType: inno
 Installers:
-- Architecture: x64
-  InstallerUrl: $SetupUrl
-  InstallerSha256: $SetupSha256Upper
+$InstallersBlock
 ManifestType: installer
 ManifestVersion: $WINGET_SCHEMA_VERSION
 "@
@@ -381,7 +462,15 @@ if ($Validate) {
         throw "Scoop 清单版本号不匹配: $($parsedScoop.version) != $Version"
     }
     if ($parsedScoop.architecture.'64bit'.hash -ne $PortableSha256Lower) {
-        throw "Scoop 清单 SHA-256 哈希不匹配。"
+        throw "Scoop 清单 x64 SHA-256 哈希不匹配。"
+    }
+    if ($IncludeArm64Portable) {
+        if (-not $parsedScoop.architecture.'arm64' -or $parsedScoop.architecture.'arm64'.hash -ne $Arm64PortableSha256Lower) {
+            throw "Scoop 清单 arm64 SHA-256 哈希不匹配或缺失。"
+        }
+        if (-not $parsedScoop.autoupdate.architecture.'arm64') {
+            throw "Scoop 清单 autoupdate.architecture.arm64 缺失。"
+        }
     }
     if ($parsedScoop.persist -ne "data") {
         throw "Scoop 清单必须持久化 'data' 目录以保证绿色便携模式配置不丢失。"

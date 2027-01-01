@@ -146,8 +146,21 @@ curl -X POST https://api.tools3000.org/v1/admin/rollout -H "Authorization: Beare
 ## 本地测试
 
 ```powershell
-node --test infra/update-worker/test/*.test.mjs
+cd infra/update-worker
+npm test
 ```
+
+## 无状态 `cf.country` 二值下载镜像路由与 Wave 1/3 安全限流机制
+
+1. **无状态 `cf.country` 中国大陆二值下载镜像路由（`dl.tools3000.org`）**：
+   - 严格仅读取 Cloudflare 请求上下文 `request.cf.country`（不读取、不存储用户 IP，也不落盘日志），仅输出 `'cn'`（中国大陆直连）或 `'global'`（含港澳台与海外全部出口）两个极低熵值；
+   - 仅对 `.exe` / `.zip` 大文件安装包在 `'cn'` 区域且 `CNB_REDIRECT_ENABLED="true"` 时尝试条件 `302` 跳转至腾讯 CNB 镜像（`https://cnb.cool/yuan278501381/Tools3000/-/releases/download/<tag>/<file>`）；小文件 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig` 恒走 Cloudflare Edge Cache `200` 直吐，保障老客户端 3.5s 验签稳定性；
+   - CNB 探活 (`probeCnbAssetAvailable`) 强校验 `200` 非 HTML 且 `content-length > 0` 或 `301/302/307/308` 的 `Location` 归属可信 CNB / 对象存储域（排除 `/login`/`/auth`/风控 HTML 跳转），配合 24h hit / 60s miss Edge Cache 与 `?origin=github` / `?mirror=cf` 排障逃生口，未同步或异常时无缝回退 CF 流式代理。
+2. **Wave 1 / Wave 3 边缘防放大与安全加固**：
+   - **CPU 与写入熔断**：`wrangler.toml` 强制 `[limits] cpu_ms = 50`，并引入 `STATS_WRITE_ENABLED` 一键熔断开关；关闭时跳过 D1 计数写入而保持 `/v1/latest` 更新下发零中断；
+   - **写前校验与缓存隔离**：`POST /v1/feedback` 先完成体积、JSON 与媒体安全校验，全部通过后再写 D1 PoW nonce 与限流桶；`GET /v1/feedback/status` 改用单 Issue 独立 Edge Cache（含 `?fresh=1` 10s 冷却与单批最多 5 ID 刷新上限）；
+   - **Bearer-only 常时鉴权**：`POST /v1/admin/*` 与 `/v1/feedback/admin/purge` 强制使用 `Authorization: Bearer <token>`（禁用 URL `?token=`），全链路使用异步定长 SHA-256 + `crypto.subtle.timingSafeEqual`；
+   - **媒体净化强化（`src/media_security.js`）**：WebM 全量遍历 `Info`/`Tracks`/`Cluster`、原地 `Void` 剥离 `Attachments`/`Tags` 并全段扫归档与 PE/ELF 特征；MP4 剥离 `meta`/`udta` 元数据盒子；GIF 与 APNG (`acTL.num_frames`/`fcTL`) 强制最大 `600` 帧上限；零拷贝切片优化压低 Workers 128MB 内存峰值。
 
 ## 首次部署到 Cloudflare（约 3 分钟）
 

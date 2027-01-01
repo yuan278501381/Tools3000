@@ -87,16 +87,14 @@ const ALLOWED_CROSS_PLUGIN_INCLUDES = new Map([
   ],
 ]);
 
-// ── 规则 3 配置：Rust 共享底座层 (src/ui_shared/) 严禁依赖的宿主应用 crate ──
+// ── 规则 3 配置：Rust 共享底座层 (src/ui_shared/) 与 P1 控制核严禁依赖的宿主应用 crate ──
 const FORBIDDEN_HOST_CRATES = [
   'gpui_host',
   'tools3000_gpui_host',
-  'window_kit',
-  'tools3000_window_kit',
+  't3k_overlay_host',
+  't3k_window_manager',
   'viewer',
   'tools3000_viewer',
-  'clipboard_ui',
-  'tools3000_clipboard_ui',
   'cli',
   'tools3000_cli',
 ];
@@ -104,9 +102,9 @@ const FORBIDDEN_HOST_CRATES = [
 const FORBIDDEN_HOST_PATH_SEGMENTS = new Set([
   'gpui_host',
   'ui_gpui',
-  'window_kit',
+  't3k-overlay-host',
+  't3k-window-manager',
   'viewer',
-  'clipboard_ui',
   'cli',
 ]);
 
@@ -116,98 +114,116 @@ const SPLIT_CORE_MAX_LINES = 2200;
 
 // 已完成模块化拆分的核心文件：强制锁死更严格的 2200 行上限，严防巨石复燃
 const STRICT_SPLIT_FILES = new Set([
-  'src/core/utils/WinUtils.cpp',
-  'src/core/utils/WinUtilsPaths.cpp',
-  'src/core/utils/WinUtilsWindowDwm.cpp',
-  'src/core/utils/WinUtilsProcessElevation.cpp',
-  'src/core/utils/WinUtilsShell.cpp',
-  'src/core/ipc/MessageBridge.cpp',
-  'src/core/ipc/MessageBridgeConfigHandlers.cpp',
-  'src/core/ipc/MessageBridgeBackupHandlers.cpp',
-  'src/core/ipc/MessageBridgeSystemHandlers.cpp',
+  'crates/t3k-app/src/composition.rs',
+  'crates/t3k-app/src/supervisor.rs',
+  'crates/t3k-app/src/cli_probe.rs',
+  'crates/t3k-app/src/runtime_wiring.rs',
+  'crates/t3k-app/src/runtime_wiring_sync.rs',
+  'crates/t3k-app/src/runtime_inbound/mod.rs',
+  'crates/t3k-app/src/runtime_inbound/dialog_sync.rs',
+  'crates/t3k-app/src/runtime_inbound/hot_corner.rs',
+  'crates/t3k-app/src/runtime_inbound/lua_bridge.rs',
+  'crates/t3k-app/src/runtime_inbound/ocr_bridge.rs',
+  'crates/t3k-app/src/runtime_inbound/selection_translate.rs',
+  'crates/t3k-app/src/runtime_inbound/superpanel_ctx.rs',
+  'crates/t3k-config/src/domain_sync.rs',
+  'crates/t3k-system/src/paths.rs',
+  'crates/t3k-system/src/fs_atomic.rs',
+  'crates/t3k-protocol/src/lib.rs',
+  'crates/t3k-screen-selector/src/lib.rs',
+  'crates/t3k-window-manager/src/lib.rs',
+  'crates/t3k-window-manager/src/core/config/mod.rs',
+  'crates/t3k-overlay-host/src/main.rs',
+  'crates/t3k-overlay-host/src/ipc_client.rs',
+  'crates/t3k-overlay-host/src/ipc_dispatch.rs',
+  'crates/t3k-overlay-host/src/ipc_dispatch_extras.rs',
+  'crates/t3k-overlay-host/src/ledger_restore.rs',
+  'crates/t3k-overlay-host/src/native_win.rs',
+  'crates/t3k-overlay-host/src/probe.rs',
+  'crates/t3k-overlay-host/src/visual_snapshot_phase4.rs',
+  'crates/t3k-overlay-host/src/overlays/shared_ui.rs',
+  'crates/t3k-overlay-host/src/overlays/keycast_overlay.rs',
+  'crates/t3k-overlay-host/src/overlays/toast_and_queue.rs',
+  'crates/t3k-overlay-host/src/overlays/annotator_overlay/mod.rs',
+  'crates/t3k-overlay-host/src/overlays/annotator_overlay/render.rs',
+  'crates/t3k-overlay-host/src/overlays/annotator_overlay/toolbar.rs',
+  'crates/t3k-overlay-host/src/overlays/annotator_overlay/input.rs',
+  'crates/t3k-overlay-host/src/overlays/spotlight_zoom/mod.rs',
+  'crates/t3k-overlay-host/src/overlays/spotlight_zoom/spotlight_render.rs',
+  'crates/t3k-overlay-host/src/overlays/spotlight_zoom/cinema_zoom.rs',
+  'crates/t3k-overlay-host/src/overlays/gesture_hotzone/mod.rs',
+  'crates/t3k-overlay-host/src/overlays/gesture_hotzone/trail_render.rs',
+  'crates/t3k-overlay-host/src/overlays/gesture_hotzone/hotzone_render.rs',
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/mod.rs',
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/dialog_ribbon.rs',
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/quick_translate.rs',
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/file_locksmith.rs',
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/window_picker_ql.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_system/backup_page.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/hotkeys_and_input.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/primitives.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/columns.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/formatting.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/interaction.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/render_rows.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/render_table.rs',
+  'src/ui_gpui/gpui_host/src/views/search_table/tests.rs',
+  'src/ui_gpui/gpui_host/src/views/translator_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/translator_view/actions.rs',
+  'src/ui_gpui/gpui_host/src/views/translator_view/model.rs',
+  'src/ui_gpui/gpui_host/src/views/translator_view/render.rs',
+  'src/ui_gpui/gpui_host/src/views/translator_view/render_cards.rs',
+  'src/ui_gpui/gpui_host/src/views/translator_view/tests.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_control/gesture_rules/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_control/gesture_rules/rules_table.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_control/gesture_rules/scope_and_triggers.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_control/gesture_rules/target_tree.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_control/window_manager.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_control/window_manager_stage.rs',
+  'src/ui_gpui/gpui_host/src/views/search/query_pipeline/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/search/query_pipeline/async_pump.rs',
+  'src/ui_gpui/gpui_host/src/views/search/query_pipeline/execution.rs',
+  'src/ui_gpui/gpui_host/src/ui_primitives/mod.rs',
+  'src/ui_gpui/gpui_host/src/ui_primitives/app_icons.rs',
+  'src/ui_gpui/gpui_host/src/ui_primitives/keycaps.rs',
+  'src/ui_gpui/gpui_host/src/ui_primitives/offline_models.rs',
+  'src/ui_gpui/gpui_host/src/ui_primitives/surface_and_badges.rs',
+  'src/viewer/src/renderer/mod.rs',
+  'src/viewer/src/renderer/helpers.rs',
+  'src/viewer/src/renderer/hud.rs',
+  'src/viewer/src/renderer/resources.rs',
+  'src/viewer/src/renderer/scene.rs',
+  'src/viewer/src/renderer/tests.rs',
+  'src/ui_shared/settings_model/src/schema/mod.rs',
+  'src/ui_shared/settings_model/src/schema/choices.rs',
+  'src/ui_shared/settings_model/src/schema/defs.rs',
+  'src/ui_shared/settings_model/src/schema/query.rs',
 ]);
 
-// 尚未彻底拆完的历史大文件基线表（只降不升，严禁超过登记上限）
+// 尚未彻底拆完的历史大文件基线表（只降不升，严禁超过登记上限，且每项必须真实存在）
 const LEGACY_LINE_CEILINGS = {
-  // GPUI 视图历史大文件与 7 个 2500~3400 行复杂子模块（其余 43 个拆分模块与全部新文件一律锁死 <= 2500 行）
-  'src/ui_gpui/gpui_host/src/views/settings_view.rs': 8200,
-  'src/ui_gpui/gpui_host/src/views/search_table.rs': 5150,
-  'src/ui_gpui/gpui_host/src/views/todo/mod.rs': 5050,
-  'src/ui_gpui/gpui_host/src/views/settings_pages_wm_tabs.rs': 4800,
-  'src/ui_gpui/gpui_host/src/views/search_overlays.rs': 4600,
-  'src/ui_gpui/gpui_host/src/views/tray_view.rs': 4350,
-  'src/ui_gpui/gpui_host/src/views/translator_view.rs': 4100,
-  'src/ui_gpui/gpui_host/src/views/quicklook/mod.rs': 3600,
-  'src/ui_gpui/gpui_host/src/views/settings_control/gesture_rules.rs': 3400,
-  'src/ui_gpui/gpui_host/src/views/stats_studio.rs': 3350,
-  'src/ui_gpui/gpui_host/src/views/search/query_pipeline.rs': 3100,
-  'src/ui_gpui/gpui_host/src/views/settings_modals/feedback.rs': 3080,
-  'src/ui_gpui/gpui_host/src/views/search_web_rank.rs': 3050,
-  'src/ui_gpui/gpui_host/src/views/todo/popovers.rs': 3050,
-  'src/ui_gpui/gpui_host/src/views/settings_control/gesture_editor.rs': 2900,
-  'src/ui_gpui/gpui_host/src/views/settings_control/search.rs': 2850,
-  'src/ui_gpui/gpui_host/src/views/settings_system/general.rs': 2850,
-  'src/ui_gpui/gpui_host/src/views/settings_control/keyboard_remapper.rs': 2700,
-  'src/ui_gpui/gpui_host/src/ui_primitives.rs': 3900,
-  'src/ui_gpui/gpui_host/src/main.rs': 2850,
+  // GPUI 视图历史大文件
+  'src/ui_gpui/gpui_host/src/views/todo/mod.rs': 4950,
+  'src/ui_gpui/gpui_host/src/views/settings_pages_wm_tabs.rs': 4650,
+  'src/ui_gpui/gpui_host/src/views/search_overlays.rs': 4380,
+  'src/ui_gpui/gpui_host/src/views/tray_view.rs': 4300,
+  'src/ui_gpui/gpui_host/src/views/quicklook/mod.rs': 3580,
+  'src/ui_gpui/gpui_host/src/views/stats_studio.rs': 3300,
+  'src/ui_gpui/gpui_host/src/views/search_web_rank.rs': 3000,
+  'src/ui_gpui/gpui_host/src/views/todo/popovers.rs': 3010,
+  'src/ui_gpui/gpui_host/src/views/settings_control/search.rs': 2560,
+  'src/ui_gpui/gpui_host/src/views/settings_control/keyboard_remapper.rs': 2580,
 
-  // Rust 独立原生子程序与共享模型
-  'src/window_kit/src/main.rs': 6350,
-  'src/viewer/src/renderer.rs': 5450,
-  'src/viewer/src/app.rs': 5100,
-  'src/window_kit/src/features/layout_editor.rs': 4950,
-  'src/clipboard_ui/src/ui_runtime.rs': 4650,
-  'src/viewer/src/i18n.rs': 4100,
-  'src/window_kit/src/ui_slint/mod.rs': 3600,
-  'src/ui_shared/todo_engine/src/import_export.rs': 3500,
-  'src/window_kit/src/core/win_utils.rs': 3200,
-  'src/ui_shared/settings_model/src/schema.rs': 3200,
-  'src/window_kit/src/core/i18n.rs': 2850,
-  'src/window_kit/src/core/project_resolver.rs': 2750,
-
-  // C++ 主进程与核心层尚未拆分的既有大文件
-  'src/main.cpp': 6200,
-  'src/core/update/UpdateChecker.cpp': 5200,
-  'src/core/translate/TranslationService.cpp': 4050,
-  'src/core/ipc/WindowKitController.cpp': 3650,
-  'src/core/utils/OfficeAndPdfPreview.cpp': 3200,
-  'src/core/utils/DesignAndCadPreview.cpp': 2750,
-
-  // C++ 业务插件与搜索服务既有大文件
-  'src/gesture/GestureEngine.cpp': 5550,
-  'src/capture/PluginEntry.cpp': 4850,
-  'src/service/main.cpp': 4500,
-  'src/ocr/DeepOcrEngine.cpp': 4300,
-  'src/service/UnicodePinyinData.h': 4200,
-  'src/clipboard/ClipboardManager.cpp': 4300,
-  'src/ocr/OcrEngine.cpp': 4150,
-  'src/capture/PinWindow.cpp': 4080,
-  'src/capture/MarkupEngineEffects.cpp': 3900,
-  'src/service/SearchExpression.cpp': 3800,
-  'src/gesture/GestureTrailOverlay.cpp': 3800,
-  'src/search/SearchPlugin.cpp': 3780,
-  'src/ocr/OcrResultWindow.cpp': 3580,
-  'src/dialog/DialogRibbonOverlay.cpp': 3480,
-  'src/capture/TextReplaceEngine.cpp': 3450,
-  'src/capture/CaptureInputMouse.cpp': 3280,
-  'src/service/MftParserQuery.cpp': 3250,
-  'src/capture/ScreenRecorder.cpp': 3250,
-  'src/capture/ScrollCapture.cpp': 3250,
-  'src/ocr/OcrResultWindowWorkbench.cpp': 3150,
-  'src/capture/ScrollCaptureOverlay.cpp': 3120,
-  'src/capture/CaptureInput.cpp': 3120,
-  'src/capture/InPlaceTranslateEngine.cpp': 3080,
-  'src/capture/MarkupEngineShapes.cpp': 3060,
-  'src/capture/CaptureRendererMarkup.cpp': 3020,
-  'src/capture/PinWindowInput.cpp': 2880,
-  'src/capture/StudioVideoCompositorExport.cpp': 2800,
-  'src/capture/CaptureToolbarLayout.cpp': 2780,
-  'src/capture/CaptureRendererHud.cpp': 2740,
-  'src/capture/CaptureRendererToolbar.cpp': 2720,
-  'src/dialog/DialogNavigator.cpp': 2700,
-  'src/capture/CaptureInputCommands.cpp': 2680,
-  'src/capture/RecordingIndicator.cpp': 2660,
-  'src/capture/MarkupEngine.cpp': 2580,
+  // Rust 独立原生子程序与共享模型尚待拆分的既有大文件
+  'src/viewer/src/app.rs': 4750,
+  'src/viewer/src/i18n.rs': 3660,
+  'src/ui_shared/todo_engine/src/import_export.rs': 3450,
 };
 
 function toRelPosix(absPath) {
@@ -524,10 +540,15 @@ function checkRule4LineRatchet(allSourceFiles, violations) {
     }
   }
 
-  // 确认全部 9 个拆分核心文件真实存在
+  // 确认拆分核心文件与尚未拆完的历史基线文件均真实存在（Fail-Closed，杜绝僵尸豁免条目）
   for (const expectedSplit of STRICT_SPLIT_FILES) {
     if (!seenFiles.has(expectedSplit)) {
       violations.push(`[Rule4-SplitMissing] 预期已拆分的核心模块文件不存在: ${expectedSplit}`);
+    }
+  }
+  for (const expectedLegacy of Object.keys(LEGACY_LINE_CEILINGS)) {
+    if (!seenFiles.has(expectedLegacy)) {
+      violations.push(`[Rule4-LegacyMissing] LEGACY_LINE_CEILINGS 登记的历史文件不存在（请移除僵尸条目）: ${expectedLegacy}`);
     }
   }
 
@@ -725,20 +746,646 @@ function checkRule6ProcessClipboardSafety(cppFiles, violations) {
   return { scannedClipboardFiles };
 }
 
+function parseTomlStatements(sectionLines) {
+  const stmts = [];
+  let buf = '';
+  let sq = 0;
+  let br = 0;
+  for (const rawLine of sectionLines) {
+    const line = rawLine.split('#')[0];
+    if (!line.trim()) continue;
+    buf = buf ? `${buf}\n${line}` : line;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        i += 1;
+        while (i < line.length && line[i] !== '"') {
+          if (line[i] === '\\') i += 1;
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '[') sq += 1;
+      else if (ch === ']') sq = Math.max(0, sq - 1);
+      else if (ch === '{') br += 1;
+      else if (ch === '}') br = Math.max(0, br - 1);
+    }
+    if (sq === 0 && br === 0) {
+      stmts.push(buf.trim());
+      buf = '';
+    }
+  }
+  if (buf.trim()) stmts.push(buf.trim());
+  return stmts;
+}
+
+function parseQuotedList(rawArray) {
+  return [...rawArray.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+}
+
+function parseWorkspaceCrateManifest(tomlPath) {
+  const raw = fs.readFileSync(tomlPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const sections = [];
+  let curHeader = '';
+  let curLines = [];
+  for (const line of lines) {
+    const trimmed = line.split('#')[0].trim();
+    if (/^\[.*\]$/.test(trimmed)) {
+      sections.push({ header: curHeader, lines: curLines });
+      curHeader = trimmed.slice(1, -1).trim();
+      curLines = [];
+    } else {
+      curLines.push(line);
+    }
+  }
+  sections.push({ header: curHeader, lines: curLines });
+
+  let pkgName = null;
+  const features = new Map();
+  const deps = new Map(); // depAlias -> { alias, pkgName, optional, defaultFeatures, features }
+
+  for (const sec of sections) {
+    if (sec.header === 'package') {
+      for (const stmt of parseTomlStatements(sec.lines)) {
+        const m = stmt.match(/^name\s*=\s*"([^"]+)"/);
+        if (m) pkgName = m[1];
+      }
+    } else if (sec.header === 'features') {
+      for (const stmt of parseTomlStatements(sec.lines)) {
+        const m = stmt.match(/^([A-Za-z0-9_.-]+)\s*=\s*\[([\s\S]*)\]$/);
+        if (m) {
+          features.set(m[1], parseQuotedList(m[2]));
+        }
+      }
+    } else if (
+      sec.header === 'dependencies' ||
+      (/^target\.(.+)\.dependencies$/.test(sec.header) && !sec.header.includes('not(windows)'))
+    ) {
+      for (const stmt of parseTomlStatements(sec.lines)) {
+        const eqIdx = stmt.indexOf('=');
+        if (eqIdx === -1) continue;
+        const lhs = stmt.slice(0, eqIdx).trim();
+        const rhs = stmt.slice(eqIdx + 1).trim();
+        const alias = lhs.endsWith('.workspace') ? lhs.slice(0, -'.workspace'.length).trim() : lhs;
+        if (!/^[A-Za-z0-9_-]+$/.test(alias)) continue;
+        const pkgMatch = rhs.match(/\bpackage\s*=\s*"([^"]+)"/);
+        const resolvedPkg = pkgMatch ? pkgMatch[1] : alias;
+        const optional = /\boptional\s*=\s*true\b/.test(rhs);
+        const defaultFeatures = !/\bdefault-features\s*=\s*false\b/.test(rhs);
+        const featsM = rhs.match(/\bfeatures\s*=\s*\[([\s\S]*?)\]/);
+        const depFeats = featsM ? parseQuotedList(featsM[1]) : [];
+        const prev = deps.get(alias);
+        if (prev) {
+          prev.optional = prev.optional && optional;
+          prev.defaultFeatures = prev.defaultFeatures || defaultFeatures;
+          for (const f of depFeats) {
+            if (!prev.features.includes(f)) prev.features.push(f);
+          }
+        } else {
+          deps.set(alias, {
+            alias,
+            pkgName: resolvedPkg,
+            optional,
+            defaultFeatures,
+            features: depFeats,
+          });
+        }
+      }
+    } else if (/^dependencies\.([A-Za-z0-9_-]+)$/.test(sec.header)) {
+      const alias = sec.header.slice('dependencies.'.length);
+      const kvText = parseTomlStatements(sec.lines).join('\n');
+      const pkgMatch = kvText.match(/\bpackage\s*=\s*"([^"]+)"/);
+      const resolvedPkg = pkgMatch ? pkgMatch[1] : alias;
+      const optional = /\boptional\s*=\s*true\b/.test(kvText);
+      const defaultFeatures = !/\bdefault-features\s*=\s*false\b/.test(kvText);
+      const featsM = kvText.match(/\bfeatures\s*=\s*\[([\s\S]*?)\]/);
+      const depFeats = featsM ? parseQuotedList(featsM[1]) : [];
+      deps.set(alias, { alias, pkgName: resolvedPkg, optional, defaultFeatures, features: depFeats });
+    }
+  }
+
+  return { pkgName, features, deps };
+}
+
+function computeAppFeatureTransitiveClosure(rootPkgName) {
+  const lockAbs = path.join(REPO_ROOT, 'Cargo.lock');
+  if (!fs.existsSync(lockAbs)) {
+    return { ok: false, error: '根目录缺少 Cargo.lock，无法计算传递依赖闭包', pkgNames: new Set(), parentTrail: new Map(), windowsFeatures: new Set() };
+  }
+  const rootTomlAbs = path.join(REPO_ROOT, 'Cargo.toml');
+  if (!fs.existsSync(rootTomlAbs)) {
+    return { ok: false, error: '根目录缺少 Cargo.toml', pkgNames: new Set(), parentTrail: new Map(), windowsFeatures: new Set() };
+  }
+
+  // 1. 解析根目录 [workspace] members 并加载全部 Workspace Cargo.toml
+  const rootToml = fs.readFileSync(rootTomlAbs, 'utf8');
+  const membersMatch = rootToml.match(/\bmembers\s*=\s*\[([\s\S]*?)\]/);
+  const memberDirs = membersMatch ? parseQuotedList(membersMatch[1]) : [];
+  const wsManifests = new Map();
+  for (const relDir of memberDirs) {
+    const manifestAbs = path.join(REPO_ROOT, relDir, 'Cargo.toml');
+    if (!fs.existsSync(manifestAbs)) continue;
+    const parsed = parseWorkspaceCrateManifest(manifestAbs);
+    if (parsed.pkgName) wsManifests.set(parsed.pkgName, parsed);
+  }
+  if (!wsManifests.has(rootPkgName)) {
+    return { ok: false, error: `Workspace 中未找到 ${rootPkgName}`, pkgNames: new Set(), parentTrail: new Map(), windowsFeatures: new Set() };
+  }
+
+  // 2. 解析 Cargo.lock 供非 Workspace 外部传递依赖展开与一致性断言
+  const lockRaw = fs.readFileSync(lockAbs, 'utf8');
+  const byNameVersion = new Map();
+  const byName = new Map();
+  for (const block of lockRaw.split(/\r?\n\[\[package\]\]\r?\n/)) {
+    const nameMatch = block.match(/^name = "([^"]+)"/m);
+    const verMatch = block.match(/^version = "([^"]+)"/m);
+    if (!nameMatch || !verMatch) continue;
+    const name = nameMatch[1];
+    const ver = verMatch[1];
+    const deps = [];
+    const depsMatch = block.match(/^dependencies = \[\r?\n([\s\S]*?)^\]/m);
+    if (depsMatch) {
+      for (const dm of depsMatch[1].matchAll(/"([^"]+)"/g)) {
+        const parts = dm[1].trim().split(/\s+/);
+        const depName = parts[0];
+        const depVer = parts[1] && /^\d/.test(parts[1]) ? parts[1] : null;
+        if (depName) deps.push({ name: depName, ver: depVer });
+      }
+    }
+    const key = `${name}@${ver}`;
+    byNameVersion.set(key, { name, ver, deps });
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(key);
+  }
+
+  // 3. 基于 Cargo.toml 特性图的精确闭包传播（区分 client vs full feature）
+  const activeWsCrates = new Set();
+  const activeWsFeats = new Map(); // pkg -> Set<feat>
+  const activeWsDeps = new Map(); // pkg -> Set<depAlias>
+  const pendingWeakEdges = new Map(); // `${pkg}::${alias}` -> string[] subfeats
+  const activeExternalDeps = new Set();
+  const activeWindowsFeatures = new Set();
+  const parentTrail = new Map(); // pkgName -> via string
+
+  const wsQueue = [];
+  const activateDepOnCrate = (parentPkg, depAlias) => {
+    const manifest = wsManifests.get(parentPkg);
+    if (!manifest) return;
+    const dep = manifest.deps.get(depAlias);
+    if (!dep) return;
+    let depSet = activeWsDeps.get(parentPkg);
+    if (!depSet) {
+      depSet = new Set();
+      activeWsDeps.set(parentPkg, depSet);
+    }
+    if (!depSet.has(depAlias)) {
+      depSet.add(depAlias);
+      if (dep.pkgName === 'windows') {
+        for (const wf of dep.features) activeWindowsFeatures.add(wf);
+      }
+      if (!parentTrail.has(dep.pkgName)) {
+        parentTrail.set(dep.pkgName, `${parentPkg} -> ${dep.pkgName}`);
+      }
+      if (wsManifests.has(dep.pkgName)) {
+        wsQueue.push({ pkg: dep.pkgName, feat: null, activateDefault: dep.defaultFeatures, extraFeats: dep.features });
+      } else {
+        activeExternalDeps.add(dep.pkgName);
+      }
+    }
+    const weakKey = `${parentPkg}::${depAlias}`;
+    const weakFeats = pendingWeakEdges.get(weakKey);
+    if (weakFeats && weakFeats.length > 0) {
+      pendingWeakEdges.delete(weakKey);
+      for (const sf of weakFeats) {
+        if (dep.pkgName === 'windows') activeWindowsFeatures.add(sf);
+        if (wsManifests.has(dep.pkgName)) {
+          wsQueue.push({ pkg: dep.pkgName, feat: sf });
+        }
+      }
+    }
+  };
+
+  wsQueue.push({ pkg: rootPkgName, feat: 'default', activateDefault: true, extraFeats: [] });
+
+  while (wsQueue.length > 0) {
+    const item = wsQueue.shift();
+    const manifest = wsManifests.get(item.pkg);
+    if (!manifest) continue;
+
+    if (!activeWsCrates.has(item.pkg)) {
+      activeWsCrates.add(item.pkg);
+      if (!byName.has(item.pkg)) {
+        return {
+          ok: false,
+          error: `Cargo.lock 缺失 reachable crate "${item.pkg}"，请更新锁文件`,
+          pkgNames: new Set(),
+          parentTrail,
+          windowsFeatures: activeWindowsFeatures,
+        };
+      }
+      for (const [alias, dep] of manifest.deps.entries()) {
+        if (!dep.optional) {
+          activateDepOnCrate(item.pkg, alias);
+        }
+      }
+    }
+
+    if (item.activateDefault && manifest.features.has('default')) {
+      wsQueue.push({ pkg: item.pkg, feat: 'default' });
+    }
+    if (item.extraFeats) {
+      for (const ef of item.extraFeats) {
+        wsQueue.push({ pkg: item.pkg, feat: ef });
+      }
+    }
+    if (!item.feat) continue;
+
+    let fSet = activeWsFeats.get(item.pkg);
+    if (!fSet) {
+      fSet = new Set();
+      activeWsFeats.set(item.pkg, fSet);
+    }
+    if (fSet.has(item.feat)) continue;
+    fSet.add(item.feat);
+
+    if (manifest.deps.has(item.feat) && manifest.deps.get(item.feat).optional) {
+      activateDepOnCrate(item.pkg, item.feat);
+    }
+    const rhs = manifest.features.get(item.feat) || [];
+    for (const tok of rhs) {
+      if (tok.startsWith('dep:')) {
+        activateDepOnCrate(item.pkg, tok.slice(4));
+      } else if (tok.includes('?/')) {
+        const [alias, sub] = tok.split('?/');
+        const depSet = activeWsDeps.get(item.pkg);
+        if (depSet && depSet.has(alias)) {
+          const targetPkg = manifest.deps.get(alias)?.pkgName;
+          if (targetPkg === 'windows') activeWindowsFeatures.add(sub);
+          if (targetPkg && wsManifests.has(targetPkg)) wsQueue.push({ pkg: targetPkg, feat: sub });
+        } else {
+          const wk = `${item.pkg}::${alias}`;
+          if (!pendingWeakEdges.has(wk)) pendingWeakEdges.set(wk, []);
+          pendingWeakEdges.get(wk).push(sub);
+        }
+      } else if (tok.includes('/')) {
+        const [alias, sub] = tok.split('/');
+        activateDepOnCrate(item.pkg, alias);
+        const targetPkg = manifest.deps.get(alias)?.pkgName;
+        if (targetPkg === 'windows') activeWindowsFeatures.add(sub);
+        if (targetPkg && wsManifests.has(targetPkg)) wsQueue.push({ pkg: targetPkg, feat: sub });
+      } else {
+        wsQueue.push({ pkg: item.pkg, feat: tok });
+      }
+    }
+  }
+
+  // 4. 沿着 Cargo.lock 展开全部可达外部包的传递闭包
+  const visitedExt = new Set();
+  const extQueue = [];
+  for (const extPkg of activeExternalDeps) {
+    for (const key of byName.get(extPkg) || []) {
+      extQueue.push(key);
+    }
+  }
+  while (extQueue.length > 0) {
+    const key = extQueue.shift();
+    if (visitedExt.has(key)) continue;
+    visitedExt.add(key);
+    const node = byNameVersion.get(key);
+    if (!node) continue;
+    for (const dep of node.deps) {
+      if (wsManifests.has(dep.name)) continue;
+      if (!parentTrail.has(dep.name)) {
+        parentTrail.set(dep.name, `${node.name} -> ${dep.name}`);
+      }
+      if (dep.ver && byNameVersion.has(`${dep.name}@${dep.ver}`)) {
+        extQueue.push(`${dep.name}@${dep.ver}`);
+      } else {
+        for (const candidateKey of byName.get(dep.name) || []) {
+          extQueue.push(candidateKey);
+        }
+      }
+    }
+  }
+
+  const pkgNames = new Set([...activeWsCrates, ...[...visitedExt].map((k) => k.split('@')[0])]);
+  return { ok: true, error: null, pkgNames, parentTrail, windowsFeatures: activeWindowsFeatures };
+}
+
+function checkRule1PureRustCoreBoundaries(violations) {
+  const FOUNDATION_CRATES = [
+    'crates/t3k-isolation/Cargo.toml',
+    'crates/t3k-extension-sdk/Cargo.toml',
+    'crates/t3k-logging/Cargo.toml',
+    'crates/t3k-system/Cargo.toml',
+    'crates/t3k-config/Cargo.toml',
+    'crates/t3k-protocol/Cargo.toml',
+    'crates/t3k-color/Cargo.toml',
+    'crates/t3k-i18n/Cargo.toml',
+    'crates/t3k-screen-selector/Cargo.toml',
+    'crates/t3k-window-manager/Cargo.toml',
+  ];
+  const FORBIDDEN_BIZ_RE = /\bt3k-(?:app|overlays|overlay-host|window-manager|capture-[a-z]+|ocr|search|clipboard|dialog|gesture|keycast|tray|remapper|text-expander|service|media-worker)\b/;
+  let checkedManifests = 0;
+
+  for (const rel of FOUNDATION_CRATES) {
+    const abs = path.join(REPO_ROOT, rel);
+    if (!fs.existsSync(abs)) {
+      violations.push(`[Fail-Closed] 缺少底座 crate 清单: ${rel}`);
+      continue;
+    }
+    checkedManifests += 1;
+    const raw = fs.readFileSync(abs, 'utf8');
+    const prodSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    // 仅扫描 [dependencies] / [target.*.dependencies] 段，跳过 [package] 段中的自身 name 声明
+    const depLines = [];
+    let inDepsSection = false;
+    for (const line of prodSection.split(/\r?\n/)) {
+      const code = line.split('#')[0].trim();
+      if (!code) continue;
+      if (code.startsWith('[')) {
+        inDepsSection = /^\[(?:target\.[^\]]+\.)?dependencies(?:\.[^\]]+)?\]/.test(code);
+        continue;
+      }
+      if (inDepsSection) {
+        depLines.push(code);
+      }
+    }
+    const depsText = depLines.join('\n');
+    const m = depsText.match(FORBIDDEN_BIZ_RE);
+    if (m) {
+      violations.push(
+        `[Rule1-RustFoundationReverseDep] ${rel} 底层底座 crate 严禁反向依赖上层业务/宿主 crate: "${m[0]}"`,
+      );
+    }
+  }
+
+  const appTomlRel = 'crates/t3k-app/Cargo.toml';
+  const appTomlAbs = path.join(REPO_ROOT, appTomlRel);
+  if (fs.existsSync(appTomlAbs)) {
+    checkedManifests += 1;
+    const raw = fs.readFileSync(appTomlAbs, 'utf8');
+    const prodSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    const codeLines = prodSection
+      .split(/\r?\n/)
+      .map((l) => l.split('#')[0])
+      .filter((l) => l.trim().length > 0)
+      .join('\n');
+    for (const forbidden of [
+      'worker-ort',
+      'onnxruntime',
+      'opencv',
+      'slint',
+      't3k-graphics',
+      'Win32_Graphics_Direct2D',
+      'Win32_Graphics_Direct3D11',
+      'Win32_Graphics_Direct3D12',
+      'Win32_Graphics_DirectWrite',
+      'Win32_Graphics_DirectComposition',
+      'Win32_Graphics_Dxgi',
+    ]) {
+      if (codeLines.includes(forbidden)) {
+        violations.push(
+          `[Rule1-AppZeroHeavyLeak] ${appTomlRel} 主宿主清单严禁包含重型/GPU或已退役依赖标识: "${forbidden}"`,
+        );
+      }
+    }
+    const forbiddenHostSet = new Set(FORBIDDEN_HOST_CRATES);
+    for (const line of codeLines.split('\n')) {
+      const trimmed = line.trim();
+      const depKeyMatch = trimmed.match(/^([A-Za-z0-9_-]+)\s*=/);
+      if (depKeyMatch && forbiddenHostSet.has(depKeyMatch[1].replace(/-/g, '_'))) {
+        violations.push(
+          `[Rule1-AppForbiddenHostLink] ${appTomlRel} P1 主宿主严禁直接链接受隔离宿主/WindowManager crate: "${depKeyMatch[1]}"`,
+        );
+      }
+      const pkgMatch = trimmed.match(/\bpackage\s*=\s*"([^"]+)"/);
+      if (pkgMatch && forbiddenHostSet.has(pkgMatch[1].replace(/-/g, '_'))) {
+        violations.push(
+          `[Rule1-AppForbiddenHostLink] ${appTomlRel} P1 主宿主严禁通过 package 直接链接: "${pkgMatch[1]}"`,
+        );
+      }
+    }
+    const ocrLine = codeLines.split('\n').find((l) => /^\s*t3k-ocr\s*=/.test(l)) || '';
+    if (/features\s*=\s*\[[^\]]*"ui"/.test(ocrLine)) {
+      violations.push(
+        `[Rule1-AppZeroHeavyLeak] ${appTomlRel} 严禁为 t3k-ocr 启用会拖入 t3k-graphics 的 "ui" 特性`,
+      );
+    }
+  }
+
+  // Cargo.toml 特性解析 + Cargo.lock 传递依赖闭包守卫：严禁 t3k-app 传递引入任何图形/SIMD/AI/Slint/D3D/D2D 重型 crate
+  const closure = computeAppFeatureTransitiveClosure('t3k-app');
+  if (!closure.ok) {
+    violations.push(`[Fail-Closed] ${closure.error}`);
+  } else if (closure.pkgNames.size < 10) {
+    violations.push(
+      `[Fail-Closed] t3k-app 特性感知传递闭包节点异常偏少 (${closure.pkgNames.size})，请检查 Cargo.toml / Cargo.lock`,
+    );
+  } else {
+    const FORBIDDEN_TRANSITIVE_EXACT = new Set([
+      't3k-graphics',
+      't3k-overlay-host',
+      't3k-window-manager',
+      'tiny-skia',
+      'tiny-skia-path',
+      'rustfft',
+      'fast_image_resize',
+      'gif',
+      'onnxruntime',
+      'ort',
+      'opencv',
+      'slint',
+      'gpui-fast-d3d11',
+      'gpui_renderer_d3d11',
+    ]);
+    const FORBIDDEN_TRANSITIVE_RE = /^(?:d2d1|d3d11|d3d12|dxgi|direct2d|direct3d|directwrite|dcomp|wgpu|vello)(?:[-_].*)?$/i;
+    for (const pkgName of closure.pkgNames) {
+      if (FORBIDDEN_TRANSITIVE_EXACT.has(pkgName) || FORBIDDEN_TRANSITIVE_RE.test(pkgName)) {
+        const via = closure.parentTrail.get(pkgName);
+        violations.push(
+          `[Rule1-AppZeroHeavyLeak] t3k-app 特性传递依赖闭包严禁引入重型/GPU/图形/AI crate: "${pkgName}"${via ? ` (via ${via})` : ''}`,
+        );
+      }
+    }
+    const FORBIDDEN_WIN_GFX_RE = /^Win32_Graphics_(?:Direct2D|Direct3D|DirectWrite|DirectComposition|Dxgi)/;
+    for (const wf of closure.windowsFeatures) {
+      if (FORBIDDEN_WIN_GFX_RE.test(wf)) {
+        violations.push(
+          `[Rule1-AppZeroHeavyLeak] t3k-app 特性传递依赖闭包严禁引入图形渲染 Win32 绑定特征: "${wf}"`,
+        );
+      }
+    }
+  }
+
+  return { checkedManifests, appClosurePkgs: closure.pkgNames.size };
+}
+
+/**
+ * 规则 2b：Rust Cargo `capture_dag` 解析器
+ *   扫描 `crates/t3k-{screen-selector,ocr,capture-*}/Cargo.toml` 依赖边，
+ *   强制 `t3k-ocr` 与 `t3k-screen-selector` 对 `t3k-capture-*` 0 反向依赖、禁止循环依赖与越权横向依赖。
+ */
+function checkRule2bCaptureDag(violations) {
+  const cratesDir = path.join(REPO_ROOT, 'crates');
+  if (!fs.existsSync(cratesDir)) {
+    return { dagNodes: 0, dagEdges: 0 };
+  }
+  const nodeDirs = fs
+    .readdirSync(cratesDir, { withFileTypes: true })
+    .filter(
+      (e) =>
+        e.isDirectory() &&
+        (e.name === 't3k-screen-selector' ||
+          e.name === 't3k-ocr' ||
+          e.name.startsWith('t3k-capture-')),
+    )
+    .map((e) => e.name)
+    .sort();
+
+  const ALLOWED_DAG_EDGES = new Map([
+    ['t3k-screen-selector', new Set()],
+    ['t3k-ocr', new Set()],
+    ['t3k-capture-grab', new Set(['t3k-screen-selector'])],
+    ['t3k-capture-record', new Set(['t3k-screen-selector', 't3k-capture-grab'])],
+    ['t3k-capture-scroll', new Set(['t3k-screen-selector', 't3k-capture-grab', 't3k-capture-markup'])],
+    ['t3k-capture-markup', new Set(['t3k-capture-grab', 't3k-ocr'])],
+    ['t3k-capture-pin', new Set(['t3k-capture-grab', 't3k-capture-markup', 't3k-ocr'])],
+  ]);
+
+  const nodeSet = new Set(nodeDirs);
+  const graph = new Map();
+  let dagEdges = 0;
+
+  for (const crateName of nodeDirs) {
+    const manifestPath = path.join(cratesDir, crateName, 'Cargo.toml');
+    if (!fs.existsSync(manifestPath)) continue;
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const prodSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    const edges = [];
+
+    for (const line of prodSection.split(/\r?\n/)) {
+      const code = line.split('#')[0].trim();
+      if (!code) continue;
+      const depMatch = code.match(/^(t3k-[a-z0-9-]+)\s*=/);
+      const pkgMatch = code.match(/\bpackage\s*=\s*"(t3k-[a-z0-9-]+)"/);
+      const depName = depMatch ? depMatch[1] : pkgMatch ? pkgMatch[1] : null;
+      if (!depName || depName === crateName || !nodeSet.has(depName)) continue;
+
+      edges.push(depName);
+      dagEdges += 1;
+
+      if ((crateName === 't3k-ocr' || crateName === 't3k-screen-selector') && depName.startsWith('t3k-capture-')) {
+        violations.push(
+          `[Rule2b-CaptureDagReverseDep] crates/${crateName}/Cargo.toml 严禁反向依赖 ${depName}`,
+        );
+        continue;
+      }
+      const allow = ALLOWED_DAG_EDGES.get(crateName);
+      if (allow && !allow.has(depName)) {
+        violations.push(
+          `[Rule2b-CaptureDagForbiddenEdge] crates/${crateName}/Cargo.toml 存在未授权 DAG 依赖边 ${crateName} -> ${depName}`,
+        );
+      }
+    }
+    graph.set(crateName, edges);
+  }
+
+  // DFS 环路检测
+  const state = new Map(); // 0=unvisited, 1=visiting, 2=visited
+  const dfs = (node, trail) => {
+    state.set(node, 1);
+    for (const next of graph.get(node) || []) {
+      const st = state.get(next) || 0;
+      if (st === 1) {
+        violations.push(
+          `[Rule2b-CaptureDagCycle] 检测到 capture_dag 循环依赖: ${[...trail, next].join(' -> ')}`,
+        );
+      } else if (st === 0) {
+        dfs(next, [...trail, next]);
+      }
+    }
+    state.set(node, 2);
+  };
+  for (const n of nodeDirs) {
+    if ((state.get(n) || 0) === 0) {
+      dfs(n, [n]);
+    }
+  }
+
+  return { dagNodes: nodeDirs.length, dagEdges };
+}
+
+/**
+ * P1 零 GPU 导入静态守卫：严禁 `crates/t3k-app/src/**` 引入 `t3k_graphics` 或调用 D3D11/D2D1 初始化。
+ */
+function checkRuleP1ZeroGpu(rsFiles, violations) {
+  let scannedP1Files = 0;
+  const FORBIDDEN_GPU_PATTERNS = [
+    { name: 't3k_graphics', re: /\bt3k_graphics\b/ },
+    { name: 't3k_overlay_host', re: /\bt3k_overlay_host\b/ },
+    { name: 't3k_window_manager', re: /\bt3k_window_manager\b/ },
+    { name: 'GpuContext::', re: /\bGpuContext\s*::/ },
+    { name: 'D3D11CreateDevice', re: /\bD3D11CreateDevice(?:AndSwapChain)?\b/ },
+    { name: 'D2D1CreateFactory', re: /\bD2D1CreateFactory\b/ },
+    { name: 'DCompositionCreateDevice', re: /\bDCompositionCreateDevice\b/ },
+  ];
+
+  for (const file of rsFiles) {
+    const rel = toRelPosix(file);
+    if (!rel.startsWith('crates/t3k-app/src/')) continue;
+    scannedP1Files += 1;
+    const cleaned = stripRustCommentsAndStrings(fs.readFileSync(file, 'utf8'));
+    for (const { lineNum, code } of cleaned) {
+      if (!code.trim()) continue;
+      for (const pat of FORBIDDEN_GPU_PATTERNS) {
+        if (pat.re.test(code)) {
+          violations.push(
+            `[RuleP1-ZeroGpu] ${rel}:${lineNum} P1 主宿主严禁引入 GPU/D3D11/D2D1 初始化 (${pat.name})`,
+          );
+        }
+      }
+    }
+  }
+  return { scannedP1Files };
+}
+
 function main() {
   const startMs = Date.now();
   const cppFiles = walkFiles(SRC_ROOT, (_, name) => /\.(cpp|h|hpp)$/i.test(name));
-  const rsFiles = walkFiles(SRC_ROOT, (_, name) => /\.rs$/i.test(name));
+  const cratesRoot = path.join(REPO_ROOT, 'crates');
+  const rsFiles = [
+    ...walkFiles(cratesRoot, (_, name) => /\.rs$/i.test(name)),
+    ...walkFiles(SRC_ROOT, (_, name) => /\.rs$/i.test(name)),
+  ];
   const allSourceFiles = [...cppFiles, ...rsFiles];
 
   const violations = [];
 
   const r1 = checkRule1CoreBoundaries(cppFiles, violations);
+  const r1Rust = checkRule1PureRustCoreBoundaries(violations);
   const r2 = checkRule2PluginCrossCoupling(cppFiles, violations);
+  const r2b = checkRule2bCaptureDag(violations);
+  const p1Gpu = checkRuleP1ZeroGpu(rsFiles, violations);
   const r3 = checkRule3RustSharedBoundaries(violations);
   const r4 = checkRule4LineRatchet(allSourceFiles, violations);
   const r5 = checkRule5GpuiOverlaySafety(rsFiles, violations);
   const r6 = checkRule6ProcessClipboardSafety(cppFiles, violations);
+
+  if (
+    r1Rust.checkedManifests === 0 ||
+    r2b.dagNodes === 0 ||
+    p1Gpu.scannedP1Files === 0 ||
+    r3.scannedTomls === 0 ||
+    r3.scannedRsFiles === 0 ||
+    r4.checkedFiles === 0 ||
+    r5.scannedGpuiFiles === 0
+  ) {
+    violations.push(
+      `[Fail-Closed] 架构边界门禁扫描项为空 (rust_core=${r1Rust.checkedManifests}, dag=${r2b.dagNodes}, p1=${p1Gpu.scannedP1Files}, r3_toml=${r3.scannedTomls}, r3_rs=${r3.scannedRsFiles}, r4=${r4.checkedFiles}, r5=${r5.scannedGpuiFiles})，禁止空扫描放行`,
+    );
+  }
 
   const elapsedMs = Date.now() - startMs;
 
@@ -752,12 +1399,13 @@ function main() {
 
   console.log(
     `[OK] 架构反依赖与巨石行数棘轮门禁通过 (${elapsedMs}ms): ` +
-      `core=${r1.scannedCoreFiles}文件/${r1.checkedIncludes}引用(0反向), ` +
-      `plugins=${r2.scannedPluginFiles}文件(${r2.allowedCrossEdges}既有契约/0越权), ` +
+      `rust_core=${r1Rust.checkedManifests}Manifest/${r1Rust.appClosurePkgs}ClosurePkgs(0反向/0重型泄漏), ` +
+      `capture_dag=${r2b.dagNodes}节点/${r2b.dagEdges}边(0环/0逆向), ` +
+      `p1_zero_gpu=${p1Gpu.scannedP1Files}文件(0GPU), ` +
       `ui_shared=${r3.scannedTomls}Manifest/${r3.scannedRsFiles}源码(0反向), ` +
       `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L), ` +
       `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链), ` +
-      `clipboard_ssot=${r6.scannedClipboardFiles}文件(0裸OpenClipboard)`
+      `legacy_cpp=${r1.scannedCoreFiles + r2.scannedPluginFiles + r6.scannedClipboardFiles}`
   );
 }
 

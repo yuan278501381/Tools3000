@@ -16,6 +16,7 @@ import {
   MAX_IMAGE_PIXELS,
   MAX_ANIM_DIM,
   MAX_ANIM_PIXELS,
+  MAX_ANIM_FRAMES,
   MAX_JPEG_ICC_BYTES,
   MAX_MP4_METADATA_BYTES,
   WEBM_TAIL_SCAN_BYTES,
@@ -77,6 +78,7 @@ export {
   MAX_IMAGE_PIXELS,
   MAX_ANIM_DIM,
   MAX_ANIM_PIXELS,
+  MAX_ANIM_FRAMES,
   MAX_JPEG_ICC_BYTES,
   MAX_MP4_METADATA_BYTES,
   WEBM_TAIL_SCAN_BYTES,
@@ -236,9 +238,187 @@ export const ALLOWED_PREF_REGION = new Set([
 ]);
 
 export const DOWNLOAD_MIRROR_HOST = 'dl.tools3000.org';
+export const ALLOWED_CNB_MIRROR_REPOS = new Set(['yuan278501381/Tools3000']);
+const DEFAULT_CNB_PROBE_TIMEOUT_MS = 1200;
+const CNB_PROBE_HIT_TTL_SEC = 86400;
+const CNB_PROBE_MISS_TTL_SEC = 60;
 const MIRROR_TAG_RE = /^v\d{1,2}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9._-]{1,32})?$/;
 const MIRROR_ASSET_NAME_RE = /^(?:Tools3000-[A-Za-z0-9._-]{1,96}\.(?:exe|zip)|SHA256SUMS\.txt(?:\.sig)?)$/;
 const SAFE_RANGE_HEADER_RE = /^bytes=\d*-\d*(?:,\s*\d*-\d*)*$/;
+
+/**
+ * 解析并白名单校验 CNB 中国大陆条件跳转配置（默认关闭，支持通过 CNB_REDIRECT_ENABLED 一键秒级回滚）。
+ */
+export function resolveCnbMirrorConfig(env) {
+  const rawEnabled = String((env && env.CNB_REDIRECT_ENABLED) || '').trim().toLowerCase();
+  const enabled = rawEnabled === 'true' || rawEnabled === '1';
+  const rawRepo = String((env && env.CNB_MIRROR_REPO) || `${DEFAULT_OWNER}/${DEFAULT_REPO}`).trim();
+  const repo = ALLOWED_CNB_MIRROR_REPOS.has(rawRepo) ? rawRepo : '';
+  const rawTimeout = Number.parseInt(String((env && env.CNB_PROBE_TIMEOUT_MS) || ''), 10);
+  const probeTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 300 && rawTimeout <= 5000
+    ? rawTimeout
+    : DEFAULT_CNB_PROBE_TIMEOUT_MS;
+  return {
+    enabled: enabled && Boolean(repo),
+    repo,
+    probeTimeoutMs,
+  };
+}
+
+/**
+ * 无状态边缘区域提示（仅输出 'cn' 或 'global' 两个极低熵值，零 IP 读取、零日志、零存储）：
+ * - 仅中国大陆直连流量返回 'cn'；港澳台、日韩、欧美、东南亚及海外代理出口一律返回 'global'。
+ */
+export function resolveEdgeRegionHint(request) {
+  const country = String(
+    (request && request.cf && request.cf.country)
+      || (request && request.headers && request.headers.get('cf-ipcountry'))
+      || ''
+  ).trim().toUpperCase();
+  return country === 'CN' ? 'cn' : 'global';
+}
+
+/**
+ * 判定本次下载请求是否应尝试 CNB 中国大陆条件 302 跳转：
+ * - 仅对 .exe/.zip 大文件开启，小文件 SHA256SUMS.txt 与 .sig 恒走 CF Edge Cache 200 直吐（保老客户端 3.5s 验签稳健）；
+ * - 仅读取 Cloudflare 无状态国家码（零 IP 读取、零落盘）；支持 ?origin=github / ?mirror=cf 排障逃生口。
+ */
+export function shouldAttemptCnbRedirect(request, parsed, cnbConfig) {
+  if (!cnbConfig || !cnbConfig.enabled || !parsed || !parsed.isBinary) {
+    return false;
+  }
+  try {
+    const reqUrl = new URL(request.url);
+    const originParam = (reqUrl.searchParams.get('origin') || '').trim().toLowerCase();
+    const mirrorParam = (reqUrl.searchParams.get('mirror') || '').trim().toLowerCase();
+    if (originParam === 'github' || mirrorParam === 'cf') {
+      return false;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return resolveEdgeRegionHint(request) === 'cn';
+}
+
+function getCnbProbeCacheRequest(repo, tag, fileName) {
+  return new Request(
+    `https://${DOWNLOAD_MIRROR_HOST}/__internal/cnb-probe/${encodeURIComponent(repo)}/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
+  );
+}
+
+const UNTRUSTED_CNB_REDIRECT_PATH_RE = /(?:^|\/)(?:login|auth|signin|sign-in|sso|oauth|captcha|waf|challenge|forbidden|error)(?:\/|$|\?)|\.x?html?$/i;
+
+/**
+ * 校验 CNB 探活 301/302/307/308 Location 是否归属可信 CNB / 腾讯云对象存储下载域，
+ * 严防跳转至 /login、/auth 或风控 HTML 页面导致误判假阳性并污染 24h Edge Cache。
+ */
+export function isTrustedCnbProbeLocation(location) {
+  const raw = String(location || '').trim();
+  if (!raw || raw.length > 2048) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isTrustedHost =
+    host === 'cnb.cool'
+    || host.endsWith('.cnb.cool')
+    || host.endsWith('.myqcloud.com')
+    || host.endsWith('.tencentcos.cn');
+  if (!isTrustedHost) {
+    return false;
+  }
+  const pathLower = parsed.pathname.toLowerCase();
+  if (UNTRUSTED_CNB_REDIRECT_PATH_RE.test(pathLower)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 带 Edge Cache 记忆的 CNB 资产探活：
+ * - 热命中 0ms 直接决策，避免拖垮在野老版本客户端 2.5s 探测窗口；
+ * - 200 要求非 HTML 且（若携带 content-length）必须 > 0；301/302/307/308 要求 Location 归属可信 CNB/COS 下载域（排除 /login /auth / HTML 跳转）；
+ * - 命中记录 24h hit 缓存，返回 404 时记录 60s miss 负缓存，超时/5xx/假阳性不缓存并无缝回退 CF 流式代理。
+ */
+async function probeCnbAssetAvailable(cnbUrl, repo, tag, fileName, timeoutMs, ctx, fetchImpl, edgeCache) {
+  const cacheReq = edgeCache ? getCnbProbeCacheRequest(repo, tag, fileName) : null;
+  if (edgeCache && cacheReq) {
+    try {
+      const cached = await edgeCache.match(cacheReq);
+      if (cached) {
+        const verdict = (await cached.text()).trim();
+        if (verdict === 'hit') return true;
+        if (verdict === 'miss') return false;
+      }
+    } catch {
+      // ignore cache read error
+    }
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let resp;
+  try {
+    resp = await fetchImpl(cnbUrl, {
+      method: 'HEAD',
+      headers: {
+        'user-agent': 'Tools3000-Download-Mirror-Probe/1.0',
+        accept: '*/*',
+      },
+      redirect: 'manual',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  const contentType = String((resp.headers && resp.headers.get('content-type')) || '').toLowerCase();
+  const location = String((resp.headers && resp.headers.get('location')) || '').trim();
+  const rawContentLength = resp.headers ? resp.headers.get('content-length') : null;
+  let hasPositiveLength = true;
+  if (rawContentLength !== null && String(rawContentLength).trim() !== '') {
+    const parsedLength = Number.parseInt(String(rawContentLength).trim(), 10);
+    hasPositiveLength = Number.isFinite(parsedLength) && parsedLength > 0;
+  }
+
+  const isNonHtml200 =
+    resp.status === 200
+    && !contentType.includes('text/html')
+    && !contentType.includes('application/xhtml+xml')
+    && hasPositiveLength;
+  const isTrustedRedirect =
+    (resp.status === 301 || resp.status === 302 || resp.status === 307 || resp.status === 308)
+    && isTrustedCnbProbeLocation(location);
+  const isHit = isNonHtml200 || isTrustedRedirect;
+
+  if (edgeCache && cacheReq && (isHit || resp.status === 404)) {
+    const ttl = isHit ? CNB_PROBE_HIT_TTL_SEC : CNB_PROBE_MISS_TTL_SEC;
+    const cacheResp = new Response(isHit ? 'hit' : 'miss', {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': `public, max-age=${ttl}`,
+      },
+    });
+    const putPromise = edgeCache.put(cacheReq, cacheResp).catch(() => undefined);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(putPromise);
+    } else {
+      await putPromise;
+    }
+  }
+  return isHit;
+}
 
 /**
  * 严格解析并白名单校验下载加速镜像路径：仅放行本仓库官方发布资产
@@ -276,10 +456,17 @@ export function parseDownloadMirrorRequest(pathname, owner = DEFAULT_OWNER, repo
 }
 
 /**
- * 在 Cloudflare 边缘节点以零内存流式方式代理本仓库官方 Release 资产，
+ * 在 Cloudflare 边缘节点以零内存流式方式代理本仓库官方 Release 资产（并支持中国大陆大文件条件 302 跳转至 CNB），
  * 支持 HEAD 竞速探测、Range 断点续传、Edge Cache 热命中与零 IP 隐私契约。
  */
-export async function handleReleaseAssetMirror(request, pathname, env, ctx, fetchImpl = fetch) {
+export async function handleReleaseAssetMirror(
+  request,
+  pathname,
+  env,
+  ctx,
+  fetchImpl = fetch,
+  edgeCacheOverride = undefined
+) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return jsonResponse({ ok: false, error: 'method_not_allowed' }, 405, { allow: 'GET, HEAD, OPTIONS' });
   }
@@ -288,6 +475,38 @@ export async function handleReleaseAssetMirror(request, pathname, env, ctx, fetc
   const parsed = parseDownloadMirrorRequest(pathname, owner, repo);
   if (!parsed) {
     return jsonResponse({ ok: false, error: 'not_found' }, 404);
+  }
+
+  // 中国大陆 .exe/.zip 大文件条件 302 至官方 CNB 腾讯镜像（带 Edge Cache 探活，未命中无缝回退 CF 流式代理）
+  const cnbConfig = resolveCnbMirrorConfig(env);
+  if (shouldAttemptCnbRedirect(request, parsed, cnbConfig)) {
+    const cnbUrl = `https://cnb.cool/${cnbConfig.repo}/-/releases/download/${parsed.tag}/${parsed.fileName}`;
+    const edgeCache = edgeCacheOverride !== undefined
+      ? edgeCacheOverride
+      : (typeof caches !== 'undefined' ? caches.default : null);
+    const available = await probeCnbAssetAvailable(
+      cnbUrl,
+      cnbConfig.repo,
+      parsed.tag,
+      parsed.fileName,
+      cnbConfig.probeTimeoutMs,
+      ctx,
+      fetchImpl,
+      edgeCache
+    );
+    if (available) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: cnbUrl,
+          'cache-control': 'private, no-store',
+          vary: 'CF-IPCountry',
+          'x-content-type-options': 'nosniff',
+          'x-tools3000-mirror': 'cnb-cn-redirect',
+          'x-tools3000-zero-pii': 'true',
+        },
+      });
+    }
   }
 
   const rawRange = (request.headers.get('range') || '').trim();
@@ -389,6 +608,46 @@ export function getUtcCalendarBuckets(now = new Date()) {
   return { day: dayStr, week: weekStr, month: monthStr };
 }
 
+export function isStatsWriteEnabled(env) {
+  if (!env || env.STATS_WRITE_ENABLED === undefined || env.STATS_WRITE_ENABLED === null) {
+    return true;
+  }
+  if (env.STATS_WRITE_ENABLED === false) {
+    return false;
+  }
+  const normalized = String(env.STATS_WRITE_ENABLED).trim().toLowerCase();
+  return normalized !== 'false' && normalized !== '0';
+}
+
+const MAX_STAT_MINOR_VERSION = 99;
+const MAX_STAT_PATCH_VERSION = 299;
+const MAX_STAT_PRERELEASE_NUM = 99;
+
+function parsePlausibleStatSemVer(raw) {
+  const cleaned = parsePlausibleSemVer(raw);
+  if (!cleaned) return '';
+  const [core, pre] = cleaned.split('-');
+  const [majorStr, minorStr, patchStr] = core.split('.');
+  const major = Number.parseInt(majorStr, 10);
+  const minor = Number.parseInt(minorStr, 10);
+  const patch = Number.parseInt(patchStr, 10);
+  if (
+    !Number.isFinite(major) || major < 0 || major > MAX_PLAUSIBLE_MAJOR_VERSION ||
+    !Number.isFinite(minor) || minor < 0 || minor > MAX_STAT_MINOR_VERSION ||
+    !Number.isFinite(patch) || patch < 0 || patch > MAX_STAT_PATCH_VERSION
+  ) {
+    return '';
+  }
+  if (pre) {
+    const preNumStr = pre.split('.')[1];
+    const preNum = Number.parseInt(preNumStr, 10);
+    if (!Number.isFinite(preNum) || preNum < 0 || preNum > MAX_STAT_PRERELEASE_NUM) {
+      return '';
+    }
+  }
+  return cleaned;
+}
+
 /**
  * 校验 Slot 1 白名单查询参数并生成精确的单维计数器增减集合（零 PII、零迁移对存储）。
  * - d/w/m 任一为 1 时：与历史口径完全一致，decrements 恒为空数组。
@@ -404,8 +663,8 @@ export function extractStatMutations(searchParams, now = new Date()) {
     return { increments: [], decrements: [] };
   }
 
-  // 强制要求合法且可信的 SemVer，阻断盲目爬虫或垃圾版本污染
-  const rawVer = parsePlausibleSemVer(searchParams.get('v'));
+  // 强制要求合法且可信的 SemVer（含段长与上界约束），阻断盲目爬虫或垃圾版本膨胀 D1 行数
+  const rawVer = parsePlausibleStatSemVer(searchParams.get('v'));
   if (!rawVer) {
     return { increments: [], decrements: [] };
   }
@@ -458,7 +717,7 @@ export function extractStatMutations(searchParams, now = new Date()) {
   // 同 UTC 日内升级版本无状态净迁移分支 (d=0 && w=0 && m=0 && vu=1)
   const rawPrevParam = searchParams.get('pv');
   if (rawPrevParam !== null && rawPrevParam.trim() !== '') {
-    const prevVer = parsePlausibleSemVer(rawPrevParam);
+    const prevVer = parsePlausibleStatSemVer(rawPrevParam);
     // 非法 pv 或与当前版本相同一律整包拒绝，防止伪造或重放虚增 ver_day
     if (!prevVer || prevVer === rawVer) {
       return { increments: [], decrements: [] };
@@ -647,19 +906,44 @@ export function extractPrefIncrements(searchParams, now = new Date()) {
 }
 
 /**
- * Constant-time string comparison for admin stats token verification.
+ * Constant-time SHA-256 digest comparison (eliminates length-leak timing side channel).
+ */
+export async function timingSafeEqualSha256(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const enc = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let equalDigests = false;
+  if (typeof crypto.subtle.timingSafeEqual === 'function') {
+    equalDigests = crypto.subtle.timingSafeEqual(bytesA, bytesB);
+  } else {
+    let diff = 0;
+    for (let i = 0; i < 32; i++) {
+      diff |= bytesA[i] ^ bytesB[i];
+    }
+    equalDigests = diff === 0;
+  }
+  return equalDigests && a.length > 0 && b.length > 0;
+}
+
+/**
+ * Constant-time string comparison for sync callers (zero length-leak early return).
  */
 export function timingSafeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const enc = new TextEncoder();
   const ab = enc.encode(a);
   const bb = enc.encode(b);
-  if (ab.length === 0 || ab.length !== bb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < ab.length; i++) {
-    diff |= ab[i] ^ bb[i];
+  const maxLen = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (ab[i] || 0) ^ (bb[i] || 0);
   }
-  return diff === 0;
+  return diff === 0 && ab.length > 0 && bb.length > 0;
 }
 
 function escapeHtml(s) {
@@ -1850,7 +2134,7 @@ export async function resolveLatestResponseWithPolicy(searchParams, env, ctx, op
 }
 
 export async function handleAdminRefreshRelease(request, url, env, ctx, fetchImpl = fetch) {
-  const auth = isAuthorizedStatsRequest(request, url, env);
+  const auth = await isAuthorizedStatsRequest(request, url, env, { allowQueryToken: false });
   if (!auth.ok) {
     return jsonResponse({ ok: false, error: auth.message }, auth.status);
   }
@@ -1909,15 +2193,15 @@ export async function handleAdminRefreshRelease(request, url, env, ctx, fetchImp
   }, 200);
 }
 
-function isAuthorizedStatsRequest(request, url, env) {
+async function isAuthorizedStatsRequest(request, url, env, { allowQueryToken = false } = {}) {
   const expected = env.STATS_TOKEN || '';
   if (!expected) return { ok: false, status: 503, message: 'STATS_TOKEN secret not configured' };
 
   const authHeader = request.headers.get('authorization') || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const queryToken = url.searchParams.get('token') || '';
+  const queryToken = allowQueryToken ? (url.searchParams.get('token') || '') : '';
   const provided = bearer || queryToken;
-  if (!timingSafeEqualStr(provided, expected)) {
+  if (!(await timingSafeEqualSha256(provided, expected))) {
     return { ok: false, status: 401, message: 'Unauthorized' };
   }
   return { ok: true, status: 200, message: '' };
@@ -2104,7 +2388,7 @@ export async function verifyGitHubWebhookSignature(secret, rawBytes, signatureHe
   for (let i = 0; i < sigBytes.length; i++) {
     expectedHex += sigBytes[i].toString(16).padStart(2, '0');
   }
-  return timingSafeEqualStr(expectedHex, match[1].toLowerCase());
+  return await timingSafeEqualSha256(expectedHex, match[1].toLowerCase());
 }
 
 export async function verifyFeedbackPow(challenge, nonce, nowSec = Math.floor(Date.now() / 1000)) {
@@ -3030,7 +3314,7 @@ async function handleFeedbackSubmit(request, env, ctx) {
   const now = new Date();
   const nowSec = Math.floor(now.getTime() / 1000);
 
-  // 2. Lightweight SHA-256 PoW verification
+  // 2. Lightweight stateless SHA-256 PoW verification (zero D1 operations)
   const powChallenge = request.headers.get('x-tools3000-pow-challenge') || '';
   const powNonce = request.headers.get('x-tools3000-pow-nonce') || '';
   const powCheck = await verifyFeedbackPow(powChallenge, powNonce, nowSec);
@@ -3038,11 +3322,58 @@ async function handleFeedbackSubmit(request, env, ctx) {
     return jsonResponse({ ok: false, error: 'invalid_pow' }, 400);
   }
 
-  // 3. D1 replay guard & global zero-IP rate limits
   if (!env.STATS_DB) {
     return jsonResponse({ ok: false, error: 'storage_unavailable' }, 503);
   }
 
+  // 3. Payload size check & strict JSON + image magic/structure validation BEFORE touching D1
+  const contentLenHeader = request.headers.get('content-length');
+  if (contentLenHeader) {
+    const declaredLen = Number.parseInt(contentLenHeader, 10);
+    if (Number.isFinite(declaredLen) && declaredLen > FEEDBACK_MAX_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+    }
+  }
+
+  let rawText = '';
+  try {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > FEEDBACK_MAX_BODY_BYTES) {
+      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
+    }
+    rawText = new TextDecoder('utf-8').decode(buf);
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_body' }, 400);
+  }
+
+  let parsedBody = null;
+  try {
+    parsedBody = JSON.parse(rawText);
+  } catch {
+    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
+  }
+
+  const validated = validateAndNormalizeFeedbackPayload(parsedBody);
+  if (!validated.ok) {
+    return jsonResponse({ ok: false, error: validated.error }, validated.status);
+  }
+  const normalized = validated.data;
+
+  // 3.5 Compute SHA-256 on sanitized media bytes & check D1 blocked-hash blacklist (read-only, zero D1 writes)
+  if (normalized.screenshots.length > 0) {
+    const mediaHashes = [];
+    for (const shot of normalized.screenshots) {
+      const hashHex = await sha256HexBytes(shot.bytes);
+      shot.sha256 = hashHex;
+      mediaHashes.push(hashHex);
+    }
+    const isBlocked = await hasAnyBlockedAssetHash(env.STATS_DB, mediaHashes);
+    if (isBlocked) {
+      return jsonResponse({ ok: false, error: 'asset_hash_blocked' }, 403);
+    }
+  }
+
+  // 4. D1 replay guard & global zero-IP rate limits (executed only after payload validation succeeds)
   const hourLimit = Math.max(
     1,
     Number.parseInt(String(env.FEEDBACK_RATE_LIMIT_HOUR || FEEDBACK_RATE_LIMIT_HOUR_DEFAULT), 10) ||
@@ -3094,53 +3425,6 @@ async function handleFeedbackSubmit(request, env, ctx) {
     }
   } catch {
     return jsonResponse({ ok: false, error: 'storage_error' }, 503);
-  }
-
-  // 4. Payload size check & strict JSON + image magic byte validation
-  const contentLenHeader = request.headers.get('content-length');
-  if (contentLenHeader) {
-    const declaredLen = Number.parseInt(contentLenHeader, 10);
-    if (Number.isFinite(declaredLen) && declaredLen > FEEDBACK_MAX_BODY_BYTES) {
-      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
-    }
-  }
-
-  let rawText = '';
-  try {
-    const buf = await request.arrayBuffer();
-    if (buf.byteLength > FEEDBACK_MAX_BODY_BYTES) {
-      return jsonResponse({ ok: false, error: 'payload_too_large' }, 413);
-    }
-    rawText = new TextDecoder('utf-8').decode(buf);
-  } catch {
-    return jsonResponse({ ok: false, error: 'invalid_body' }, 400);
-  }
-
-  let parsedBody = null;
-  try {
-    parsedBody = JSON.parse(rawText);
-  } catch {
-    return jsonResponse({ ok: false, error: 'invalid_json' }, 400);
-  }
-
-  const validated = validateAndNormalizeFeedbackPayload(parsedBody);
-  if (!validated.ok) {
-    return jsonResponse({ ok: false, error: validated.error }, validated.status);
-  }
-  const normalized = validated.data;
-
-  // 4.5 Compute SHA-256 on sanitized media bytes & check D1 blocked-hash blacklist
-  if (normalized.screenshots.length > 0) {
-    const mediaHashes = [];
-    for (const shot of normalized.screenshots) {
-      const hashHex = await sha256HexBytes(shot.bytes);
-      shot.sha256 = hashHex;
-      mediaHashes.push(hashHex);
-    }
-    const isBlocked = await hasAnyBlockedAssetHash(env.STATS_DB, mediaHashes);
-    if (isBlocked) {
-      return jsonResponse({ ok: false, error: 'asset_hash_blocked' }, 403);
-    }
   }
 
   // 5. Increment global hour/day rate buckets after payload passes validation
@@ -3292,7 +3576,7 @@ async function handleFeedbackAdminPurge(request, env) {
   }
   const authHeader = request.headers.get('authorization') || '';
   const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (!timingSafeEqualStr(provided, adminToken)) {
+  if (!(await timingSafeEqualSha256(provided, adminToken))) {
     return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
   }
   if (!env.STATS_DB) {
@@ -3799,7 +4083,10 @@ async function handleFeedbackWatchGet(request, pathname, env, ctx) {
 
 export const FEEDBACK_STATUS_MAX_IDS = 20;
 export const FEEDBACK_STATUS_CACHE_TTL_SEC = 300;
+export const FEEDBACK_STATUS_NEGATIVE_CACHE_TTL_SEC = 60;
 export const FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC = 10;
+export const FEEDBACK_STATUS_FRESH_COOLDOWN_SEC = 10;
+export const FEEDBACK_STATUS_MAX_FRESH_IDS = 5;
 const FEEDBACK_STATUS_REPLY_MAX_CHARS = 280;
 const FEEDBACK_STATUS_ID_RE = /^[1-9]\d{0,6}$/;
 const FEEDBACK_MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -3921,10 +4208,11 @@ export function pickLatestHumanReply(comments, ownerLogin = DEFAULT_OWNER) {
 }
 
 /**
- * 零 PII 只读反馈进度批量查询：按公开 Issue 编号聚合作者回复与关闭状态，
- * 默认走 5 分钟主边缘缓存；当客户端携带 `?fresh=1` 或 `Cache-Control: no-cache`
- * 触发手动实时刷新时，绕过 300s 主缓存并启用独立 10 秒防刷微缓存保护 GitHub Token，
- * 穿透拉取后将最新状态同步回写覆盖主 300s 缓存键。
+ * 零 PII 只读反馈进度批量查询：按单 Issue 独立缓存键聚合作者回复与关闭状态，
+ * 默认走 300s 单 Issue 边缘缓存（404/410 负缓存 60s），仅对缓存未命中 ID 回源 GitHub；
+ * 当客户端携带 `?fresh=1` 或 `Cache-Control: no-cache` 且 `ids.length <= 5` 时，
+ * 绕过 300s 主缓存并启用单 Issue 10 秒防刷冷却微缓存保护 GitHub 配额，回源后同步覆盖主缓存；
+ * 若 `ids.length > 5` 仍请求 `fresh`，则自动退回主缓存防止组合枚举耗尽配额。
  */
 export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl = fetch) {
   const ids = parseFeedbackStatusIds(url.searchParams.get('ids') || '');
@@ -3936,30 +4224,39 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
 
   const freshParam = (url.searchParams.get('fresh') || '').trim().toLowerCase();
   const reqCacheControl = (request.headers.get('cache-control') || '').toLowerCase();
-  const wantFresh = freshParam === '1'
+  const wantFreshRaw = freshParam === '1'
     || freshParam === 'true'
     || /\bno-cache\b/.test(reqCacheControl);
+  const allowFreshBypass = wantFreshRaw && ids.length <= FEEDBACK_STATUS_MAX_FRESH_IDS;
 
-  const normalizedKey = ids.join(',');
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
-  const mainCacheReq = edgeCache
-    ? new Request(`https://api.tools3000.org/__internal/feedback-status-v1?ids=${normalizedKey}`)
-    : null;
-  const freshCacheReq = edgeCache
-    ? new Request(`https://api.tools3000.org/__internal/feedback-status-fresh-v1?ids=${normalizedKey}`)
-    : null;
+  const makeIssueCacheReq = (id) => new Request(`https://api.tools3000.org/__internal/feedback-issue-v1/${id}`);
+  const makeIssueFreshCacheReq = (id) => new Request(`https://api.tools3000.org/__internal/feedback-issue-fresh-v1/${id}`);
+
+  const items = {};
+  const missedIds = [];
 
   if (edgeCache) {
-    const readCacheReq = wantFresh ? freshCacheReq : mainCacheReq;
-    if (readCacheReq) {
-      const hit = await edgeCache.match(readCacheReq);
-      if (hit) {
-        if (request.method === 'HEAD') {
-          return new Response(null, { status: hit.status, headers: hit.headers });
+    await Promise.all(ids.map(async (id) => {
+      const readReq = allowFreshBypass ? makeIssueFreshCacheReq(id) : makeIssueCacheReq(id);
+      try {
+        const hit = await edgeCache.match(readReq);
+        if (hit) {
+          const cached = await hit.json();
+          if (cached && typeof cached === 'object') {
+            if (cached.found && cached.item && typeof cached.item === 'object') {
+              items[String(id)] = cached.item;
+            }
+            return;
+          }
         }
-        return hit;
+      } catch {
+        // 缓存读取异常时回退拉取上游
       }
-    }
+      missedIds.push(id);
+    }));
+  } else {
+    missedIds.push(...ids);
   }
 
   const owner = (env && env.GITHUB_OWNER) || DEFAULT_OWNER;
@@ -3974,9 +4271,9 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
     ghHeaders.Authorization = `Bearer ${token}`;
   }
 
-  const items = {};
   let upstreamFailures = 0;
   let rateLimited = false;
+  const fetchedEntries = [];
   const concurrency = 4;
 
   const fetchSingleIssue = async (issueNumber) => {
@@ -3992,6 +4289,12 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
     }
 
     if (issueResp.status === 404 || issueResp.status === 410) {
+      fetchedEntries.push({
+        id: issueNumber,
+        found: false,
+        item: null,
+        ttl: FEEDBACK_STATUS_NEGATIVE_CACHE_TTL_SEC,
+      });
       return;
     }
     if (issueResp.status === 403 || issueResp.status === 429) {
@@ -4012,8 +4315,14 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
       return;
     }
 
-    // 严格忽略 Pull Request，仅聚合真实 Issue
+    // 严格忽略 Pull Request，仅聚合真实 Issue（同样负缓存 60s）
     if (!issue || typeof issue !== 'object' || issue.pull_request) {
+      fetchedEntries.push({
+        id: issueNumber,
+        found: false,
+        item: null,
+        ttl: FEEDBACK_STATUS_NEGATIVE_CACHE_TTL_SEC,
+      });
       return;
     }
 
@@ -4049,7 +4358,7 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
         .slice(0, 12)
       : [];
 
-    items[String(issueNumber)] = {
+    const itemObj = {
       issueNumber,
       state: issue.state === 'closed' ? 'closed' : 'open',
       stateReason: typeof issue.state_reason === 'string' ? issue.state_reason : '',
@@ -4063,14 +4372,21 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
       latestReplyBody: latestReply ? latestReply.body : '',
       latestReplyAt: latestReply ? latestReply.createdAt : '',
     };
+    items[String(issueNumber)] = itemObj;
+    fetchedEntries.push({
+      id: issueNumber,
+      found: true,
+      item: itemObj,
+      ttl: FEEDBACK_STATUS_CACHE_TTL_SEC,
+    });
   };
 
-  for (let i = 0; i < ids.length; i += concurrency) {
-    const batch = ids.slice(i, i + concurrency);
+  for (let i = 0; i < missedIds.length; i += concurrency) {
+    const batch = missedIds.slice(i, i + concurrency);
     await Promise.all(batch.map((id) => fetchSingleIssue(id)));
   }
 
-  if (Object.keys(items).length === 0 && upstreamFailures >= ids.length) {
+  if (Object.keys(items).length === 0 && missedIds.length > 0 && upstreamFailures >= missedIds.length) {
     return jsonResponse(
       { ok: false, error: rateLimited ? 'github_upstream_rate_limited' : 'github_upstream_unavailable' },
       503,
@@ -4078,38 +4394,36 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
     );
   }
 
-  const checkedAt = new Date().toISOString();
-  const buildStatusResponse = (ttlSec) => {
-    const payload = {
-      ok: true,
-      items,
-      checkedAt,
-      cacheTtlSeconds: ttlSec,
-    };
-    const headers = {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': `public, max-age=${ttlSec}`,
-      'access-control-allow-origin': '*',
-      'x-tools3000-zero-pii': 'true',
-    };
-    return {
-      headers,
-      response: new Response(JSON.stringify(payload), { status: 200, headers }),
-    };
-  };
-
-  const mainEntry = buildStatusResponse(FEEDBACK_STATUS_CACHE_TTL_SEC);
-  const freshEntry = wantFresh
-    ? buildStatusResponse(FEEDBACK_STATUS_FRESH_CACHE_TTL_SEC)
-    : null;
-
-  if (edgeCache && upstreamFailures === 0) {
+  if (edgeCache && fetchedEntries.length > 0) {
     const putTasks = [];
-    if (mainCacheReq) {
-      putTasks.push(edgeCache.put(mainCacheReq, mainEntry.response.clone()).catch(() => undefined));
-    }
-    if (wantFresh && freshCacheReq && freshEntry) {
-      putTasks.push(edgeCache.put(freshCacheReq, freshEntry.response.clone()).catch(() => undefined));
+    for (const entry of fetchedEntries) {
+      const bodyStr = JSON.stringify({ found: entry.found, item: entry.item });
+      putTasks.push(
+        edgeCache.put(
+          makeIssueCacheReq(entry.id),
+          new Response(bodyStr, {
+            status: 200,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': `public, max-age=${entry.ttl}`,
+            },
+          })
+        ).catch(() => undefined)
+      );
+      if (allowFreshBypass) {
+        putTasks.push(
+          edgeCache.put(
+            makeIssueFreshCacheReq(entry.id),
+            new Response(bodyStr, {
+              status: 200,
+              headers: {
+                'content-type': 'application/json; charset=utf-8',
+                'cache-control': `public, max-age=${FEEDBACK_STATUS_FRESH_COOLDOWN_SEC}`,
+              },
+            })
+          ).catch(() => undefined)
+        );
+      }
     }
     if (putTasks.length > 0) {
       const allPuts = Promise.all(putTasks);
@@ -4119,11 +4433,26 @@ export async function handleFeedbackStatusGet(request, url, env, ctx, fetchImpl 
     }
   }
 
-  const activeEntry = freshEntry || mainEntry;
+  const checkedAt = new Date().toISOString();
+  const activeTtlSec = allowFreshBypass
+    ? FEEDBACK_STATUS_FRESH_COOLDOWN_SEC
+    : FEEDBACK_STATUS_CACHE_TTL_SEC;
+  const payload = {
+    ok: true,
+    items,
+    checkedAt,
+    cacheTtlSeconds: activeTtlSec,
+  };
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': `public, max-age=${activeTtlSec}`,
+    'access-control-allow-origin': '*',
+    'x-tools3000-zero-pii': 'true',
+  };
   if (request.method === 'HEAD') {
-    return new Response(null, { status: 200, headers: activeEntry.headers });
+    return new Response(null, { status: 200, headers });
   }
-  return activeEntry.response;
+  return new Response(JSON.stringify(payload), { status: 200, headers });
 }
 
 /**
@@ -4172,10 +4501,12 @@ export default {
     // 专属下载加速域 (dl.tools3000.org) 严格与 API/统计/反馈路由物理隔离
     if (hostname === DOWNLOAD_MIRROR_HOST) {
       if (pathname === '/' || pathname === '/v1/health') {
+        const cnbConfig = resolveCnbMirrorConfig(env);
         return jsonResponse({
           ok: true,
           service: 'tools3000-download-mirror',
-          mode: 'cf-worker-stream',
+          mode: cnbConfig.enabled ? 'cnb-cn-redirect+cf-worker-stream' : 'cf-worker-stream',
+          cnb_redirect_enabled: cnbConfig.enabled,
           homepage: 'https://tools3000.org',
           zero_pii: true,
         }, 200, {
@@ -4287,9 +4618,11 @@ export default {
     if (pathname === '/v1/latest') {
       const now = new Date();
       const buckets = getUtcCalendarBuckets(now);
-      const mutations = extractStatMutations(url.searchParams, now);
-      if ((mutations.increments.length > 0 || mutations.decrements.length > 0) && env.STATS_DB) {
-        ctx.waitUntil(applyStatMutationsInD1(env.STATS_DB, mutations).catch(() => undefined));
+      if (isStatsWriteEnabled(env)) {
+        const mutations = extractStatMutations(url.searchParams, now);
+        if ((mutations.increments.length > 0 || mutations.decrements.length > 0) && env.STATS_DB) {
+          ctx.waitUntil(applyStatMutationsInD1(env.STATS_DB, mutations).catch(() => undefined));
+        }
       }
 
       const payloadText = await resolveLatestResponseWithPolicy(url.searchParams, env, ctx);
@@ -4298,15 +4631,18 @@ export default {
       }
       return jsonResponse(payloadText, 200, {
         'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
+        'x-tools3000-region-hint': resolveEdgeRegionHint(request),
       });
     }
 
     if (pathname === '/v1/env') {
       const now = new Date();
       const buckets = getUtcCalendarBuckets(now);
-      const incrementKeys = extractEnvIncrements(url.searchParams, now);
-      if (incrementKeys.length > 0 && env.STATS_DB) {
-        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      if (isStatsWriteEnabled(env)) {
+        const incrementKeys = extractEnvIncrements(url.searchParams, now);
+        if (incrementKeys.length > 0 && env.STATS_DB) {
+          ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+        }
       }
       return jsonResponse({ ok: true, slot: 'env', utc_month: buckets.month, zero_pii: true }, 200, {
         'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
@@ -4316,9 +4652,11 @@ export default {
     if (pathname === '/v1/mod') {
       const now = new Date();
       const buckets = getUtcCalendarBuckets(now);
-      const incrementKeys = extractModIncrements(url.searchParams, now);
-      if (incrementKeys.length > 0 && env.STATS_DB) {
-        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      if (isStatsWriteEnabled(env)) {
+        const incrementKeys = extractModIncrements(url.searchParams, now);
+        if (incrementKeys.length > 0 && env.STATS_DB) {
+          ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+        }
       }
       return jsonResponse({ ok: true, slot: 'mod', utc_month: buckets.month, zero_pii: true }, 200, {
         'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
@@ -4328,9 +4666,11 @@ export default {
     if (pathname === '/v1/pref') {
       const now = new Date();
       const buckets = getUtcCalendarBuckets(now);
-      const incrementKeys = extractPrefIncrements(url.searchParams, now);
-      if (incrementKeys.length > 0 && env.STATS_DB) {
-        ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+      if (isStatsWriteEnabled(env)) {
+        const incrementKeys = extractPrefIncrements(url.searchParams, now);
+        if (incrementKeys.length > 0 && env.STATS_DB) {
+          ctx.waitUntil(incrementCountersInD1(env.STATS_DB, incrementKeys).catch(() => undefined));
+        }
       }
       return jsonResponse({ ok: true, slot: 'pref', utc_month: buckets.month, zero_pii: true }, 200, {
         'x-tools3000-utc-buckets': `${buckets.day},${buckets.week},${buckets.month}`,
@@ -4399,7 +4739,9 @@ export default {
     }
 
     if (pathname === '/v1/stats' || pathname === '/stats') {
-      const auth = isAuthorizedStatsRequest(request, url, env);
+      const auth = await isAuthorizedStatsRequest(request, url, env, {
+        allowQueryToken: pathname === '/stats',
+      });
       if (!auth.ok) {
         return jsonResponse({ error: auth.message }, auth.status);
       }

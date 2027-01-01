@@ -209,6 +209,9 @@ test('SemVer prerelease whitelist, trusted URL validation, checksum builder, and
     '1.8.0-beta.1+meta',
     '21.0.0-beta.1',
     '99.0.0',
+    '01.8.0',
+    '1.08.0',
+    '1.8.0-beta.01',
     '../1.8.0-beta.1',
   ]) {
     assert.equal(parsePlausibleSemVer(bad), '', `Expected rejection for ${bad}`);

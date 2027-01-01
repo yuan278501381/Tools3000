@@ -11,6 +11,7 @@
 export const REPO_OWNER = 'yuan278501381';
 export const REPO_NAME = 'Tools3000';
 export const MIRROR_ORIGIN = 'https://dl.tools3000.org';
+export const CNB_MIRROR_ORIGIN = 'https://cnb.cool';
 
 /**
  * 受自动化管理的标准标签目录（颜色均为无 # 前缀的 6 位 Hex）
@@ -431,6 +432,15 @@ export function buildDownloadLinks(latestVersion) {
     releasePageUrl: clean
       ? `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/tag/${tag}`
       : `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest`,
+    cnbReleasePageUrl: clean
+      ? `${CNB_MIRROR_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/-/releases/tag/${tag}`
+      : `${CNB_MIRROR_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/-/releases`,
+    setupCnbUrl: clean
+      ? `${CNB_MIRROR_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/-/releases/download/${tag}/Tools3000-${tag}-Setup.exe`
+      : `${CNB_MIRROR_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/-/releases`,
+    portableCnbUrl: clean
+      ? `${CNB_MIRROR_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/-/releases/download/${tag}/Tools3000-${tag}-win-x64-portable.zip`
+      : `${CNB_MIRROR_ORIGIN}/${REPO_OWNER}/${REPO_NAME}/-/releases`,
     setupMirrorUrl: clean
       ? `${MIRROR_ORIGIN}/releases/${tag}/Tools3000-${tag}-Setup.exe`
       : `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest`,

@@ -1,0 +1,155 @@
+name: 'Sync Official Release to CNB China Mirror'
+
+# 将 GitHub 已发布的官方正式版 / 预发布版 4 件套原样零信任校验（Ed25519 + SHA-256）后同步至
+# 腾讯云 CNB (cnb.cool) 中国大陆官方镜像仓库，并执行公网无鉴权 Range 探活验收。
+# - CNB_TOKEN 全程仅托管于 GitHub Actions Secrets，绝不落地本机明文；
+# - 适用于补传历史版本（如 v1.7.25）或在发版期 CNB 临时维护后一键幂等补同步。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Official GitHub Release Tag to mirror (e.g. v1.7.25)'
+        required: true
+        type: string
+      cnb_repo:
+        description: 'Target CNB repository (owner/repo, strict allowlist)'
+        required: false
+        default: 'yuan278501381/Tools3000'
+        type: choice
+        options:
+          - 'yuan278501381/Tools3000'
+      make_latest:
+        description: 'Mark mirrored CNB release as Latest (ignored automatically for prerelease tags)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  sync-cnb-mirror:
+    name: Mirror ${{ inputs.tag }} -> CNB (${{ inputs.cnb_repo }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository (Scripts & Public Ed25519 Verifier)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Download Official GitHub Release Assets & Verify Ed25519 + SHA-256
+        id: fetch-and-verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="$(echo "$TARGET_TAG" | tr -d '[:space:]')"
+          if [[ ! "$TAG" =~ ^v[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}(-(alpha|beta|rc)\.[0-9]{1,3})?$ ]]; then
+            echo "[ERROR] Invalid release tag: '$TAG'" >&2
+            exit 1
+          fi
+
+          STAGE_DIR="$RUNNER_TEMP/cnb_mirror_${TAG}"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          echo "[INFO] Fetching GitHub Release metadata for ${GITHUB_REPO}@${TAG}..."
+          REL_JSON="$(gh api "repos/${GITHUB_REPO}/releases/tags/${TAG}")"
+          IS_DRAFT="$(echo "$REL_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(Boolean(d.draft));')"
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            echo "[ERROR] Refusing to mirror draft GitHub Release: $TAG" >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="$(echo "$REL_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(Boolean(d.prerelease));')"
+          REL_TITLE="$(echo "$REL_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.name || d.tag_name || "");')"
+          echo "$REL_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(String(d.body || ""));' > "$STAGE_DIR/release_notes.md"
+
+          echo "[INFO] Downloading release assets from GitHub Releases..."
+          gh release download "$TAG" --repo "$GITHUB_REPO" --dir "$STAGE_DIR" \
+            --pattern 'Tools3000-*.exe' \
+            --pattern 'Tools3000-*.zip' \
+            --pattern 'SHA256SUMS.txt' \
+            --pattern 'SHA256SUMS.txt.sig'
+
+          if [[ ! -f "$STAGE_DIR/SHA256SUMS.txt" || ! -f "$STAGE_DIR/SHA256SUMS.txt.sig" ]]; then
+            echo "[ERROR] Missing SHA256SUMS.txt or SHA256SUMS.txt.sig in GitHub Release $TAG" >&2
+            ls -la "$STAGE_DIR"
+            exit 1
+          fi
+
+          echo "[INFO] Running zero-trust Ed25519 + SHA-256 verification before mirroring to CNB..."
+          node scripts/sign-release-manifest.mjs verify \
+            --manifest "$STAGE_DIR/SHA256SUMS.txt" \
+            --sig "$STAGE_DIR/SHA256SUMS.txt.sig" \
+            --artifacts-dir "$STAGE_DIR"
+
+          echo "stage_dir=$STAGE_DIR" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$REL_TITLE" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "[OK] Verified official GitHub Release $TAG (prerelease=$IS_PRERELEASE)."
+
+      - name: Upload Verified Assets to CNB China Mirror & Run Public Range Probe
+        shell: bash
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ inputs.cnb_repo }}
+          STAGE_DIR: ${{ steps.fetch-and-verify.outputs.stage_dir }}
+          TARGET_TAG: ${{ steps.fetch-and-verify.outputs.tag }}
+          REL_TITLE: ${{ steps.fetch-and-verify.outputs.title }}
+          IS_PRERELEASE: ${{ steps.fetch-and-verify.outputs.is_prerelease }}
+          MAKE_LATEST: ${{ inputs.make_latest }}
+        run: |
+          set -euo pipefail
+          CLEAN_CNB_REPO="$(echo "$CNB_REPO" | tr -d '[:space:]')"
+          if [[ ! "$CLEAN_CNB_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "[ERROR] Invalid CNB repository format: '$CLEAN_CNB_REPO'" >&2
+            exit 1
+          fi
+          case "$CLEAN_CNB_REPO" in
+            yuan278501381/Tools3000|yuan278501381/tools3000) ;;
+            *)
+              echo "[ERROR] Refusing unauthorized CNB repository target: '$CLEAN_CNB_REPO'" >&2
+              exit 1
+              ;;
+          esac
+          ARGS=(
+            "scripts/upload-cnb-release.mjs"
+            "--require-token"
+            "--repo" "$CLEAN_CNB_REPO"
+            "--tag" "$TARGET_TAG"
+            "--title" "$REL_TITLE"
+            "--notes-file" "$STAGE_DIR/release_notes.md"
+            "--ttl" "0"
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            ARGS+=("--prerelease")
+          elif [[ "$MAKE_LATEST" != "true" ]]; then
+            ARGS+=("--no-latest")
+          fi
+
+          shopt -s nullglob
+          ASSETS=(
+            "$STAGE_DIR"/Tools3000-*.exe
+            "$STAGE_DIR"/Tools3000-*.zip
+            "$STAGE_DIR"/SHA256SUMS.txt
+            "$STAGE_DIR"/SHA256SUMS.txt.sig
+          )
+          if [[ ${#ASSETS[@]} -lt 3 ]]; then
+            echo "[ERROR] Expected at least 3 release files (package + SHA256SUMS.txt + .sig), found ${#ASSETS[@]}" >&2
+            exit 1
+          fi
+          for f in "${ASSETS[@]}"; do
+            ARGS+=("--asset" "$f")
+          done
+
+          node "${ARGS[@]}"

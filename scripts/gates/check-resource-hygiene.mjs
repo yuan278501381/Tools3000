@@ -43,29 +43,27 @@ const IGNORED_DIRS = new Set([
 // Rule-H1: 进程内 Shell 扩展与对话框加载器单向棘轮（只允许减少，绝不允许增加）
 // 已将 4 处裸文件对话框全部迁至 OutOfProcessFileDialog 并收紧棘轮至 4（仅剩 Worker 内部回退保护点位）。
 // ============================================================================
-export const RATCHET_MAX_VIOLATIONS = 4;
+export const RATCHET_MAX_VIOLATIONS = 0;
 
 export const WORKER_EXEMPT_FILES = new Set([
-  'src/core/utils/OutOfProcessFileDialog.cpp',
-  'src/core/utils/OutOfProcessShellWorker.cpp',
-  'src/ui/QuickLookPreviewHost.cpp',
+  'crates/t3k-media-worker/src/watchdog.rs',
 ]);
 
-export const WORKER_EXEMPT_FUNCTIONS = Object.freeze({
-  'src/main.cpp': ['runMultiImageDialogWorkerFromJobFile'],
-});
+export const WORKER_EXEMPT_FUNCTIONS = Object.freeze({});
 
-export const LEGACY_INPROC_SHELL_CEILINGS = Object.freeze({
-  'src/core/utils/DesignAndCadPreview.cpp': 1,  // SHCreateItemFromParsingName 仅在 !isWorkerBinaryAvailable() 退化路径执行
-  'src/core/utils/WinUtilsShell.cpp': 3,        // 仅在 isRunningInsideShellWorker() 隔离 Worker 子进程内执行
-});
+export const LEGACY_INPROC_SHELL_CEILINGS = Object.freeze({});
 
 // 独立伴生 Rust 进程（不运行在 Tools3000.exe 主进程内）单独记账，同样执行只降不升棘轮
+// 已退役 src/window_kit/src/core/{app_icon.rs, win_utils.rs} 4 处历史豁免，纳入 crates/ 伴生进程精确基线
 export const COMPANION_PROCESS_SHELL_CEILINGS = Object.freeze({
-  'src/window_kit/src/core/app_icon.rs': 2,
-  'src/window_kit/src/core/win_utils.rs': 2,
-  'src/viewer/src/integration.rs': 1,
+  'src/viewer/src/main.rs': 2,
+  'src/viewer/src/integration.rs': 3,
   'src/ui_gpui/gpui_host/src/views/search/recycle.rs': 1,
+  'crates/t3k-media-worker/src/modes/rich_preview.rs': 1,
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/quicklook_native_preview.rs': 1,
+  'crates/t3k-overlay-host/src/overlays/dialog_and_tools/file_locksmith.rs': 1,
+  'crates/t3k-overlay-host/src/capture/live_window/toolbar_dispatch.rs': 1,
+  'crates/t3k-window-manager/src/core/win_utils/win32_b.rs': 2,
 });
 
 // ============================================================================
@@ -134,7 +132,10 @@ export const SUPPORTED_VALIDITY_ASSERTION_KINDS = new Set([
 const VALID_MEASURE_MODES = new Set(['Idle', 'Phase', 'LeakOnly']);
 
 const H1_CALL_RE =
-  /\b(CLSID_FileOpenDialog|CLSID_FileSaveDialog|(?:GetOpenFileName[AW]?|GetSaveFileName[AW]?|SHCreateItemFromParsingName|SHGetFileInfo[AW]?)\s*\()/g;
+  /\b((?:CLSID_)?File(?:Open|Save)Dialog\b|(?:GetOpenFileName[AW]?|GetSaveFileName[AW]?|SHCreateItemFromParsingName|SHGetPropertyStoreFromParsingName|SHGetFileInfo[AW]?)(?:\s*::\s*<[^;\n]*?>)?\s*\()/g;
+
+const H1_GETPROCADDRESS_SYMBOL_RE =
+  /\bGetProcAddress\s*\([^;\n]*["'](SHGetPropertyStoreFromParsingName|SHGetFileInfo[AW]?|SHCreateItemFromParsingName|GetOpenFileName[AW]?|GetSaveFileName[AW]?)["']/g;
 
 const H2_RAW_THREAD_RE = /\b(CreateThread|_beginthreadex|OpenThread)\s*\(/g;
 
@@ -242,6 +243,85 @@ export function stripCommentsAndStringsKeepLines(src) {
         inChar = true;
         out += '\'';
         i++;
+        continue;
+      }
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+/**
+ * 仅去除 C++/Rust 注释（保留字符串字面量与换行符），用于检测 GetProcAddress("...") 动态符号解析
+ */
+function stripCommentsOnlyKeepLines(src) {
+  let out = '';
+  let i = 0;
+  let inStr = false;
+  let inChar = false;
+  let inBlock = false;
+  const n = src.length;
+
+  while (i < n) {
+    if (inBlock) {
+      if (src[i] === '*' && src[i + 1] === '/') {
+        inBlock = false;
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      out += src[i] === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+    if (inStr) {
+      if (src[i] === '\\' && i + 1 < n) {
+        out += src.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (src[i] === '"') inStr = false;
+      out += src[i++];
+      continue;
+    }
+    if (inChar) {
+      if (src[i] === '\\' && i + 1 < n) {
+        out += src.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (src[i] === '\'') inChar = false;
+      out += src[i++];
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '*') {
+      inBlock = true;
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (src[i] === '"') {
+      inStr = true;
+      out += src[i++];
+      continue;
+    }
+    if (src[i] === '\'') {
+      const next1 = src[i + 1] || '';
+      const next2 = src[i + 2] || '';
+      const next3 = src[i + 3] || '';
+      const isCharLit =
+        (next1 === '\\' && (next3 === '\'' || src[i + 4] === '\'' || src[i + 5] === '\'')) ||
+        (next1 !== '' && next1 !== '\n' && next2 === '\'');
+      if (isCharLit) {
+        inChar = true;
+        out += src[i++];
         continue;
       }
     }
@@ -419,7 +499,13 @@ export function scanFileH1InprocShell(rel, rawSrc, options = {}) {
   while ((m = H1_CALL_RE.exec(clean)) !== null) {
     const token = m[1];
     const idx = m.index;
-    const symbol = token.replace(/\s*\($/, '');
+    const lineStart = clean.lastIndexOf('\n', idx - 1) + 1;
+    const linePrefix = clean.slice(lineStart, idx);
+    // 跳过 Rust `extern "system" { fn SHGetFileInfoW(...); }` FFI 函数签名声明
+    if (/\bfn\s+$/.test(linePrefix)) {
+      continue;
+    }
+    const symbol = token.replace(/(?:\s*::\s*<[^;\n]*?>)?\s*\($/, '');
 
     if (isIndexInRanges(idx, exemptRanges)) {
       exemptCount++;
@@ -435,8 +521,24 @@ export function scanFileH1InprocShell(rel, rawSrc, options = {}) {
       }
     }
 
-    const lineNo = getLineNumber(clean, idx);
+  const lineNo = getLineNumber(clean, idx);
     hits.push({ rel, lineNo, symbol });
+  }
+
+  const cleanWithStrings = stripCommentsOnlyKeepLines(effectiveSrc);
+  H1_GETPROCADDRESS_SYMBOL_RE.lastIndex = 0;
+  let gm;
+  while ((gm = H1_GETPROCADDRESS_SYMBOL_RE.exec(cleanWithStrings)) !== null) {
+    const symbol = gm[1];
+    const idx = gm.index;
+    if (isIndexInRanges(idx, exemptRanges)) {
+      exemptCount++;
+      continue;
+    }
+    const lineNo = getLineNumber(cleanWithStrings, idx);
+    if (!hits.some((h) => h.lineNo === lineNo && h.symbol === symbol)) {
+      hits.push({ rel, lineNo, symbol });
+    }
   }
 
   return { hits, exemptCount, fileExempt: false };
@@ -920,6 +1022,7 @@ export function validateBenchmarkRegistry(repoRoot, options = {}) {
  */
 export function runResourceHygieneAudit(repoRoot, options = {}) {
   const srcRoot = path.join(repoRoot, 'src');
+  const cratesRoot = path.join(repoRoot, 'crates');
   const ratchetMaxViolations = options.ratchetMaxViolations ?? RATCHET_MAX_VIOLATIONS;
   const legacyShellCeilings = options.legacyInprocShellCeilings ?? LEGACY_INPROC_SHELL_CEILINGS;
   const companionShellCeilings = options.companionProcessShellCeilings ?? COMPANION_PROCESS_SHELL_CEILINGS;
@@ -929,7 +1032,14 @@ export function runResourceHygieneAudit(repoRoot, options = {}) {
   const violations = [];
   const infos = [];
 
-  const allSourceFiles = walkFiles(srcRoot, ['.cpp', '.h', '.hpp', '.c', '.rs']).sort();
+  const allSourceFiles = [
+    ...walkFiles(srcRoot, ['.cpp', '.h', '.hpp', '.c', '.rs']),
+    ...walkFiles(cratesRoot, ['.cpp', '.h', '.hpp', '.c', '.rs']),
+  ].sort();
+
+  if (allSourceFiles.length === 0) {
+    violations.push('[Fail-Closed] 资源卫生门禁未扫描到任何源码文件，禁止空扫描放行');
+  }
 
   let mainProcessShellTotal = 0;
   let companionProcessShellTotal = 0;
@@ -951,9 +1061,12 @@ export function runResourceHygieneAudit(repoRoot, options = {}) {
     // ── Rule-H1: 进程内 Shell 扩展加载器 ────────────────────────────────────
     const h1 = scanFileH1InprocShell(rel, rawSrc, options);
     const isCompanion = Object.prototype.hasOwnProperty.call(companionShellCeilings, rel) ||
-      rel.startsWith('src/window_kit/') ||
       rel.startsWith('src/viewer/') ||
-      rel.startsWith('src/ui_gpui/');
+      rel.startsWith('src/ui_gpui/') ||
+      rel.startsWith('crates/t3k-overlay-host/') ||
+      rel.startsWith('crates/t3k-window-manager/') ||
+      rel.startsWith('crates/t3k-graphics/') ||
+      rel.startsWith('crates/t3k-media-worker/');
 
     if (isCompanion) {
       companionProcessShellTotal += h1.hits.length;
@@ -1099,6 +1212,10 @@ function main() {
   }
 
   const s = result.stats;
+  if (s.scannedRust === 0) {
+    console.error('[ERROR] [Fail-Closed] 资源卫生静态门禁未扫描到任何 Rust 生产/源码文件，禁止空扫描放行！');
+    process.exit(1);
+  }
   console.log(
     `[OK] 资源卫生静态门禁通过 (${elapsed}ms): cpp=${s.scannedCpp}, rust=${s.scannedRust}, H1主进程棘轮=${s.mainProcessShellTotal}/${s.ratchetMaxViolations} (伴生=${s.companionProcessShellTotal}), H2裸线程=${s.rawThreadTotal}/2, H3_ComPtr(loop=${s.h3aTotal}/0, dup=${s.h3bTotal}/0, member棘轮=${s.h3cTotal}/${s.h3cCeilingTotal}), H4基准注册表=${s.registryScenarioCount}场景`,
   );

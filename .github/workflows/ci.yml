@@ -21,10 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -32,12 +32,25 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File ./scripts/verify-version.ps1
 
-      - name: Run 6 repository-wide native & 16-lang static quality gates
+      - name: Run repository-wide native & 16-lang static quality gates
         run: node scripts/gates/run-static-gates.mjs
 
-      - name: Run Update Worker telemetry contract unit tests
+      - name: Run Update Worker unit tests (all 3 suites via npm test)
         working-directory: infra/update-worker
-        run: node --test
+        run: npm test
+
+      - name: Run Scripts & CAT-TIA Node.js test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          test_files=(scripts/**/*.test.mjs tests/cat-tia/*.test.mjs)
+          if [ ${#test_files[@]} -eq 0 ]; then
+            echo "[ERROR] No *.test.mjs files matched under scripts/ or tests/cat-tia/." >&2
+            exit 1
+          fi
+          echo "[INFO] Running ${#test_files[@]} Node.js test suites..."
+          node --test "${test_files[@]}"
 
   rust-cli-and-mcp:
     name: Rust CLI, MCP Server & Cross-Arch Verification
@@ -52,13 +65,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Cargo registry and unified workspace artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Test & build tools3000-cli MCP server (-D warnings)
         shell: pwsh
@@ -91,11 +104,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cargo test --workspace failed (exit=$LASTEXITCODE)" }
           Write-Host "[OK] All unified Rust workspace test suites passed."
 
-      - name: Verify Windows ARM64 (aarch64-pc-windows-msvc) native compilation
+      - name: Verify Windows ARM64 (aarch64-pc-windows-msvc) native compilation & production features
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           rustup target add aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
           cargo build --release -p tools3000_cli --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli arm64 failed ($LASTEXITCODE)" }
           cargo check --workspace --target aarch64-pc-windows-msvc
-          Write-Host "[OK] Windows ARM64 build & check succeeded across entire unified workspace."
+          if ($LASTEXITCODE -ne 0) { throw "cargo check --workspace arm64 failed ($LASTEXITCODE)" }
+          cargo check -p t3k-app --no-default-features --features prod-namespace --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo check t3k-app arm64 prod-namespace failed ($LASTEXITCODE)" }
+          cargo check -p t3k-overlay-host --features prod-namespace --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo check t3k-overlay-host arm64 prod-namespace failed ($LASTEXITCODE)" }
+          cargo check -p t3k-media-worker --features prod-namespace --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo check t3k-media-worker arm64 prod-namespace failed ($LASTEXITCODE)" }
+          cargo check -p t3k-service --features prod-namespace --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo check t3k-service arm64 prod-namespace failed ($LASTEXITCODE)" }
+          Write-Host "[OK] Windows ARM64 build & production feature checks succeeded across unified workspace."

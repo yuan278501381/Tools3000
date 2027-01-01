@@ -3,6 +3,9 @@ main = "src/index.js"
 compatibility_date = "2026-10-01"
 workers_dev = false
 
+[limits]
+cpu_ms = 50
+
 # 显式关闭默认请求日志，贯彻零 IP / 零日志隐私承诺
 [observability]
 enabled = false
@@ -16,7 +19,9 @@ custom_domain = true
 pattern = "dl.tools3000.org"
 custom_domain = true
 
-# （可选）独立反馈附件沙箱自定义域：上线后取消注释，并同步配置下方 [vars].FEEDBACK_ASSET_ORIGIN
+# （可选）独立反馈附件沙箱自定义域：
+# 部署前请先在 Cloudflare 控制台确认 Zone `tools3000.org` 可自动签发 `feedback-media.tools3000.org` DNS 记录与 SSL 证书，
+# 确认无误后再取消注释下方 `[[routes]]` 与 `[vars].FEEDBACK_ASSET_ORIGIN` 并执行 `wrangler deploy`（未配置 DNS 时严禁开启，以免新 Issue 媒体链接 5xx/不可达）。
 # [[routes]]
 # pattern = "feedback-media.tools3000.org"
 # custom_domain = true
@@ -28,13 +33,19 @@ database_name = "tools3000-stats"
 database_id = "5f326b5c-709e-4e21-aca4-69a15786e623"
 migrations_dir = "migrations"
 
-# 官方国内高速下载加速域名（Workers 边缘流式回源 GitHub + Edge Cache；将来可零感知切换 R2/COS）
+# 官方国内高速下载加速域名（Workers 边缘流式回源 GitHub + Edge Cache；支持 CN 大文件条件 302 至 CNB）
 [vars]
+STATS_WRITE_ENABLED = "true"
 R2_PUBLIC_ORIGIN = "https://dl.tools3000.org"
+# 中国大陆 .exe/.zip 大文件条件 302 至官方 CNB 镜像（小文件 SHA256SUMS.txt/.sig 恒走 CF 200 直吐；海外流量 0 影响）
+# 一键回滚开关：设为 "false" 重部署即可在 10 秒内全网无损切回纯 Cloudflare 流式回源
+CNB_MIRROR_REPO = "yuan278501381/Tools3000"
+CNB_REDIRECT_ENABLED = "true"
 # （可选）独立反馈附件沙箱 Origin（建议 https://feedback-media.tools3000.org）
+# 启用前必须确认上方 `feedback-media.tools3000.org` 自定义域 DNS 与 SSL 证书已就绪，并同步取消注释上方 `[[routes]]` 后再执行 `wrangler deploy`；
 # 启用后：
 #   1) 新建 Issue 中的全部附件/播放页/脱敏日志链接统一指向该沙箱域；
 #   2) 沙箱域仅暴露 /v1/feedback/asset/* 与 /v1/feedback/watch/*，严禁访问主 API/统计/管理接口；
 #   3) 主 API 域收到附件/播放页请求时返回 308 Permanent Redirect 跳转至沙箱域，阻断同域连坐风险。
-# 留空时优雅回退 FEEDBACK_PUBLIC_ORIGIN（默认 https://api.tools3000.org），保持 100% 向后兼容。
+# 未配置（保持注释/留空）时，`index.js` 自动优雅回退至主域 `FEEDBACK_PUBLIC_ORIGIN`（默认 https://api.tools3000.org），保持 100% 向后兼容。
 # FEEDBACK_ASSET_ORIGIN = "https://feedback-media.tools3000.org"

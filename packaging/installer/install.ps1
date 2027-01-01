@@ -161,179 +161,20 @@ if ($Portable) {
     exit 0
 }
 
-function Unregister-PicasaViewerAssociations {
-    $ViewerCandidates = @(
-        (Join-Path $ScriptDir "Tools3000_Picasa_Viewer.exe"),
-        (Join-Path $ScriptDir "deploy_dist\Tools3000_Picasa_Viewer.exe"),
-        (Join-Path (Resolve-InstalledAppDirectory) "Tools3000_Picasa_Viewer.exe")
-    ) | Select-Object -Unique
-    foreach ($Candidate in $ViewerCandidates) {
-        if ($Candidate -and (Test-Path -LiteralPath $Candidate -PathType Leaf)) {
-            try {
-                & $Candidate --unregister-silent 2>$null | Out-Null
-                Write-CliLog "已通过看图器执行静默注销关联: $Candidate" "INFO"
-            } catch { }
-            break
-        }
-    }
-
-    # 兜底清理当前用户 HKCU 下的全部 41 个支持的图片扩展名关联与注册键，绝不留空串遮蔽 HKLM
-    $ProgId = "Tools3000.PicasaViewer"
-    $SupportedExts = @(
-        "jpg", "jpeg", "jpe", "jfif", "pjpeg",
-        "png", "apng", "webp", "gif",
-        "bmp", "dib", "rle", "ico", "cur",
-        "tif", "tiff", "svg", "svgz",
-        "avif", "heic", "heif", "hif",
-        "wdp", "hdp", "jxr",
-        "tga", "qoi", "ppm", "pgm", "pbm", "dds",
-        "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "pef", "raf", "srw"
-    )
-    $Hkcu = [Microsoft.Win32.Registry]::CurrentUser
-    foreach ($Ext in $SupportedExts) {
-        $DotExt = ".$Ext"
-        $ExtSubKey = "Software\Classes\$DotExt"
-        $OwpSubKey = "$ExtSubKey\OpenWithProgids"
-        try {
-            $OwpKey = $Hkcu.OpenSubKey($OwpSubKey, $true)
-            if ($OwpKey) {
-                try { $OwpKey.DeleteValue($ProgId, $false) } finally { $OwpKey.Close() }
-            }
-        } catch { }
-        try {
-            $ExtKey = $Hkcu.OpenSubKey($ExtSubKey, $true)
-            if ($ExtKey) {
-                try {
-                    $CurDefault = [string]$ExtKey.GetValue("", "")
-                    if ($CurDefault -ieq $ProgId) {
-                        $BackupVal = ""
-                        $BackupSub = $Hkcu.OpenSubKey("Software\Tools3000\PicasaViewer\BackupAssoc\$DotExt", $false)
-                        if ($BackupSub) {
-                            try { $BackupVal = [string]$BackupSub.GetValue("", "") } finally { $BackupSub.Close() }
-                        }
-                        if ([string]::IsNullOrWhiteSpace($BackupVal)) {
-                            $BackupRoot = $Hkcu.OpenSubKey("Software\Tools3000\PicasaViewer\BackupAssoc", $false)
-                            if ($BackupRoot) {
-                                try { $BackupVal = [string]$BackupRoot.GetValue($DotExt, "") } finally { $BackupRoot.Close() }
-                            }
-                        }
-                        if (-not [string]::IsNullOrWhiteSpace($BackupVal) -and ($BackupVal -ine $ProgId)) {
-                            $ExtKey.SetValue("", $BackupVal, [Microsoft.Win32.RegistryValueKind]::String)
-                        } else {
-                            $ExtKey.DeleteValue("", $false)
-                        }
-                    }
-                } finally {
-                    $ExtKey.Close()
-                }
-            }
-        } catch { }
-    }
-    Remove-ItemProperty -Path "HKCU:\Software\RegisteredApplications" -Name "Tools3000 Picasa Viewer" -ErrorAction SilentlyContinue
-    foreach ($RegPath in @(
-        "HKCU:\Software\Tools3000\PicasaViewer",
-        "HKCU:\Software\Classes\Tools3000.PicasaViewer",
-        "HKCU:\Software\Classes\Applications\Tools3000_Picasa_Viewer.exe"
-    )) {
-        if (Test-Path -LiteralPath $RegPath) {
-            Remove-Item -LiteralPath $RegPath -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-# 2. 卸载模式
+# 2. 卸载模式（统一委托至同级 uninstall.ps1 单一事实源；CLI 卸载默认清个人数据，除非传入 -KeepPersonalData）
 if ($Uninstall) {
-    Write-CliLog "正在检索系统中的 Tools3000 安装实例..." "INFO"
-    $ActiveProcs = Get-Process -Name "Tools3000", "Tools3000_GpuiHost", "Tools3000_WindowKit", "Tools3000_Service", "Tools3000_Picasa_Viewer", "tools3000-cli" -ErrorAction SilentlyContinue
-    if ($ActiveProcs) {
-        Write-CliLog "检测到运行中的实例，正在极速终止进程树..." "INFO"
-        taskkill.exe /F /T /IM Tools3000.exe 2>$null | Out-Null
-        taskkill.exe /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
-        taskkill.exe /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
-        taskkill.exe /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
-        taskkill.exe /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
-        taskkill.exe /F /T /IM tools3000-cli.exe 2>$null | Out-Null
+    $UninstallScript = Join-Path $ScriptFileDir "uninstall.ps1"
+    if (-not (Test-Path -LiteralPath $UninstallScript -PathType Leaf)) {
+        Write-CliLog "未找到统一卸载脚本: $UninstallScript" "ERROR"
+        exit 1
     }
-    $svc = Get-Service -Name "Tools3000_SearchService" -ErrorAction SilentlyContinue
-    if ($svc -and $svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
-        Stop-Service -Name "Tools3000_SearchService" -Force -NoWait -ErrorAction SilentlyContinue
+    Write-CliLog "正在委托统一卸载入口: $UninstallScript" "INFO"
+    $UninstallParams = @{ Silent = $true }
+    if ($KeepPersonalData) {
+        $UninstallParams["KeepPersonalData"] = $true
     }
-    $UninstallKeys = @(
-        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Tools3000_is1",
-        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Tools3000_is1",
-        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Tools3000_is1"
-    )
-    $UninstallerPath = ""
-    foreach ($k in $UninstallKeys) {
-        if (Test-Path $k) {
-            $val = (Get-ItemProperty -Path $k -ErrorAction SilentlyContinue).UninstallString
-            if ($val) {
-                $UninstallerPath = $val.Trim('"')
-                break
-            }
-        }
-    }
-
-    if (-not $UninstallerPath -or -not (Test-Path $UninstallerPath)) {
-        $DetectedInstallDir = Resolve-InstalledAppDirectory
-        $DefaultUninstaller = Join-Path $DetectedInstallDir "unins000.exe"
-        if (Test-Path $DefaultUninstaller) {
-            $UninstallerPath = $DefaultUninstaller
-        }
-    }
-
-    if ($UninstallerPath -and (Test-Path $UninstallerPath)) {
-        Write-CliLog "发现卸载程序: $UninstallerPath" "INFO"
-        Write-CliLog "正在执行静默卸载并清理后台服务..." "INFO"
-        $UninstArgs = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
-        if ($KeepPersonalData) {
-            $UninstArgs += " /KEEPPERSONALDATA"
-        }
-        $proc = Start-Process -FilePath $UninstallerPath -ArgumentList $UninstArgs -Wait -PassThru
-        if ($proc.ExitCode -eq 0) {
-            Write-CliLog "Tools3000 已成功卸载并清理完毕！" "SUCCESS"
-            $InstallDir = Split-Path -Parent $UninstallerPath
-            if ($InstallDir -and (Test-Path -LiteralPath $InstallDir)) {
-                Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        } else {
-            Write-CliLog "卸载退出代码: $($proc.ExitCode)" "WARN"
-        }
-    } else {
-        Write-CliLog "未在系统中检测到 Tools3000 安装程序，执行绿色/便携与残留深度清理..." "WARN"
-        $svc = Get-Service -Name "Tools3000_SearchService" -ErrorAction SilentlyContinue
-        if ($svc) {
-            sc.exe delete Tools3000_SearchService 2>$null | Out-Null
-        }
-        try {
-            $ts = New-Object -ComObject "Schedule.Service"
-            $ts.Connect()
-            $folder = $ts.GetFolder("\Tools3000")
-            $tasks = $folder.GetTasks(0)
-            for ($i = $tasks.Count; $i -ge 1; $i--) {
-                $folder.DeleteTask($tasks.Item($i).Name, 0)
-            }
-            $root = $ts.GetFolder("\")
-            $root.DeleteFolder("Tools3000", 0)
-        } catch {
-            schtasks.exe /delete /tn "Tools3000\Autorun for $env:USERNAME" /f 2>$null | Out-Null
-        }
-        Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Tools3000" -ErrorAction SilentlyContinue
-        Unregister-PicasaViewerAssociations
-    }
-    if (-not $KeepPersonalData) {
-        @(
-            (Join-Path $env:LOCALAPPDATA "Tools3000"),
-            (Join-Path $env:APPDATA "Tools3000"),
-            (Join-Path $env:ProgramData "Tools3000")
-        ) | ForEach-Object {
-            if (Test-Path -LiteralPath $_) {
-                Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-        Write-CliLog "Tools3000 个人数据已全部清理。" "SUCCESS"
-    }
-    exit 0
+    & $UninstallScript @UninstallParams
+    exit $LASTEXITCODE
 }
 
 # 3. 重新构建请求
@@ -388,8 +229,17 @@ if ($DesktopIcon) {
     $tasks += "desktopicon"
 }
 
-$hasExistingAutoStart = (Get-ScheduledTask -TaskPath "\Tools3000\" -TaskName "Autorun for $env:USERNAME" -ErrorAction SilentlyContinue) -or
-                        (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Tools3000" -ErrorAction SilentlyContinue)
+$existingTask = Get-ScheduledTask -TaskPath "\Tools3000\" -TaskName "Autorun for $env:USERNAME" -ErrorAction SilentlyContinue
+$hasActiveTask = ($null -ne $existingTask) -and ($existingTask.State -ne 'Disabled')
+$hasRunEntry = $null -ne (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Tools3000" -ErrorAction SilentlyContinue)
+$runDisabledByOs = $false
+if ($hasRunEntry) {
+    $approved = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" -Name "Tools3000" -ErrorAction SilentlyContinue).Tools3000
+    if ($approved -and $approved.Length -ge 4 -and (($approved[0] -band 1) -ne 0)) {
+        $runDisabledByOs = $true
+    }
+}
+$hasExistingAutoStart = $hasActiveTask -or ($hasRunEntry -and (-not $runDisabledByOs))
 
 if ($AutoStart -or $hasExistingAutoStart) {
     $tasks += "autostart"
@@ -399,7 +249,11 @@ if ($tasks.Count -gt 0) {
     $InstallArgs += Format-InnoSetupArgument -FlagName "/TASKS" -Value ($tasks -join ',')
 }
 
-$LogFilePath = Join-Path $ScriptDir "deploy_logs\install_cli_$TraceID.log"
+$LogDir = Join-Path $ScriptDir "deploy_logs"
+if (-not (Test-Path -LiteralPath $LogDir)) {
+    New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+}
+$LogFilePath = Join-Path $LogDir "install_cli_$TraceID.log"
 $InstallArgs += Format-InnoSetupArgument -FlagName "/LOG" -Value $LogFilePath
 
 Write-CliLog "启动安装进程: $SetupExe" "INFO"
@@ -409,10 +263,13 @@ Write-CliLog "参数: $($InstallArgs -join ' ')" "INFO"
 sc.exe stop Tools3000_SearchService 2>$null | Out-Null
 taskkill /F /T /IM Tools3000.exe 2>$null | Out-Null
 taskkill /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
-taskkill /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
+taskkill /F /T /IM Tools3000_Overlay.exe 2>$null | Out-Null
+taskkill /F /T /IM Tools3000_Worker.exe 2>$null | Out-Null
 taskkill /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
 taskkill /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
 taskkill /F /T /IM tools3000-cli.exe 2>$null | Out-Null
+taskkill /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
+taskkill /F /T /IM Tools3000_MediaWorker.exe 2>$null | Out-Null
 Start-Sleep -Milliseconds 400
 
 

@@ -10,6 +10,7 @@ import {
   parseSemver,
   processIssueCommentReengagement,
   processIssueOpened,
+  readRepoVersion,
 } from './issue-triage.mjs';
 import { createGitHubClient } from './github-api.mjs';
 
@@ -164,10 +165,12 @@ test('real Issue #369 (via-in-app 60KB log) isolates diagnostic logs so Search/C
 });
 
 test('latest-version complete bug report triggers silent labeling with zero noisy comments', async () => {
+  const currentVersion = readRepoVersion() || '1.7.10';
+  const currentTag = `v${currentVersion}`;
   const { fetchImpl, calls } = createMockFetch([
     ({ url, method }) =>
       method === 'GET' && url.includes('/releases/latest')
-        ? { json: { tag_name: 'v1.7.10' } }
+        ? { json: { tag_name: currentTag } }
         : null,
     ({ url, method }) =>
       method === 'GET' && url.includes('/issues?state=all')
@@ -189,7 +192,7 @@ test('latest-version complete bug report triggers silent labeling with zero nois
       issue: {
         number: 400,
         title: '[Bug] 全局搜索在网络映射盘路径下排序异常',
-        body: `### Tools3000 Version / 软件版本\nv1.7.10\n### Problem Description\n在 SMB 映射盘输入关键字搜索，中文文件名排序顺序与预期不一致，复现步骤非常稳定。`,
+        body: `### Tools3000 Version / 软件版本\n${currentTag}\n### Problem Description\n在 SMB 映射盘输入关键字搜索，中文文件名排序顺序与预期不一致，复现步骤非常稳定。`,
         user: { login: 'dev_user' },
         labels: [],
       },

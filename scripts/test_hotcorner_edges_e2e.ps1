@@ -4,14 +4,15 @@
 # @t3k-e2e-id: hotcorner-edges-8zones
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 24
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Gesture
-# @t3k-e2e-paths: src/gesture/HotCornerTypes.h, src/gesture/HotCornerGeometry.h, src/gesture/HotCornerEngine.h, src/gesture/HotCornerEngine.cpp, src/gesture/HotZoneIndicatorOverlay.h, src/gesture/HotZoneIndicatorOverlay.cpp, scripts/test_hotcorner_edges_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-gesture, t3k-hooks, t3k-overlay-host
+# @t3k-e2e-paths: crates/t3k-gesture, crates/t3k-hooks, crates/t3k-overlay-host, scripts/test_hotcorner_edges_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 触发角与屏幕贴边无焦点微光承接条 + 点击/滚轮不抢前景焦、不穿透底层全屏窗实机 E2E
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -24,16 +25,22 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译 Release。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
 
 Add-Type @"
 using System;
@@ -76,12 +83,64 @@ public static class HotEdgeE2E {
     public const uint MOUSEEVENTF_LEFTUP   = 0x0004;
     public const uint MOUSEEVENTF_WHEEL    = 0x0800;
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    public static System.Collections.Generic.HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var visited = new System.Collections.Generic.HashSet<uint>();
+        if (rootPid == 0) return visited;
+        visited.Add(rootPid);
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return visited;
+        try {
+            var pairs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new System.Collections.Generic.KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return visited;
+    }
+
     public static IntPtr FindByClassForProcess(string className, uint pid, bool requireVisible) {
+        var tree = GetProcessTreeSet(pid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
             uint p = 0;
             GetWindowThreadProcessId(h, out p);
-            if (p != pid) return true;
+            if (!tree.Contains(p)) return true;
             if (requireVisible && !IsWindowVisible(h)) return true;
             var sb = new StringBuilder(128);
             GetClassNameW(h, sb, sb.Capacity);
@@ -193,23 +252,31 @@ try {
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = (Split-Path -Parent $ExePath)
     $psi.UseShellExecute = $false
-    $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocal
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoaming
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessData
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessData
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
     $psi.EnvironmentVariables["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
     $proc = [System.Diagnostics.Process]::Start($psi)
     $targetPid = [uint32]$proc.Id
-    $logFile = Join-Path $HarnessLogDir "tools3000.log"
+    $logFile = Join-Path $HarnessLogDir ("{0}_host.log" -f $Namespace)
 
     # 等待手势插件与触发角引擎就绪
     $ready = $false
     for ($i = 0; $i -lt 50; $i++) {
         [System.Windows.Forms.Application]::DoEvents()
-        $txt = Get-LogTextSafe $logFile
-        if ($txt -match "HotCornerEngine" -or $txt -match "Plugin_Gesture") { $ready = $true; break }
+        $resolvedLog = if (Test-Path -LiteralPath $logFile) { $logFile } else {
+            $any = Get-ChildItem -LiteralPath $HarnessLogDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            if ($any) { $any.FullName } else { $logFile }
+        }
+        $txt = Get-LogTextSafe $resolvedLog
+        if ($txt -match "HotCornerEngine|hot_corner|手势") { $ready = $true; break }
         Start-Sleep -Milliseconds 120
     }
     Start-Sleep -Milliseconds 400

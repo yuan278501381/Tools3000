@@ -4,14 +4,15 @@
 # @t3k-e2e-id: scroll-capture-all-modes
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 44
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/ScrollCapture.h, src/capture/ScrollCapture.cpp, src/capture/ScrollCapturePan.cpp, src/capture/ScrollPanCanvas.h, src/capture/ScrollFilmstripDockPolicy.h, src/capture/ScrollCaptureOverlay.h, src/capture/ScrollCaptureOverlay.cpp, src/capture/ScrollCaptureOverlayControlBar.cpp, src/capture/ScrollCaptureOverlayDock.cpp, src/capture/ScrollCaptureOverlayLoupe.cpp, src/capture/CaptureInputCommands.cpp, scripts/test_scroll_capture_all_modes_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-capture-grab, t3k-capture-scroll
+# @t3k-e2e-paths: crates/t3k-capture-scroll, crates/t3k-capture-grab, crates/t3k-overlay-host, scripts/test_scroll_capture_all_modes_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 1键直进纵向手动、悬浮控制栏独立自动滚动开关、实时切换横向并触发双通道横向自动滚动、以及带固定UI干扰的2D全向与Ctrl+Z撤回实机 E2E
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -24,28 +25,58 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译 Release。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives", "UIAutomationClient", "UIAutomationTypes")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+}
 
-$winFormsRefs = @(
-    [System.Windows.Forms.Form].Assembly.Location,
-    [System.Drawing.Bitmap].Assembly.Location,
-    [System.Drawing.Point].Assembly.Location,
-    [System.ComponentModel.Component].Assembly.Location,
-    "System.Threading.Thread"
-) + ([AppDomain]::CurrentDomain.GetAssemblies() |
-    Where-Object { -not $_.IsDynamic -and -not [string]::IsNullOrWhiteSpace($_.Location) -and ($_.GetName().Name -like "System.Private.Windows.*" -or $_.GetName().Name -like "System.Drawing*" -or $_.GetName().Name -like "System.Windows.Forms*") } |
-    ForEach-Object { $_.Location }) | Select-Object -Unique
+$refMap = @{}
+if (Test-Path "$PSHOME\ref") {
+    foreach ($dll in (Get-ChildItem "$PSHOME\ref" -Filter "*.dll" -File)) {
+        $refMap[$dll.Name.ToLowerInvariant()] = $dll.FullName
+    }
+}
+foreach ($asm in @(
+    [System.Windows.Forms.Form].Assembly,
+    [System.Drawing.Bitmap].Assembly,
+    [System.Drawing.Point].Assembly,
+    [System.ComponentModel.Component].Assembly
+)) {
+    if ($asm.Location) {
+        $fn = [System.IO.Path]::GetFileName($asm.Location).ToLowerInvariant()
+        if (-not $refMap.ContainsKey($fn)) { $refMap[$fn] = $asm.Location }
+    }
+    foreach ($ra in $asm.GetReferencedAssemblies()) {
+        try {
+            $loaded = [System.Reflection.Assembly]::Load($ra)
+            if ($loaded.Location) {
+                $fn = [System.IO.Path]::GetFileName($loaded.Location).ToLowerInvariant()
+                if (-not $refMap.ContainsKey($fn)) { $refMap[$fn] = $loaded.Location }
+            }
+        } catch {}
+    }
+}
+foreach ($loaded in [AppDomain]::CurrentDomain.GetAssemblies()) {
+    if (-not $loaded.IsDynamic -and -not [string]::IsNullOrWhiteSpace($loaded.Location) -and ($loaded.GetName().Name -like "System.Private.Windows.*" -or $loaded.GetName().Name -like "System.Drawing*" -or $loaded.GetName().Name -like "System.Windows.Forms*")) {
+        $fn = [System.IO.Path]::GetFileName($loaded.Location).ToLowerInvariant()
+        if (-not $refMap.ContainsKey($fn)) { $refMap[$fn] = $loaded.Location }
+    }
+}
+$winFormsRefs = @($refMap.Values)
 
 Add-Type -ReferencedAssemblies $winFormsRefs @"
 using System;
@@ -243,16 +274,74 @@ public static class ScrollE2ENative {
         return (IntPtr)((y << 16) | (x & 0xFFFF));
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    public static System.Collections.Generic.HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var visited = new System.Collections.Generic.HashSet<uint>();
+        if (rootPid == 0) return visited;
+        visited.Add(rootPid);
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return visited;
+        try {
+            var pairs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new System.Collections.Generic.KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return visited;
+    }
+
     public static IntPtr FindByClassForProcess(string className, uint pid, bool requireVisible) {
+        bool isMsgWindow = (className == "Tools3000_MessageWindow");
+        var tree = isMsgWindow ? null : GetProcessTreeSet(pid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
             uint p = 0;
             GetWindowThreadProcessId(h, out p);
-            if (p != pid) return true;
+            if (isMsgWindow ? (p != pid) : (!tree.Contains(p))) return true;
             if (requireVisible && !IsWindowVisible(h)) return true;
             var sb = new StringBuilder(128);
             GetClassNameW(h, sb, sb.Capacity);
-            if (sb.ToString() == className) { found = h; return false; }
+            string actual = sb.ToString();
+            if (actual == className ||
+                (isMsgWindow && actual.IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                found = h;
+                return false;
+            }
             return true;
         }, IntPtr.Zero);
         return found;
@@ -476,20 +565,28 @@ function Invoke-ScrollModeSession {
         $psi.FileName = $ExePath
         $psi.WorkingDirectory = (Split-Path -Parent $ExePath)
         $psi.UseShellExecute = $false
-        $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+        $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
         $psi.EnvironmentVariables["LOCALAPPDATA"] = $localDir
         $psi.EnvironmentVariables["APPDATA"] = $roamDir
+        $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $dataDir
         $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $dataDir
+        $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
         $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
         $psi.EnvironmentVariables["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
         $proc = [System.Diagnostics.Process]::Start($psi)
         $targetPid = [uint32]$proc.Id
-        $logFile = Join-Path $logDir "tools3000.log"
+        $logFile = Join-Path $logDir ("{0}_host.log" -f $Namespace)
 
         $hkId = -1
         for ($i = 0; $i -lt 60; $i++) {
             Pump-Sleep 80
-            $txt = Get-LogTextSafe $logFile
+            $resolvedLog = if (Test-Path -LiteralPath $logFile) { $logFile } else {
+                $any = Get-ChildItem -LiteralPath $logDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+                if ($any) { $any.FullName } else { $logFile }
+            }
+            $txt = Get-LogTextSafe $resolvedLog
             $m = [regex]::Matches($txt, 'name=Screenshot,\s*def=.*\bid=(\d+)')
             if ($m.Count -gt 0) { $hkId = [int]$m[$m.Count - 1].Groups[1].Value; break }
         }
