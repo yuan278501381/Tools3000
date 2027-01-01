@@ -24,7 +24,8 @@ use t3k_update::{
 use crate::compliance_guard::ComplianceGuard;
 use crate::http_client::{self, DownloadCancelToken, HttpRequestOptions};
 use crate::rpc_domains::resilient_downloader::{
-    ResilientDownloadOptions, atomic_move_part_to_dest, download_to_part_file,
+    MirrorRegion, ResilientDownloadOptions, atomic_move_part_to_dest, download_to_part_file,
+    set_session_preferred_region,
 };
 use crate::rpc_domains::update_ops::{
     build_update_download_mirrors, fetch_authoritative_manifest_multi_source,
@@ -550,9 +551,27 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
             None,
             &http_opts,
             true,
-            &["X-Tools3000-Utc-Buckets", "X-T3K-UTC-Buckets"],
+            &[
+                "X-Tools3000-Utc-Buckets",
+                "X-T3K-UTC-Buckets",
+                "X-Tools3000-Region-Hint",
+            ],
         ) {
             Ok(ext) if (200..300).contains(&ext.status_code) => {
+                // 消费网关无状态区域提示（cn | global），使海外用户首轮零跨境直连 GitHub / 全球边缘，大陆直连秒命中 CNB
+                if !is_test_origin
+                    && let Some(hint) = ext
+                        .headers
+                        .get("x-tools3000-region-hint")
+                        .or_else(|| ext.headers.get("X-Tools3000-Region-Hint"))
+                        .map(|s| s.trim().to_ascii_lowercase())
+                {
+                    match hint.as_str() {
+                        "cn" => set_session_preferred_region(MirrorRegion::China),
+                        "global" => set_session_preferred_region(MirrorRegion::Global),
+                        _ => {}
+                    }
+                }
                 // 网关返回 2xx 后立即回写零 PII 盲分桶水位，防同日/同周/同月重复上报
                 if anonymous_ping
                     && (spec.count_day

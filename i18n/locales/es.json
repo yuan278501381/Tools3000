@@ -472,7 +472,7 @@
     "uiFontBundled": "Noto Sans SC integrada (Recomendado)",
     "uiFontSystem": "Predeterminada del sistema (Windows)",
     "updateMirrorEnabled": "Activar espejo CDN oficial para actualizaciones",
-    "updateMirrorEnabledDesc": "Compite automáticamente entre el espejo oficial CNB, el CDN perimetral y GitHub Releases para descargar más rápido, verificando siempre en local las firmas oficiales Ed25519 y SHA-256"
+    "updateMirrorEnabledDesc": "Selecciona automáticamente el espejo regional oficial más rápido y GitHub Releases, verificando siempre en local las firmas oficiales Ed25519 y SHA-256"
   },
   "plugins": {
     "capabilities": "Capacidades del módulo",

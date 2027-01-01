@@ -29,9 +29,9 @@
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
 ### [2027-01-01] CNB (cnb.cool) 中国大陆官方发版镜像全链路接入与在野更新零断裂防回退加固 (`feat/cnb-china-release-mirror-and-updater-hardening`)
-- **在野老版本零断裂架构铁律（Control Plane vs Data Plane）**：
-  - `api.tools3000.org/v1/latest` 响应载荷中 `mirror_origin` (`https://dl.tools3000.org`) 与 `mirror_download_url` 严格保持原样不动（`v1.7.0~v1.7.25` 在野客户端硬编码校验 `mirror_origin == https://dl.tools3000.org`）；
-  - `dl.tools3000.org` Worker（`infra/update-worker/src/index.js` + `wrangler.toml`）新增中国大陆大文件（`.exe`/`.zip`）条件 302 跳转至 `https://cnb.cool/yuan278501381/Tools3000/-/releases/download/<tag>/<file>`：小文件 `SHA256SUMS.txt` / `.sig` 恒走 CF Edge Cache 200 直吐保老客户端 `3.5s` 验签稳健；大文件经 Edge Cache 记忆的 `HEAD` 探活（hit 24h / miss 60s / 超时回退）0ms 决策；内置 `CNB_REDIRECT_ENABLED` 一键回滚开关（默认先置 `false`，须待 `v1.7.25` 同步至 CNB 且真机 WinHTTP 实测两跳 302 + Range 206 + `<2.5s` 探针全绿后再切换 `"true"` 部署）。
+- **在野老版本零断裂与全球优先零跨境架构铁律（Control Plane vs Data Plane）**：
+  - `api.tools3000.org/v1/latest` 响应载荷中 `mirror_origin` (`https://dl.tools3000.org`) 与 `mirror_download_url` 严格保持原样不动（`v1.7.0~v1.7.25` 在野客户端硬编码校验 `mirror_origin == https://dl.tools3000.org`）；同时无状态输出 2 值响应头 `X-Tools3000-Region-Hint: cn | global`（零 IP 读取/零落盘，港澳台与全球非大陆一律 `global`），使新版客户端海外用户首轮零跨境直连 GitHub + 全球 Cloudflare 边缘（0 字节触碰 CNB），中国大陆直连首跳秒连 CNB；
+  - `dl.tools3000.org` Worker（`infra/update-worker/src/index.js` + `wrangler.toml`）对小文件 `SHA256SUMS.txt` / `.sig` 恒走 CF Edge Cache 200 直吐保老客户端 `3.5s` 验签稳健；对 CN 大文件（`.exe`/`.zip`）经 Edge Cache 记忆探活（hit 24h / miss 60s / 超时回退）0ms 返回 `302` + `Cache-Control: private, no-store`（彻底防共享 CDN 跨区缓存污染且 VPN/开关切换 0 秒生效），内置 `CNB_REDIRECT_ENABLED` 一键回滚开关（两跳 302 真机 WinHTTP 实测 `466ms`/`206` 验通后已置 `"true"`）。
 - **云端自动同步与运维补传 (`scripts/upload-cnb-release.mjs`, `.github/workflows/release.yml`, `.github/workflows/sync-cnb-mirror.yml`)**：
   - 严格按 CNB OpenAPI (`https://api.cnb.cool/swagger.json`) 协议实现 3 步预签名上传（`asset_name`/`size`/`overwrite:true`/`ttl:0` -> 无 `Authorization` 头 `PUT upload_url` -> 带 Bearer `POST verify_url?ttl=0`）与无鉴权公网 `Range: bytes=0-0` 探活；
   - `release.yml` 编排严格置于「GitHub 不可变正式版发布」之后、「通知 `api.tools3000.org` 刷新缓存」之前，消除客户端收到新版本通知时 CNB 404 竞态，且设为非阻断容错绝不连坐 GitHub 正式版；新增手动工作流 `sync-cnb-mirror.yml` 实现云端零明文 Token 校验 Ed25519+SHA-256 并补传任意正式版。

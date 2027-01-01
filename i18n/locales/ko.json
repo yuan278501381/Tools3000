@@ -472,7 +472,7 @@
     "uiFontBundled": "내장 Noto Sans SC (권장)",
     "uiFontSystem": "시스템 기본 글꼴 (Windows 기본)",
     "updateMirrorEnabled": "업데이트용 공식 CDN 미러 가속 사용",
-    "updateMirrorEnabledDesc": "공식 CNB 중국 미러, 엣지 CDN 및 GitHub Releases 중 가장 빠른 경로를 자동 선택해 다운로드하며, 완료 후 공식 Ed25519 및 SHA-256 서명을 항상 로컬 검증합니다"
+    "updateMirrorEnabledDesc": "공식 지역 미러와 GitHub Releases 중 가장 빠른 경로를 자동 선택해 다운로드하며, 완료 후 공식 Ed25519 및 SHA-256 서명을 항상 로컬 검증합니다"
   },
   "plugins": {
     "capabilities": "모듈 기능",
