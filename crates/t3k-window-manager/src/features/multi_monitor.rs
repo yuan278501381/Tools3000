@@ -23,6 +23,10 @@ use crate::core::win_utils::{
 use crate::{wk_info, wk_warn};
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
+use t3k_system::external_window_lease::{
+    ExternalWindowLeaseRecord, ExternalWindowMutationKind, SharedExternalWindowLeaseStore,
+    capture_hwnd_process_identity,
+};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
@@ -54,6 +58,7 @@ pub struct MultiMonitorManager {
     next_uid: u32,
     tray_entries: HashMap<u32, TrayMinimizedEntry>,
     centered_hwnds: HashSet<isize>,
+    lease_store: Option<SharedExternalWindowLeaseStore>,
 }
 
 impl MultiMonitorManager {
@@ -63,6 +68,39 @@ impl MultiMonitorManager {
             next_uid: TRAY_ICON_UID_BASE,
             tray_entries: HashMap::new(),
             centered_hwnds: HashSet::new(),
+            lease_store: None,
+        }
+    }
+
+    /// 挂载共享外部窗口状态租约账本（崩溃/强杀重启后自动恢复被隐藏到托盘的外部窗口）。
+    pub fn attach_shared_lease_store(&mut self, store: SharedExternalWindowLeaseStore) {
+        self.lease_store = Some(store);
+    }
+
+    fn record_tray_lease(&self, hwnd: HWND, title_hint: &str, process_name: &str) {
+        let Some(store) = self.lease_store.as_ref() else {
+            return;
+        };
+        let raw = hwnd.0 as usize;
+        if raw == 0 {
+            return;
+        }
+        let ident = capture_hwnd_process_identity(raw);
+        store.upsert(ExternalWindowLeaseRecord {
+            hwnd: raw,
+            pid: ident.map(|i| i.pid).unwrap_or(0),
+            process_creation_time: ident.map(|i| i.process_creation_time).unwrap_or(0),
+            kind: ExternalWindowMutationKind::MinimizeToTray,
+            added_ex_style: 0,
+            title_hint: title_hint.to_string(),
+            process_name: process_name.to_string(),
+            acquired_at_ms: 0,
+        });
+    }
+
+    fn release_tray_lease(&self, hwnd: HWND) {
+        if let Some(store) = self.lease_store.as_ref() {
+            let _ = store.remove(hwnd.0 as usize, &ExternalWindowMutationKind::MinimizeToTray);
         }
     }
 
@@ -314,6 +352,7 @@ impl MultiMonitorManager {
 
         let was_maximized = unsafe { IsZoomed(target).as_bool() };
         register_tray_recovery_hwnd(target);
+        self.record_tray_lease(target, &tip, &proc_name);
         unsafe {
             let _ = ShowWindow(target, SW_HIDE);
         }
@@ -522,6 +561,7 @@ impl MultiMonitorManager {
         };
         self.delete_tray_icon(entry.uid);
         unregister_tray_recovery_hwnd(entry.target_hwnd);
+        self.release_tray_lease(entry.target_hwnd);
         restore_single_window(&entry);
         wk_info!(
             trace_id,
@@ -540,6 +580,7 @@ impl MultiMonitorManager {
         for entry in entries {
             self.delete_tray_icon(entry.uid);
             unregister_tray_recovery_hwnd(entry.target_hwnd);
+            self.release_tray_lease(entry.target_hwnd);
             if restore_single_window(&entry) {
                 restored += 1;
             }
@@ -572,6 +613,7 @@ impl MultiMonitorManager {
             if let Some(entry) = self.tray_entries.remove(&uid) {
                 self.delete_tray_icon(entry.uid);
                 unregister_tray_recovery_hwnd(entry.target_hwnd);
+                self.release_tray_lease(entry.target_hwnd);
             }
         }
     }

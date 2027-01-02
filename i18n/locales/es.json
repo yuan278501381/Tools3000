@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Todas las ventanas fuera de pantalla volvieron a monitores visibles",
       "mmRestoreTrayToast": "Todas las ventanas de la bandeja fueron restauradas",
       "recordHotkeyTip": "Haz clic para grabar o cambiar atajo (Esc cancela)",
-      "wmHotkeysTitle": "Atajos de gestión de ventanas"
+      "wmHotkeysTitle": "Atajos de gestión de ventanas",
+      "mmUnpinAllToast": "Se desfijaron todas las ventanas"
     },
     "snapTriggerAlways": "Siempre al arrastrar",
-    "snapTriggerAlwaysHint": "Arrastra cualquier ventana para mostrar automáticamente las zonas de ajuste; haz clic en las miniaturas para cambiar el diseño"
+    "snapTriggerAlwaysHint": "Arrastra cualquier ventana para mostrar automáticamente las zonas de ajuste; haz clic en las miniaturas para cambiar el diseño",
+    "actionUnpinAll": "Desfijar todas las ventanas",
+    "unpinAllWindows": "Desfijar todas las ventanas",
+    "unpinAllWindowsToast": "Se desfijaron todas las ventanas"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtrar por función o atajo (ej. Win, F1, Captura)...",

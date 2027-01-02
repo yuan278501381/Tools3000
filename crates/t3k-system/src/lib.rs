@@ -12,6 +12,7 @@ pub mod constants;
 pub mod data_dir_migration;
 pub mod dpapi;
 pub mod events;
+pub mod external_window_lease;
 pub mod fs_atomic;
 pub mod game_policy;
 pub mod geom_types;
@@ -50,6 +51,13 @@ pub use capabilities::{
 };
 pub use dpapi::{decode_base64, dpapi_protect, dpapi_unprotect, encode_base64};
 pub use events::{EventBus, ScopedSubscription, SubscriptionId};
+pub use external_window_lease::{
+    EXTERNAL_WINDOW_LEASE_FILENAME, ExternalWindowLeaseRecord, ExternalWindowLeaseStore,
+    ExternalWindowMutationKind, HwndProcessIdentity, SharedExternalWindowLeaseStore,
+    capture_hwnd_process_identity, is_hwnd_currently_topmost, is_hwnd_process_identity_alive,
+    safe_release_external_topmost_hwnd, safe_restore_external_hidden_hwnd,
+    safe_restore_external_opacity_hwnd,
+};
 pub use gpo_registry::{
     RegistryGpoLayers, normalize_gpo_value_to_pointer, read_windows_gpo_policy_layers,
 };

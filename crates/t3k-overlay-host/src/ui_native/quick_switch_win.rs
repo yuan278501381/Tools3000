@@ -1097,6 +1097,15 @@ unsafe extern "system" fn qs_wnd_proc(
                                         match w.hover {
                                             QsHit::Splitter => NativeCursorKind::ColResize,
                                             QsHit::SearchBox => NativeCursorKind::IBeam,
+                                            QsHit::DockBtn(0)
+                                                if !w
+                                                    .state
+                                                    .as_ref()
+                                                    .map(|s| s.allow_pin_action)
+                                                    .unwrap_or(false) =>
+                                            {
+                                                NativeCursorKind::Arrow
+                                            }
                                             QsHit::Row(_)
                                             | QsHit::RowClose(_)
                                             | QsHit::ClearSearchBtn
@@ -1169,7 +1178,15 @@ unsafe extern "system" fn qs_wnd_proc(
                                             push_ui_event(SlintUiEvent::QsCloseRow(idx as i32));
                                         }
                                         QsHit::DockBtn(i) => {
-                                            if let Some(&act) = DOCK_ACTIONS.get(i) {
+                                            let allow_click = i != 0
+                                                || win
+                                                    .state
+                                                    .as_ref()
+                                                    .map(|s| s.allow_pin_action)
+                                                    .unwrap_or(false);
+                                            if allow_click
+                                                && let Some(&act) = DOCK_ACTIONS.get(i)
+                                            {
                                                 push_ui_event(SlintUiEvent::QsAction(
                                                     act.to_string(),
                                                 ));
@@ -1381,6 +1398,7 @@ mod tests {
             selected_app_name: format!("app{selected_index}.exe"),
             selected_icon_rgba: None,
             selected_is_pinned: false,
+            allow_pin_action: true,
             filter_text: String::new(),
             search_visible: true,
             search_locked: false,

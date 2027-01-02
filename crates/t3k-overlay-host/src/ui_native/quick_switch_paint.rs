@@ -706,7 +706,8 @@ pub(crate) fn paint_quick_switch_frame(
         ];
         for (i, (ic, sz)) in dock_icons.iter().enumerate() {
             let br = layout.dock_btns[i];
-            let is_hov = ctx.hover == QsHit::DockBtn(i);
+            let is_disabled = i == 0 && !state.allow_pin_action;
+            let is_hov = !is_disabled && ctx.hover == QsHit::DockBtn(i);
             let is_pin_on = i == 0 && state.selected_is_pinned;
             let bg = if i == 4 && is_hov {
                 pal.danger_hover_bg
@@ -718,7 +719,9 @@ pub(crate) fn paint_quick_switch_frame(
                 with_alpha(pal.card_bg, 0.0)
             };
             fill_rounded_rect(rt, brush, br, 6.0, bg);
-            let fg = if i == 4 && is_hov {
+            let fg = if is_disabled {
+                with_alpha(pal.text_muted, 0.35)
+            } else if i == 4 && is_hov {
                 pal.danger
             } else if is_pin_on {
                 pal.accent

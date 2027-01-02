@@ -13,11 +13,15 @@ use t3k_window_manager::core::constants::{
     ACTION_OPEN_WORKSPACE_HUB, ACTION_PREVIEW_BORDER_STYLE, ACTION_QUERY_MONITORS,
     ACTION_QUERY_RUNTIME_STATS, ACTION_RESCUE_OFFSCREEN_WINDOWS, ACTION_RESTORE_ALL_TRAY,
     ACTION_RESTORE_FROM_ZONE, ACTION_SHOW_ZONES_PREVIEW, ACTION_START_WORKSPACE_CAPTURE,
-    ACTION_TOGGLE_ALWAYS_ON_TOP, BORDER_STYLE_PREVIEW_MS, MUTED_FLAG_FULLSCREEN,
+    ACTION_TOGGLE_ALWAYS_ON_TOP, ACTION_UNPIN_ALL_ALWAYS_ON_TOP, BORDER_STYLE_PREVIEW_MS,
+    MUTED_FLAG_FULLSCREEN,
     MUTED_FLAG_REMOTE, TIMER_BORDER_PREVIEW_HIDE, TIMER_ZONES_PREVIEW_HIDE,
 };
 use t3k_window_manager::core::logger::{LogLevel, flush_logger, log_event, next_trace_id};
 use t3k_window_manager::core::win_utils::enumerate_monitors;
+use t3k_window_manager::features::always_on_top::{
+    AlwaysOnTopToggleOutcome, notify_host_always_on_top_result,
+};
 use t3k_window_manager::features::layout_editor::OpenEditorRequest;
 use t3k_window_manager::features::layout_hub::{HubEventOutcome, OpenHubRequest};
 use t3k_window_manager::features::workspace_capture::StartCaptureRequest;
@@ -153,19 +157,31 @@ impl WindowKitRuntime {
         }
         match resolved_code {
             ACTION_TOGGLE_ALWAYS_ON_TOP => {
-                if !target.0.is_null() {
-                    let _ = self.always_on_top.toggle_window(
+                let (resolved_target, outcome) = if !target.0.is_null() {
+                    let out = self.always_on_top.toggle_window(
                         target,
                         &self.cfg,
                         &mut self.shared_gfx,
                         trace_id,
                     );
+                    (target, out)
                 } else {
-                    let _ = self
-                        .always_on_top
-                        .toggle_foreground(&self.cfg, &mut self.shared_gfx, trace_id);
-                }
+                    self.always_on_top
+                        .toggle_foreground(&self.cfg, &mut self.shared_gfx, trace_id)
+                };
+                let _ = notify_host_always_on_top_result(resolved_target, outcome, trace_id);
                 self.reconcile_win_events();
+            }
+            ACTION_UNPIN_ALL_ALWAYS_ON_TOP => {
+                let unpinned = self.always_on_top.unpin_all_managed(trace_id);
+                self.reconcile_win_events();
+                if unpinned > 0 {
+                    let _ = notify_host_always_on_top_result(
+                        windows::Win32::Foundation::HWND::default(),
+                        AlwaysOnTopToggleOutcome::UnpinnedAll,
+                        trace_id,
+                    );
+                }
             }
             ACTION_OPACITY_UP => {
                 let delta_steps = resolve_opacity_delta_steps(true);
@@ -709,9 +725,10 @@ impl WindowKitRuntime {
                 self.start_workspace_capture_from_payload(Some(payload), trace_id);
             }
             "Always On Top Toggle" => {
-                let _ = self
+                let (resolved_target, outcome) = self
                     .always_on_top
                     .toggle_foreground(&self.cfg, &mut self.shared_gfx, trace_id);
+                let _ = notify_host_always_on_top_result(resolved_target, outcome, trace_id);
                 self.reconcile_win_events();
             }
             "syncConfig" => {
@@ -721,6 +738,25 @@ impl WindowKitRuntime {
                     self.cfg = parsed;
                     configure_runtime_logger(&self.cfg);
                     flush_logger();
+                }
+                if !self.cfg.enabled || !self.cfg.features.always_on_top {
+                    let unpinned = self.always_on_top.unpin_all_managed(trace_id);
+                    if unpinned > 0 {
+                        let _ = notify_host_always_on_top_result(
+                            windows::Win32::Foundation::HWND::default(),
+                            AlwaysOnTopToggleOutcome::UnpinnedAll,
+                            trace_id,
+                        );
+                    }
+                } else {
+                    let _ = self.always_on_top.reconcile_persisted_leases_on_startup(
+                        &self.cfg,
+                        &mut self.shared_gfx,
+                        trace_id,
+                    );
+                }
+                if !self.cfg.enabled || !self.cfg.features.opacity {
+                    self.opacity.restore_all();
                 }
                 self.reconcile_win_events();
                 let muted = self.is_muted();

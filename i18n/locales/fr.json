@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Toutes les fenêtres hors écran ramenées sur les écrans visibles",
       "mmRestoreTrayToast": "Toutes les fenêtres de la zone notif. restaurées",
       "recordHotkeyTip": "Cliquer pour enregistrer ou modifier (Échap annule)",
-      "wmHotkeysTitle": "Raccourcis gestion des fenêtres"
+      "wmHotkeysTitle": "Raccourcis gestion des fenêtres",
+      "mmUnpinAllToast": "Toutes les fenêtres épinglées ont été détachées"
     },
     "snapTriggerAlways": "Toujours au glisser",
-    "snapTriggerAlwaysHint": "Faites glisser une fenêtre pour afficher automatiquement les zones d’ancrage ; cliquez sur les vignettes ci-dessous pour changer"
+    "snapTriggerAlwaysHint": "Faites glisser une fenêtre pour afficher automatiquement les zones d’ancrage ; cliquez sur les vignettes ci-dessous pour changer",
+    "actionUnpinAll": "Détacher toutes les fenêtres",
+    "unpinAllWindows": "Détacher toutes les fenêtres",
+    "unpinAllWindowsToast": "Toutes les fenêtres ont été détachées"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtrer par fonction ou raccourci (ex. Win, F1, Capture d'écran)...",

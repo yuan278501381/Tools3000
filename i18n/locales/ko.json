@@ -5679,10 +5679,14 @@
       "mmRescueToast": "화면 밖의 모든 창을 보이는 모니터로 되돌렸습니다",
       "mmRestoreTrayToast": "트레이로 최소화한 모든 창을 복원했습니다",
       "recordHotkeyTip": "클릭하여 단축키 녹화 또는 변경 (Esc 취소)",
-      "wmHotkeysTitle": "창 관리자 단축키"
+      "wmHotkeysTitle": "창 관리자 단축키",
+      "mmUnpinAllToast": "고정된 모든 창을 해제했습니다"
     },
     "snapTriggerAlways": "드래그 시 항상 표시",
-    "snapTriggerAlwaysHint": "창을 드래그하면 스냅 영역이 자동으로 표시됩니다. 아래 썸네일을 클릭해 레이아웃을 전환하세요"
+    "snapTriggerAlwaysHint": "창을 드래그하면 스냅 영역이 자동으로 표시됩니다. 아래 썸네일을 클릭해 레이아웃을 전환하세요",
+    "actionUnpinAll": "모든 고정 해제",
+    "unpinAllWindows": "모든 고정 해제",
+    "unpinAllWindowsToast": "고정된 모든 창을 해제했습니다"
   },
   "hotkeysPage": {
     "searchPlaceholder": "기능 이름 또는 단축키로 검색 (예: Win, F1, 캡처)...",

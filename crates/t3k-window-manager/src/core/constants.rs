@@ -33,6 +33,7 @@ pub const HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME: &str = "Tools3000_WindowKit_Always
 pub const AOT_RESULT_PINNED: usize = 1;
 pub const AOT_RESULT_UNPINNED: usize = 2;
 pub const AOT_RESULT_FAILED_PERMISSION: usize = 3;
+pub const AOT_RESULT_UNPINNED_ALL: usize = 4;
 
 /// 控制窗口自定义消息契约（宿主 <-> 窗口管理引擎）。
 pub const WM_WK_RELOAD_CONFIG: u32 = WM_APP_BASE + 1;
@@ -83,6 +84,7 @@ pub const ACTION_OPEN_LAYOUT_EDITOR_DIRECT: usize = 24;
 pub const ACTION_APPLY_LAYOUT_BY_ID: usize = 25;
 pub const ACTION_OPEN_WORKSPACE_HUB: usize = 26;
 pub const ACTION_LAUNCH_WORKSPACE_ITEM: usize = 27;
+pub const ACTION_UNPIN_ALL_ALWAYS_ON_TOP: usize = 28;
 
 /// 静音标志位（WM_APP + 3 的 wParam 位掩码）。
 pub const MUTED_FLAG_FULLSCREEN: usize = 1 << 0;

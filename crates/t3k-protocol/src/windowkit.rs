@@ -28,6 +28,7 @@ pub const WK_ACTION_OPEN_LAYOUT_EDITOR_DIRECT: usize = 24;
 pub const WK_ACTION_APPLY_LAYOUT_BY_ID: usize = 25;
 pub const WK_ACTION_OPEN_WORKSPACE_HUB: usize = 26;
 pub const WK_ACTION_LAUNCH_WORKSPACE_ITEM: usize = 27;
+pub const WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP: usize = 28;
 
 /// WindowKit 8 个子功能开关（出厂默认全部 `false`，零进程零内存零热键）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,6 +101,7 @@ pub fn resolve_action_code(action_name: &str) -> Option<usize> {
         "apply_layout_by_id" | "applyLayoutById" => WK_ACTION_APPLY_LAYOUT_BY_ID,
         "open_workspace_hub" | "openWorkspaceHub" => WK_ACTION_OPEN_WORKSPACE_HUB,
         "launch_workspace_item" | "launchWorkspaceItem" => WK_ACTION_LAUNCH_WORKSPACE_ITEM,
+        "unpin_all_always_on_top" | "unpinAllAlwaysOnTop" => WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP,
         _ => return None,
     };
     Some(code)
@@ -133,6 +135,22 @@ mod tests {
         assert_eq!(
             resolve_action_code("openWorkspaceHub"),
             Some(WK_ACTION_OPEN_WORKSPACE_HUB)
+        );
+        assert_eq!(
+            resolve_action_code("unpin_all_always_on_top"),
+            Some(WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP)
+        );
+        assert_eq!(
+            resolve_action_code("unpinAllAlwaysOnTop"),
+            Some(WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP)
+        );
+        assert_eq!(
+            resolve_action_code("unpin_all_always_on_top"),
+            Some(WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP)
+        );
+        assert_eq!(
+            resolve_action_code("unpinAllAlwaysOnTop"),
+            Some(WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP)
         );
         assert_eq!(resolve_action_code("unknown"), None);
     }

@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Przywrócono wszystkie okna spoza ekranu",
       "mmRestoreTrayToast": "Przywrócono wszystkie okna z zasobnika",
       "recordHotkeyTip": "Kliknij, aby nagrać lub zmienić skrót (Esc anuluje)",
-      "wmHotkeysTitle": "Skróty menedżera okien"
+      "wmHotkeysTitle": "Skróty menedżera okien",
+      "mmUnpinAllToast": "Odpięto wszystkie przypięte okna"
     },
     "snapTriggerAlways": "Zawsze przy przeciąganiu",
-    "snapTriggerAlwaysHint": "Przeciągnij okno, aby automatycznie pokazać strefy przyciągania; kliknij miniatury poniżej, aby zmienić układ"
+    "snapTriggerAlwaysHint": "Przeciągnij okno, aby automatycznie pokazać strefy przyciągania; kliknij miniatury poniżej, aby zmienić układ",
+    "actionUnpinAll": "Odepnij wszystkie okna",
+    "unpinAllWindows": "Odepnij wszystkie okna",
+    "unpinAllWindowsToast": "Odpięto wszystkie okna"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtruj po nazwie funkcji lub skrócie klawiszowym (np. Win, F1, Zrzut ekranu)...",

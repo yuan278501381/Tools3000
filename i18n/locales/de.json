@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Alle Offscreen-Fenster auf sichtbare Bildschirme geholt",
       "mmRestoreTrayToast": "Alle Tray-Fenster wiederhergestellt",
       "recordHotkeyTip": "Klicken zum Aufnehmen oder Ändern (Esc bricht ab)",
-      "wmHotkeysTitle": "Fenstermanager-Kürzel"
+      "wmHotkeysTitle": "Fenstermanager-Kürzel",
+      "mmUnpinAllToast": "Alle angehefteten Fenster wurden gelöst"
     },
     "snapTriggerAlways": "Immer beim Ziehen",
-    "snapTriggerAlwaysHint": "Ziehen Sie ein Fenster direkt, um Einrastzonen automatisch anzuzeigen; klicken Sie unten auf Vorschauen zum Wechseln"
+    "snapTriggerAlwaysHint": "Ziehen Sie ein Fenster direkt, um Einrastzonen automatisch anzuzeigen; klicken Sie unten auf Vorschauen zum Wechseln",
+    "actionUnpinAll": "Alle Fenster lösen",
+    "unpinAllWindows": "Alle Fenster lösen",
+    "unpinAllWindowsToast": "Alle angehefteten Fenster gelöst"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Nach Funktionsname oder Tastenkürzel filtern (z. B. Win, F1, Screenshot)...",

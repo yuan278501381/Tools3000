@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Rescued all off-screen windows to visible displays",
       "mmRestoreTrayToast": "Restored all tray-minimized windows",
       "recordHotkeyTip": "Click to record or change shortcut (Esc to cancel)",
-      "wmHotkeysTitle": "Window Manager Shortcuts"
+      "wmHotkeysTitle": "Window Manager Shortcuts",
+      "mmUnpinAllToast": "Unpinned all windows"
     },
     "snapTriggerAlways": "Always on Drag",
-    "snapTriggerAlwaysHint": "Drag any window directly to show snap zones automatically; click thumbnails below to switch layouts"
+    "snapTriggerAlwaysHint": "Drag any window directly to show snap zones automatically; click thumbnails below to switch layouts",
+    "actionUnpinAll": "Unpin All Windows",
+    "unpinAllWindows": "Unpin All Windows",
+    "unpinAllWindowsToast": "Unpinned all windows"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filter by feature name or shortcut (e.g. Win, F1, Screenshot)...",

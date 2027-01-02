@@ -5679,10 +5679,14 @@
       "mmRescueToast": "已將全部螢幕外視窗拉回目前可見顯示器",
       "mmRestoreTrayToast": "已還原全部收納至系統匣的視窗",
       "recordHotkeyTip": "點擊錄製或修改快速鍵 (Esc 取消)",
-      "wmHotkeysTitle": "視窗管理快速鍵"
+      "wmHotkeysTitle": "視窗管理快速鍵",
+      "mmUnpinAllToast": "已取消全部置頂視窗"
     },
     "snapTriggerAlways": "直接拖曳視窗自動顯示",
-    "snapTriggerAlwaysHint": "直接拖曳任意視窗即可自動展開吸附熱區，點擊下方縮圖卡片即時切換"
+    "snapTriggerAlwaysHint": "直接拖曳任意視窗即可自動展開吸附熱區，點擊下方縮圖卡片即時切換",
+    "actionUnpinAll": "取消全部置頂",
+    "unpinAllWindows": "取消全部置頂",
+    "unpinAllWindowsToast": "已取消全部置頂視窗"
   },
   "hotkeysPage": {
     "searchPlaceholder": "依功能名稱或快速鍵篩選（如 擷圖、Win、F1）...",
