@@ -50,6 +50,7 @@ pub struct QuickSwitchViewState {
     pub selected_app_name: String,
     pub selected_icon_rgba: Option<(u32, u32, Vec<u8>)>,
     pub selected_is_pinned: bool,
+    pub allow_pin_action: bool,
     pub filter_text: String,
     pub search_visible: bool,
     pub search_locked: bool,

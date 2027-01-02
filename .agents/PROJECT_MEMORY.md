@@ -28,6 +28,18 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-02] 通用外部窗口状态租约账本与 AlwaysOnTop 四重根治 (`fix/external-window-lease-ledger`)
+- **实机取证根因（Chrome 遮挡 Antigravity 点击任务栏切不出）**：
+  - 实机检测发现 Chrome 主窗 (`HWND=0x605C2`) 被意外施加了 `WS_EX_TOPMOST`（`ex=0x00200108`），压住同级非置顶窗 `Antigravity` (`ex=0x00200100`)；`window_kit.log` 证实尽管用户配置 `features.alwaysOnTop == false` 且 `hotkeys.toggleAlwaysOnTop == ""`，QuickSwitch Dock 按钮与 `toggle_window` 仍绕过开关置顶了 Chrome，而 `sync_borders()` 却遵循开关未绘制高亮边框、且 `notify_host_always_on_top_result` 为零调用死代码（0 Toast、0 P1 账本记录）、进程重启/升级/崩溃后孤儿 `WS_EX_TOPMOST` 永久残留。
+- **底座纯净通用层：外部窗口状态租约账本 (`crates/t3k-system/src/external_window_lease.rs`)**：
+  - 将「工具进程变更外部第三方窗口 OS 状态（置顶/透明度/隐藏到托盘）」抽象为通用领域问题（Out-of-Process OS State Lease），通过唯一线程安全 `SharedExternalWindowLeaseStore`（`Arc<Mutex<ExternalWindowLeaseStore>>`）注入 `AlwaysOnTopManager` / `OpacityManager` / `MultiMonitorManager` 三路共享，彻底杜绝多管理器写盘互覆盖，并原子持久化 `(hwnd, pid, process_creation_time, kind, added_ex_style)` 至 `external_window_leases.json`（空账本自动清理，损坏 JSON 容错自愈）；
+  - 通过 `GetWindowThreadProcessId` + `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetProcessTimes` 三元组身份核验彻底免疫 Windows `HWND` / `PID` 句柄复用，提供 `safe_release_external_topmost_hwnd` / `safe_restore_external_opacity_hwnd` / `safe_restore_external_hidden_hwnd` 安全释放原语（均含实机 Win32 句柄单测防回退）。
+- **AlwaysOnTop 四重根治与全链路逃生阀 (`t3k-protocol`, `t3k-window-manager`, `t3k-overlay-host`, `t3k-app`, `tools3000_gpui_host`, 16 语种词典)**：
+  1. **开关防线 + 逃生特权**：`should_allow_topmost_toggle(feature_enabled, is_currently_topmost)` 规定功能关闭时严禁新建置顶，但对已处于置顶态的窗口永远放行解除置顶；
+  2. **零静默变更**：在全部 3 处置顶触发点（全局热键/RPC、QuickSwitch 委托、IPC 命令）与新增 `WK_ACTION_UNPIN_ALL_ALWAYS_ON_TOP = 28` 贯通 `notify_host_always_on_top_result`，双向同步 P1 `PinSessionSsot` 账本与 Toast 提示；
+  3. **重启对账与退场清理**：`WindowKitRuntime::activate` 启动即加载 `external_window_leases.json` 对账（功能开启则原地接管并重绘高亮边框，杜绝无边框幽灵置顶；功能关闭或上次崩溃残留透明度/托盘租约则精准还原释放）；`syncConfig`/`reload_config` 关闭功能及 `shutdown` 正常退出自动解除全部托管置顶与透明度；
+  4. **QuickSwitch 门控 + 设置页一键逃生阀**：QuickSwitch 视图状态新增 `allow_pin_action`（功能关闭且非已置顶时置灰禁用 Dock 置顶按钮，且置顶变更后即时刷新行徽标）；窗口管理设置页「常用快捷操作」新增「取消全部置顶」按钮（`wm-qa-unpin-all` -> `unpin_all_always_on_top`）并补齐全部 16 语种词典。
+
 ### [2027-01-02] 百万级/无限制剪贴板 SQLite WAL + 混合 FTS5 + 视口分页架构升级 (`feat/clipboard-sqlite-million-scale`)
 - **持久化底座重构 (`src/clipboard/rust_clipboard/src/{db,fts,blob_store,backup_io,store,trash,pin_order}.rs`)**：
   - 引入静态链接 `rusqlite = "0.44"` (`bundled`，零外部 DLL，实测 `--probe-startup` 0 重型 DLL 违规)；

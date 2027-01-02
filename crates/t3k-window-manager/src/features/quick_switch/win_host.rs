@@ -459,6 +459,13 @@ impl QuickSwitchManager {
         }
     }
 
+    /// 置顶状态变更后立刻重刷列表项置顶徽标与 Dock 按钮可用态
+    pub fn refresh_items_after_pin_change(&self, cfg: &WindowKitConfig) {
+        if self.is_visible() {
+            self.push_to_slint(cfg, false, true);
+        }
+    }
+
     /// 多屏拔插/分辨率改变自愈
     pub fn on_topology_changed(&mut self, cfg: &WindowKitConfig, _gfx: Option<&SharedGraphics>) {
         if !self.is_visible() {
@@ -888,11 +895,21 @@ impl QuickSwitchManager {
                     }
                     "pin" => {
                         if let Some(entry) = self.filtered.get(self.selected_index)
-                            && !entry.is_tray_hidden {
+                            && !entry.is_tray_hidden
+                        {
+                            let ex = unsafe {
+                                GetWindowLongPtrW(entry.info.hwnd, GWL_EXSTYLE) as u32
+                            };
+                            let is_currently_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+                            if crate::features::always_on_top::should_allow_topmost_toggle(
+                                cfg.features.always_on_top,
+                                is_currently_topmost,
+                            ) {
                                 return QuickSwitchDelegatedAction::TogglePinWindow(
                                     entry.info.hwnd.0 as isize,
                                 );
                             }
+                        }
                         QuickSwitchDelegatedAction::None
                     }
                     "zone" => {
@@ -1557,6 +1574,10 @@ impl QuickSwitchManager {
             selected_app_name,
             selected_icon_rgba,
             selected_is_pinned,
+            allow_pin_action: crate::features::always_on_top::should_allow_topmost_toggle(
+                cfg.features.always_on_top,
+                selected_is_pinned,
+            ),
             filter_text: self.search_query.clone(),
             search_visible: true,
             search_locked: self.search_mode,

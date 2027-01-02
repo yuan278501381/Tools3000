@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Semua jendela luar layar dikembalikan ke layar terlihat",
       "mmRestoreTrayToast": "Semua jendela dari baki dipulihkan",
       "recordHotkeyTip": "Klik untuk merekam atau mengubah pintasan (Esc batal)",
-      "wmHotkeysTitle": "Pintasan pengelola jendela"
+      "wmHotkeysTitle": "Pintasan pengelola jendela",
+      "mmUnpinAllToast": "Semua jendela yang disematkan telah dilepas"
     },
     "snapTriggerAlways": "Selalu saat diseret",
-    "snapTriggerAlwaysHint": "Seret jendela apa pun langsung untuk menampilkan zona tempel otomatis; klik gambar kecil di bawah untuk mengganti tata letak"
+    "snapTriggerAlwaysHint": "Seret jendela apa pun langsung untuk menampilkan zona tempel otomatis; klik gambar kecil di bawah untuk mengganti tata letak",
+    "actionUnpinAll": "Lepas Sematan Semua Jendela",
+    "unpinAllWindows": "Lepas semua sematan jendela",
+    "unpinAllWindowsToast": "Semua jendela yang disematkan telah dilepas"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filter menurut nama fitur atau pintasan (mis. Win, F1, Tangkapan layar)...",

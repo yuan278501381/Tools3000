@@ -555,6 +555,18 @@ impl OverlaySessionLedger {
         Self::maybe_flush_mirror_locked(&mut g, now_ms, false);
     }
 
+    /// 清空全部置顶窗口登记（用于一键取消全部置顶、关闭置顶开关或 P3 优雅退场）。
+    pub fn clear_all_always_on_top(&self, now_ms: u64) -> usize {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let count = g.always_on_top.len();
+        if count > 0 {
+            g.always_on_top.clear();
+            g.dirty = true;
+            Self::maybe_flush_mirror_locked(&mut g, now_ms, true);
+        }
+        count
+    }
+
     /// 更新辅助浮层活跃态（`Spotlight` / `CinemaZoom` / `Keycast` / `RecordingIndicator`）。
     pub fn set_auxiliary_state(&self, state: AuxiliaryOverlayState, now_ms: u64) {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());

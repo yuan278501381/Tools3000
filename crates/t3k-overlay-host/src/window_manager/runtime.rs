@@ -17,6 +17,10 @@ use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 use t3k_isolation::RuntimeNamespace;
+use t3k_system::external_window_lease::{
+    EXTERNAL_WINDOW_LEASE_FILENAME, ExternalWindowMutationKind, SharedExternalWindowLeaseStore,
+    safe_restore_external_hidden_hwnd, safe_restore_external_opacity_hwnd,
+};
 use t3k_system::memory::trim_working_set_guarded;
 use t3k_system::resolve_app_data_directory;
 use t3k_window_manager::core::config::{WindowKitConfig, ZoneLayoutType};
@@ -37,7 +41,9 @@ use t3k_window_manager::core::logger::{
 };
 use t3k_window_manager::core::win_utils::{is_top_level_window, set_hook_runtime_state};
 use t3k_window_manager::features::alt_drag::AltDragManager;
-use t3k_window_manager::features::always_on_top::AlwaysOnTopManager;
+use t3k_window_manager::features::always_on_top::{
+    AlwaysOnTopManager, notify_host_always_on_top_result,
+};
 use t3k_window_manager::features::focus_border::FocusBorderManager;
 use t3k_window_manager::features::layout_editor::{EditorCloseOutcome, LayoutEditorManager};
 use t3k_window_manager::features::layout_hub::{LayoutHubManager, notify_host_hub_sync};
@@ -525,6 +531,41 @@ fn unhook_slot(slot: &mut Option<HWINEVENTHOOK>) {
     }
 }
 
+/// 启动自愈：若上次 OverlayHost 异常崩溃残留了外部窗口透明度或托盘隐藏租约，按 `(hwnd, pid, creation_time)` 精准还原并清空。
+fn heal_orphaned_opacity_and_tray_leases_on_startup(
+    store: &SharedExternalWindowLeaseStore,
+    trace_id: &str,
+) {
+    let mut restored_opacity = 0usize;
+    for rec in store.take_all_by_kind(&ExternalWindowMutationKind::Opacity) {
+        let added_layered = rec.added_ex_style != 0;
+        if safe_restore_external_opacity_hwnd(
+            rec.hwnd,
+            rec.pid,
+            rec.process_creation_time,
+            added_layered,
+        ) {
+            restored_opacity += 1;
+        }
+    }
+    let mut restored_tray = 0usize;
+    for rec in store.take_all_by_kind(&ExternalWindowMutationKind::MinimizeToTray) {
+        if safe_restore_external_hidden_hwnd(rec.hwnd, rec.pid, rec.process_creation_time) {
+            restored_tray += 1;
+        }
+    }
+    if restored_opacity > 0 || restored_tray > 0 {
+        log_event(
+            LogLevel::Info,
+            trace_id,
+            "runtime",
+            &format!(
+                "healed orphaned external window leases on startup: opacity={restored_opacity}, tray={restored_tray}"
+            ),
+        );
+    }
+}
+
 impl WindowKitRuntime {
     pub fn resolved_config_dir(&self) -> PathBuf {
         if !self.config_dir.as_os_str().is_empty() {
@@ -854,10 +895,27 @@ impl WindowKitRuntime {
             }
         }
         self.quick_switch.seed_initial_mru();
+        let lease_path = self
+            .resolved_config_dir()
+            .join(EXTERNAL_WINDOW_LEASE_FILENAME);
+        let shared_lease_store = SharedExternalWindowLeaseStore::open(lease_path);
+        self.always_on_top
+            .attach_shared_lease_store(shared_lease_store.clone());
+        self.opacity
+            .attach_shared_lease_store(shared_lease_store.clone());
+        self.multi_monitor
+            .attach_shared_lease_store(shared_lease_store.clone());
         self.active = true;
+        let startup_trace = next_trace_id("wk");
+        let _ = self.always_on_top.reconcile_persisted_leases_on_startup(
+            &self.cfg,
+            &mut self.shared_gfx,
+            &startup_trace,
+        );
+        heal_orphaned_opacity_and_tray_leases_on_startup(&shared_lease_store, &startup_trace);
         self.reconcile_win_events();
         if !self.cfg.log_dir.trim().is_empty() {
-            let trace_id = next_trace_id("wk");
+            let trace_id = startup_trace;
             log_event(
                 LogLevel::Info,
                 &trace_id,
@@ -880,6 +938,12 @@ impl WindowKitRuntime {
         {
             self.cfg = loaded;
             configure_runtime_logger(&self.cfg);
+            if !self.cfg.enabled || !self.cfg.features.always_on_top {
+                let _ = self.always_on_top.unpin_all_managed("reload_config");
+            }
+            if !self.cfg.enabled || !self.cfg.features.opacity {
+                self.opacity.restore_all();
+            }
             self.reconcile_win_events();
             self.quick_switch.refresh_theme_if_open(&self.cfg);
             self.layout_hub
@@ -954,12 +1018,13 @@ impl WindowKitRuntime {
             }
             QuickSwitchDelegatedAction::TogglePinWindow(raw) => {
                 let target = HWND(raw as *mut c_void);
-                let _ = self.always_on_top.toggle_window(
+                let outcome = self.always_on_top.toggle_window(
                     target,
                     &self.cfg,
                     &mut self.shared_gfx,
                     trace_id,
                 );
+                let _ = notify_host_always_on_top_result(target, outcome, trace_id);
                 self.reconcile_win_events();
                 self.quick_switch.refresh_theme_if_open(&self.cfg);
             }
@@ -1425,7 +1490,8 @@ impl WindowKitRuntime {
         let _ = self.alt_drag.end();
         self.quick_switch.destroy();
         self.focus_border.destroy();
-        self.always_on_top.cleanup_overlays();
+        let _ = self.always_on_top.unpin_all_managed("shutdown");
+        self.opacity.restore_all();
         self.snap_zones.cancel_and_cleanup();
         self.layout_hub.close("shutdown");
         self.layout_editor.close_discard("shutdown");

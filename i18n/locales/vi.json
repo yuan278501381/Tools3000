@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Đã đưa mọi cửa sổ ngoài màn hình về màn hình hiển thị",
       "mmRestoreTrayToast": "Đã khôi phục mọi cửa sổ từ khay hệ thống",
       "recordHotkeyTip": "Nhấp để ghi hoặc đổi phím tắt (Esc hủy)",
-      "wmHotkeysTitle": "Phím tắt quản lý cửa sổ"
+      "wmHotkeysTitle": "Phím tắt quản lý cửa sổ",
+      "mmUnpinAllToast": "Đã bỏ ghim tất cả cửa sổ"
     },
     "snapTriggerAlways": "Luôn hiện khi kéo cửa sổ",
-    "snapTriggerAlwaysHint": "Kéo trực tiếp cửa sổ bất kỳ để tự động hiện vùng gắn; nhấp vào ảnh thu nhỏ bên dưới để đổi bố cục"
+    "snapTriggerAlwaysHint": "Kéo trực tiếp cửa sổ bất kỳ để tự động hiện vùng gắn; nhấp vào ảnh thu nhỏ bên dưới để đổi bố cục",
+    "actionUnpinAll": "Bỏ ghim tất cả cửa sổ",
+    "unpinAllWindows": "Bỏ ghim tất cả cửa sổ",
+    "unpinAllWindowsToast": "Đã bỏ ghim tất cả cửa sổ"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Lọc theo tên tính năng hoặc phím tắt (vd: Win, F1, Ảnh chụp màn hình)...",

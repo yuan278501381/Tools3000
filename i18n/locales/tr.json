@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Ekran dışındaki tüm pencereler görünür ekranlara getirildi",
       "mmRestoreTrayToast": "Tepsideki tüm pencereler geri yüklendi",
       "recordHotkeyTip": "Kısayolu kaydetmek veya değiştirmek için tıklayın (Esc iptal)",
-      "wmHotkeysTitle": "Pencere yöneticisi kısayolları"
+      "wmHotkeysTitle": "Pencere yöneticisi kısayolları",
+      "mmUnpinAllToast": "Sabitlenen tüm pencereler kaldırıldı"
     },
     "snapTriggerAlways": "Sürüklerken her zaman",
-    "snapTriggerAlwaysHint": "Yerleştirme bölgelerini otomatik göstermek için herhangi bir pencereyi sürükleyin; düzeni değiştirmek için aşağıdaki küçük resimlere tıklayın"
+    "snapTriggerAlwaysHint": "Yerleştirme bölgelerini otomatik göstermek için herhangi bir pencereyi sürükleyin; düzeni değiştirmek için aşağıdaki küçük resimlere tıklayın",
+    "actionUnpinAll": "Tüm Pencerelerin Sabitlemesini Kaldır",
+    "unpinAllWindows": "Tüm pencereleri kaldır",
+    "unpinAllWindowsToast": "Tüm sabitlenen pencereler kaldırıldı"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Özellik adı veya kısayola göre filtrele (ör. Win, F1, Ekran görüntüsü)...",

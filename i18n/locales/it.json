@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Tutte le finestre fuori schermo riportate sugli schermi visibili",
       "mmRestoreTrayToast": "Tutte le finestre dall’area notifiche ripristinate",
       "recordHotkeyTip": "Clicca per registrare o cambiare scorciatoia (Esc annulla)",
-      "wmHotkeysTitle": "Scorciatoie gestore finestre"
+      "wmHotkeysTitle": "Scorciatoie gestore finestre",
+      "mmUnpinAllToast": "Tutte le finestre fissate sono state sbloccate"
     },
     "snapTriggerAlways": "Sempre al trascinamento",
-    "snapTriggerAlwaysHint": "Trascina qualsiasi finestra per mostrare automaticamente le zone di aggancio; fai clic sulle miniature sotto per cambiare layout"
+    "snapTriggerAlwaysHint": "Trascina qualsiasi finestra per mostrare automaticamente le zone di aggancio; fai clic sulle miniature sotto per cambiare layout",
+    "actionUnpinAll": "Sblocca tutte le finestre",
+    "unpinAllWindows": "Rilascia tutte le finestre",
+    "unpinAllWindowsToast": "Tutte le finestre fissate sono state rilasciate"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtra per funzione o scorciatoia (es. Win, F1, Screenshot)...",

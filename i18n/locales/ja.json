@@ -5679,10 +5679,14 @@
       "mmRescueToast": "画面外のウィンドウを表示中のモニターへ戻しました",
       "mmRestoreTrayToast": "トレイに格納したウィンドウをすべて復元しました",
       "recordHotkeyTip": "クリックしてショートカットを録音/変更 (Esc でキャンセル)",
-      "wmHotkeysTitle": "ウィンドウ管理ショートカット"
+      "wmHotkeysTitle": "ウィンドウ管理ショートカット",
+      "mmUnpinAllToast": "すべてのピン留めウィンドウを解除しました"
     },
     "snapTriggerAlways": "ドラッグ時に常に表示",
-    "snapTriggerAlwaysHint": "ウィンドウをドラッグするだけでスナップ領域を自動表示します。下のサムネイルをクリックしてレイアウトを切り替えられます"
+    "snapTriggerAlwaysHint": "ウィンドウをドラッグするだけでスナップ領域を自動表示します。下のサムネイルをクリックしてレイアウトを切り替えられます",
+    "actionUnpinAll": "すべてのピン留めを解除",
+    "unpinAllWindows": "すべての最前面を解除",
+    "unpinAllWindowsToast": "すべての最前面ウィンドウを解除しました"
   },
   "hotkeysPage": {
     "searchPlaceholder": "機能名やキーで絞り込み（例：Win、F1、キャプチャ）...",

@@ -4353,11 +4353,12 @@ impl SettingsAppView {
             ))
             .children(mm_rows)
             .when(mm_open, |card| {
-                let mm_quick_actions: [(&str, &str, &str, &str, &str); 4] = [
+                let mm_quick_actions: [(&str, &str, &str, &str, &str); 5] = [
                     ("wm-qa-nextmon", "移至下一显示器", "monitor", "move_next_monitor", "已将窗口移至下一台显示器"),
                     ("wm-qa-nextzone", "移至下一分屏分区", "layout-grid", "move_next_zone", "已将窗口移至下一个分屏分区"),
                     ("wm-qa-rescue", "救援屏外失踪窗口", "rotate-ccw", "rescue_offscreen", "已将全部屏外窗口拉回当前可见显示器"),
                     ("wm-qa-restore-tray", "还原全部托盘窗口", "app-window", "restore_all_tray", "已还原全部收纳到托盘的窗口"),
+                    ("wm-qa-unpin-all", "取消全部置顶", "pin", "unpin_all_always_on_top", "已取消全部置顶窗口"),
                 ];
                 card.child(
                     h_dir()

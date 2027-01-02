@@ -5679,10 +5679,14 @@
       "mmRescueToast": "已将全部屏外窗口拉回当前可见显示器",
       "mmRestoreTrayToast": "已还原全部收纳到托盘的窗口",
       "recordHotkeyTip": "点击录制或修改快捷键 (Esc 取消)",
-      "wmHotkeysTitle": "窗口管理快捷键"
+      "wmHotkeysTitle": "窗口管理快捷键",
+      "mmUnpinAllToast": "已取消全部置顶窗口"
     },
     "snapTriggerAlways": "直接拖窗自动显示",
-    "snapTriggerAlwaysHint": "直接拖动任意窗口即可自动展开吸附热区，点击下方缩略卡片实时切换"
+    "snapTriggerAlwaysHint": "直接拖动任意窗口即可自动展开吸附热区，点击下方缩略卡片实时切换",
+    "actionUnpinAll": "取消全部置顶",
+    "unpinAllWindows": "取消全部置顶",
+    "unpinAllWindowsToast": "已取消全部置顶窗口"
   },
   "hotkeysPage": {
     "searchPlaceholder": "按功能名或快捷键筛选（如 截图、Win、F1）...",

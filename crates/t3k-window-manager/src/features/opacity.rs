@@ -12,6 +12,10 @@ use crate::core::win_utils::{
 };
 use crate::wk_info;
 use std::collections::HashMap;
+use t3k_system::external_window_lease::{
+    ExternalWindowLeaseRecord, ExternalWindowMutationKind, SharedExternalWindowLeaseStore,
+    capture_hwnd_process_identity,
+};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetLayeredWindowAttributes, GetWindowLongPtrW, IsWindow,
@@ -28,12 +32,50 @@ struct OpacityState {
 
 pub struct OpacityManager {
     tracked: HashMap<isize, OpacityState>,
+    lease_store: Option<SharedExternalWindowLeaseStore>,
 }
 
 impl OpacityManager {
     pub fn new() -> Self {
         Self {
             tracked: HashMap::new(),
+            lease_store: None,
+        }
+    }
+
+    /// 挂载共享外部窗口状态租约账本（崩溃/强杀重启后自动还原残留半透明窗口）。
+    pub fn attach_shared_lease_store(&mut self, store: SharedExternalWindowLeaseStore) {
+        self.lease_store = Some(store);
+    }
+
+    fn record_opacity_lease(&self, hwnd: HWND, added_layered_style: bool) {
+        let Some(store) = self.lease_store.as_ref() else {
+            return;
+        };
+        let raw = hwnd.0 as usize;
+        if raw == 0 {
+            return;
+        }
+        let ident = capture_hwnd_process_identity(raw);
+        store.upsert(ExternalWindowLeaseRecord {
+            hwnd: raw,
+            pid: ident.map(|i| i.pid).unwrap_or(0),
+            process_creation_time: ident.map(|i| i.process_creation_time).unwrap_or(0),
+            kind: ExternalWindowMutationKind::Opacity,
+            added_ex_style: if added_layered_style {
+                WS_EX_LAYERED.0
+            } else {
+                0
+            },
+            title_hint: String::new(),
+            process_name: String::new(),
+            acquired_at_ms: 0,
+        });
+    }
+
+    fn release_opacity_lease(&self, hwnd: HWND) {
+        if let Some(store) = self.lease_store.as_ref() {
+            let _ = store.remove(hwnd.0 as usize, &ExternalWindowMutationKind::Opacity);
         }
     }
 
@@ -197,6 +239,7 @@ impl OpacityManager {
             if clamped >= OPACITY_MAX_PERCENT {
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                 unregister_opacity_recovery_hwnd(hwnd);
+                self.release_opacity_lease(hwnd);
                 if let Some(st) = self.tracked.remove(&key)
                     && st.added_layered_style && has_layered {
                         let new_style = (ex_style & !WS_EX_LAYERED.0) as isize;
@@ -210,6 +253,7 @@ impl OpacityManager {
                 percent: OPACITY_MAX_PERCENT,
                 added_layered_style: !has_layered,
             });
+            let added_layered = entry.added_layered_style;
             if !has_layered {
                 let new_style = (ex_style | WS_EX_LAYERED.0) as isize;
                 let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_style);
@@ -218,6 +262,7 @@ impl OpacityManager {
             if SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA).is_ok() {
                 register_opacity_recovery_hwnd(hwnd);
                 entry.percent = clamped;
+                self.record_opacity_lease(hwnd, added_layered);
                 wk_info!(
                     trace_id,
                     "opacity",
@@ -254,9 +299,11 @@ impl OpacityManager {
 
     /// 退出或关闭特性时清理已失效句柄并恢复所有由我们附加的透明度窗口
     pub fn restore_all(&mut self) {
-        for (key, st) in self.tracked.drain() {
+        let tracked: Vec<(isize, OpacityState)> = self.tracked.drain().collect();
+        for (key, st) in tracked {
             let hwnd = HWND(key as *mut std::ffi::c_void);
             unregister_opacity_recovery_hwnd(hwnd);
+            self.release_opacity_lease(hwnd);
             unsafe {
                 if IsWindow(Some(hwnd)).as_bool() && !is_hung_window(hwnd) {
                     let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
@@ -364,13 +411,23 @@ mod tests {
 
         let mut cfg = WindowKitConfig::default();
         cfg.opacity.step_percent = 10;
+        let lease_dir = std::env::temp_dir().join(format!(
+            "t3k_opacity_lease_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&lease_dir);
+        let lease_path = lease_dir.join("external_window_leases.json");
+        let shared_lease = SharedExternalWindowLeaseStore::open(lease_path.clone());
         let mut mgr = OpacityManager::new();
+        mgr.attach_shared_lease_store(shared_lease.clone());
 
         // 生产公开接口仍拦截同进程窗口
         assert!(!mgr.adjust_window(hwnd, -1, &cfg, "op_self_guard"));
 
-        // 显式目标窗降 2 步 (100% -> 80%, alpha=204) 并挂载 WS_EX_LAYERED
+        // 显式目标窗降 2 步 (100% -> 80%, alpha=204) 并挂载 WS_EX_LAYERED 与持久化租约
         assert!(mgr.adjust_window_inner(hwnd, -2, &cfg, "op_test", true));
+        assert!(shared_lease.contains(hwnd.0 as usize, &ExternalWindowMutationKind::Opacity));
+        assert!(lease_path.is_file());
         let ex1 = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
         assert_ne!(ex1 & WS_EX_LAYERED.0, 0);
         let mut alpha = 0u8;
@@ -378,9 +435,12 @@ mod tests {
         assert!(ok);
         assert_eq!(alpha, 204);
 
-        // 重置恢复 100% 并剥离额外附加的 WS_EX_LAYERED
+        // 重置恢复 100% 并剥离额外附加的 WS_EX_LAYERED 与清空租约文件
         assert!(mgr.reset_window_inner(hwnd, &cfg, "op_test", true));
+        assert!(!shared_lease.contains(hwnd.0 as usize, &ExternalWindowMutationKind::Opacity));
+        assert!(!lease_path.exists());
         let ex2 = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
         assert_eq!(ex2 & WS_EX_LAYERED.0, 0);
+        let _ = std::fs::remove_dir_all(&lease_dir);
     }
 }

@@ -5679,10 +5679,14 @@
       "mmRescueToast": "Todas as janelas fora da tela retornaram aos monitores visíveis",
       "mmRestoreTrayToast": "Todas as janelas da bandeja foram restauradas",
       "recordHotkeyTip": "Clique para gravar ou alterar atalho (Esc cancela)",
-      "wmHotkeysTitle": "Atalhos do gerenciador de janelas"
+      "wmHotkeysTitle": "Atalhos do gerenciador de janelas",
+      "mmUnpinAllToast": "Todas as janelas fixadas foram desafixadas"
     },
     "snapTriggerAlways": "Sempre ao arrastar",
-    "snapTriggerAlwaysHint": "Arraste qualquer janela diretamente para exibir as zonas de encaixe; clique nas miniaturas abaixo para alternar o layout"
+    "snapTriggerAlwaysHint": "Arraste qualquer janela diretamente para exibir as zonas de encaixe; clique nas miniaturas abaixo para alternar o layout",
+    "actionUnpinAll": "Desafixar todas as janelas",
+    "unpinAllWindows": "Desafixar todas as janelas",
+    "unpinAllWindowsToast": "Todas as janelas foram desafixadas"
   },
   "hotkeysPage": {
     "searchPlaceholder": "Filtrar por recurso ou atalho (ex.: Win, F1, Captura)...",

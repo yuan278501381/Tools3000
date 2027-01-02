@@ -1056,12 +1056,53 @@ pub(crate) fn format_always_on_top_toast_text(code: u64, ui_lang: &str) -> Optio
         (2, false) => Some("Window unpinned"),
         (3, true) => Some("置顶失败：目标窗口需要管理员权限"),
         (3, false) => Some("Pin failed: target window requires administrator privileges"),
+        (4, true) => Some("已取消全部窗口置顶"),
+        (4, false) => Some("Unpinned all windows"),
         _ => None,
     }
 }
 
 fn handle_always_on_top_result_event(coord: &P1RuntimeCoordinator, payload: &Value) {
     let code = payload.get("code").and_then(Value::as_u64).unwrap_or(0);
+    let hwnd = payload
+        .get("hwnd")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0)
+        .map(|v| v as usize)
+        .unwrap_or(0);
+    let now_ms = unix_now_ms();
+    match code {
+        1 if hwnd != 0 => {
+            coord.ledger().set_always_on_top(
+                crate::pin_session_ssot::AlwaysOnTopRecord {
+                    hwnd,
+                    opacity: 1.0,
+                    title: payload
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                },
+                true,
+                now_ms,
+            );
+        }
+        2 if hwnd != 0 => {
+            coord.ledger().set_always_on_top(
+                crate::pin_session_ssot::AlwaysOnTopRecord {
+                    hwnd,
+                    opacity: 1.0,
+                    title: String::new(),
+                },
+                false,
+                now_ms,
+            );
+        }
+        4 => {
+            let _ = coord.ledger().clear_all_always_on_top(now_ms);
+        }
+        _ => {}
+    }
     let ui_lang = coord
         .config_store()
         .get_value("/general/language")
@@ -1937,7 +1978,21 @@ mod tests {
             Some("置顶失败：目标窗口需要管理员权限")
         );
         assert_eq!(format_always_on_top_toast_text(1, "en-US"), Some("Window pinned on top"));
+        assert_eq!(format_always_on_top_toast_text(4, "zh-CN"), Some("已取消全部窗口置顶"));
+        assert_eq!(format_always_on_top_toast_text(4, "en-US"), Some("Unpinned all windows"));
         assert_eq!(format_always_on_top_toast_text(99, "zh-CN"), None);
+
+        // 4. alwaysOnTopResult 反向事件必须同步 P1 PinSessionSsot 账本 (pin / unpin / unpinAll)
+        handle_always_on_top_result_event(&coord, &json!({ "code": 1, "hwnd": 0x605C2 }));
+        assert_eq!(coord.ledger().snapshot().always_on_top_hwnds.len(), 1);
+        assert_eq!(coord.ledger().snapshot().always_on_top_hwnds[0].hwnd, 0x605C2);
+        handle_always_on_top_result_event(&coord, &json!({ "code": 2, "hwnd": 0x605C2 }));
+        assert_eq!(coord.ledger().snapshot().always_on_top_hwnds.len(), 0);
+        handle_always_on_top_result_event(&coord, &json!({ "code": 1, "hwnd": 0x605C2 }));
+        handle_always_on_top_result_event(&coord, &json!({ "code": 1, "hwnd": 0x705C2 }));
+        assert_eq!(coord.ledger().snapshot().always_on_top_hwnds.len(), 2);
+        handle_always_on_top_result_event(&coord, &json!({ "code": 4, "hwnd": 0 }));
+        assert_eq!(coord.ledger().snapshot().always_on_top_hwnds.len(), 0);
     }
 
     #[test]
