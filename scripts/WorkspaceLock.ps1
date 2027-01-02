@@ -50,6 +50,7 @@ function Enter-WorkspacePipelineLock {
     $repoHash = Get-WorkspaceLockHash -ProjectRoot $ProjectRoot
     $mutexName = "Local\Tools3000_PipelineLock_$repoHash"
     $metaPath = Join-Path $ProjectRoot ".tools3000-pipeline.lock.json"
+    $isWinHost = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
 
     # 1. 检查合法父子重入令牌 (如 release.ps1 -> deploy.ps1)
     $inheritedToken = $env:TOOLS3000_PIPELINE_LOCK_TOKEN
@@ -61,6 +62,7 @@ function Enter-WorkspacePipelineLock {
                     Acquired       = $true
                     IsReentrant    = $true
                     Mutex          = $null
+                    LockStream     = $null
                     MutexName      = $mutexName
                     MetaPath       = $metaPath
                     Token          = $inheritedToken
@@ -74,25 +76,48 @@ function Enter-WorkspacePipelineLock {
         }
     }
 
-    # 2. 抢占 Windows 内核级具名互斥体
-    $mutex = New-Object System.Threading.Mutex($false, $mutexName)
+    # 2. 抢占内核级跨进程互斥锁：Windows 走具名 Mutex，Linux/macOS 走 OS flock 排他文件流锁（进程强杀内核均自动回收）
+    $mutex = $null
+    $lockStream = $null
     $acquired = $false
     $recoveredStale = $false
-    try {
+    if ($isWinHost) {
+        $mutex = New-Object System.Threading.Mutex($false, $mutexName)
         try {
-            $acquired = $mutex.WaitOne($WaitTimeoutMs)
-        } catch [System.Threading.AbandonedMutexException] {
-            # 上次持锁进程异常强退，内核已安全释放并移交所有权
-            $acquired = $true
-            $recoveredStale = $true
+            try {
+                $acquired = $mutex.WaitOne($WaitTimeoutMs)
+            } catch [System.Threading.AbandonedMutexException] {
+                # 上次持锁进程异常强退，内核已安全释放并移交所有权
+                $acquired = $true
+                $recoveredStale = $true
+            }
+        } catch {
+            $mutex.Dispose()
+            throw
         }
-    } catch {
-        $mutex.Dispose()
-        throw
+    } else {
+        $lockFilePath = Join-Path ([System.IO.Path]::GetTempPath()) "tools3000-pipeline-lock-$repoHash.lock"
+        $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(0, $WaitTimeoutMs))
+        do {
+            try {
+                $lockStream = [System.IO.FileStream]::new(
+                    $lockFilePath,
+                    [System.IO.FileMode]::OpenOrCreate,
+                    [System.IO.FileAccess]::ReadWrite,
+                    [System.IO.FileShare]::None
+                )
+                $acquired = $true
+                break
+            } catch [System.IO.IOException] {
+                if ([DateTime]::UtcNow -ge $deadline) { break }
+                Start-Sleep -Milliseconds 15
+            }
+        } while ($true)
     }
 
     if (-not $acquired) {
-        $mutex.Dispose()
+        if ($null -ne $mutex) { $mutex.Dispose() }
+        if ($null -ne $lockStream) { $lockStream.Dispose() }
         $ownerDetail = "未知进程 (锁文件不存在或正在写入)"
         if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
             try {
@@ -143,6 +168,7 @@ function Enter-WorkspacePipelineLock {
         Acquired       = $true
         IsReentrant    = $false
         Mutex          = $mutex
+        LockStream     = $lockStream
         MutexName      = $mutexName
         MetaPath       = $metaPath
         Token          = $token
@@ -177,6 +203,9 @@ function Exit-WorkspacePipelineLock {
         if ($null -ne $LockHandle.Mutex) {
             try { $LockHandle.Mutex.ReleaseMutex() } catch {}
             try { $LockHandle.Mutex.Dispose() } catch {}
+        }
+        if ($null -ne $LockHandle.LockStream) {
+            try { $LockHandle.LockStream.Dispose() } catch {}
         }
     }
 }

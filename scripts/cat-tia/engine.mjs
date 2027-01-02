@@ -38,6 +38,7 @@ const __dirname = path.dirname(__filename);
 const DEFAULT_PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 
 const DEFAULT_SPAWN_TIMEOUT_MS = 240_000;
+const PWSH_BIN = process.platform === 'win32' ? 'pwsh.exe' : 'pwsh';
 const RUST_WORKSPACE_TEST_TIMEOUT_MS = 600_000;
 let rustWorkspaceSerialChain = Promise.resolve();
 
@@ -408,7 +409,7 @@ function capturePreExistingTools3000Pids() {
   if (process.platform !== 'win32') return [];
   try {
     const out = execFileSync(
-      'pwsh.exe',
+      PWSH_BIN,
       [
         '-NoProfile',
         '-NonInteractive',
@@ -526,7 +527,7 @@ async function executeE2eUnit(unit, { projectRoot, exePath }) {
       sidecarArgs.push('-ExcludePids', preExistingPids.join(','));
     }
     try {
-      sidecarChild = spawn('pwsh.exe', sidecarArgs, {
+      sidecarChild = spawn(PWSH_BIN, sidecarArgs, {
         cwd: projectRoot,
         stdio: ['ignore', 'ignore', 'ignore'],
         windowsHide: true,
@@ -551,7 +552,7 @@ async function executeE2eUnit(unit, { projectRoot, exePath }) {
     }
 
     res = await spawnCapture(
-      'pwsh.exe',
+      PWSH_BIN,
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', unit.scriptAbs, ...rawArgs],
       {
         cwd: projectRoot,
@@ -600,7 +601,7 @@ async function executeE2eUnit(unit, { projectRoot, exePath }) {
       if (preExistingPids.length > 0) {
         postArgs.push('-ExcludePids', preExistingPids.join(','));
       }
-      const postRes = await spawnCapture('pwsh.exe', postArgs, {
+      const postRes = await spawnCapture(PWSH_BIN, postArgs, {
         cwd: projectRoot,
         timeoutMs: 25_000,
       });
@@ -772,7 +773,7 @@ async function executeE2eSessionBatch(batchItem, { projectRoot, exePath }) {
       sidecarArgs.push('-ExcludePids', preExistingPids.join(','));
     }
     try {
-      sidecarChild = spawn('pwsh.exe', sidecarArgs, {
+      sidecarChild = spawn(PWSH_BIN, sidecarArgs, {
         cwd: projectRoot,
         stdio: ['ignore', 'ignore', 'ignore'],
         windowsHide: true,
@@ -799,7 +800,7 @@ async function executeE2eSessionBatch(batchItem, { projectRoot, exePath }) {
 
     const sessionTimeoutMs = Math.max(DEFAULT_SPAWN_TIMEOUT_MS, entries.length * 120_000);
     res = await spawnCapture(
-      'pwsh.exe',
+      PWSH_BIN,
       [
         '-NoProfile',
         '-ExecutionPolicy',
@@ -865,7 +866,7 @@ async function executeE2eSessionBatch(batchItem, { projectRoot, exePath }) {
       if (preExistingPids.length > 0) {
         postArgs.push('-ExcludePids', preExistingPids.join(','));
       }
-      const postRes = await spawnCapture('pwsh.exe', postArgs, {
+      const postRes = await spawnCapture(PWSH_BIN, postArgs, {
         cwd: projectRoot,
         timeoutMs: 25_000,
       });

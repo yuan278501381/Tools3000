@@ -52,67 +52,206 @@ jobs:
           echo "[INFO] Running ${#test_files[@]} Node.js test suites..."
           node --test "${test_files[@]}"
 
-  rust-cli-and-mcp:
-    name: Rust CLI, MCP Server & Cross-Arch Verification
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            label: linux-x64-mcp-introspection
-          - os: windows-latest
-            label: windows-x64-and-arm64
-    runs-on: ${{ matrix.os }}
+  rust-cli-mcp-linux:
+    name: Rust CLI & MCP Server (linux-x64)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
 
-      - name: Cache Cargo registry and unified workspace artifacts
+      - name: Cache Cargo registry and CLI build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: linux-x64-cli-v2
+          cache-on-failure: false
 
-      - name: Test & build tools3000-cli MCP server (-D warnings)
+      - name: Clippy, test & build tools3000-cli MCP server (-D warnings)
         shell: pwsh
-        env:
-          RUSTFLAGS: "-D warnings"
         run: |
+          $ErrorActionPreference = "Stop"
+          cargo clippy -p tools3000_cli --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "cargo clippy tools3000_cli failed (exit=$LASTEXITCODE)" }
           cargo test -p tools3000_cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo test tools3000_cli failed (exit=$LASTEXITCODE)" }
           cargo build --release -p tools3000_cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli failed (exit=$LASTEXITCODE)" }
 
       - name: Verify live MCP stdio introspection handshake
         shell: pwsh
         run: |
-          $exe = if ($IsWindows) { "target/release/tools3000-cli.exe" } else { "target/release/tools3000-cli" }
+          $ErrorActionPreference = "Stop"
           $reqs = @(
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}',
             '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
             '{"jsonrpc":"2.0","id":3,"method":"resources/list"}',
             '{"jsonrpc":"2.0","id":4,"method":"prompts/list"}'
           ) -join "`n"
-          $out = @($reqs | & $exe mcp)
+          $out = @($reqs | ./target/release/tools3000-cli mcp)
           if ($out.Count -ne 4) { throw "Expected 4 MCP responses, got $($out.Count)" }
           Write-Host "[OK] MCP stdio introspection verified ($($out.Count) responses)."
 
-      - name: Test all Windows desktop Rust crates in unified workspace
-        if: runner.os == 'Windows'
+  rust-workspace-win-x64:
+    name: Rust CLI, MCP & Full Workspace Tests (windows-x64)
+    runs-on: windows-latest
+    env:
+      # 50-crate 原生桌面工作区在 4 vCPU / 16GB RAM / 有限系统盘的托管 windows-latest 上
+      # 关闭增量与测试 PDB、限制并发链接数，根治多路 MSVC link.exe 撑爆内存/磁盘导致 Runner 失联。
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUST_TEST_THREADS: "2"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and x64 workspace artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: win-x64-workspace-v2
+          cache-on-failure: false
+
+      - name: Clippy, test & verify tools3000-cli MCP handshake (Windows x64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { throw "cargo test --workspace failed (exit=$LASTEXITCODE)" }
-          Write-Host "[OK] All unified Rust workspace test suites passed."
+          cargo clippy -p tools3000_cli --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw "cargo clippy tools3000_cli failed (exit=$LASTEXITCODE)" }
+          cargo test -p tools3000_cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo test tools3000_cli failed (exit=$LASTEXITCODE)" }
+          cargo build --release -p tools3000_cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli failed (exit=$LASTEXITCODE)" }
+          $reqs = @(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+            '{"jsonrpc":"2.0","id":3,"method":"resources/list"}',
+            '{"jsonrpc":"2.0","id":4,"method":"prompts/list"}'
+          ) -join "`n"
+          $out = @($reqs | ./target/release/tools3000-cli.exe mcp)
+          if ($out.Count -ne 4) { throw "Expected 4 MCP responses, got $($out.Count)" }
+          Write-Host "[OK] Windows MCP stdio introspection verified ($($out.Count) responses)."
+          # 释放已验完的 release 目录空间，为 50-crate 全量 workspace 测试保留充裕磁盘余量
+          Remove-Item -Path "target/release" -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Test all Windows desktop Rust crates in unified workspace (batched with artifact hygiene)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $driveName = (Get-Location).Drive.Name
+          Write-Host ("[INFO] Disk free before workspace test: {0:N2} GB" -f ((Get-PSDrive -Name $driveName).Free / 1GB))
+
+          # 通过 cargo metadata 动态发现全部 workspace crate（零硬编码），按 10 crate/批执行测试，
+          # 每批跑完仅按 Cargo JSON 精确清理本批 test executable (.exe/.pdb)，100% 保留共享 .rlib 与 build-script 缓存，
+          # 将 50-crate 峰值磁盘占用锁死在低水位，根治 windows-latest 磁盘爆满与 Runner 失联。
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed (exit=$LASTEXITCODE)" }
+          $pkgs = @($meta.packages | ForEach-Object { $_.name } | Sort-Object)
+          Write-Host "[INFO] Discovered $($pkgs.Count) workspace crates for full test coverage."
+
+          $batchSize = 10
+          $failedBatches = New-Object System.Collections.Generic.List[string]
+          for ($i = 0; $i -lt $pkgs.Count; $i += $batchSize) {
+            $end = [Math]::Min($i + $batchSize - 1, $pkgs.Count - 1)
+            $batch = @($pkgs[$i..$end])
+            $batchIdx = [int]($i / $batchSize) + 1
+            $totalBatches = [int][Math]::Ceiling($pkgs.Count / $batchSize)
+            Write-Host "=== [Batch $batchIdx/$totalBatches] Testing: $($batch -join ', ') ==="
+
+            $pkgArgs = New-Object System.Collections.Generic.List[string]
+            foreach ($p in $batch) {
+              $pkgArgs.Add("-p")
+              $pkgArgs.Add($p)
+            }
+
+            # 1) 编译本批测试并经 Cargo JSON 精确记录一次性 test executable 路径
+            $jsonLines = @(cargo test @pkgArgs --no-run --message-format=json)
+            if ($LASTEXITCODE -ne 0) {
+              $failedBatches.Add("Batch $batchIdx build ($($batch -join ', '))")
+              continue
+            }
+            $testBins = New-Object System.Collections.Generic.HashSet[string]
+            foreach ($line in $jsonLines) {
+              if (-not $line.StartsWith("{")) { continue }
+              try {
+                $obj = $line | ConvertFrom-Json
+                if ($obj.reason -eq "compiler-artifact" -and $obj.profile -and $obj.profile.test -eq $true -and $obj.executable) {
+                  [void]$testBins.Add([string]$obj.executable)
+                }
+              } catch {}
+            }
+
+            # 2) 运行本批全部测试（直接复用刚编好的二进制，输出完整可读测试结果）
+            cargo test @pkgArgs --no-fail-fast
+            if ($LASTEXITCODE -ne 0) {
+              $failedBatches.Add("Batch $batchIdx test ($($batch -join ', '))")
+            }
+
+            # 3) 精准回收本批一次性测试 exe/pdb，保留全部共享依赖与 build-script
+            $reclaimedBytes = [long]0
+            foreach ($binPath in $testBins) {
+              if (Test-Path -LiteralPath $binPath -PathType Leaf) {
+                $reclaimedBytes += (Get-Item -LiteralPath $binPath).Length
+                Remove-Item -LiteralPath $binPath -Force -ErrorAction SilentlyContinue
+              }
+              $pdbPath = [System.IO.Path]::ChangeExtension($binPath, ".pdb")
+              if ($pdbPath -and (Test-Path -LiteralPath $pdbPath -PathType Leaf)) {
+                $reclaimedBytes += (Get-Item -LiteralPath $pdbPath).Length
+                Remove-Item -LiteralPath $pdbPath -Force -ErrorAction SilentlyContinue
+              }
+            }
+            $freeGb = (Get-PSDrive -Name $driveName).Free / 1GB
+            Write-Host ("[INFO] [Batch $batchIdx/$totalBatches] Reclaimed {0:N1} MB test bins; Disk free: {1:N2} GB" -f ($reclaimedBytes / 1MB), $freeGb)
+          }
+
+          if ($failedBatches.Count -gt 0) {
+            throw "Workspace tests failed in: $($failedBatches -join '; ')"
+          }
+          Write-Host ("[OK] All {0} unified Rust workspace crates passed (Disk free: {1:N2} GB)." -f $pkgs.Count, ((Get-PSDrive -Name $driveName).Free / 1GB))
+
+  rust-cross-win-arm64:
+    name: Rust Cross-Arch & Prod-Namespace Verification (windows-arm64)
+    runs-on: windows-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust stable toolchain with ARM64 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache Cargo registry and ARM64 cross-check artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: win-arm64-cross-v2
+          cache-on-failure: false
 
       - name: Verify Windows ARM64 (aarch64-pc-windows-msvc) native compilation & production features
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          rustup target add aarch64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
           cargo build --release -p tools3000_cli --target aarch64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli arm64 failed ($LASTEXITCODE)" }
+          Remove-Item -Path "target/aarch64-pc-windows-msvc/release" -Recurse -Force -ErrorAction SilentlyContinue
           cargo check --workspace --target aarch64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "cargo check --workspace arm64 failed ($LASTEXITCODE)" }
           cargo check -p t3k-app --no-default-features --features prod-namespace --target aarch64-pc-windows-msvc

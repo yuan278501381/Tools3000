@@ -48,6 +48,8 @@ import { MAX_RECEIPTS_PER_UNIT, RESOURCE_POOL } from '../../scripts/cat-tia/cons
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const PWSH_BIN = process.platform === 'win32' ? 'pwsh.exe' : 'pwsh';
+const PWSH_EXEC_POLICY_ARGS = process.platform === 'win32' ? ['-ExecutionPolicy', 'Bypass'] : [];
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `t3k_cattia_test_${prefix}_`));
@@ -337,7 +339,7 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
       Exit-WorkspacePipelineLock $h
     }
   `;
-  const holder = spawn('pwsh.exe', ['-NoProfile', '-Command', holderCode], {
+  const holder = spawn(PWSH_BIN, ['-NoProfile', '-Command', holderCode], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: cleanEnv,
     windowsHide: true,
@@ -365,7 +367,7 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
     let blocked = false;
     let errMsg = '';
     try {
-      execFileSync('pwsh.exe', ['-NoProfile', '-Command', contenderCode], {
+      execFileSync(PWSH_BIN, ['-NoProfile', '-Command', contenderCode], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         env: cleanEnv,
@@ -386,7 +388,7 @@ test('7. WorkspaceLock.ps1 跨进程内核互斥锁 Fail-Fast 与父子令牌合
       Exit-WorkspacePipelineLock $h
       Write-Host "REENTRANT_OK"
     `;
-    const childOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', childCode], {
+    const childOut = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', childCode], {
       encoding: 'utf8',
       env: { ...cleanEnv, TOOLS3000_PIPELINE_LOCK_TOKEN: holderToken },
       windowsHide: true,
@@ -423,7 +425,7 @@ test('8. 云发版防呆硬门禁：彻底移除本地 -Promote 晋升逻辑且�
   let failedAsExpected = false;
   let errOut = '';
   try {
-    execFileSync('pwsh.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', releaseScript], {
+    execFileSync(PWSH_BIN, ['-NoProfile', ...PWSH_EXEC_POLICY_ARGS, '-File', releaseScript], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -439,7 +441,7 @@ test('8. 云发版防呆硬门禁：彻底移除本地 -Promote 晋升逻辑且�
   let preFailedAsExpected = false;
   let preErrOut = '';
   try {
-    execFileSync('pwsh.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', releaseScript, '-PreRelease'], {
+    execFileSync(PWSH_BIN, ['-NoProfile', ...PWSH_EXEC_POLICY_ARGS, '-File', releaseScript, '-PreRelease'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -506,7 +508,7 @@ test('9. ReleaseHelpers 版本零跳号复用、Release Notes 幂等校验表、
 
       Write-Host "RELEASE_HELPERS_ALL_OK"
     `;
-    const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', psCode], {
+    const out = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', psCode], {
       encoding: 'utf8',
       windowsHide: true,
     });
