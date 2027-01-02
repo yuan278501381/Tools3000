@@ -8181,7 +8181,7 @@
     "search_0400": "Renommer les fichiers/dossiers",
     "search_0401": "Emplacement : {{path}}",
     "search_0402": "Confirmer le renommage",
-    "search_0403": "{{count}} ouvert {nombre} fois",
+    "search_0403": "Ouvert {{count}} fois",
     "search_0404": "chemin complet",
     "search_0405": "Extrait de texte complet (éléments {{count}} · cliquez sur le numéro de ligne pour copier)",
     "search_0406": "Ligne L{{line}} copiée",
