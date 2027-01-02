@@ -6,27 +6,28 @@
 //! - 中央舞台：实时硬件缩放平移画布（棋盘格透明/纯色/渐变/圆角投影图块/Freeform 磁吸线/悬停旋转移除微钮/缩放读数）；
 //! - 底栏 (`54*s`)：`+ 继续截屏加图`、`粘贴`、`+ 选图`、`进入标注编辑`、`贴图置顶`、`另存为`、`复制完成`。
 
-use t3k_capture_scroll::{
-    CollageBackgroundStyle, CollageLayoutEngine, CollageLayoutMode, CollageTileItem,
-};
+use std::cell::RefCell;
+
+use t3k_capture_scroll::{CollageBackgroundStyle, CollageLayoutMode};
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, PixelFormat, RectF, ThemePalette,
-    VectorIconId, draw_glass_panel,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, RectF, ThemePalette, VectorIconId,
+    draw_glass_panel,
 };
+use t3k_i18n::UiLanguage;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    ID2D1RenderTarget,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1RenderTarget,
+    ID2D1SolidColorBrush,
 };
-use windows::core::Interface;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::native_win::{
-    TextDrawOptions, color_to_d2d, draw_image_buf_d2d, draw_themed_text_d2d,
-    draw_themed_text_with_options_d2d, now_epoch_ms, render_vector_icon_d2d,
+    TextDrawOptions, color_to_d2d, draw_themed_text_d2d, draw_themed_text_with_options_d2d,
+    now_epoch_ms, render_vector_icon_d2d,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::bitmap_cache::D2dBitmapCache;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::render::svg_path::{IconCache, LucideIcon};
 use crate::studio_ocr::glass_tooltip::{
@@ -36,10 +37,20 @@ use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
 thread_local! {
     static COLLAGE_ICON_CACHE: IconCache = IconCache::new();
+    static COLLAGE_BITMAP_CACHE: RefCell<D2dBitmapCache> = RefCell::new(D2dBitmapCache::default());
+}
+
+pub(crate) fn release_collage_bitmap_cache() {
+    COLLAGE_BITMAP_CACHE.with(|c| c.borrow_mut().clear());
+}
+
+pub(crate) fn retain_collage_bitmap_keys(active_keys: &[u64]) {
+    COLLAGE_BITMAP_CACHE.with(|c| c.borrow_mut().retain_keys(active_keys));
 }
 
 pub(crate) fn release_collage_icon_cache() {
     COLLAGE_ICON_CACHE.with(|ic| ic.clear());
+    release_collage_bitmap_cache();
 }
 
 use super::CollageEditorWindow;
@@ -98,6 +109,44 @@ pub struct CollageStageLayout {
     pub footer_rect: RectF,
     pub buttons: Vec<HitButton>,
     pub mode_start_x: f32,
+}
+
+/// 舞台与按钮几何缓存键（零堆分配校验：窗口尺寸/DPI/模式/样式/语言任一变更自动失效重算）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollageStageLayoutKey {
+    w_bits: u32,
+    h_bits: u32,
+    dpi_bits: u32,
+    mode: CollageLayoutMode,
+    uniform_align: bool,
+    gap_px: i32,
+    padding_px: i32,
+    corner_radius_px: i32,
+    drop_shadow: bool,
+    background: CollageBackgroundStyle,
+    lang: UiLanguage,
+}
+
+#[inline]
+pub fn compute_stage_layout_key(
+    w: f32,
+    h: f32,
+    dpi_scale: f32,
+    editor: &CollageEditorWindow,
+) -> CollageStageLayoutKey {
+    CollageStageLayoutKey {
+        w_bits: w.to_bits(),
+        h_bits: h.to_bits(),
+        dpi_bits: dpi_scale.max(1.0).to_bits(),
+        mode: editor.options.mode,
+        uniform_align: editor.options.uniform_align,
+        gap_px: editor.options.gap_px,
+        padding_px: editor.options.padding_px,
+        corner_radius_px: editor.options.corner_radius_px,
+        drop_shadow: editor.options.drop_shadow,
+        background: editor.options.background,
+        lang: OverlayI18n::global().current_language(),
+    }
 }
 
 pub fn bg_style_by_index(idx: usize) -> CollageBackgroundStyle {
@@ -396,20 +445,23 @@ pub fn compute_canvas_transform(
     (scale, ox, oy)
 }
 
-fn tile_rotated_image(tile: &CollageTileItem) -> ImageBuf {
-    let q = tile.rotation_quarter.rem_euclid(4);
-    let bgra = tile.image.convert_to(PixelFormat::Bgra8Straight);
-    if q == 0 {
-        bgra
-    } else {
-        CollageLayoutEngine::rotate_image_quarter(&bgra, q).unwrap_or(bgra)
-    }
-}
-
 fn pt(x: f32, y: f32) -> Vector2 {
     Vector2 { x, y }
 }
 
+#[inline]
+fn rects_intersect(a: RectF, b: RectF) -> bool {
+    a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom
+}
+
+#[inline]
+fn set_brush_color(brush: &ID2D1SolidColorBrush, col: ColorF) {
+    unsafe {
+        brush.SetColor(&color_to_d2d(col));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_collage_editor_scene_d2d(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
@@ -421,10 +473,51 @@ pub fn draw_collage_editor_scene_d2d(
     backdrop: Option<&GlassBackdropContext>,
     out_hover_action: Option<&mut TileHoverAction>,
 ) {
+    draw_collage_editor_scene_d2d_cached(
+        gfx,
+        rt,
+        None,
+        0,
+        editor,
+        bounds,
+        dpi_scale,
+        palette,
+        floating_style,
+        backdrop,
+        out_hover_action,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_collage_editor_scene_d2d_cached(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    shared_brush: Option<&ID2D1SolidColorBrush>,
+    device_epoch: u64,
+    editor: &CollageEditorWindow,
+    bounds: RectF,
+    dpi_scale: f32,
+    palette: &ThemePalette,
+    floating_style: FloatingOverlayStyle,
+    backdrop: Option<&GlassBackdropContext>,
+    out_hover_action: Option<&mut TileHoverAction>,
+) {
     let s = dpi_scale.max(1.0);
     let w = bounds.width().max(320.0);
     let h = bounds.height().max(240.0);
-    let stage_layout = compute_stage_layout(w, h, s, editor);
+    let layout_key = compute_stage_layout_key(w, h, s, editor);
+    let owned_layout;
+    let stage_layout: &CollageStageLayout = if let Some((k, ref lay)) = editor.cached_stage_layout
+        && k == layout_key
+    {
+        lay
+    } else {
+        owned_layout = compute_stage_layout(w, h, s, editor);
+        &owned_layout
+    };
+
+    let is_interacting =
+        editor.panning || editor.dragging_tile.is_some() || editor.resizing_tile.is_some();
 
     let snap = OverlayThemeHub::global().snapshot();
     let gp_style = t3k_graphics::GlassPanelStyle {
@@ -432,11 +525,16 @@ pub fn draw_collage_editor_scene_d2d(
         material: to_graphics_material(snap.surface_material),
         is_dark: palette.is_dark,
         shadow_scale: 1.0,
-        fast_interactive_mode: false,
+        fast_interactive_mode: is_interacting,
     };
 
+    let frame_brush: Option<ID2D1SolidColorBrush> = shared_brush.cloned().or_else(|| unsafe {
+        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 1.0)), None)
+            .ok()
+    });
+
     unsafe {
-        let mut prev_tf = windows_numerics::Matrix3x2::default();
+        let mut prev_tf = Matrix3x2::default();
         rt.GetTransform(&mut prev_tf);
         let mut tf = prev_tf;
         tf.m31 += bounds.left;
@@ -455,34 +553,37 @@ pub fn draw_collage_editor_scene_d2d(
             snap.capabilities.transparency_enabled,
         );
 
-        // 2. 舞台底色与分隔线
+        // 2. 舞台底色与分隔线（复用单支帧共享 SolidColorBrush，消除每帧 80+ 次 COM 建刷）
         let stage_bg = if palette.is_dark {
             ColorF::rgba(0.07, 0.08, 0.11, 1.0)
         } else {
             ColorF::rgba(0.92, 0.94, 0.96, 1.0)
         };
-        if let Ok(br) = rt.CreateSolidColorBrush(&color_to_d2d(stage_bg), None) {
-            rt.FillRectangle(&rect_f(0.0, stage_layout.stage_rect.top, w, stage_layout.stage_rect.bottom), &br);
-        }
-        if let Ok(div_br) = rt.CreateSolidColorBrush(&color_to_d2d(palette.divider), None) {
+        if let Some(ref br) = frame_brush {
+            set_brush_color(br, stage_bg);
+            rt.FillRectangle(
+                &rect_f(0.0, stage_layout.stage_rect.top, w, stage_layout.stage_rect.bottom),
+                br,
+            );
+            set_brush_color(br, palette.divider);
             rt.DrawLine(
                 pt(0.0, stage_layout.header_rect.bottom),
                 pt(w, stage_layout.header_rect.bottom),
-                &div_br,
+                br,
                 1.0,
                 None,
             );
             rt.DrawLine(
                 pt(0.0, stage_layout.sub_bar_rect.bottom),
                 pt(w, stage_layout.sub_bar_rect.bottom),
-                &div_br,
+                br,
                 1.0,
                 None,
             );
             rt.DrawLine(
                 pt(0.0, stage_layout.footer_rect.top),
                 pt(w, stage_layout.footer_rect.top),
-                &div_br,
+                br,
                 1.0,
                 None,
             );
@@ -544,81 +645,99 @@ pub fn draw_collage_editor_scene_d2d(
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
 
-            // 4a. 画布背景（透明棋盘格 / 纯色 / 渐变）
-            match editor.options.background {
-                CollageBackgroundStyle::Transparent => {
-                    let cell = 12.0 * s;
-                    if let (Ok(br_a), Ok(br_b)) = (
-                        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.88, 0.90, 0.92, 1.0)), None),
-                        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.76, 0.79, 0.83, 1.0)), None),
-                    ) {
-                        let mut cy = dst.top;
-                        let mut row_i = 0i32;
-                        while cy < dst.bottom {
-                            let mut cx = dst.left;
-                            let mut col_i = 0i32;
-                            while cx < dst.right {
-                                let br = if (row_i + col_i) % 2 == 0 { &br_a } else { &br_b };
-                                rt.FillRectangle(
-                                    &rect_f(cx, cy, (cx + cell).min(dst.right), (cy + cell).min(dst.bottom)),
-                                    br,
-                                );
-                                cx += cell;
-                                col_i += 1;
-                            }
-                            cy += cell;
-                            row_i += 1;
+            // 4a. 画布背景（透明棋盘格单 DrawCall WRAP 纹理 / 纯色 / 渐变）
+            let visible_bg = RectF::new(
+                dst.left.max(stage_layout.stage_rect.left),
+                dst.top.max(stage_layout.stage_rect.top),
+                dst.right.min(stage_layout.stage_rect.right),
+                dst.bottom.min(stage_layout.stage_rect.bottom),
+            );
+            if visible_bg.width() > 0.0 && visible_bg.height() > 0.0 {
+                match editor.options.background {
+                    CollageBackgroundStyle::Transparent => {
+                        let cell_px = (12.0 * s).round().clamp(6.0, 64.0) as u32;
+                        // BGRA 对应 RGB(224,230,235) 与 RGB(194,201,212)
+                        let cb_opt = COLLAGE_BITMAP_CACHE.with(|c| {
+                            c.borrow_mut().get_or_create_checkerboard_brush(
+                                rt,
+                                device_epoch,
+                                cell_px,
+                                [235, 230, 224, 255],
+                                [212, 201, 194, 255],
+                            )
+                        });
+                        if let Some(cb) = cb_opt {
+                            cb.SetTransform(&Matrix3x2::translation(dst.left, dst.top));
+                            rt.FillRectangle(
+                                &rect_f(visible_bg.left, visible_bg.top, visible_bg.right, visible_bg.bottom),
+                                &cb,
+                            );
                         }
                     }
-                }
-                CollageBackgroundStyle::White | CollageBackgroundStyle::Dark => {
-                    let col = if editor.options.background == CollageBackgroundStyle::Dark {
-                        let [r, g, b] = super::export::collage_dark_bg_rgb();
-                        ColorF::rgba(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0)
-                    } else {
-                        ColorF::rgba(1.0, 1.0, 1.0, 1.0)
-                    };
-                    if let Ok(br) = rt.CreateSolidColorBrush(&color_to_d2d(col), None) {
-                        rt.FillRectangle(&rect_f(dst.left, dst.top, dst.right, dst.bottom), &br);
+                    CollageBackgroundStyle::White | CollageBackgroundStyle::Dark => {
+                        let col = if editor.options.background == CollageBackgroundStyle::Dark {
+                            let [r, g, b] = super::export::collage_dark_bg_rgb();
+                            ColorF::rgba(
+                                f32::from(r) / 255.0,
+                                f32::from(g) / 255.0,
+                                f32::from(b) / 255.0,
+                                1.0,
+                            )
+                        } else {
+                            ColorF::rgba(1.0, 1.0, 1.0, 1.0)
+                        };
+                        if let Some(ref br) = frame_brush {
+                            set_brush_color(br, col);
+                            rt.FillRectangle(
+                                &rect_f(visible_bg.left, visible_bg.top, visible_bg.right, visible_bg.bottom),
+                                br,
+                            );
+                        }
                     }
-                }
-                CollageBackgroundStyle::GradientSky
-                | CollageBackgroundStyle::GradientSunset
-                | CollageBackgroundStyle::GradientEmerald => {
-                    let (rgb0, rgb1) = super::export::collage_gradient_stops_rgb(editor.options.background)
-                        .unwrap_or(([255, 255, 255], [255, 255, 255]));
-                    let c0 = ColorF::rgba(
-                        f32::from(rgb0[0]) / 255.0,
-                        f32::from(rgb0[1]) / 255.0,
-                        f32::from(rgb0[2]) / 255.0,
-                        1.0,
-                    );
-                    let c1 = ColorF::rgba(
-                        f32::from(rgb1[0]) / 255.0,
-                        f32::from(rgb1[1]) / 255.0,
-                        f32::from(rgb1[2]) / 255.0,
-                        1.0,
-                    );
-                    let stops = [
-                        D2D1_GRADIENT_STOP { position: 0.0, color: color_to_d2d(c0) },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: color_to_d2d(c1) },
-                    ];
-                    if let Ok(scol) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-                        && let Ok(gbr) = rt.CreateLinearGradientBrush(
+                    CollageBackgroundStyle::GradientSky
+                    | CollageBackgroundStyle::GradientSunset
+                    | CollageBackgroundStyle::GradientEmerald => {
+                        let (rgb0, rgb1) =
+                            super::export::collage_gradient_stops_rgb(editor.options.background)
+                                .unwrap_or(([255, 255, 255], [255, 255, 255]));
+                        let c0 = ColorF::rgba(
+                            f32::from(rgb0[0]) / 255.0,
+                            f32::from(rgb0[1]) / 255.0,
+                            f32::from(rgb0[2]) / 255.0,
+                            1.0,
+                        );
+                        let c1 = ColorF::rgba(
+                            f32::from(rgb1[0]) / 255.0,
+                            f32::from(rgb1[1]) / 255.0,
+                            f32::from(rgb1[2]) / 255.0,
+                            1.0,
+                        );
+                        let stops = [
+                            D2D1_GRADIENT_STOP { position: 0.0, color: color_to_d2d(c0) },
+                            D2D1_GRADIENT_STOP { position: 1.0, color: color_to_d2d(c1) },
+                        ];
+                        if let Ok(scol) = rt.CreateGradientStopCollection(
+                            &stops,
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        ) && let Ok(gbr) = rt.CreateLinearGradientBrush(
                             &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                                 startPoint: pt(dst.left, dst.top),
                                 endPoint: pt(dst.right, dst.bottom),
                             },
                             None,
                             &scol,
-                        )
-                    {
-                        rt.FillRectangle(&rect_f(dst.left, dst.top, dst.right, dst.bottom), &gbr);
+                        ) {
+                            rt.FillRectangle(
+                                &rect_f(visible_bg.left, visible_bg.top, visible_bg.right, visible_bg.bottom),
+                                &gbr,
+                            );
+                        }
                     }
                 }
             }
 
-            // 4b. 逐块绘制阴影、圆角剪裁与图块图像（Freeform 拖拽中当前图块置顶）
+            // 4b. 逐块绘制阴影、硬件圆角/旋转缓存纹理（视口裁剪 + 0 PushLayer + 0 CPU 旋转 + 0 重复上传）
             let lifted = if (editor.dragging_tile.is_some() || editor.resizing_tile.is_some())
                 && editor.options.mode == CollageLayoutMode::Freeform
             {
@@ -626,6 +745,8 @@ pub fn draw_collage_editor_scene_d2d(
             } else {
                 None
             };
+            let cull_pad = if editor.options.drop_shadow { 20.0 * s } else { 4.0 * s };
+            let shadow_layers = if is_interacting { 1usize } else { 3usize };
 
             let draw_tile = |i: usize| {
                 let r = lay.tile_rects[i];
@@ -635,90 +756,108 @@ pub fn draw_collage_editor_scene_d2d(
                     ox + (r.right as f32) * sc,
                     oy + (r.bottom as f32) * sc,
                 );
+                let culled_bounds = RectF::new(
+                    tr.left - cull_pad,
+                    tr.top - cull_pad,
+                    tr.right + cull_pad,
+                    tr.bottom + cull_pad,
+                );
+                if !rects_intersect(culled_bounds, stage_layout.stage_rect) {
+                    return;
+                }
+
                 let rad = ((editor.options.corner_radius_px as f32) * sc)
                     .min(tr.width().min(tr.height()) * 0.45);
                 let is_lifted = lifted == Some(i);
 
-                if editor.options.drop_shadow && editor.options.background != CollageBackgroundStyle::Transparent {
+                if editor.options.drop_shadow
+                    && editor.options.background != CollageBackgroundStyle::Transparent
+                    && let Some(ref sbr) = frame_brush
+                {
                     let sh_off_y = (if is_lifted { 7.0 } else { 4.0 }) * s;
                     let sh_spread = (if is_lifted { 6.0 } else { 3.5 }) * s;
                     let alpha_base = if is_lifted { 0.16 } else { 0.10 };
-                    for layer in 0..3 {
+                    for layer in 0..shadow_layers {
                         let exp = sh_spread * (1.0 + layer as f32 * 0.65);
-                        let a = alpha_base * (1.0 - layer as f32 * 0.30);
-                        if let Ok(sbr) = rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, a)), None) {
-                            let sr = rect_f(
-                                tr.left - exp * 0.45,
-                                tr.top + sh_off_y * 0.35,
-                                tr.right + exp * 0.45,
-                                tr.bottom + sh_off_y + exp * 0.55,
-                            );
-                            if rad > 0.5 {
-                                rt.FillRoundedRectangle(&rounded_rect(sr, rad + exp * 0.25), &sbr);
-                            } else {
-                                rt.FillRectangle(&sr, &sbr);
-                            }
+                        let a = if shadow_layers == 1 {
+                            alpha_base * 1.45
+                        } else {
+                            alpha_base * (1.0 - layer as f32 * 0.30)
+                        };
+                        set_brush_color(sbr, ColorF::rgba(0.0, 0.0, 0.0, a));
+                        let sr = rect_f(
+                            tr.left - exp * 0.45,
+                            tr.top + sh_off_y * 0.35,
+                            tr.right + exp * 0.45,
+                            tr.bottom + sh_off_y + exp * 0.55,
+                        );
+                        if rad > 0.5 {
+                            rt.FillRoundedRectangle(&rounded_rect(sr, rad + exp * 0.25), sbr);
+                        } else {
+                            rt.FillRectangle(&sr, sbr);
                         }
                     }
                 }
 
-                let rot_img = tile_rotated_image(&editor.tiles[i]);
-                if rad > 0.5
-                    && let Ok(clip_geo) = gfx
-                        .d2d_factory
-                        .CreateRoundedRectangleGeometry(&rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad))
-                {
-                    let layer_params = D2D1_LAYER_PARAMETERS {
-                        contentBounds: rect_f(tr.left, tr.top, tr.right, tr.bottom),
-                        geometricMask: core::mem::ManuallyDrop::new(Some(clip_geo.cast().unwrap())),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: windows_numerics::Matrix3x2::identity(),
-                        opacity: 1.0,
-                        opacityBrush: core::mem::ManuallyDrop::new(None),
-                        layerOptions: Default::default(),
-                    };
-                    rt.PushLayer(&layer_params, None);
-                    draw_image_buf_d2d(rt, &rot_img, tr, 1.0);
-                    rt.PopLayer();
-                    let _ = core::mem::ManuallyDrop::into_inner(layer_params.geometricMask);
-                } else {
-                    draw_image_buf_d2d(rt, &rot_img, tr, 1.0);
-                }
+                let tile = &editor.tiles[i];
+                let cache_key = editor
+                    .tile_cache_ids
+                    .get(i)
+                    .copied()
+                    .unwrap_or_else(|| ((editor.generation_token & 0x00FF_FFFF) << 16) | ((i as u64) + 1));
+                COLLAGE_BITMAP_CACHE.with(|c| {
+                    let _ = c.borrow_mut().draw_image_cached(
+                        rt,
+                        device_epoch,
+                        cache_key,
+                        &tile.image,
+                        tr,
+                        rad,
+                        tile.rotation_quarter,
+                        1.0,
+                    );
+                });
 
                 let is_drop_target = editor.dragging_tile.is_some()
                     && editor.options.mode != CollageLayoutMode::Freeform
                     && editor.drag_hover_tile == Some(i)
                     && editor.dragging_tile != Some(i);
-                if is_drop_target {
-                    let fill_col = ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.16);
-                    if let Ok(fbr) = rt.CreateSolidColorBrush(&color_to_d2d(fill_col), None) {
-                        let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
-                        rt.FillRoundedRectangle(&rr, &fbr);
+                if is_drop_target
+                    && let Some(ref br) = frame_brush
+                {
+                    let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
+                    set_brush_color(
+                        br,
+                        ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.16),
+                    );
+                    rt.FillRoundedRectangle(&rr, br);
+                    set_brush_color(br, palette.accent);
+                    rt.DrawRoundedRectangle(&rr, br, 2.5 * s, None);
+                    let src_i = editor.dragging_tile.unwrap_or(i);
+                    let after = i > src_i;
+                    if editor.options.mode == CollageLayoutMode::Vertical {
+                        let y = if after { tr.bottom + 2.0 * s } else { tr.top - 2.0 * s };
+                        rt.DrawLine(pt(tr.left, y), pt(tr.right, y), br, 3.0 * s, None);
+                    } else {
+                        let x = if after { tr.right + 2.0 * s } else { tr.left - 2.0 * s };
+                        rt.DrawLine(pt(x, tr.top), pt(x, tr.bottom), br, 3.0 * s, None);
                     }
-                    if let Ok(bbr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) {
-                        let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
-                        rt.DrawRoundedRectangle(&rr, &bbr, 2.5 * s, None);
-                        // 插入落点边界引导线（纵排绘顶/底线，横排/网格绘左/右线）
-                        let src_i = editor.dragging_tile.unwrap_or(i);
-                        let after = i > src_i;
-                        if editor.options.mode == CollageLayoutMode::Vertical {
-                            let y = if after { tr.bottom + 2.0 * s } else { tr.top - 2.0 * s };
-                            rt.DrawLine(pt(tr.left, y), pt(tr.right, y), &bbr, 3.0 * s, None);
-                        } else {
-                            let x = if after { tr.right + 2.0 * s } else { tr.left - 2.0 * s };
-                            rt.DrawLine(pt(x, tr.top), pt(x, tr.bottom), &bbr, 3.0 * s, None);
-                        }
-                    }
-                } else if editor.selected_tile == Some(i) || editor.hover_tile == Some(i) {
+                } else if (editor.selected_tile == Some(i) || editor.hover_tile == Some(i))
+                    && let Some(ref br) = frame_brush
+                {
                     let bcol = if editor.selected_tile == Some(i) {
                         palette.accent
                     } else {
                         ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.55)
                     };
-                    if let Ok(bbr) = rt.CreateSolidColorBrush(&color_to_d2d(bcol), None) {
-                        let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
-                        rt.DrawRoundedRectangle(&rr, &bbr, if editor.selected_tile == Some(i) { 2.0 * s } else { 1.2 * s }, None);
-                    }
+                    set_brush_color(br, bcol);
+                    let rr = rounded_rect(rect_f(tr.left, tr.top, tr.right, tr.bottom), rad);
+                    rt.DrawRoundedRectangle(
+                        &rr,
+                        br,
+                        if editor.selected_tile == Some(i) { 2.0 * s } else { 1.2 * s },
+                        None,
+                    );
                 }
             };
 
@@ -734,16 +873,30 @@ pub fn draw_collage_editor_scene_d2d(
             }
 
             // 4c. Freeform 8px 智能磁吸参考线
-            if editor.options.mode == CollageLayoutMode::Freeform && !editor.snap_guides.is_empty()
-                && let Ok(gbr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None)
+            if editor.options.mode == CollageLayoutMode::Freeform
+                && !editor.snap_guides.is_empty()
+                && let Some(ref gbr) = frame_brush
             {
+                set_brush_color(gbr, palette.accent);
                 for g in &editor.snap_guides {
                     if g.vertical {
                         let x = ox + g.canvas_pos * sc;
-                        rt.DrawLine(pt(x, oy + g.span_start * sc), pt(x, oy + g.span_end * sc), &gbr, 1.2 * s, None);
+                        rt.DrawLine(
+                            pt(x, oy + g.span_start * sc),
+                            pt(x, oy + g.span_end * sc),
+                            gbr,
+                            1.2 * s,
+                            None,
+                        );
                     } else {
                         let y = oy + g.canvas_pos * sc;
-                        rt.DrawLine(pt(ox + g.span_start * sc, y), pt(ox + g.span_end * sc, y), &gbr, 1.2 * s, None);
+                        rt.DrawLine(
+                            pt(ox + g.span_start * sc, y),
+                            pt(ox + g.span_end * sc, y),
+                            gbr,
+                            1.2 * s,
+                            None,
+                        );
                     }
                 }
             }
@@ -777,7 +930,12 @@ pub fn draw_collage_editor_scene_d2d(
                 let rl_rc = RectF::new(rx_btn - sz, by, rx_btn, by + sz);
 
                 let resize_rc = if editor.options.mode == CollageLayoutMode::Freeform {
-                    RectF::new(tr.right - 14.0 * s, tr.bottom - 14.0 * s, tr.right - 2.0 * s, tr.bottom - 2.0 * s)
+                    RectF::new(
+                        tr.right - 14.0 * s,
+                        tr.bottom - 14.0 * s,
+                        tr.right - 2.0 * s,
+                        tr.bottom - 2.0 * s,
+                    )
                 } else {
                     RectF::default()
                 };
@@ -791,22 +949,24 @@ pub fn draw_collage_editor_scene_d2d(
                 };
 
                 let pill_bg = ColorF::rgba(0.08, 0.10, 0.15, 0.78);
-                if let Ok(bg_br) = rt.CreateSolidColorBrush(&color_to_d2d(pill_bg), None) {
+                if let Some(ref bg_br) = frame_brush {
                     let fg_col = ColorF::rgba(1.0, 1.0, 1.0, 0.96);
                     for (brc, icon_id) in [
                         (rl_rc, VectorIconId::ActionRotateCcw),
                         (rr_rc, VectorIconId::ActionRotateCw),
                     ] {
+                        set_brush_color(bg_br, pill_bg);
                         rt.FillRoundedRectangle(
                             &rounded_rect(rect_f(brc.left, brc.top, brc.right, brc.bottom), 6.0 * s),
-                            &bg_br,
+                            bg_br,
                         );
                         render_vector_icon_d2d(gfx, rt, icon_id, brc, fg_col, Some(1.4 * s));
                     }
                     if can_del {
+                        set_brush_color(bg_br, pill_bg);
                         rt.FillRoundedRectangle(
                             &rounded_rect(rect_f(rm_rc.left, rm_rc.top, rm_rc.right, rm_rc.bottom), 6.0 * s),
-                            &bg_br,
+                            bg_br,
                         );
                         let inner = RectF::new(
                             rm_rc.left + 5.0 * s,
@@ -814,27 +974,32 @@ pub fn draw_collage_editor_scene_d2d(
                             rm_rc.right - 5.0 * s,
                             rm_rc.bottom - 5.0 * s,
                         );
-                        if let Ok(tbr) = rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 0.45, 0.45, 1.0)), None) {
-                            COLLAGE_ICON_CACHE.with(|cache| {
-                                cache.draw_icon(
-                                    gfx,
-                                    rt,
-                                    &tbr,
-                                    LucideIcon::Trash,
-                                    inner.left,
-                                    inner.top,
-                                    inner.width(),
-                                    color_to_d2d(ColorF::rgba(1.0, 0.45, 0.45, 1.0)),
-                                    1.8,
-                                    false,
-                                );
-                            });
-                        }
+                        let del_col = ColorF::rgba(1.0, 0.45, 0.45, 1.0);
+                        set_brush_color(bg_br, del_col);
+                        COLLAGE_ICON_CACHE.with(|cache| {
+                            cache.draw_icon(
+                                gfx,
+                                rt,
+                                bg_br,
+                                LucideIcon::Trash,
+                                inner.left,
+                                inner.top,
+                                inner.width(),
+                                color_to_d2d(del_col),
+                                1.8,
+                                false,
+                            );
+                        });
                     }
-                    if resize_rc.width() > 1.0
-                        && let Ok(acc_br) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None)
-                    {
-                        rt.FillRoundedRectangle(&rounded_rect(rect_f(resize_rc.left, resize_rc.top, resize_rc.right, resize_rc.bottom), 3.0 * s), &acc_br);
+                    if resize_rc.width() > 1.0 {
+                        set_brush_color(bg_br, palette.accent);
+                        rt.FillRoundedRectangle(
+                            &rounded_rect(
+                                rect_f(resize_rc.left, resize_rc.top, resize_rc.right, resize_rc.bottom),
+                                3.0 * s,
+                            ),
+                            bg_br,
+                        );
                     }
                 }
             }
@@ -854,8 +1019,12 @@ pub fn draw_collage_editor_scene_d2d(
             stage_layout.stage_rect.right - 12.0 * s,
             stage_layout.stage_rect.bottom - 10.0 * s,
         );
-        if let Ok(zbg) = rt.CreateSolidColorBrush(&color_to_d2d(palette.chip_bg), None) {
-            rt.FillRoundedRectangle(&rounded_rect(rect_f(z_rc.left, z_rc.top, z_rc.right, z_rc.bottom), 6.0 * s), &zbg);
+        if let Some(ref zbg) = frame_brush {
+            set_brush_color(zbg, palette.chip_bg);
+            rt.FillRoundedRectangle(
+                &rounded_rect(rect_f(z_rc.left, z_rc.top, z_rc.right, z_rc.bottom), 6.0 * s),
+                zbg,
+            );
         }
         draw_themed_text_with_options_d2d(
             gfx,
@@ -884,12 +1053,20 @@ pub fn draw_collage_editor_scene_d2d(
                 let cx = (btn.rect.left + btn.rect.right) * 0.5;
                 let cy = (btn.rect.top + btn.rect.bottom) * 0.5;
                 let r = btn.rect.width().min(btn.rect.height()) * 0.44;
-                if let Ok(cbr) = rt.CreateSolidColorBrush(&color_to_d2d(c), None) {
-                    rt.FillEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: r, radiusY: r }, &cbr);
-                }
-                let ring_col = if btn.active { palette.accent } else { palette.panel_border };
-                if let Ok(rbr) = rt.CreateSolidColorBrush(&color_to_d2d(ring_col), None) {
-                    rt.DrawEllipse(&D2D1_ELLIPSE { point: pt(cx, cy), radiusX: r + 1.0, radiusY: r + 1.0 }, &rbr, if btn.active { 2.0 * s } else { 1.0 }, None);
+                if let Some(ref br) = frame_brush {
+                    set_brush_color(br, c);
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE { point: pt(cx, cy), radiusX: r, radiusY: r },
+                        br,
+                    );
+                    let ring_col = if btn.active { palette.accent } else { palette.panel_border };
+                    set_brush_color(br, ring_col);
+                    rt.DrawEllipse(
+                        &D2D1_ELLIPSE { point: pt(cx, cy), radiusX: r + 1.0, radiusY: r + 1.0 },
+                        br,
+                        if btn.active { 2.0 * s } else { 1.0 },
+                        None,
+                    );
                 }
                 continue;
             }
@@ -905,9 +1082,16 @@ pub fn draw_collage_editor_scene_d2d(
                     ColorF::rgba(0.0, 0.0, 0.0, 0.0)
                 };
                 if bg.a > 0.01
-                    && let Ok(br) = rt.CreateSolidColorBrush(&color_to_d2d(bg), None)
+                    && let Some(ref br) = frame_brush
                 {
-                    rt.FillRoundedRectangle(&rounded_rect(rect_f(btn.rect.left, btn.rect.top, btn.rect.right, btn.rect.bottom), 6.0 * s), &br);
+                    set_brush_color(br, bg);
+                    rt.FillRoundedRectangle(
+                        &rounded_rect(
+                            rect_f(btn.rect.left, btn.rect.top, btn.rect.right, btn.rect.bottom),
+                            6.0 * s,
+                        ),
+                        br,
+                    );
                 }
                 let fg = if btn.id == CollageBtnId::WinClose && (is_hov || is_prs) {
                     ColorF::rgba(1.0, 1.0, 1.0, 1.0)
@@ -928,12 +1112,13 @@ pub fn draw_collage_editor_scene_d2d(
                 let icon_sz = (14.0 * s).min(btn.rect.width() - 8.0 * s);
                 let ix = (btn.rect.left + btn.rect.right - icon_sz) * 0.5;
                 let iy = (btn.rect.top + btn.rect.bottom - icon_sz) * 0.5;
-                if let Ok(ibr) = rt.CreateSolidColorBrush(&color_to_d2d(fg), None) {
+                if let Some(ref ibr) = frame_brush {
+                    set_brush_color(ibr, fg);
                     COLLAGE_ICON_CACHE.with(|cache| {
                         cache.draw_icon(
                             gfx,
                             rt,
-                            &ibr,
+                            ibr,
                             icon,
                             ix,
                             iy,
@@ -972,13 +1157,13 @@ pub fn draw_collage_editor_scene_d2d(
                 radiusX: 7.0 * s,
                 radiusY: 7.0 * s,
             };
-            if let Ok(br) = rt.CreateSolidColorBrush(&color_to_d2d(bg), None) {
-                rt.FillRoundedRectangle(&rr, &br);
-            }
-            if (btn.outline || btn.active)
-                && let Ok(obr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None)
-            {
-                rt.DrawRoundedRectangle(&rr, &obr, 1.1 * s, None);
+            if let Some(ref br) = frame_brush {
+                set_brush_color(br, bg);
+                rt.FillRoundedRectangle(&rr, br);
+                if btn.outline || btn.active {
+                    set_brush_color(br, palette.accent);
+                    rt.DrawRoundedRectangle(&rr, br, 1.1 * s, None);
+                }
             }
 
             let fg = if btn.primary {
@@ -1018,12 +1203,18 @@ pub fn draw_collage_editor_scene_d2d(
             );
             let tw = (measured_tw + 32.0 * s).clamp(140.0 * s, (w - 24.0 * s).max(140.0 * s));
             let th = 30.0 * s;
-            let trc = RectF::new((w - tw) * 0.5, stage_layout.stage_rect.bottom - th - 14.0 * s, (w + tw) * 0.5, stage_layout.stage_rect.bottom - 14.0 * s);
-            if let Ok(tbr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) {
-                rt.FillRoundedRectangle(&rounded_rect(rect_f(trc.left, trc.top, trc.right, trc.bottom), 8.0 * s), &tbr);
-            }
-            if let Ok(tbor) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) {
-                rt.DrawRoundedRectangle(&rounded_rect(rect_f(trc.left, trc.top, trc.right, trc.bottom), 8.0 * s), &tbor, 1.0, None);
+            let trc = RectF::new(
+                (w - tw) * 0.5,
+                stage_layout.stage_rect.bottom - th - 14.0 * s,
+                (w + tw) * 0.5,
+                stage_layout.stage_rect.bottom - 14.0 * s,
+            );
+            if let Some(ref tbr) = frame_brush {
+                let rr = rounded_rect(rect_f(trc.left, trc.top, trc.right, trc.bottom), 8.0 * s);
+                set_brush_color(tbr, palette.panel_bg);
+                rt.FillRoundedRectangle(&rr, tbr);
+                set_brush_color(tbr, palette.accent);
+                rt.DrawRoundedRectangle(&rr, tbr, 1.0, None);
             }
             draw_themed_text_d2d(
                 gfx,

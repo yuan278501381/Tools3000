@@ -20,7 +20,7 @@ use t3k_graphics::{
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ROUNDED_RECT, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ROUNDED_RECT, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -61,10 +61,11 @@ use crate::capture::collage_editor::export::{
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, compute_effective_ui_scale, compute_effective_ui_scale_for_point,
-    crop_image_buf, draw_image_buf_d2d, draw_themed_text_d2d, draw_themed_text_with_options_d2d,
-    now_epoch_ms, to_wide_null, with_overlay_gfx, write_image_to_clipboard_dib,
+    crop_image_buf, draw_themed_text_d2d, draw_themed_text_with_options_d2d, now_epoch_ms,
+    to_wide_null, with_overlay_gfx, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::bitmap_cache::D2dBitmapCache;
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
 use crate::theme_sync::{
@@ -85,6 +86,11 @@ const MIN_EDITOR_H_DIP: i32 = 480;
 thread_local! {
     static SCROLL_EDITOR_CLASS_REG: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static SCROLL_EDITOR_SURFACES: RefCell<HashMap<isize, HwndRenderSurface>> = RefCell::new(HashMap::new());
+    static SCROLL_EDITOR_BITMAP_CACHE: RefCell<D2dBitmapCache> = RefCell::new(D2dBitmapCache::default());
+}
+
+pub(crate) fn release_scroll_editor_bitmap_cache() {
+    SCROLL_EDITOR_BITMAP_CACHE.with(|c| c.borrow_mut().clear());
 }
 
 /// 供单元测试与运行期共享的长图精修工作台几何布局快照（1:1 对齐 `main:ScrollEditorLayoutMetrics`）。
@@ -966,9 +972,12 @@ fn pt_in(r: RectF, x: f32, y: f32) -> bool {
     r.width() > 0.0 && r.height() > 0.0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_scroll_editor_scene_d2d(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
+    shared_brush: Option<&ID2D1SolidColorBrush>,
+    device_epoch: u64,
     editor: &ScrollCaptureEditorWindow,
     w: f32,
     h: f32,
@@ -977,13 +986,18 @@ fn draw_scroll_editor_scene_d2d(
 ) {
     let s = editor.dpi_scale.max(1.0);
     let snap = OverlayThemeHub::global().snapshot();
+    let is_interacting = editor.drag_kind != EditorDragKind::None;
     let gp_style = t3k_graphics::GlassPanelStyle {
         overlay_style: floating_style,
         material: to_graphics_material(snap.surface_material),
         is_dark: palette.is_dark,
         shadow_scale: 1.0,
-        fast_interactive_mode: false,
+        fast_interactive_mode: is_interacting,
     };
+    let frame_brush: Option<ID2D1SolidColorBrush> = shared_brush.cloned().or_else(|| unsafe {
+        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 1.0)), None)
+            .ok()
+    });
     let (lay, disp_w, disp_h, _, _) = editor.stage_metrics();
     let btns = build_editor_buttons(editor, &lay);
 
@@ -1065,13 +1079,26 @@ fn draw_scroll_editor_scene_d2d(
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
         }
-        for (y0, slice_img) in &editor.tile_slices {
+        let cache_gen = (editor.generation_token & 0x0000_FFFF_FFFF_FFFF) << 16;
+        for (slice_idx, (y0, slice_img)) in editor.tile_slices.iter().enumerate() {
             let ty = oy + (*y0 as f32) * editor.zoom;
             let th = (slice_img.height() as f32) * editor.zoom;
             if ty + th < lay.stage_rect.top - 4.0 || ty > lay.stage_rect.bottom + 4.0 {
                 continue;
             }
-            draw_image_buf_d2d(rt, slice_img, RectF::new(ox, ty, ox + disp_w, ty + th), 1.0);
+            let slice_key = cache_gen | ((slice_idx as u64) + 1);
+            SCROLL_EDITOR_BITMAP_CACHE.with(|c| {
+                let _ = c.borrow_mut().draw_image_cached(
+                    rt,
+                    device_epoch,
+                    slice_key,
+                    slice_img,
+                    RectF::new(ox, ty, ox + disp_w, ty + th),
+                    0.0,
+                    0,
+                    1.0,
+                );
+            });
         }
 
         let top_y = oy + (editor.crop.top_row as f32 / fh) * disp_h;
@@ -1081,31 +1108,31 @@ fn draw_scroll_editor_scene_d2d(
 
         let scrim = ColorF::rgba(0.02, 0.04, 0.08, 0.46);
         unsafe {
-            if let Ok(sbr) = rt.CreateSolidColorBrush(&color_to_d2d(scrim), None) {
+            if let Some(ref sbr) = frame_brush {
+                sbr.SetColor(&color_to_d2d(scrim));
                 if top_y > img_dst.top {
-                    rt.FillRectangle(&rect_f(img_dst.left, img_dst.top, img_dst.right, top_y), &sbr);
+                    rt.FillRectangle(&rect_f(img_dst.left, img_dst.top, img_dst.right, top_y), sbr);
                 }
                 if bot_y < img_dst.bottom {
-                    rt.FillRectangle(&rect_f(img_dst.left, bot_y, img_dst.right, img_dst.bottom), &sbr);
+                    rt.FillRectangle(&rect_f(img_dst.left, bot_y, img_dst.right, img_dst.bottom), sbr);
                 }
                 if left_x > img_dst.left {
-                    rt.FillRectangle(&rect_f(img_dst.left, top_y, left_x, bot_y), &sbr);
+                    rt.FillRectangle(&rect_f(img_dst.left, top_y, left_x, bot_y), sbr);
                 }
                 if right_x < img_dst.right {
-                    rt.FillRectangle(&rect_f(right_x, top_y, img_dst.right, bot_y), &sbr);
+                    rt.FillRectangle(&rect_f(right_x, top_y, img_dst.right, bot_y), sbr);
                 }
-            }
-            if let Ok(abr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) {
-                rt.DrawRectangle(&rect_f(left_x, top_y, right_x, bot_y), &abr, 1.8 * s, None);
+                sbr.SetColor(&color_to_d2d(palette.accent));
+                rt.DrawRectangle(&rect_f(left_x, top_y, right_x, bot_y), sbr, 1.8 * s, None);
                 // 四边外凸拖柄
                 let mx = (left_x + right_x) * 0.5;
                 let my = (top_y + bot_y) * 0.5;
                 let hw = 24.0 * s;
                 let hh = 5.0 * s;
-                rt.FillRoundedRectangle(&rounded_rect(rect_f(mx - hw, top_y - hh * 2.0, mx + hw, top_y), 4.0 * s), &abr);
-                rt.FillRoundedRectangle(&rounded_rect(rect_f(mx - hw, bot_y, mx + hw, bot_y + hh * 2.0), 4.0 * s), &abr);
-                rt.FillRoundedRectangle(&rounded_rect(rect_f(left_x - hh * 2.0, my - hw, left_x, my + hw), 4.0 * s), &abr);
-                rt.FillRoundedRectangle(&rounded_rect(rect_f(right_x, my - hw, right_x + hh * 2.0, my + hw), 4.0 * s), &abr);
+                rt.FillRoundedRectangle(&rounded_rect(rect_f(mx - hw, top_y - hh * 2.0, mx + hw, top_y), 4.0 * s), sbr);
+                rt.FillRoundedRectangle(&rounded_rect(rect_f(mx - hw, bot_y, mx + hw, bot_y + hh * 2.0), 4.0 * s), sbr);
+                rt.FillRoundedRectangle(&rounded_rect(rect_f(left_x - hh * 2.0, my - hw, left_x, my + hw), 4.0 * s), sbr);
+                rt.FillRoundedRectangle(&rounded_rect(rect_f(right_x, my - hw, right_x + hh * 2.0, my + hw), 4.0 * s), sbr);
             }
             rt.PopAxisAlignedClip();
         }
@@ -1113,7 +1140,19 @@ fn draw_scroll_editor_scene_d2d(
         // 右侧 Minimap 全景缩略导航 + 实时视口高亮框 + 无损顶底裁切标尺
         let mrc = lay.minimap_image_rect;
         if let Some(ref thumb) = editor.minimap_thumb {
-            draw_image_buf_d2d(rt, thumb, mrc, 1.0);
+            let thumb_key = cache_gen | 0xFFFF;
+            SCROLL_EDITOR_BITMAP_CACHE.with(|c| {
+                let _ = c.borrow_mut().draw_image_cached(
+                    rt,
+                    device_epoch,
+                    thumb_key,
+                    thumb,
+                    mrc,
+                    0.0,
+                    0,
+                    1.0,
+                );
+            });
         }
         let m_top_y = map_image_row_to_minimap_y(editor.crop.top_row, mrc, full.height() as i32);
         let m_bot_y = map_image_row_to_minimap_y(editor.crop.bottom_row, mrc, full.height() as i32);
@@ -1335,6 +1374,7 @@ fn ensure_scroll_editor_hwnd(editor: &mut ScrollCaptureEditorWindow) -> Result<H
 }
 
 fn release_editor_surface(hwnd: HWND) {
+    release_scroll_editor_bitmap_cache();
     SCROLL_EDITOR_SURFACES.with(|cell| {
         if let Some(mut s) = cell.borrow_mut().remove(&(hwnd.0 as isize)) {
             s.release();
@@ -1363,8 +1403,8 @@ fn render_editor_surface(hwnd: HWND) {
             let surf = map
                 .entry(hwnd.0 as isize)
                 .or_insert_with(|| HwndRenderSurface::new(hwnd, w as u32, h as u32, 96));
-            let _ = surf.render(gfx, eff_scale, |rt, _br, _epoch| {
-                draw_scroll_editor_scene_d2d(gfx, rt, &g, w, h, &palette, style);
+            let _ = surf.render(gfx, eff_scale, |rt, br, epoch| {
+                draw_scroll_editor_scene_d2d(gfx, rt, Some(br), epoch, &g, w, h, &palette, style);
             });
         });
     });

@@ -1270,7 +1270,7 @@ mod tests {
 
     #[test]
     fn dpapi_roundtrip_protects_and_unprotects_secret() {
-        let secret = "sk-live-t3k-ocr-2026-test";
+        let secret = concat!("sk-", "live-t3k-ocr-2026-test");
         let enc = protect_secret_dpapi(secret).expect("dpapi protect");
         assert!(enc.starts_with("dpapi:"));
         assert!(!enc.contains(secret));

@@ -509,6 +509,7 @@ fn release_all_tls_caches_and_cold_path() {
     crate::capture::live_window::destroy_live_capture_windows();
     crate::studio_ocr::ocr_result::render::release_ocr_thread_local_caches();
     crate::capture::collage_editor::render::release_collage_icon_cache();
+    crate::capture::scroll_overlay::editor_overlay::release_scroll_editor_bitmap_cache();
     crate::studio_ocr::studio_preview::release_studio_thread_local_caches();
     on_all_windows_closed_cold_path();
 }

@@ -545,11 +545,12 @@ mod tests {
         let rec_sec_ptr = AuditRecord::new(1, "S-1-5-21", "config.write", "/security/apiKey", "denied", "L2");
         assert_eq!(rec_sec_ptr.target, "/security/apiKey");
 
+        let fake_gkey = concat!("AIza", "SySecret123");
         let rec_url = AuditRecord::new(
             1,
             "S-1-5-21",
             "translate.http",
-            "https://user:pass@translation.googleapis.com/v2?key=AIzaSySecret123&q=hello#frag",
+            format!("https://user:pass@translation.googleapis.com/v2?key={fake_gkey}&q=hello#frag"),
             "E_AIRGAP_BLOCKED",
             "L0",
         );
@@ -557,21 +558,23 @@ mod tests {
             rec_url.target,
             "https://[REDACTED]@translation.googleapis.com/v2"
         );
-        assert!(!rec_url.target.contains("AIzaSySecret123"));
+        assert!(!rec_url.target.contains(fake_gkey));
         assert!(!rec_url.target.contains("pass"));
         assert!(!rec_url.target.contains("frag"));
 
+        let fake_oai = concat!("sk-", "proj-secret12345678");
+        let fake_gkey2 = concat!("AIza", "SyAbcdefghijk");
         let rec_tok = AuditRecord::new(
             1,
             "S-1-5-21",
             "auth.header",
-            "Authorization: Bearer sk-proj-secret12345678 key=inline_secret AIzaSyAbcdefghijk",
+            format!("Authorization: Bearer {fake_oai} key=inline_secret {fake_gkey2}"),
             "blocked",
             "L1",
         );
-        assert!(!rec_tok.target.contains("sk-proj-secret12345678"));
+        assert!(!rec_tok.target.contains(fake_oai));
         assert!(!rec_tok.target.contains("inline_secret"));
-        assert!(!rec_tok.target.contains("AIzaSyAbcdefghijk"));
+        assert!(!rec_tok.target.contains(fake_gkey2));
         assert!(rec_tok.target.contains("Bearer [REDACTED]"));
         assert!(rec_tok.target.contains("key=[REDACTED]"));
     }

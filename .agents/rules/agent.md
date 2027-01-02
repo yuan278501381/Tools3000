@@ -4,7 +4,7 @@ trigger: always_on
 
 # Tools3000 智能体核心工程规范 (Core Engineering Standards)
 
-> **定位与基准**：Tools3000 是基于 **100% 纯 Rust 2024（GPUI 0.3 + Direct2D/DComp）** 的 Windows 轻量桌面效率套件（50 个 Workspace Crate · 7 个原生可执行产物 · 16 重静态门禁）。工程活记忆位于 `.agents/PROJECT_MEMORY.md`（历史归档位于 `.agents/archive/`）。仅在特定场景需要的厚重流程已拆为按需工作区 Skills（`.agents/skills/`），避免常驻上下文膨胀与截断。
+> **定位与基准**：Tools3000 是基于 **100% 纯 Rust 2024（GPUI 0.3 + Direct2D/DComp）** 的 Windows 轻量桌面效率套件（50 个 Workspace Crate · 7 个原生可执行产物 · 17 重静态门禁）。工程活记忆位于 `.agents/PROJECT_MEMORY.md`（历史归档位于 `.agents/archive/`）。仅在特定场景需要的厚重流程已拆为按需工作区 Skills（`.agents/skills/`），避免常驻上下文膨胀与截断。
 
 ---
 
@@ -41,7 +41,7 @@ trigger: always_on
 
 ## 4. 质量门禁与测试纪律
 1. **单向棘轮与回归必测**：核心逻辑、状态机、安全边界与缺陷修复必配防回退测试；`STRICT_SPLIT_FILES` 单文件上限 `<= 2200` 行，常规新文件 `<= 2500` 行。
-2. **50 Crate 测试 + 16 重静态门禁 + 12 套 Node 测试**：全仓 Rust 测试（`cargo test --workspace`）、`cargo clippy --all-targets -- -D warnings`、16 重静态门禁（`scripts/gates/run-static-gates.mjs`）及 12 套 Node 测试统一走 `pwsh scripts/test.ps1`（需全量冷跑加 `-Mode full-nocache`），叠加永不缓存的打包成品实机冒烟 `scripts/verify-packaged-smoke.ps1`。严禁削弱、跳过或虚报测试结果。
+2. **50 Crate 测试 + 17 重静态门禁 + 13 套 Node 测试**：全仓 Rust 测试（`cargo test --workspace`）、`cargo clippy --all-targets -- -D warnings`、17 重静态门禁（`scripts/gates/run-static-gates.mjs`，含第 17 重安全与密码学左移门禁 `check-security-hygiene.mjs`）及 13 套 Node 测试统一走 `pwsh scripts/test.ps1`（需全量冷跑加 `-Mode full-nocache`），叠加永不缓存的打包成品实机冒烟 `scripts/verify-packaged-smoke.ps1`。严禁削弱、跳过或虚报测试结果。
 
 ---
 

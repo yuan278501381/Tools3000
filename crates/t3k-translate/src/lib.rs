@@ -112,7 +112,7 @@ mod tests {
         );
 
         // DPAPI 密文存盘往返
-        let secret = "sk-proj-test-key-2026-secret";
+        let secret = concat!("sk-", "proj-test-key-2026-secret");
         let enc = protect_secret_for_storage(secret);
         assert!(enc.starts_with(constants::DPAPI_SECRET_PREFIX));
         assert!(!enc.contains(secret));
@@ -341,7 +341,7 @@ mod tests {
         byok_openai.display_name = "OpenAI".to_string();
         byok_openai.base_url = "https://api.openai.com/v1".to_string();
         byok_openai.model = "gpt-4o-mini".to_string();
-        byok_openai.api_key = "sk-live-1234567890".to_string();
+        byok_openai.api_key = concat!("sk-", "live-1234567890").to_string();
         byok_openai.enabled = true;
         byok_openai.priority = 1;
         settings.profiles.push(byok_openai);

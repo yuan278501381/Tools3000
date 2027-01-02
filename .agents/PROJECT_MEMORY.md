@@ -28,6 +28,24 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-02] 第 17 重安全与密码学左移门禁、跨平台 CI 全绿与音量/亮度 OSD 底部对齐 `v1.7.25`
+- **1. 第 17 重安全与密码学静态左移门禁 (`scripts/gates/check-security-hygiene.mjs` + `tests/cat-tia/security-hygiene.test.mjs`)**：
+  - 将 GitHub Secret Scanning 与 CodeQL (`rust/hard-coded-cryptographic-value`) 左移至本地毫秒级并发门禁（纳入 `run-static-gates.mjs` 与 CAT-TIA 精确输入域）：
+    - `Rule-S1`：零容忍拦截 PEM 私钥头及 AWS/阿里云/GitHub/Google/OpenAI/Stripe/Slack/GitLab 连续凭据字面量；脱敏测试须改用分段拼接（如 `concat!("sk-", "proj-...")`）；
+    - `Rule-S2`：通过 Rust 词法注释剥离 + 平衡括号实参解析 + 单跳 `let` 传播，精准拦截流向 HMAC/AES-GCM/PBKDF2/信封加密/S3 SigV4/翻译签名/WebDAV 的硬编码字面量与 `concat!`，测试向量统一走 `synthetic_test_material(...)` 使 CodeQL 原始命中归 0；
+    - `Rule-S3`：校验 `.github/secret_scanning.yml` 多语言词典防误报配置并禁止仓库受控目录提交 `.pem/.key/.p12/.pfx` 私钥文件。
+- **2. 跨平台 CI 全绿与 Windows 50-Crate 分批精准回收 (`.github/workflows/ci.yml`, `scripts/WorkspaceLock.ps1`, `src/cli/src/config.rs`)**：
+  - `tests/cat-tia/` 与 `scripts/cat-tia/engine.mjs` 全面消灭硬编码 `pwsh.exe`；`WorkspaceLock.ps1` 为 Linux/macOS 补齐 `FileStream(FileShare::None)` 内核排他锁；`Invoke-KernelResourceHygieneAudit.ps1` 对 `Get-CimInstance` 加 `$IsWindows` 守卫；`tools3000_cli` `validate_existing_custom_data_dir` 区分 Windows 本地盘符与 POSIX 绝对路径（零放宽 Windows 安全边界）；
+  - `ci.yml` 拆分为 `static-gates-and-worker` / `rust-cli-mcp-linux` / `rust-workspace-win-x64` / `rust-cross-win-arm64` 四路并行，Windows Job 开启 `CARGO_INCREMENTAL=0`、`CARGO_PROFILE_TEST_DEBUG=0`、`CARGO_BUILD_JOBS=2`，按 `cargo metadata` 每 10 crate 分批测试并经 Cargo JSON 精确清理一次性 test `.exe/.pdb`，根治 `windows-latest` 磁盘/内存打爆失联。
+- **3. 亮度/音量/置顶/静音独立实时 OSD 底部定位 (`gesture_hotzone/{trail_render,dcomp_compositor,engine_dcomp}.rs`)**：
+  - 废除独立 OSD 强行居中的硬编码覆写，统一经 `resolve_standalone_toast_hud_position` 锚定至 `GestureHudPosition::Bottom`（工作区水平居中 + 底部 82% 黄金位，1:1 对齐 `v1.7.25`，绝不遮挡屏幕中央视线焦点）。
+- **4. 鼠标手势轨迹在调音量/亮度或录屏横幅后隐身 P0 根因根治 (`gesture_hotzone/{stroke_state,engine_dcomp}.rs`)**：
+  - **真凶**：`RenderStrokeState` 的 `apply_standalone_toast` / `apply_set_screen_record_banner` / `apply_clear_trail_for_screen_record` 每次执行都错误地将 P1 笔划单调代际 `active_epoch += 1`；用户滚轮微调亮度/音量 N 格（触发 N 次 `ShowStandaloneToast`）后，P3 的 `active_epoch` 虚高超前 P1 的 `trail_epoch` 达 N 个代际，导致后续 N 笔正常鼠标手势的 `Begin/Points/End` 全部命中 `epoch < active_epoch` 被静默丢弃（手势功能照常执行但轨迹与卡片完全隐身）。
+  - **领域根治**：物理隔离 P1 笔划代际与 P3 本地 OSD/横幅状态——拆分 `active_epoch`（仅记录已见最高 P1 笔划代际，严禁由 P3 本地 OSD/横幅自增）、`drawing_epoch`（当前绘制中笔划代际，供 `Points` 与 SHM 环精确匹配，非绘制态归 0）与 `ended_epoch`（`seal_current_stroke_epoch()` 仅封口至已见 `active_epoch` 绝不 `+1`）；统一收口 `should_accept_{begin,points,end,cancel}` 契约（同时杜绝动作线程 `StandaloneToast` 抢先到达被迟到 `End/Cancel` 误杀的竞态），并为过时 `Begin` 与 DComp 渲染回退补齐结构化警告日志及防回退单测。
+- **5. 拼图工作台及长图精修窗通用层 GPU 纹理缓存零上传加速 (`render/bitmap_cache.rs`, `capture/collage_editor/{mod,render,input}.rs`, `capture/scroll_overlay/editor_overlay.rs`, `surface_host.rs`)**：
+  - **真凶**：拼图旧渲染管线每帧对全部图块执行 `convert_to` + CPU 像素旋转 (`tile_rotated_image`) + `ImageBuf::clone` 软件预乘 + `rt.CreateBitmap` 全量 PCIe 重传 + 每块 `CreateRoundedRectangleGeometry` + `PushLayer(geometricMask)` 离屏合成 Pass + 透明背景 6,600+ 次循环 `FillRectangle` + 每帧 80+ 次临时 `CreateSolidColorBrush` + `WM_MOUSEMOVE` 每像素 25 次 `String` 堆分配。
+  - **通用层根治**：抽象纯净通用层 `render/bitmap_cache.rs`（`D2dBitmapCache` 按 `(rt_raw, device_epoch)` 绑定生命周期与 48 项/256MiB LRU，全不透明 `Bgra8Straight` 零拷贝一次性上传 `ID2D1Bitmap` + `ID2D1BitmapBrush`；`compute_bitmap_brush_transform` 以 2×3 硬件仿射矩阵单条 `FillRoundedRectangle` 直出 `0°/90°/180°/270°` 旋转圆角图块，彻底消灭 `PushLayer` 与 CPU 旋转；`get_or_create_checkerboard_brush` 单 DrawCall `WRAP` 纹理替代 6,600 次循环）；拼图工作台接入平行 `tile_cache_ids`、复用 `HwndRenderSurface` 共享 `ID2D1SolidColorBrush`、视口裁剪、交互态单层阴影与 `stage_layout_cached` 零分配命中测试；横向联动长图精修窗 4096px 切片与 Minimap 缩略图缓存，并在窗口关闭与 L1/L2 冷路径统一清零归还显存。
+
 ### [2027-01-02] 通用层无边框 DComp SwapChain 零强调色标题栏、OSD/Toast 全链路根治与鼠标手势/触发角 1:1 齐平 `v1.7.25`
 - **1. 通用层无边框窗口零强调色顶栏铁律 (`crates/t3k-overlay-host/src/{theme_sync,render/d2d,ui_native/chrome}.rs`)**：
   - 严禁在带 `WS_THICKFRAME` 的无边框窗调用 `DwmExtendFrameIntoClientArea(-1)` 或将 `WM_NCACTIVATE` 回落给 `DefWindowProcW`（聚焦输入态会被 DWM 重绘 ~22px 系统强调色标题栏条带盖住首行内容）；

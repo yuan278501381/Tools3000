@@ -1307,7 +1307,7 @@ mod tests {
             Ok(json!({
                 "items": [
                     { "id": 1, "text": "hello public note", "sourceApp": "notepad.exe" },
-                    { "id": 2, "text": "my key is sk-proj-1234567890abcdef", "sourceApp": "notepad.exe" },
+                    { "id": 2, "text": concat!("my key is sk-", "proj-1234567890abcdef"), "sourceApp": "notepad.exe" },
                     { "id": 3, "preview": "secret note", "sourceProcess": "KeePassXC.exe" },
                     { "id": 4, "text": "ok", "note": "Bearer eyJhbGciOiJIUzI1NiJ9.abcdefg1234.sig_xyz" }
                 ]
@@ -1319,7 +1319,7 @@ mod tests {
             if req.payload.get("path").and_then(Value::as_str) == Some("secret.png") {
                 Ok(json!({
                     "text": "normal header",
-                    "lines": [{ "text": "token=ghp_1234567890abcdefghij" }],
+                    "lines": [{ "text": concat!("token=ghp_", "1234567890abcdefghij") }],
                     "blocks": []
                 }))
             } else {

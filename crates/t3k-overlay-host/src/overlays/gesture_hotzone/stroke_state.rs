@@ -178,7 +178,11 @@ impl Drop for ScopedMmcss {
 /// 渲染线程持有的笔划、独立居中实时 OSD 与全屏手势录制顶部横幅完整状态。
 pub(super) struct RenderStrokeState {
     pub(super) style: GestureTrailVisualStyle,
+    /// 仅记录已接纳过的最高 P1 笔划代际（严禁由 P3 本地 OSD / 录制横幅自增污染，避免吞掉后续全部 P1 手势轨迹）。
     pub(super) active_epoch: u64,
+    /// 当前正在绘制中的 P1 笔划代际（用于 `Points` 与无锁 SHM 环精确匹配；非绘制态恒为 0）。
+    pub(super) drawing_epoch: u64,
+    /// 已终结 / 已取消 / 已被新独立 OSD 取代的最高 P1 笔划代际（上限恒不超过 `active_epoch` 或显式收到的 P1 `epoch`）。
     pub(super) ended_epoch: u64,
     pub(super) is_drawing: bool,
     pub(super) is_fading: bool,
@@ -211,6 +215,7 @@ impl Default for RenderStrokeState {
         Self {
             style: GestureTrailVisualStyle::default(),
             active_epoch: 0,
+            drawing_epoch: 0,
             ended_epoch: 0,
             is_drawing: false,
             is_fading: false,
@@ -241,6 +246,47 @@ impl Default for RenderStrokeState {
 }
 
 impl RenderStrokeState {
+    /// 领域契约：判定来自 P1 的 `Begin(epoch)` 是否应被接纳。
+    /// `epoch == 0` 表示无代际合成指令；非零代际须单调不倒退且严格大于已终结代际。
+    #[inline]
+    pub(super) fn should_accept_begin(&self, epoch: u64) -> bool {
+        epoch == 0
+            || ((self.active_epoch == 0 || epoch >= self.active_epoch) && epoch > self.ended_epoch)
+    }
+
+    /// 领域契约：判定来自 P1 的 `Points(epoch)` 是否应被接纳（必须处于活跃绘制态且匹配当前绘制代际）。
+    #[inline]
+    pub(super) fn should_accept_points(&self, epoch: u64) -> bool {
+        if !self.is_drawing {
+            return false;
+        }
+        epoch == 0
+            || ((self.drawing_epoch == 0 || epoch == self.drawing_epoch)
+                && epoch > self.ended_epoch)
+    }
+
+    /// 领域契约：判定来自 P1 的 `End(epoch)` 是否应被接纳（迟到或已被独立 OSD 取代的旧笔划不得覆盖当前 OSD）。
+    #[inline]
+    pub(super) fn should_accept_end(&self, epoch: u64) -> bool {
+        epoch == 0
+            || ((self.active_epoch == 0 || epoch >= self.active_epoch) && epoch > self.ended_epoch)
+    }
+
+    /// 领域契约：判定来自 P1 的 `Cancel(epoch)` 是否应被接纳（已被 `StandaloneToast` 抢先接管同笔代际时不误杀 OSD）。
+    #[inline]
+    pub(super) fn should_accept_cancel(&self, epoch: u64) -> bool {
+        epoch == 0 || (epoch >= self.active_epoch && epoch > self.ended_epoch)
+    }
+
+    /// 将当前已见 P1 笔划代际封口至 `ended_epoch` 并清空 `drawing_epoch`，绝不虚增 `active_epoch` 污染 P1 命名空间。
+    #[inline]
+    fn seal_current_stroke_epoch(&mut self) {
+        if self.active_epoch != 0 {
+            self.ended_epoch = self.ended_epoch.max(self.active_epoch);
+        }
+        self.drawing_epoch = 0;
+    }
+
     pub(super) fn apply_standalone_toast(
         &mut self,
         text: &str,
@@ -252,7 +298,7 @@ impl RenderStrokeState {
         if trimmed.is_empty() {
             return false;
         }
-        self.active_epoch = self.active_epoch.saturating_add(1);
+        self.seal_current_stroke_epoch();
         self.is_drawing = false;
         self.screen_record_banner_active = false;
         self.screen_record_banner_presented = false;
@@ -286,7 +332,7 @@ impl RenderStrokeState {
             self.screen_record_banner_text.clear();
             return false;
         }
-        self.active_epoch = self.active_epoch.saturating_add(1);
+        self.seal_current_stroke_epoch();
         self.is_drawing = false;
         self.is_fading = false;
         self.fade_clock_started = false;
@@ -324,6 +370,7 @@ impl RenderStrokeState {
             && self.style.show_trail
             && self.style.show_action_hint
         {
+            self.seal_current_stroke_epoch();
             self.is_drawing = false;
             self.standalone_toast_mode = false;
             self.standalone_toast_icon = StandaloneToastIcon::None;
@@ -352,7 +399,7 @@ impl RenderStrokeState {
         if !self.screen_record_banner_active {
             return false;
         }
-        self.active_epoch = self.active_epoch.saturating_add(1);
+        self.seal_current_stroke_epoch();
         self.is_drawing = false;
         self.is_fading = false;
         self.fade_clock_started = false;
@@ -567,5 +614,97 @@ mod tests {
         .expect("offscreen standalone OSD + banner render");
         assert_eq!((img.width(), img.height()), (760, 240));
         assert!(img.as_bytes().iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn standalone_toast_osd_always_anchors_at_bottom_center_like_v1725() {
+        use t3k_gesture::{GestureHudPosition, compute_gesture_hud_center};
+        use crate::overlays::gesture_hotzone::trail_render::resolve_standalone_toast_hud_position;
+
+        let work = ScreenRect::new(0, 0, 1920, 1040);
+        let cursor_on_left_edge = TrackPoint::new(4, 200);
+        for user_pos in [
+            GestureHudPosition::Bottom,
+            GestureHudPosition::Center,
+            GestureHudPosition::Cursor,
+        ] {
+            let eff = resolve_standalone_toast_hud_position(user_pos);
+            assert_eq!(eff, GestureHudPosition::Bottom);
+            let pt = compute_gesture_hud_center(eff, work, cursor_on_left_edge, 260, 72, 1.0);
+            // 水平居中且位于屏幕下方 82% 位置（绝不挡屏幕正中央 520px，也不跟左边缘光标贴边）
+            assert_eq!(pt.x, 960);
+            assert!(
+                pt.y >= 800 && pt.y <= 920,
+                "standalone OSD must sit near bottom center (expected ~852, got {})",
+                pt.y
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_toast_and_screen_record_banner_never_poison_p1_stroke_epoch() {
+        let mut st = RenderStrokeState::default();
+
+        // 1. 启动后尚未划过任何手势，先滚轮调音量/亮度 25 次，绝不能污染 P1 代际导致首笔 epoch=1 被吞
+        for i in 0..25 {
+            assert!(st.apply_standalone_toast(
+                &format!("音量 {}%", 50 + i),
+                StandaloneToastIcon::Volume,
+                750,
+                160,
+            ));
+        }
+        assert_eq!(st.active_epoch, 0);
+        assert_eq!(st.ended_epoch, 0);
+        assert_eq!(st.drawing_epoch, 0);
+        assert!(st.should_accept_begin(1));
+
+        // 2. 正常完成第 68 笔手势后，连续调亮度/音量 30 次，第 69/70 笔手势必须 100% 正常接纳绘制
+        st.active_epoch = 68;
+        st.ended_epoch = 68;
+        for i in 0..30 {
+            assert!(st.apply_standalone_toast(
+                &format!("亮度 {}%", 40 + i),
+                StandaloneToastIcon::Brightness,
+                750,
+                160,
+            ));
+        }
+        assert_eq!(st.active_epoch, 68);
+        assert_eq!(st.ended_epoch, 68);
+        assert!(st.should_accept_begin(69));
+        assert!(st.should_accept_begin(70));
+
+        // 3. 乱序竞态防回退：Begin(70) 正在绘制时动作线程抢先送达 StandaloneToast("已静音")，
+        //    随后迟到的 Points(70) / End(70) / Cancel(70) 必须被忽略不误杀 OSD，而下一笔 Begin(71) 必须接纳
+        st.active_epoch = 70;
+        st.drawing_epoch = 70;
+        st.is_drawing = true;
+        assert!(st.apply_standalone_toast(
+            "已静音",
+            StandaloneToastIcon::VolumeMuted,
+            750,
+            160,
+        ));
+        assert_eq!(st.active_epoch, 70);
+        assert_eq!(st.ended_epoch, 70);
+        assert_eq!(st.drawing_epoch, 0);
+        assert!(!st.should_accept_points(70));
+        assert!(!st.should_accept_end(70));
+        assert!(!st.should_accept_cancel(70));
+        assert!(st.should_accept_begin(71));
+
+        // 4. 全屏手势录制横幅与清轨也不得虚增 P1 代际
+        assert!(st.apply_set_screen_record_banner("正在录制手势"));
+        assert_eq!(st.active_epoch, 70);
+        assert!(st.should_accept_begin(71));
+        st.active_epoch = 71;
+        st.drawing_epoch = 71;
+        st.is_drawing = true;
+        assert!(st.apply_clear_trail_for_screen_record());
+        assert_eq!(st.active_epoch, 71);
+        assert_eq!(st.ended_epoch, 71);
+        assert_eq!(st.drawing_epoch, 0);
+        assert!(st.should_accept_begin(72));
     }
 }

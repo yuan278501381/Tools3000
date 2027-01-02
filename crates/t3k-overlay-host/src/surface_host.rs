@@ -299,6 +299,8 @@ pub fn on_window_hidden_l1_surface_trim() {
     crate::dcomp_surface::release_all_dcomp_surfaces_l1();
     crate::capture::markup_d2d::clear_roi_bitmap_cache();
     crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+    crate::capture::collage_editor::render::release_collage_bitmap_cache();
+    crate::capture::scroll_overlay::editor_overlay::release_scroll_editor_bitmap_cache();
     crate::render::d2d::clear_render_caches();
     SharedGpuContext::global().trim_cold_path();
     t3k_logging::t3k_info!(
@@ -337,6 +339,7 @@ fn on_all_windows_closed_cold_path_inner(force_explicit: bool) {
     t3k_capture_markup::clear_text_raster_tls_cache();
     crate::studio_ocr::ocr_result::render::release_ocr_thread_local_caches();
     crate::capture::collage_editor::render::release_collage_icon_cache();
+    crate::capture::scroll_overlay::editor_overlay::release_scroll_editor_bitmap_cache();
     crate::studio_ocr::studio_preview::release_studio_thread_local_caches();
     crate::render::d2d::clear_render_caches();
 

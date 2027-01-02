@@ -1,5 +1,5 @@
 /**
- * run-static-gates.mjs — 并发执行 Tools3000 仓库级 16 重原生、架构、DPI、兼容红线、设置契约、资源卫生、资产边界、RPC 对账、SBOM 许可与多语言静态质量门禁
+ * run-static-gates.mjs — 并发执行 Tools3000 仓库级 17 重原生、架构、安全、DPI、兼容红线、设置契约、资源卫生、资产边界、RPC 对账、SBOM 许可与多语言静态质量门禁
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -25,6 +25,7 @@ const STATIC_GATE_SCRIPTS = [
   'check-compat-invariants.mjs',
   'check-rpc-parity.mjs',
   'check-sbom-licenses.mjs',
+  'check-security-hygiene.mjs',
 ];
 
 function runGateScript(scriptName) {

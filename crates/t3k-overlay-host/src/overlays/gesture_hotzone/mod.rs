@@ -28,6 +28,7 @@ pub use trail_render::{
     clamp_standalone_toast_hold_ms, compute_banner_card_metrics, compute_hud_capsule_rect,
     compute_screen_record_banner_center, compute_standalone_toast_box_metrics,
     draw_screen_record_banner_v1725, draw_standalone_toast_v1725, parse_gesture_direction_icons,
+    resolve_standalone_toast_hud_position,
     render_gesture_trail_scene_d2d,
 };
 
