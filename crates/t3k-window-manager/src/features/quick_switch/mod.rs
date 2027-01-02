@@ -360,3 +360,102 @@ pub(crate) fn should_auto_commit_stale_alt_release(
     (next >= QS_ALT_UP_WATCHDOG_TICKS, next)
 }
 
+/// 跨会话有界 LRU 图标缓存容量上限（单图标 48x48 RGBA8 约 9KB，128 项峰值仅 ~1.1MB）。
+pub(crate) const PERSISTENT_ICON_CACHE_MAX_ENTRIES: usize = 128;
+
+pub(crate) type CachedRgbaIcon = (u32, u32, Vec<u8>);
+
+/// QuickSwitch 跨会话有界两级图标缓存（纯逻辑可单测）：
+/// - 一级键 `(hwnd_raw, pid)`：精准保留多用户浏览器等单窗独立图标，防 HWND 句柄复用误串；
+/// - 二级键 `shared_key`（小写 exe 路径或 `aumid:...`）：新开同应用窗首帧 0ms 瞬出共享高清图标；
+/// - 当显示器 DPI (`icon_px`) 或深浅主题 (`dark_theme`) 变更时自动整库失效重建，绝不残留错色图标。
+#[derive(Debug, Default)]
+pub(crate) struct PersistentIconCache {
+    icon_px: u32,
+    dark_theme: bool,
+    access_seq: u64,
+    by_hwnd: std::collections::HashMap<(isize, u32), (u64, CachedRgbaIcon)>,
+    by_shared: std::collections::HashMap<String, (u64, CachedRgbaIcon)>,
+}
+
+impl PersistentIconCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 校验当前分辨率与深浅主题；任一变更即清空重来。
+    pub(crate) fn sync_context(&mut self, icon_px: u32, dark_theme: bool) {
+        if self.icon_px != icon_px || self.dark_theme != dark_theme {
+            self.by_hwnd.clear();
+            self.by_shared.clear();
+            self.access_seq = 0;
+            self.icon_px = icon_px;
+            self.dark_theme = dark_theme;
+        }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.access_seq = self.access_seq.wrapping_add(1).max(1);
+        self.access_seq
+    }
+
+    /// 一级精准命中 `(hwnd_raw, pid)`。
+    pub(crate) fn get_exact(&mut self, hwnd_raw: isize, pid: u32) -> Option<CachedRgbaIcon> {
+        let seq = self.next_seq();
+        if let Some((ts, icon)) = self.by_hwnd.get_mut(&(hwnd_raw, pid)) {
+            *ts = seq;
+            return Some(icon.clone());
+        }
+        None
+    }
+
+    /// 二级应用级共享命中（普通 Win32 exe 路径小写或 UWP `aumid:...`）。
+    pub(crate) fn get_shared(&mut self, shared_key: &str) -> Option<CachedRgbaIcon> {
+        if shared_key.is_empty() {
+            return None;
+        }
+        let seq = self.next_seq();
+        if let Some((ts, icon)) = self.by_shared.get_mut(shared_key) {
+            *ts = seq;
+            return Some(icon.clone());
+        }
+        None
+    }
+
+    pub(crate) fn put(
+        &mut self,
+        hwnd_raw: isize,
+        pid: u32,
+        shared_key: Option<&str>,
+        icon: CachedRgbaIcon,
+    ) {
+        let seq = self.next_seq();
+        if hwnd_raw != 0 && pid != 0 {
+            self.by_hwnd.insert((hwnd_raw, pid), (seq, icon.clone()));
+            if self.by_hwnd.len() > PERSISTENT_ICON_CACHE_MAX_ENTRIES
+                && let Some((&oldest_k, _)) = self.by_hwnd.iter().min_by_key(|(_, (s, _))| *s)
+            {
+                self.by_hwnd.remove(&oldest_k);
+            }
+        }
+        if let Some(sk) = shared_key
+            && !sk.is_empty()
+        {
+            self.by_shared.insert(sk.to_string(), (seq, icon));
+            if self.by_shared.len() > PERSISTENT_ICON_CACHE_MAX_ENTRIES
+                && let Some((oldest_k, _)) = self
+                    .by_shared
+                    .iter()
+                    .min_by_key(|(_, (s, _))| *s)
+                    .map(|(k, v)| (k.clone(), v.0))
+            {
+                self.by_shared.remove(&oldest_k);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn exact_len(&self) -> usize {
+        self.by_hwnd.len()
+    }
+}

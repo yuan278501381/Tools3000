@@ -49,6 +49,45 @@ pub enum NoActivateDragStep {
     Cancelled,
 }
 
+/// `WM_MOUSEMOVE` `wParam` 物理键位掩码（与 Win32 `MK_LBUTTON` / `MK_RBUTTON` 对齐）。
+pub const MK_LBUTTON_FLAG: u32 = 0x0001;
+pub const MK_RBUTTON_FLAG: u32 = 0x0002;
+
+/// 纯判定：`WM_MOUSEMOVE` 携带的内核 `wParam` 按键位对无焦直拖会话的指令。
+/// 在跨 UIPI 场景（Medium-IL 窗位于 High-IL 前景窗之上）下，`GetAsyncKeyState` 会被内核清零，
+/// 但 `WM_MOUSEMOVE` `wParam` 仍由内核如实注入，可 100% 精准判定松手与右键取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoActivateDragMouseEval {
+    Continue,
+    Release,
+    Cancel,
+}
+
+/// 纯函数：根据 `WM_MOUSEMOVE` `wParam` 与左右键互换标志解析拖拽延续/松手/取消动作。
+#[inline]
+pub const fn evaluate_no_activate_drag_mouse_move_flags(
+    wparam_flags: u32,
+    buttons_swapped: bool,
+) -> NoActivateDragMouseEval {
+    let primary_mask = if buttons_swapped {
+        MK_RBUTTON_FLAG
+    } else {
+        MK_LBUTTON_FLAG
+    };
+    let secondary_mask = if buttons_swapped {
+        MK_LBUTTON_FLAG
+    } else {
+        MK_RBUTTON_FLAG
+    };
+    if (wparam_flags & secondary_mask) != 0 {
+        NoActivateDragMouseEval::Cancel
+    } else if (wparam_flags & primary_mask) == 0 {
+        NoActivateDragMouseEval::Release
+    } else {
+        NoActivateDragMouseEval::Continue
+    }
+}
+
 /// 纯数据会话快照（100% 离线可测，零 Win32 句柄耦合）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoActivateDragState {
@@ -62,6 +101,11 @@ pub struct NoActivateDragState {
     pub last_applied_x: i32,
     pub last_applied_y: i32,
     pub moved: bool,
+    /// 起拖瞬间采样 `GetAsyncKeyState(primary)` 是否可读：
+    /// - `true`：同完整性级别或本窗已在前台，8ms 定时器可直接信任 `GetAsyncKeyState`；
+    /// - `false`：High-IL 前景窗触发 UIPI 屏蔽 `GetAsyncKeyState`，严禁据此提前中断拖拽，
+    ///   改由 `WM_MOUSEMOVE(wParam)`、`WM_LBUTTONUP` 与高权限 P1 低级钩子协同收尾。
+    pub async_key_state_trustworthy: bool,
 }
 
 /// 纯函数：依据虚拟桌面边界计算安全钳制后的窗口目标左上角物理坐标。
@@ -232,14 +276,26 @@ impl NoActivateDragSession {
             .is_some_and(|st| st.hwnd_raw == hwnd.0 as isize && !hwnd.0.is_null())
     }
 
-    /// 在物理主键按住态启动无焦直拖：仅调用 `SetCapture(hwnd)`，绝不改变窗口激活态或前景焦点。
+    #[inline]
+    pub fn is_async_key_state_trustworthy(&self) -> bool {
+        self.state
+            .is_some_and(|st| st.async_key_state_trustworthy)
+    }
+
+    /// 在 `WM_LBUTTONDOWN` 同步回调中启动无焦直拖：
+    /// - 仅调用 `SetCapture(hwnd)` + 8ms 追踪定时器，绝不改变窗口激活态或前景焦点；
+    /// - 跨 UIPI 兼容（High-IL 窗口如 `antigravity.exe` 位于前台时，Medium-IL 进程调用
+    ///   `GetAsyncKeyState(VK_LBUTTON)` 会被 Windows 内核静默返回 0）：绝不因此拒拖，
+    ///   而是自动标记 `async_key_state_trustworthy = false`，无缝切换至 `WM_MOUSEMOVE(wParam)` +
+    ///   `WM_LBUTTONUP` + 高权限 P1 低级钩子协同松手检测。
     pub fn begin(&mut self, hwnd: HWND) -> bool {
         if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
             return false;
         }
-        if unsafe { IsZoomed(hwnd).as_bool() } || !is_primary_mouse_down_now() {
+        if unsafe { IsZoomed(hwnd).as_bool() } {
             return false;
         }
+        let async_key_state_trustworthy = is_primary_mouse_down_now();
         let mut pt = POINT::default();
         let mut rc = RECT::default();
         if unsafe { GetCursorPos(&mut pt).is_err() || GetWindowRect(hwnd, &mut rc).is_err() } {
@@ -267,23 +323,12 @@ impl NoActivateDragSession {
             last_applied_x: rc.left,
             last_applied_y: rc.top,
             moved: false,
+            async_key_state_trustworthy,
         });
         true
     }
 
-    /// 响应 `WM_MOUSEMOVE` 或 `WM_TIMER(NO_ACTIVATE_DRAG_TIMER_ID)` 推进一次屏幕物理像素增量平移（始终携带 `SWP_NOACTIVATE`）。
-    pub fn update(&mut self, hwnd: HWND) -> NoActivateDragStep {
-        if !self.is_active_for(hwnd) {
-            return NoActivateDragStep::NotActive;
-        }
-        if is_escape_down_now() || is_secondary_mouse_down_now() {
-            let _ = self.cancel(hwnd);
-            return NoActivateDragStep::Cancelled;
-        }
-        if !is_primary_mouse_down_now() {
-            let moved = self.finish(hwnd).unwrap_or(false);
-            return NoActivateDragStep::Finished { moved };
-        }
+    fn apply_cursor_translation(&mut self, hwnd: HWND) -> NoActivateDragStep {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt).is_err() } {
             return NoActivateDragStep::Unchanged;
@@ -324,6 +369,58 @@ impl NoActivateDragSession {
             );
         }
         NoActivateDragStep::Moved { left: nx, top: ny }
+    }
+
+    /// 响应 `WM_MOUSEMOVE` 推进一次零延迟屏幕像素平移（直接校验内核 `wParam` 的 `MK_LBUTTON` / `MK_RBUTTON`，100% 穿透 UIPI）。
+    pub fn update_from_mouse_move(&mut self, hwnd: HWND, wparam_flags: u32) -> NoActivateDragStep {
+        if !self.is_active_for(hwnd) {
+            return NoActivateDragStep::NotActive;
+        }
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+        match evaluate_no_activate_drag_mouse_move_flags(wparam_flags, swapped) {
+            NoActivateDragMouseEval::Cancel => {
+                let _ = self.cancel(hwnd);
+                return NoActivateDragStep::Cancelled;
+            }
+            NoActivateDragMouseEval::Release => {
+                let moved = self.finish(hwnd).unwrap_or(false);
+                return NoActivateDragStep::Finished { moved };
+            }
+            NoActivateDragMouseEval::Continue => {}
+        }
+        if let Some(st) = self.state.as_mut()
+            && !st.async_key_state_trustworthy
+            && is_primary_mouse_down_now()
+        {
+            st.async_key_state_trustworthy = true;
+        }
+        self.apply_cursor_translation(hwnd)
+    }
+
+    /// 响应 `WM_TIMER(NO_ACTIVATE_DRAG_TIMER_ID)` 推进一次 125Hz 跟手平移（始终携带 `SWP_NOACTIVATE`）：
+    /// - 同 IL 态 (`async_key_state_trustworthy == true`)：全量监测 `Esc`/副键取消与主键松手；
+    /// - 跨 High-IL UIPI 态 (`async_key_state_trustworthy == false`)：绝不把 UIPI 清零的 `GetAsyncKeyState` 误判为松手，
+    ///   若前景切回同 IL 自动升级恢复信任，同时持续跟手平移让窗口紧贴光标承接 `WM_LBUTTONUP`。
+    pub fn update(&mut self, hwnd: HWND) -> NoActivateDragStep {
+        if !self.is_active_for(hwnd) {
+            return NoActivateDragStep::NotActive;
+        }
+        let trustworthy = self.is_async_key_state_trustworthy();
+        if trustworthy {
+            if is_escape_down_now() || is_secondary_mouse_down_now() {
+                let _ = self.cancel(hwnd);
+                return NoActivateDragStep::Cancelled;
+            }
+            if !is_primary_mouse_down_now() {
+                let moved = self.finish(hwnd).unwrap_or(false);
+                return NoActivateDragStep::Finished { moved };
+            }
+        } else if is_primary_mouse_down_now()
+            && let Some(st) = self.state.as_mut()
+        {
+            st.async_key_state_trustworthy = true;
+        }
+        self.apply_cursor_translation(hwnd)
     }
 
     /// 拖移途中跨越混合 DPI 屏幕收到 `WM_DPICHANGED` 时，按建议尺寸平滑重锚并保持不抢焦。
@@ -453,6 +550,7 @@ mod tests {
             last_applied_x: 200,
             last_applied_y: 100,
             moved: true,
+            async_key_state_trustworthy: true,
         };
         // 光标原本在窗口水平 50% (x=600, left=200, w=800)，切屏缩放为 600x450 后仍应贴合光标水平 50% (left=300)
         let (nx, ny) = reanchor_drag_state_for_dpi_resize(&mut st, 600, 450, 600, 120);
@@ -460,5 +558,36 @@ mod tests {
         assert!((100..=120).contains(&ny));
         assert_eq!(st.win_width, 600);
         assert_eq!(st.win_height, 450);
+    }
+
+    #[test]
+    fn mouse_move_wparam_eval_handles_normal_and_swapped_buttons_across_uipi() {
+        // 标准右手鼠标：MK_LBUTTON 按住继续，松开结束，按右键取消
+        assert_eq!(
+            evaluate_no_activate_drag_mouse_move_flags(MK_LBUTTON_FLAG, false),
+            NoActivateDragMouseEval::Continue
+        );
+        assert_eq!(
+            evaluate_no_activate_drag_mouse_move_flags(0, false),
+            NoActivateDragMouseEval::Release
+        );
+        assert_eq!(
+            evaluate_no_activate_drag_mouse_move_flags(MK_LBUTTON_FLAG | MK_RBUTTON_FLAG, false),
+            NoActivateDragMouseEval::Cancel
+        );
+
+        // 左手互换鼠标：MK_RBUTTON 为主键，MK_LBUTTON 为取消副键
+        assert_eq!(
+            evaluate_no_activate_drag_mouse_move_flags(MK_RBUTTON_FLAG, true),
+            NoActivateDragMouseEval::Continue
+        );
+        assert_eq!(
+            evaluate_no_activate_drag_mouse_move_flags(0, true),
+            NoActivateDragMouseEval::Release
+        );
+        assert_eq!(
+            evaluate_no_activate_drag_mouse_move_flags(MK_RBUTTON_FLAG | MK_LBUTTON_FLAG, true),
+            NoActivateDragMouseEval::Cancel
+        );
     }
 }

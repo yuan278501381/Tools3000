@@ -55,12 +55,16 @@ const WM_FLAG_SNAP_RIGHT_CLICK: u32 = 1 << 6;
 const WM_FLAG_SNAP_WHEEL_CYCLE: u32 = 1 << 7;
 const WM_FLAG_SNAP_ZONES_ENABLED: u32 = 1 << 8;
 
+/// P1 乐观置位 `qs_open=true` 后，若迟迟未收到 P3 权威确认且已无活跃 Alt 会话/搜索锁定的自愈上限（毫秒）。
+const QS_OPTIMISTIC_UNCONFIRMED_TIMEOUT_MS: u32 = 1_500;
+
 /// P1 <-> P3 共享的窗口管理热路径原子快照（零锁查询 + 极低成本动态更新）。
 pub struct WindowManagerLiveState {
     flags: AtomicU32,
     same_app_vk: AtomicU32,
     same_app_mods: AtomicU32,
     qs_open: AtomicBool,
+    qs_optimistic_since_ms: AtomicU32,
     qs_search_locked: AtomicBool,
     qs_has_query: AtomicBool,
     qs_alt_session: AtomicBool,
@@ -91,6 +95,7 @@ impl WindowManagerLiveState {
             same_app_vk: AtomicU32::new(0xC0), // VK_OEM_3 ('`')
             same_app_mods: AtomicU32::new(APP_MOD_MASK_ALT as u32),
             qs_open: AtomicBool::new(false),
+            qs_optimistic_since_ms: AtomicU32::new(0),
             qs_search_locked: AtomicBool::new(false),
             qs_has_query: AtomicBool::new(false),
             qs_alt_session: AtomicBool::new(false),
@@ -242,6 +247,8 @@ impl WindowManagerLiveState {
     ) {
         if let Some(open) = payload.get("qsOpen").and_then(Value::as_bool) {
             self.qs_open.store(open, Ordering::Release);
+            // 已收到 P3 权威回传，清零未确认乐观时间戳
+            self.qs_optimistic_since_ms.store(0, Ordering::Release);
             arbitrator.set_context_bit(input_context_bits::QUICK_SWITCH_ACTIVE, open);
             if !open {
                 self.qs_alt_session.store(false, Ordering::Release);
@@ -289,9 +296,72 @@ impl WindowManagerLiveState {
         }
     }
 
+    /// P1 在转发 `inputAltTab` 时乐观置位 `qs_open=true`，同时记录未确认起始时间戳以便异常失联时自动自愈。
+    pub(crate) fn mark_qs_optimistic_open(
+        &self,
+        now_ms: u32,
+        arbitrator: &t3k_hooks::InputArbitrator,
+    ) {
+        let was_open = self.qs_open.swap(true, Ordering::AcqRel);
+        if !was_open {
+            self.qs_optimistic_since_ms
+                .store(now_ms.max(1), Ordering::Release);
+        }
+        arbitrator.set_context_bit(input_context_bits::QUICK_SWITCH_ACTIVE, true);
+    }
+
+    /// 非搜索锁定态下松开 Alt / 修饰键（零闪烁速切或正常提交切窗）时，立即同步清理 P1 乐观 `qs_open` 与上下文位，
+    /// 彻底杜绝同 tick 速切或 IPC 丢包导致的永久键盘黑洞；若 P3 恰好处于搜索锁定态，P3 会立即 force 回推纠偏。
+    pub(crate) fn clear_qs_open_on_release_if_not_search_locked(
+        &self,
+        arbitrator: &t3k_hooks::InputArbitrator,
+    ) -> bool {
+        self.qs_alt_session.store(false, Ordering::Release);
+        self.qs_same_app_session.store(false, Ordering::Release);
+        if self.qs_search_locked.load(Ordering::Acquire) {
+            return false;
+        }
+        self.qs_open.store(false, Ordering::Release);
+        self.qs_optimistic_since_ms.store(0, Ordering::Release);
+        self.qs_has_query.store(false, Ordering::Release);
+        arbitrator.set_context_bit(input_context_bits::QUICK_SWITCH_ACTIVE, false);
+        true
+    }
+
+    /// 孤儿乐观 `qs_open` 兜底自愈：若 P1 曾乐观置位 `qs_open=true` 但超过超时窗口仍未获 P3 权威确认，
+    /// 且当前无活跃 Alt 会话与搜索锁定，自动复位为 `false`，确保物理上永不发生永久吞键死锁。
+    pub(crate) fn heal_unconfirmed_optimistic_qs_open(
+        &self,
+        now_ms: u32,
+        arbitrator: &t3k_hooks::InputArbitrator,
+    ) -> bool {
+        if !self.qs_open.load(Ordering::Acquire) {
+            return false;
+        }
+        let since = self.qs_optimistic_since_ms.load(Ordering::Acquire);
+        if since == 0 {
+            return false;
+        }
+        if self.qs_alt_session.load(Ordering::Acquire)
+            || self.qs_same_app_session.load(Ordering::Acquire)
+            || self.qs_search_locked.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        if now_ms.wrapping_sub(since) >= QS_OPTIMISTIC_UNCONFIRMED_TIMEOUT_MS {
+            self.qs_open.store(false, Ordering::Release);
+            self.qs_optimistic_since_ms.store(0, Ordering::Release);
+            self.qs_has_query.store(false, Ordering::Release);
+            arbitrator.set_context_bit(input_context_bits::QUICK_SWITCH_ACTIVE, false);
+            return true;
+        }
+        false
+    }
+
     /// Overlay 退出或崩溃重建时复位瞬态交互标志，防止卡键或误拦截。
     pub fn reset_transient_overlay_state(&self) {
         self.qs_open.store(false, Ordering::Release);
+        self.qs_optimistic_since_ms.store(0, Ordering::Release);
         self.qs_search_locked.store(false, Ordering::Release);
         self.qs_has_query.store(false, Ordering::Release);
         self.qs_alt_session.store(false, Ordering::Release);
@@ -635,7 +705,7 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
             // 陈旧物理修饰键 60ms/250ms 自愈 + 卡滞 Alt 会话自动收尾
             let qs_alt_active_now = live.qs_alt_session.load(Ordering::Acquire);
             if tracker.heal_and_check_stale_session(now_ms, async_mods, qs_alt_active_now) {
-                live.qs_alt_session.store(false, Ordering::Release);
+                live.clear_qs_open_on_release_if_not_search_locked(c_kb.arbitrator());
                 tracker.qs_alt_session_start_ms = 0;
                 tracker.alt_menu_mask_sent = false;
                 drop(tracker);
@@ -698,9 +768,8 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                     tracker.mouse_alt_combo_pending = false;
                     tracker.qs_alt_session_start_ms = 0;
                 }
-                if trigger_alt_release {
-                    live.qs_alt_session.store(false, Ordering::Release);
-                    live.qs_same_app_session.store(false, Ordering::Release);
+                if trigger_alt_release || release_same_app {
+                    live.clear_qs_open_on_release_if_not_search_locked(c_kb.arbitrator());
                 }
                 drop(tracker);
 
@@ -738,6 +807,7 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                 false
             };
 
+            let _ = live.heal_unconfirmed_optimistic_qs_open(now_ms, c_kb.arbitrator());
             let qs_open = live.qs_open.load(Ordering::Acquire);
             let qs_alt_session = live.qs_alt_session.load(Ordering::Acquire);
             let qs_search_locked = live.qs_search_locked.load(Ordering::Acquire);
@@ -785,11 +855,9 @@ pub fn wire_window_manager_input_slots(coord: &Arc<P1RuntimeCoordinator>) {
                         tracker.alt_menu_mask_sent = true;
                     }
                     // 乐观置位 qs_open + QUICK_SWITCH_ACTIVE，彻底消灭跨进程回传 1~3ms 时间窗内的连敲漏键竞态
-                    live.qs_open.store(true, Ordering::Release);
+                    live.mark_qs_optimistic_open(now_ms, c_kb.arbitrator());
                     drop(tracker);
 
-                    c_kb.arbitrator()
-                        .set_context_bit(input_context_bits::QUICK_SWITCH_ACTIVE, true);
                     if eff_mods.alt {
                         c_kb.arbitrator().notify_alt_combo_consumed();
                     }
@@ -1371,5 +1439,68 @@ mod tests {
         let parsed = parse_same_app_hotkey_spec("Alt+`").expect("Alt+` must parse");
         assert_eq!(parsed.0, APP_MOD_MASK_ALT);
         assert_eq!(parsed.1, 0xC0);
+    }
+
+    #[test]
+    fn fast_alt_tab_release_clears_optimistic_qs_open_and_prevents_key_swallow_deadlock() {
+        let live = WindowManagerLiveState::new();
+        let arb = t3k_hooks::InputArbitrator::new(None);
+
+        live.qs_alt_session.store(true, Ordering::Release);
+        live.mark_qs_optimistic_open(10_000, &arb);
+        assert!(live.qs_open.load(Ordering::Acquire));
+        assert_ne!(
+            arb.context_bits() & input_context_bits::QUICK_SWITCH_ACTIVE,
+            0
+        );
+
+        // 零闪烁速切松开 Alt（非搜索锁定态）：必须立即复位 qs_open 与上下文位，绝不遗留永久吞键
+        assert!(live.clear_qs_open_on_release_if_not_search_locked(&arb));
+        assert!(!live.qs_open.load(Ordering::Acquire));
+        assert!(!live.qs_alt_session.load(Ordering::Acquire));
+        assert_eq!(
+            arb.context_bits() & input_context_bits::QUICK_SWITCH_ACTIVE,
+            0
+        );
+    }
+
+    #[test]
+    fn search_locked_quick_switch_survives_alt_release() {
+        let live = WindowManagerLiveState::new();
+        let arb = t3k_hooks::InputArbitrator::new(None);
+
+        live.mark_qs_optimistic_open(20_000, &arb);
+        live.apply_overlay_runtime_state(
+            &json!({ "qsOpen": true, "qsSearchLocked": true, "qsHasQuery": true }),
+            &arb,
+        );
+        assert_eq!(live.qs_optimistic_since_ms.load(Ordering::Acquire), 0);
+
+        // 已进入搜索锁定态后松开 Alt，面板仍需保持打开接管打字与 Esc
+        assert!(!live.clear_qs_open_on_release_if_not_search_locked(&arb));
+        assert!(live.qs_open.load(Ordering::Acquire));
+        assert!(live.qs_search_locked.load(Ordering::Acquire));
+        assert_ne!(
+            arb.context_bits() & input_context_bits::QUICK_SWITCH_ACTIVE,
+            0
+        );
+    }
+
+    #[test]
+    fn unconfirmed_optimistic_qs_open_auto_heals_after_timeout() {
+        let live = WindowManagerLiveState::new();
+        let arb = t3k_hooks::InputArbitrator::new(None);
+
+        live.mark_qs_optimistic_open(30_000, &arb);
+        // 超时前保持乐观打开
+        assert!(!live.heal_unconfirmed_optimistic_qs_open(30_500, &arb));
+        assert!(live.qs_open.load(Ordering::Acquire));
+        // 超过 1500ms 且无活跃 Alt 会话/搜索锁定时自动自愈
+        assert!(live.heal_unconfirmed_optimistic_qs_open(31_600, &arb));
+        assert!(!live.qs_open.load(Ordering::Acquire));
+        assert_eq!(
+            arb.context_bits() & input_context_bits::QUICK_SWITCH_ACTIVE,
+            0
+        );
     }
 }

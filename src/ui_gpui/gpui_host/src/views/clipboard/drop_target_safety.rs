@@ -197,6 +197,17 @@ pub fn should_record_ole_data_retrieval(
     !should_bypass_ole_text_drop_for_exe(target_exe_lower, payload_is_single_http_url)
 }
 
+#[inline]
+fn is_non_console_gui_window_class(root_class_name: &str) -> bool {
+    let trimmed = root_class_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.starts_with("WindowsForms10.")
+        || trimmed.starts_with("HwndWrapper[")
+        || trimmed.eq_ignore_ascii_case("#32770")
+}
+
 /// 1:1 对齐 `main:classifyTerminalPasteTarget`：识别三类终端粘贴热键分流
 pub fn classify_terminal_paste_target(
     root_class_name: &str,
@@ -233,7 +244,13 @@ pub fn classify_terminal_paste_target(
         | "ghostty.exe"
         | "windterm.exe" => TerminalPasteKind::ModernCtrlShiftV,
         "conhost.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe" | "conemu64.exe"
-        | "conemu.exe" => TerminalPasteKind::LegacyCtrlV,
+        | "conemu.exe" => {
+            if is_non_console_gui_window_class(root_class_name) {
+                TerminalPasteKind::NotTerminal
+            } else {
+                TerminalPasteKind::LegacyCtrlV
+            }
+        }
         "mintty.exe" | "putty.exe" | "xshell.exe" | "mobaxterm.exe" => {
             TerminalPasteKind::ShiftInsert
         }
@@ -900,6 +917,10 @@ mod tests {
         assert_eq!(
             classify_terminal_paste_target("", "pwsh.exe"),
             TerminalPasteKind::LegacyCtrlV
+        );
+        assert_eq!(
+            classify_terminal_paste_target("WindowsForms10.Window.8.app.0.141b42a", "pwsh.exe"),
+            TerminalPasteKind::NotTerminal
         );
         assert_eq!(
             classify_terminal_paste_target("mintty", "mintty.exe"),

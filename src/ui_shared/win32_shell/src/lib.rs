@@ -34,8 +34,9 @@ pub use chrome::{
     SwapchainResyncTracker, UniversalWindowChromeConfig,
 };
 pub use drag_move::{
-    compute_clamped_no_activate_drag_origin, reanchor_drag_state_for_dpi_resize,
-    NoActivateDragSession, NoActivateDragState, NoActivateDragStep,
+    compute_clamped_no_activate_drag_origin, evaluate_no_activate_drag_mouse_move_flags,
+    reanchor_drag_state_for_dpi_resize, NoActivateDragMouseEval, NoActivateDragSession,
+    NoActivateDragState, NoActivateDragStep, MK_LBUTTON_FLAG, MK_RBUTTON_FLAG,
     NO_ACTIVATE_DRAG_MIN_VISIBLE_X_PX, NO_ACTIVATE_DRAG_MIN_VISIBLE_Y_PX,
     NO_ACTIVATE_DRAG_TIMER_ID, NO_ACTIVATE_DRAG_TIMER_MS,
 };

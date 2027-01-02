@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{json, Value};
 use t3k_clipboard_ui_core::win32_policy::{
@@ -82,6 +82,10 @@ const WM_CLIP_BEGIN_NATIVE_DRAG: u32 = WM_APP + 0x51;
 const WM_CLIP_BEGIN_PIN_DRAG: u32 = WM_APP + 0x52;
 const WM_CLIP_ENTER_FALLBACK: u32 = WM_APP + 0x54;
 const WM_CLIP_ESCAPE_FALLBACK: u32 = WM_APP + 0x55;
+/// 高权限 P1 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 向下投递的跨 UIPI 外部物理松手、取消与无焦修饰键透传消息（与 `overlay_nav.rs` 严格对齐）
+pub const WM_CLIP_EXTERNAL_POINTER_UP: u32 = WM_APP + 0x56;
+pub const WM_CLIP_EXTERNAL_DRAG_CANCEL: u32 = WM_APP + 0x57;
+pub const WM_CLIP_EXTERNAL_POINTER_MODS: u32 = WM_APP + 0x58;
 
 const WM_IME_STARTCOMPOSITION_MSG: u32 = 0x010D;
 const WM_IME_ENDCOMPOSITION_MSG: u32 = 0x010E;
@@ -119,10 +123,35 @@ static CLIP_LAST_REQUEST_FOCUS_MS: AtomicU64 = AtomicU64::new(0);
 static CLIP_LAST_RESYNC_SIZE_PACKED: AtomicU64 = AtomicU64::new(0);
 static CLIP_RESIZE_ENABLED: AtomicBool = AtomicBool::new(true);
 static CLIP_MIN_WIDTH_DIP: AtomicI32 = AtomicI32::new(MIN_WINDOW_WIDTH_DIP);
+/// 内核鼠标消息 `wParam` 与高权限 P1 `WH_MOUSE_LL` 透传实时锁存的修饰键位图（`MK_SHIFT | MK_CONTROL`），
+/// 彻底绕开无焦 (`WS_EX_NOACTIVATE`) 及 High-IL 前景跨 UIPI 场景下 GPUI `GetKeyState` 返回 0 的盲区。
+const MK_SHIFT_FLAG: u32 = 0x0004;
+const MK_CONTROL_FLAG: u32 = 0x0008;
+static LAST_POINTER_MOD_FLAGS: AtomicU32 = AtomicU32::new(0);
+static EXTERNAL_POINTER_MOD_FLAGS: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+pub const fn extract_pointer_mod_flags(wparam_low: u32) -> u32 {
+    wparam_low & (MK_SHIFT_FLAG | MK_CONTROL_FLAG)
+}
+
+#[inline]
+pub fn last_pointer_had_ctrl() -> bool {
+    let flags = LAST_POINTER_MOD_FLAGS.load(Ordering::Acquire)
+        | EXTERNAL_POINTER_MOD_FLAGS.load(Ordering::Acquire);
+    (flags & MK_CONTROL_FLAG) != 0
+}
+
+#[inline]
+pub fn last_pointer_had_shift() -> bool {
+    let flags = LAST_POINTER_MOD_FLAGS.load(Ordering::Acquire)
+        | EXTERNAL_POINTER_MOD_FLAGS.load(Ordering::Acquire);
+    (flags & MK_SHIFT_FLAG) != 0
+}
 
 const REQUEST_FOCUS_COALESCE_MS: u64 = 24;
 
-static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
+static PENDING_NATIVE_DRAG_ITEM_IDS: OnceLock<Mutex<Vec<u64>>> = OnceLock::new();
 static PENDING_PIN_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
 static PENDING_PIN_DRAG_TRIGGER: AtomicU32 = AtomicU32::new(0);
 
@@ -134,10 +163,14 @@ static ENTER_FALLBACK_SHIFT: AtomicBool = AtomicBool::new(false);
 
 pub type HostEventSink = Rc<dyn Fn(&str, Value) + 'static>;
 pub type LocalEventSink = Rc<dyn Fn(LocalWin32Event) + 'static>;
-pub type NativeDragSink = Rc<dyn Fn(HWND, u64, bool) + 'static>;
+pub type NativeDragSink = Rc<dyn Fn(HWND, Vec<u64>, bool) + 'static>;
 pub type PinDragSink = Rc<dyn Fn(HWND, u64, u32, bool) + 'static>;
 pub type CloseRequestSink = Rc<dyn Fn() + 'static>;
 pub type EscapeFallbackSink = Rc<dyn Fn() + 'static>;
+
+fn pending_native_drag_ids_lock() -> &'static Mutex<Vec<u64>> {
+    PENDING_NATIVE_DRAG_ITEM_IDS.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 thread_local! {
     static SUBCLASSED_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
@@ -185,7 +218,9 @@ pub fn cleanup_thread_local_sinks() {
     CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
     CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().reset());
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
-    PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    if let Ok(mut g) = pending_native_drag_ids_lock().lock() {
+        g.clear();
+    }
     PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
     PENDING_PIN_DRAG_TRIGGER.store(0, Ordering::Release);
     CLIP_SUPPRESS_DEACTIVATE_NOTIFY.store(false, Ordering::Release);
@@ -841,7 +876,9 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
         let _ = d.borrow_mut().finish(hwnd);
     });
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
-    PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    if let Ok(mut g) = pending_native_drag_ids_lock().lock() {
+        g.clear();
+    }
     PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
     PENDING_PIN_DRAG_TRIGGER.store(0, Ordering::Release);
     ESCAPE_HANDLED_BY_GPUI.store(false, Ordering::Release);
@@ -864,13 +901,24 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     }
 }
 
-/// 异步投递至顶层消息泵执行同线程原生 OLE 拖拽（完全脱离 GPUI 回调借用栈）
-pub fn request_begin_native_drag(hwnd: HWND, item_id: u64) -> bool {
-    if hwnd.0.is_null() || item_id == 0 || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+/// 异步投递至顶层消息泵执行同线程原生 OLE 拖拽（支持单条与保序多选批量条目，完全脱离 GPUI 回调借用栈）
+pub fn request_begin_native_drag_items(hwnd: HWND, item_ids: Vec<u64>) -> bool {
+    let clean: Vec<u64> = item_ids.into_iter().filter(|&id| id != 0).collect();
+    if hwnd.0.is_null() || clean.is_empty() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
-    PENDING_NATIVE_DRAG_ITEM_ID.store(item_id, Ordering::Release);
+    if let Ok(mut g) = pending_native_drag_ids_lock().lock() {
+        *g = clean;
+    } else {
+        return false;
+    }
     unsafe { PostMessageW(Some(hwnd), WM_CLIP_BEGIN_NATIVE_DRAG, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
+/// 单条原生拖拽兼容入口（委托至保序批量接口）
+#[allow(dead_code)]
+pub fn request_begin_native_drag(hwnd: HWND, item_id: u64) -> bool {
+    request_begin_native_drag_items(hwnd, vec![item_id])
 }
 
 /// 异步投递至顶层消息泵执行 #561-B 三入口拖出贴图模态追踪
@@ -1094,13 +1142,11 @@ fn finalize_no_activate_drag_notify(hwnd: HWND, moved: bool) {
 }
 
 /// 方案 A：通用层无焦指针直拖（零抢焦、零 `SWP_FRAMECHANGED`、零 `SetForegroundWindow` 前景锁依赖）：
-/// 无论窗口处于 `WS_EX_NOACTIVATE` 无焦态还是激活态，首次按住顶栏即可 0ms 跟手平滑拖移，
-/// 且全过程绝不抢走目标应用（IDE / Word / 浏览器）的输入光标焦点。
+/// 无论窗口处于 `WS_EX_NOACTIVATE` 无焦态还是激活态，也无论前景窗是同 IL 浏览器还是 High-IL `antigravity.exe`
+/// （跨 UIPI 屏蔽 `GetAsyncKeyState` 时自动切换至内核 `WM_MOUSEMOVE(wParam)` + `WM_LBUTTONUP` + P1 低级钩子协同），
+/// 首次按住顶栏/底栏即可 0ms 跟手平滑拖移，且全过程绝不抢走目标应用输入光标焦点。
 pub fn begin_window_drag_move(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } || is_window_maximized(hwnd) {
-        return;
-    }
-    if !is_primary_mouse_button_down() {
         return;
     }
     let started = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().begin(hwnd));
@@ -1487,6 +1533,15 @@ unsafe fn clip_gpui_subclass_proc_inner(
     _uid: usize,
     _ref_data: usize,
 ) -> LRESULT {
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
+    ) {
+        LAST_POINTER_MOD_FLAGS.store(
+            extract_pointer_mod_flags(wparam.0 as u32),
+            Ordering::Release,
+        );
+    }
     unsafe {
     match msg {
         WM_NCDESTROY => {
@@ -1524,7 +1579,8 @@ unsafe fn clip_gpui_subclass_proc_inner(
             }
         }
         WM_MOUSEMOVE => {
-            let step = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().update(hwnd));
+            let step = CLIP_NO_ACTIVATE_DRAG
+                .with(|d| d.borrow_mut().update_from_mouse_move(hwnd, wparam.0 as u32));
             match step {
                 NoActivateDragStep::Moved { .. } | NoActivateDragStep::Unchanged => {
                     return LRESULT(0);
@@ -1552,8 +1608,14 @@ unsafe fn clip_gpui_subclass_proc_inner(
             }
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
+            let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            let is_primary_up = if swapped {
+                msg == WM_RBUTTONUP
+            } else {
+                msg == WM_LBUTTONUP
+            };
             let active_drag = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow().is_active_for(hwnd));
-            if active_drag && !is_primary_mouse_button_down() {
+            if active_drag && is_primary_up {
                 let moved = CLIP_NO_ACTIVATE_DRAG
                     .with(|d| d.borrow_mut().finish(hwnd))
                     .unwrap_or(false);
@@ -1569,14 +1631,55 @@ unsafe fn clip_gpui_subclass_proc_inner(
         }
         WM_CAPTURECHANGED => {
             // 非前景 WS_EX_NOACTIVATE 窗口可能无法持久保持内核 Capture；
-            // 只要物理主键仍处于按住态，交由 8ms 定时器继续跟手平滑平移，仅在主键已松开时收尾。
-            let active_drag = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow().is_active_for(hwnd));
-            if active_drag && !is_primary_mouse_button_down() {
+            // 仅当 GetAsyncKeyState 处于可信同 IL 态且主键确已松开时收尾，跨 UIPI 态交由
+            // WM_MOUSEMOVE(wParam) / WM_LBUTTONUP / P1 WM_CLIP_EXTERNAL_POINTER_UP 协同收尾。
+            let should_finish = CLIP_NO_ACTIVATE_DRAG.with(|d| {
+                let b = d.borrow();
+                b.is_active_for(hwnd)
+                    && b.is_async_key_state_trustworthy()
+                    && !is_primary_mouse_button_down()
+            });
+            if should_finish {
                 let moved = CLIP_NO_ACTIVATE_DRAG
                     .with(|d| d.borrow_mut().finish(hwnd))
                     .unwrap_or(false);
                 finalize_no_activate_drag_notify(hwnd, moved);
             }
+        }
+        WM_CLIP_EXTERNAL_POINTER_MODS => {
+            EXTERNAL_POINTER_MOD_FLAGS.store(
+                extract_pointer_mod_flags(wparam.0 as u32),
+                Ordering::Release,
+            );
+            return LRESULT(0);
+        }
+        WM_CLIP_EXTERNAL_POINTER_UP => {
+            let raw_msg = wparam.0 as u32;
+            EXTERNAL_POINTER_MOD_FLAGS.store(
+                extract_pointer_mod_flags(lparam.0 as u32),
+                Ordering::Release,
+            );
+            super::native_drag::notify_external_pointer_up(raw_msg);
+            let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            let is_primary_up = if swapped {
+                raw_msg == WM_RBUTTONUP
+            } else {
+                raw_msg == WM_LBUTTONUP
+            };
+            if is_primary_up
+                && CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow().is_active_for(hwnd))
+                && let Some(moved) = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().finish(hwnd))
+            {
+                finalize_no_activate_drag_notify(hwnd, moved);
+            }
+            return LRESULT(0);
+        }
+        WM_CLIP_EXTERNAL_DRAG_CANCEL => {
+            super::native_drag::notify_external_drag_cancel();
+            if CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().cancel(hwnd)) {
+                finalize_no_activate_drag_notify(hwnd, false);
+            }
+            return LRESULT(0);
         }
         WM_CANCELMODE => {
             if let Some(moved) = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().finish(hwnd)) {
@@ -1588,13 +1691,16 @@ unsafe fn clip_gpui_subclass_proc_inner(
             emit_local(LocalWin32Event::MouseLeave);
         }
         WM_CLIP_BEGIN_NATIVE_DRAG => {
-            let item_id = PENDING_NATIVE_DRAG_ITEM_ID.swap(0, Ordering::AcqRel);
-            if item_id != 0 {
-                let btn_down = is_primary_mouse_button_down();
+            let item_ids = pending_native_drag_ids_lock()
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            if !item_ids.is_empty() {
+                let async_trustworthy = is_primary_mouse_button_down();
                 let _ = ReleaseCapture();
                 let cb = NATIVE_DRAG_SINK.with(|c| c.borrow().clone());
                 if let Some(f) = cb {
-                    f(hwnd, item_id, btn_down);
+                    f(hwnd, item_ids, async_trustworthy);
                 }
                 emit_local(LocalWin32Event::PointerGrabCancel);
             }
@@ -1604,11 +1710,11 @@ unsafe fn clip_gpui_subclass_proc_inner(
             let item_id = PENDING_PIN_DRAG_ITEM_ID.swap(0, Ordering::AcqRel);
             let trigger_kind = PENDING_PIN_DRAG_TRIGGER.swap(0, Ordering::AcqRel);
             if item_id != 0 && trigger_kind != 0 {
-                let btn_down = is_pin_drag_button_down(trigger_kind);
+                let async_trustworthy = is_pin_drag_button_down(trigger_kind);
                 let _ = ReleaseCapture();
                 let cb = PIN_DRAG_SINK.with(|c| c.borrow().clone());
                 if let Some(f) = cb {
-                    f(hwnd, item_id, trigger_kind, btn_down);
+                    f(hwnd, item_id, trigger_kind, async_trustworthy);
                 }
                 emit_local(LocalWin32Event::PointerGrabCancel);
             }
@@ -2261,5 +2367,16 @@ mod tests {
         assert!(should_coalesce_request_focus_ipc(110, 100, false));
         assert!(should_coalesce_request_focus_ipc(123, 100, false));
         assert!(!should_coalesce_request_focus_ipc(124, 100, false));
+    }
+
+    #[test]
+    fn pointer_mod_flags_preserve_ctrl_and_shift_across_no_activate_and_uipi() {
+        assert_eq!(extract_pointer_mod_flags(0x0001), 0);
+        assert_eq!(extract_pointer_mod_flags(0x0009), MK_CONTROL_FLAG);
+        assert_eq!(extract_pointer_mod_flags(0x0005), MK_SHIFT_FLAG);
+        assert_eq!(
+            extract_pointer_mod_flags(0x000D),
+            MK_CONTROL_FLAG | MK_SHIFT_FLAG
+        );
     }
 }

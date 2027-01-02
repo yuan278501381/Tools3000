@@ -1406,10 +1406,12 @@ fn render_card_row(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                        let ctrl = ev.modifiers.control || super::win32_bridge::last_pointer_had_ctrl();
+                        let shift = ev.modifiers.shift || super::win32_bridge::last_pointer_had_shift();
                         this.handle_card_left_mouse_down(
                             row,
-                            ev.modifiers.control,
-                            ev.modifiers.shift,
+                            ctrl,
+                            shift,
                             ev.click_count,
                             win,
                             cx,
@@ -1456,10 +1458,12 @@ fn render_card_row(
                     }),
                 )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, win, cx| {
+                    let ctrl = ev.modifiers().control || super::win32_bridge::last_pointer_had_ctrl();
+                    let shift = ev.modifiers().shift || super::win32_bridge::last_pointer_had_shift();
                     this.handle_card_click(
                         row,
-                        ev.modifiers().control,
-                        ev.modifiers().shift,
+                        ctrl,
+                        shift,
                         win,
                         cx,
                     );

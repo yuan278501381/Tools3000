@@ -104,6 +104,15 @@ pub fn get_exe_shell_icon(exe_path: &str, large: bool) -> Option<SafeIcon> {
 
 /// 采集单个窗口的完整候选元数据（安全无阻塞）
 pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, String)> {
+    inspect_window_meta_inner(hwnd, None, true, false)
+}
+
+fn inspect_window_meta_inner(
+    hwnd: HWND,
+    vd_filter: Option<&mut crate::core::topology::VirtualDesktopFilter>,
+    include_minimized: bool,
+    fast_user_list_filter: bool,
+) -> Option<(WindowCandidateMeta, u32, String)> {
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return None;
@@ -126,16 +135,27 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
         let has_caption = (style & WS_CAPTION.0) == WS_CAPTION.0;
         let is_resizable = (style & WS_THICKFRAME.0) != 0;
         let is_popup = (style & WS_POPUP.0) != 0;
-        let cloaked_flags = get_window_cloaked_flags(hwnd);
         let is_minimized = IsIconic(hwnd).as_bool();
-        let has_owner = GetWindow(hwnd, GW_OWNER)
-            .map(|o| !o.0.is_null())
-            .unwrap_or(false);
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let is_tool_window = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
         let is_app_window = (ex_style & WS_EX_APPWINDOW.0) != 0;
         let is_no_activate = (ex_style & WS_EX_NOACTIVATE.0) != 0;
+        let has_owner = GetWindow(hwnd, GW_OWNER)
+            .map(|o| !o.0.is_null())
+            .unwrap_or(false);
 
+        // 热路径微秒级早退：在读取标题、OpenProcess 与 DWM 属性前直接淘汰非用户列表窗口
+        if fast_user_list_filter
+            && (is_disabled
+                || (!include_minimized && is_minimized)
+                || is_tool_window
+                || (has_owner && !is_app_window)
+                || (is_no_activate && !is_app_window))
+        {
+            return None;
+        }
+
+        let cloaked_flags = get_window_cloaked_flags(hwnd);
         let mut rc = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rc);
         let class_name = get_window_class_name(hwnd);
@@ -143,7 +163,11 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
             && is_minimized
             && is_uwp_frame_class(&class_name)
         {
-            crate::core::topology::is_window_on_current_virtual_desktop(hwnd)
+            if let Some(filter) = vd_filter {
+                filter.is_on_current_desktop(hwnd)
+            } else {
+                crate::core::topology::is_window_on_current_virtual_desktop(hwnd)
+            }
         } else {
             false
         };
@@ -153,7 +177,13 @@ pub fn inspect_window_meta(hwnd: HWND) -> Option<(WindowCandidateMeta, u32, Stri
             is_minimized,
             on_current_desktop,
         );
+        if fast_user_list_filter && is_cloaked {
+            return None;
+        }
         let title = get_window_title_safe(hwnd);
+        if fast_user_list_filter && title.trim().is_empty() {
+            return None;
+        }
         let (pid, mut process_name, mut exe_path) = get_window_process_info(hwnd);
         if is_uwp_frame_class(&class_name)
             && let Some((_, core_pid, _)) = find_uwp_core_window(hwnd) {
@@ -262,54 +292,76 @@ pub fn enumerate_user_windows(
     include_minimized: bool,
     excluded_apps: &[String],
 ) -> Vec<WindowInfo> {
-    let monitors = enumerate_monitors();
+    enumerate_user_windows_with_vd_filter(include_minimized, excluded_apps, None, None)
+}
+
+/// 高速复用版本：允许调用方传入已采集显示器快照与可复用 `VirtualDesktopFilter`，
+/// 避免每次 Alt+Tab 重复枚举显示器及对每个最小化 UWP 窗口反复 `CoCreateInstance`。
+pub fn enumerate_user_windows_with_vd_filter(
+    include_minimized: bool,
+    excluded_apps: &[String],
+    monitors_override: Option<&[MonitorInfo]>,
+    vd_filter: Option<&mut crate::core::topology::VirtualDesktopFilter>,
+) -> Vec<WindowInfo> {
+    let owned_monitors;
+    let monitors: &[MonitorInfo] = match monitors_override {
+        Some(m) => m,
+        None => {
+            owned_monitors = enumerate_monitors();
+            &owned_monitors
+        }
+    };
     let self_pid = unsafe { GetCurrentProcessId() };
 
-    struct EnumState<'a> {
+    struct EnumState<'a, 'b> {
         include_minimized: bool,
         excluded_apps: &'a [String],
         monitors: &'a [MonitorInfo],
+        vd_filter: Option<&'b mut crate::core::topology::VirtualDesktopFilter>,
         self_pid: u32,
         out: Vec<WindowInfo>,
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL { unsafe {
-        let state = &mut *(lparam.0 as *mut EnumState<'_>);
-        if let Some((meta, pid, exe_path)) = inspect_window_meta(hwnd)
+        let state = &mut *(lparam.0 as *mut EnumState<'_, '_>);
+        let vd_ref = state.vd_filter.as_deref_mut();
+        if let Some((meta, pid, exe_path)) =
+            inspect_window_meta_inner(hwnd, vd_ref, state.include_minimized, true)
             && pid != state.self_pid
-                && is_eligible_user_window(&meta, state.include_minimized, state.excluded_apps)
-            {
-                let mon_id = monitor_for_hwnd(hwnd, state.monitors)
-                    .map(|m| m.id)
-                    .unwrap_or_default();
-                let is_maximized = IsZoomed(hwnd).as_bool();
-                state.out.push(WindowInfo {
-                    hwnd,
-                    pid,
-                    title: meta.title,
-                    class_name: meta.class_name,
-                    process_name: meta.process_name,
-                    exe_path,
-                    rect: meta.rect,
-                    monitor_id: mon_id,
-                    is_maximized,
-                    is_minimized: meta.is_minimized,
-                });
-            }
+            && is_eligible_user_window(&meta, state.include_minimized, state.excluded_apps)
+        {
+            let mon_id = monitor_for_hwnd(hwnd, state.monitors)
+                .map(|m| m.id)
+                .unwrap_or_default();
+            let is_maximized = IsZoomed(hwnd).as_bool();
+            state.out.push(WindowInfo {
+                hwnd,
+                pid,
+                title: meta.title,
+                class_name: meta.class_name,
+                process_name: meta.process_name,
+                exe_path,
+                rect: meta.rect,
+                monitor_id: mon_id,
+                is_maximized,
+                is_minimized: meta.is_minimized,
+            });
+        }
         TRUE
     }}
 
     let mut state = EnumState {
         include_minimized,
         excluded_apps,
-        monitors: &monitors,
+        monitors,
+        vd_filter,
         self_pid,
         out: Vec::new(),
     };
     unsafe {
         let _ = EnumWindows(
             Some(enum_proc),
-            LPARAM(&mut state as *mut EnumState<'_> as isize),
+            LPARAM(&mut state as *mut EnumState<'_, '_> as isize),
         );
     }
     state.out

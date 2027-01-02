@@ -613,6 +613,7 @@ impl WindowKitRuntime {
         if !self.quick_switch.is_open() {
             set_hook_runtime_state(false, false, 0);
         }
+        self.push_live_state_to_p1(true);
         let muted = self.is_muted();
         let overlay_open = self.any_modal_overlay_open();
         let _ = self
@@ -620,9 +621,9 @@ impl WindowKitRuntime {
             .refresh(&self.cfg, &mut self.shared_gfx, muted, overlay_open);
         if self.all_native_panels_closed() {
             if !self.control_hwnd.0.is_null() {
-                // 25s 热窗复用策略（对标 v1.7.25 与世界级原生切窗器）：
-                // 面板关闭后保留隐藏热 HWND + D2D RenderTarget 25 秒，二次 Alt+Tab 0ms 瞬开零闪烁；
-                // 25 秒闲置到期后由 TIMER_SLINT_IDLE_PURGE 统一冷回收显存与物理工作集。
+                // 180s 热窗复用策略（与历史剪贴板冷回收对齐，对标世界级原生切窗器）：
+                // 面板关闭后保留隐藏热 HWND + D2D RenderTarget 3 分钟，二次 Alt+Tab 0ms 瞬开零冷建；
+                // 闲置到期或息屏/L2 冷路径由 TIMER_SLINT_IDLE_PURGE 统一回收显存与物理工作集。
                 unsafe {
                     let _ = SetTimer(
                         Some(self.control_hwnd),
@@ -967,6 +968,7 @@ impl WindowKitRuntime {
     }
 
     fn drain_and_handle_ui_events(&mut self) {
+        self.quick_switch.drain_async_icon_updates(&self.cfg);
         let events = drain_slint_events();
         for ev in events {
             self.handle_ui_event(ev);
@@ -1059,6 +1061,9 @@ impl WindowKitRuntime {
                 let trace = next_trace_id("qs");
                 self.quick_switch.close_and_release(&trace);
                 self.on_panel_closed_refresh_and_trim();
+            } else {
+                // P1 在转发 inputAltTab 时已乐观置位 qs_open=true；静音拦截时必须强制回推 qsOpen=false，严防 P1 永久吞键！
+                self.push_live_state_to_p1(true);
             }
             return;
         }
@@ -1098,6 +1103,8 @@ impl WindowKitRuntime {
                 }
             }
         }
+        // 若因无足够候选窗等原因未开启面板，必须立刻强制回推 qsOpen=false 撤销 P1 乐观置位
+        self.push_live_state_to_p1(!self.quick_switch.is_open());
     }
 
     pub fn handle_wm_internal_alt_released(&mut self) {
@@ -1110,10 +1117,27 @@ impl WindowKitRuntime {
         let trace = next_trace_id("qs");
         let action = self.quick_switch.on_alt_released(&trace);
         self.handle_quick_switch_delegated(action, &trace);
+        // 强制权威对账：轻点 Alt+Tab 零闪烁速切在同 tick 内 PendingReveal -> Closed 时，
+        // last_reported_live_state.qs_open 仍为 false；若不做 force 推送，增量去重会漏发 qsOpen=false，
+        // 导致 P1 乐观置位的 qs_open 永久卡死为 true 并黑洞吞噬全系统键盘输入！
+        self.push_live_state_to_p1(true);
     }
 
     pub fn handle_wm_internal_qs_key(&mut self, vk: u16, mod_mask: u32) {
         let trace = next_trace_id("qs");
+        if !self.quick_switch.is_open() {
+            log_event(
+                LogLevel::Warn,
+                &trace,
+                "runtime",
+                &format!(
+                    "detected P1/P3 QuickSwitch desync on inputQsKey (vk=0x{:X}, mod=0x{:X}, open=false); force-pushing qsOpen=false",
+                    vk, mod_mask
+                ),
+            );
+            self.push_live_state_to_p1(true);
+            return;
+        }
         let action = self
             .quick_switch
             .handle_hook_key(vk, mod_mask, &self.cfg, &trace);
@@ -1123,6 +1147,9 @@ impl WindowKitRuntime {
             }
         }
         self.handle_quick_switch_delegated(action, &trace);
+        if !self.quick_switch.is_open() {
+            self.push_live_state_to_p1(true);
+        }
     }
 
     pub fn handle_wm_internal_qs_outside_click(&mut self, x: i32, y: i32) {
@@ -1131,6 +1158,9 @@ impl WindowKitRuntime {
             if self.quick_switch.handle_outside_mouse_click(x, y, &trace) {
                 self.on_panel_closed_refresh_and_trim();
             }
+        } else if !self.quick_switch.is_open() {
+            // P1 误认为 qs_open=true 而转发外部点击时，立即回推权威 qsOpen=false 自愈
+            self.push_live_state_to_p1(true);
         }
     }
 
@@ -1341,6 +1371,7 @@ impl WindowKitRuntime {
                 }
                 let trace = next_trace_id("qs");
                 let _ = self.quick_switch.reveal_pending_card(&self.cfg, &trace);
+                self.push_live_state_to_p1(!self.quick_switch.is_open());
             }
             TIMER_ZONES_PREVIEW_HIDE => {
                 if !self.control_hwnd.0.is_null() {
@@ -1448,6 +1479,10 @@ impl WindowKitRuntime {
         );
 
         // 4. 变更时回传轻量运行态快照至 P1（驱动 P1 QuickSwitch/SnapZones 低级钩子仲裁位与真实置顶/托盘计数）
+        self.push_live_state_to_p1(false);
+    }
+
+    fn snapshot_live_state(&self) -> ReportedLiveState {
         let non_empty_layouts = self
             .cfg
             .snap_zones
@@ -1455,7 +1490,7 @@ impl WindowKitRuntime {
             .iter()
             .filter(|l| l.layout_type != ZoneLayoutType::None)
             .count();
-        let cur_state = ReportedLiveState {
+        ReportedLiveState {
             qs_open: self.quick_switch.is_open() || QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire),
             qs_search_locked: QUICK_SWITCH_SEARCH_LOCKED.load(Ordering::Acquire),
             qs_has_query: QUICK_SWITCH_HAS_QUERY.load(Ordering::Acquire),
@@ -1464,8 +1499,13 @@ impl WindowKitRuntime {
             has_multiple_snap_layouts: non_empty_layouts > 1,
             pinned_count: self.always_on_top.pinned_count(),
             tray_minimized_count: self.multi_monitor.list_tray_windows().len(),
-        };
-        if cur_state != self.last_reported_live_state {
+        }
+    }
+
+    /// 将 P3 权威运行态快照回传给 P1；`force == true` 时绕过增量去重，确保 P1 乐观置位在同 tick 速切或失步时 100% 对账自愈。
+    fn push_live_state_to_p1(&mut self, force: bool) {
+        let cur_state = self.snapshot_live_state();
+        if force || cur_state != self.last_reported_live_state {
             self.last_reported_live_state = cur_state;
             let ev = serde_json::json!({
                 "qsOpen": cur_state.qs_open,

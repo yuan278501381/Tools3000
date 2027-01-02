@@ -1022,7 +1022,8 @@ impl ClipboardAppView {
         if self.trash.trash_mode || self.is_typing_in_editor() || self.dragging_card {
             return;
         }
-        if win32_bridge::request_begin_native_drag(hwnd, pending.item_id) {
+        let drag_ids = resolve_ordered_drag_item_ids(pending.item_id, &self.selection.selected_ids);
+        if win32_bridge::request_begin_native_drag_items(hwnd, drag_ids) {
             self.dragging_card = true;
             self.suppress_next_click_item_id = Some(pending.item_id);
             if self.hover_preview.arm_post_drag_suppression(Instant::now()) {
@@ -1677,5 +1678,45 @@ impl ClipboardAppView {
     ) {
         // 核心键盘导航与快捷键已由窗口级 `intercept_keystrokes` + Win32 硬件 VK 子类统一闭环处理，
         // 避免与子控件冒泡阶段发生双重触发或焦点断层。
+    }
+}
+
+/// 纯函数：解析卡片拖拽应携带的保序条目 ID 列表。
+/// - 当多选集合非空且被拖卡片已处于勾选集合中时，严格按用户勾选序号 (`selected_ids`) 整批拖出；
+/// - 否则仅拖出当前被拖拽的单张卡片。
+pub fn resolve_ordered_drag_item_ids(dragged_item_id: u64, selected_ids: &[u64]) -> Vec<u64> {
+    if dragged_item_id == 0 {
+        return Vec::new();
+    }
+    if !selected_ids.is_empty() && selected_ids.contains(&dragged_item_id) {
+        let mut ordered = Vec::with_capacity(selected_ids.len());
+        for &id in selected_ids {
+            if id != 0 && !ordered.contains(&id) {
+                ordered.push(id);
+            }
+        }
+        if !ordered.is_empty() {
+            return ordered;
+        }
+    }
+    vec![dragged_item_id]
+}
+
+#[cfg(test)]
+mod drag_selection_tests {
+    use super::resolve_ordered_drag_item_ids;
+
+    #[test]
+    fn ordered_drag_preserves_exact_user_check_sequence_when_dragging_checked_item() {
+        // 用户按 ①40 -> ②12 -> ③99 -> ④7 顺序勾选后，无论拖其中哪一项，都必须严格保序输出 [40, 12, 99, 7]
+        let selected = vec![40, 12, 99, 7];
+        assert_eq!(resolve_ordered_drag_item_ids(40, &selected), vec![40, 12, 99, 7]);
+        assert_eq!(resolve_ordered_drag_item_ids(99, &selected), vec![40, 12, 99, 7]);
+        assert_eq!(resolve_ordered_drag_item_ids(7, &selected), vec![40, 12, 99, 7]);
+        // 拖拽未勾选的卡片 88 时，仅拖单条 [88]
+        assert_eq!(resolve_ordered_drag_item_ids(88, &selected), vec![88]);
+        // 无多选时仅拖单条
+        assert_eq!(resolve_ordered_drag_item_ids(12, &[]), vec![12]);
+        assert!(resolve_ordered_drag_item_ids(0, &selected).is_empty());
     }
 }

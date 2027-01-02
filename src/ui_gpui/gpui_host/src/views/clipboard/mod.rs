@@ -73,8 +73,8 @@ use crate::theme_bridge::{
 
 use self::image_handles::ClipboardImageHandleCache;
 use self::native_drag::{
-    build_native_drag_finished_payload, build_pin_drag_outcome_event, run_same_thread_ole_drag,
-    run_same_thread_pin_drag_modal,
+    build_native_drag_finished_payload_for_items, build_pin_drag_outcome_event,
+    run_same_thread_ole_drag_items, run_same_thread_pin_drag_modal,
 };
 use self::role_host::{emit_clipboard_action, record_native_drag_trigger};
 
@@ -712,85 +712,148 @@ impl ClipboardAppView {
         let weak_drag = cx.entity().downgrade();
         let win_h_drag = window.window_handle();
         let app_drag = cx.to_async();
-        win32_bridge::set_native_drag_sink(Some(Rc::new(move |hwnd, item_id, btn_down| {
-            if !btn_down {
-                return;
-            }
-            let item_and_dir: Option<(ClipboardItemDto, PathBuf, bool)> = {
-                let mut acx = app_drag.clone();
-                acx.update_window(win_h_drag, |_, _, cx| {
-                    weak_drag.upgrade().and_then(|ent| {
-                        let v = ent.read(cx);
-                        let keep_open = v.pinned || v.settings.keep_open_after_drag;
-                        v.find_item_by_id(item_id)
-                            .cloned()
-                            .map(|it| (it, v.blobs_dir.clone(), keep_open))
+        win32_bridge::set_native_drag_sink(Some(Rc::new(
+            move |hwnd, item_ids, _async_trustworthy| {
+                if item_ids.is_empty() {
+                    return;
+                }
+                struct NativeDragBatchContext {
+                    found_pairs: Vec<(u64, Option<ClipboardItemDto>)>,
+                    blobs_dir: PathBuf,
+                    separator: String,
+                    keep_open: bool,
+                }
+                let batch_ctx: Option<NativeDragBatchContext> = {
+                    let mut acx = app_drag.clone();
+                    acx.update_window(win_h_drag, |_, _, cx| {
+                        weak_drag.upgrade().map(|ent| {
+                            let v = ent.read(cx);
+                            let keep_open = v.pinned || v.settings.keep_open_after_drag;
+                            let separator = MERGE_SEPARATORS
+                                [v.merge_sep_index % MERGE_SEPARATORS.len()]
+                            .to_string();
+                            let found_pairs: Vec<(u64, Option<ClipboardItemDto>)> = item_ids
+                                .iter()
+                                .map(|&id| (id, v.find_item_by_id(id).cloned()))
+                                .collect();
+                            NativeDragBatchContext {
+                                found_pairs,
+                                blobs_dir: v.blobs_dir.clone(),
+                                separator,
+                                keep_open,
+                            }
+                        })
                     })
-                })
-                .ok()
-                .flatten()
-            };
-            let Some((mut item, blobs_dir, keep_open)) = item_and_dir else {
-                return;
-            };
-            // 超长文本(>16KiB)或缺失富文本哈希文件名时，起拖前走 120ms 短超时本地快查补全完整字段，杜绝 320 字截断
-            let mut fetched_full: Option<ClipboardItemDto> = None;
-            if item.kind != "image"
-                && (item.text.is_none() || (item.has_rich_text && item.html_file.is_empty()))
-                && let Some(full) = role_host::fetch_clipboard_drag_item_sync(item_id, 120)
-            {
-                item = full.clone();
-                fetched_full = Some(full);
-            }
-            record_native_drag_trigger();
-            emit_clipboard_action("nativeDragStarted", json!({ "id": item_id }));
-            // 方案 A：GPUI 同线程原生 COM OLE DoDragDrop + 4 重安全过滤 + 跨 UIPI 接力高权限 P1 第二引擎
-            let outcome = run_same_thread_ole_drag(&item, &blobs_dir, hwnd);
-            // 关键时序防竞态：若拖后需隐藏面板，必须在派发 nativeDragFinished 给 P1 第二引擎前先同步隐藏本窗
-            let hid_locally = outcome.delivered() && !keep_open;
-            if hid_locally {
-                let _guard = win32_bridge::ScopedLocalHideGuard::enter();
-                win32_bridge::force_hide_hwnd(hwnd, false);
-            }
-            let mut finished_payload = build_native_drag_finished_payload(item_id, &outcome);
-            if let Some(obj) = finished_payload.as_object_mut() {
-                obj.insert("sourceHwnd".to_string(), json!(hwnd.0 as isize));
-                obj.insert("hidLocally".to_string(), json!(hid_locally));
-            }
-            emit_clipboard_action("nativeDragFinished", finished_payload);
-            let mut acx = app_drag.clone();
-            let _ = acx.update_window(win_h_drag, |_, _, cx| {
-                let _ = weak_drag.update(cx, |v, cx| {
-                    if let Some(full) = fetched_full.take()
-                        && let Some(cached) = v.viewport.find_by_id_mut(item_id)
-                    {
-                        if full.text.is_some() {
-                            cached.text = full.text;
+                    .ok()
+                    .flatten()
+                };
+                let Some(NativeDragBatchContext {
+                    found_pairs,
+                    blobs_dir,
+                    separator,
+                    keep_open,
+                }) = batch_ctx
+                else {
+                    return;
+                };
+
+                // 严格按勾选顺序解析全部条目；对于跨页未加载条目、超长文本(>16KiB)或缺失 htmlFile 条目，
+                // 走短超时本地快查补全（单次最多同步拉取 24 条防大选区阻塞，其余由 P1 SQLite 完整补齐）。
+                let mut resolved_items: Vec<ClipboardItemDto> =
+                    Vec::with_capacity(found_pairs.len());
+                let mut fetched_full_list: Vec<(u64, ClipboardItemDto)> = Vec::new();
+                let mut sync_fetch_budget: usize = 24;
+                for (id, cached_opt) in found_pairs {
+                    let needs_fetch = match &cached_opt {
+                        None => true,
+                        Some(it) => {
+                            it.kind != "image"
+                                && (it.text.is_none()
+                                    || (it.has_rich_text && it.html_file.is_empty()))
                         }
-                        if !full.html_file.is_empty() {
-                            cached.html_file = full.html_file;
-                        }
-                        if !full.rtf_file.is_empty() {
-                            cached.rtf_file = full.rtf_file;
+                    };
+                    if needs_fetch && sync_fetch_budget > 0 {
+                        sync_fetch_budget -= 1;
+                        if let Some(full) = role_host::fetch_clipboard_drag_item_sync(id, 100) {
+                            fetched_full_list.push((id, full.clone()));
+                            resolved_items.push(full);
+                            continue;
                         }
                     }
-                    if hid_locally {
-                        v.visible = false;
-                        v.window_focused = false;
+                    if let Some(it) = cached_opt {
+                        resolved_items.push(it);
                     }
-                    v.on_drag_ended(cx);
+                }
+                if resolved_items.is_empty() {
+                    return;
+                }
+                let effective_ids: Vec<u64> = resolved_items.iter().map(|it| it.id).collect();
+                let primary_id = effective_ids[0];
+
+                record_native_drag_trigger();
+                emit_clipboard_action(
+                    "nativeDragStarted",
+                    json!({ "id": primary_id, "ids": effective_ids }),
+                );
+                // 方案 A：GPUI 同线程原生 COM OLE DoDragDrop + 跨 UIPI 安全模态拖放环 + 4 重安全过滤
+                let outcome = run_same_thread_ole_drag_items(
+                    &resolved_items,
+                    &separator,
+                    &blobs_dir,
+                    hwnd,
+                );
+                // 关键时序防竞态：若拖后需隐藏面板，必须在派发 nativeDragFinished 给 P1 第二引擎前先同步隐藏本窗
+                let hid_locally = outcome.delivered() && !keep_open;
+                if hid_locally {
+                    let _guard = win32_bridge::ScopedLocalHideGuard::enter();
+                    win32_bridge::force_hide_hwnd(hwnd, false);
+                }
+                let mut finished_payload = build_native_drag_finished_payload_for_items(
+                    &effective_ids,
+                    &separator,
+                    &outcome,
+                );
+                if let Some(obj) = finished_payload.as_object_mut() {
+                    obj.insert("sourceHwnd".to_string(), json!(hwnd.0 as isize));
+                    obj.insert("hidLocally".to_string(), json!(hid_locally));
+                }
+                emit_clipboard_action("nativeDragFinished", finished_payload);
+                let mut acx = app_drag.clone();
+                let delivered_batch = outcome.delivered() && effective_ids.len() > 1;
+                let _ = acx.update_window(win_h_drag, |_, _, cx| {
+                    let _ = weak_drag.update(cx, |v, cx| {
+                        for (fid, full) in fetched_full_list.drain(..) {
+                            if let Some(cached) = v.viewport.find_by_id_mut(fid) {
+                                if full.text.is_some() {
+                                    cached.text = full.text;
+                                }
+                                if !full.html_file.is_empty() {
+                                    cached.html_file = full.html_file;
+                                }
+                                if !full.rtf_file.is_empty() {
+                                    cached.rtf_file = full.rtf_file;
+                                }
+                            }
+                        }
+                        if delivered_batch {
+                            v.selection.selected_ids.clear();
+                            v.multi_select_mode = false;
+                        }
+                        if hid_locally {
+                            v.visible = false;
+                            v.window_focused = false;
+                        }
+                        v.on_drag_ended(cx);
+                    });
                 });
-            });
-        })));
+            },
+        )));
 
         let weak_pin = cx.entity().downgrade();
         let win_h_pin = window.window_handle();
         let app_pin = cx.to_async();
         win32_bridge::set_pin_drag_sink(Some(Rc::new(
-            move |hwnd, item_id, trigger_raw, btn_down| {
-                if !btn_down {
-                    return;
-                }
+            move |hwnd, item_id, trigger_raw, _async_trustworthy| {
                 let Some(trigger) = PinDragTrigger::from_code(trigger_raw as i32) else {
                     return;
                 };
@@ -1252,8 +1315,20 @@ impl Render for ClipboardAppView {
                     this.update_pin_reorder_drag(local_y, cx);
                     return;
                 }
-                if this.pending_card_drag.is_some() {
-                    this.try_start_card_drag_on_move(mx, my, cx);
+                if let Some(ref pending) = this.pending_card_drag {
+                    let expected_btn = if pending
+                        .trigger
+                        .is_some_and(PinDragTrigger::uses_middle_button)
+                    {
+                        MouseButton::Middle
+                    } else {
+                        MouseButton::Left
+                    };
+                    if ev.pressed_button == Some(expected_btn) {
+                        this.try_start_card_drag_on_move(mx, my, cx);
+                    } else {
+                        this.pending_card_drag = None;
+                    }
                 }
             }))
             .on_mouse_up(
@@ -1558,6 +1633,15 @@ mod tests {
         let detail_src = include_str!("detail_pane.rs");
         assert!(detail_src.contains("this.pending_card_drag = Some(PendingCardDrag"));
         assert!(include_str!("mod.rs").contains("resolve_split_pane_layout"));
+        // 11. 跨 UIPI High-IL 拖窗/修饰键透传与保序混合批量拖放防回归守卫
+        assert!(win32_src.contains("WM_CLIP_EXTERNAL_POINTER_UP"));
+        assert!(win32_src.contains("WM_CLIP_EXTERNAL_POINTER_MODS"));
+        assert!(win32_src.contains("update_from_mouse_move"));
+        assert!(win32_src.contains("request_begin_native_drag_items"));
+        assert!(native_drag_src.contains("build_drag_payload_for_items"));
+        assert!(native_drag_src.contains("run_uipi_safe_drag_modal"));
+        assert!(include_str!("list_pane.rs").contains("last_pointer_had_ctrl"));
+        assert!(include_str!("actions.rs").contains("resolve_ordered_drag_item_ids"));
     }
 
     #[test]
