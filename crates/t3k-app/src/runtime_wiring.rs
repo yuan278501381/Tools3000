@@ -1105,6 +1105,10 @@ impl P1RuntimeCoordinator {
         &self.cached_fg_context
     }
 
+    pub(crate) fn set_cached_fg_fullscreen(&self, is_fs: bool) {
+        self.cached_fg_fullscreen.store(is_fs, Ordering::Relaxed);
+    }
+
     pub(crate) fn last_visual_rev(&self) -> &AtomicU64 {
         &self.last_visual_rev
     }
@@ -1703,49 +1707,7 @@ impl P1RuntimeCoordinator {
                 .compliance
                 .poll_foreground_sensitive_guard(&self.arbitrator, false);
             let _ = self.arbitrator.pull_coherence_client_bits();
-            let (hwnd, exe, cls) = input_exec::probe_foreground_window_info();
-            let is_fs = crate::keycast_bridge::is_keycast_fullscreen_exclusive(
-                hwnd as usize,
-                &cls,
-                &exe,
-            );
-            self.cached_fg_fullscreen.store(is_fs, Ordering::Relaxed);
-            if let Ok(mut guard) = self.cached_fg_context.try_lock() {
-                *guard = (hwnd as usize, exe.clone(), cls.clone());
-            }
-            // 全屏/游戏模式暂停与远程桌面让位（严格对齐 main:main.cpp:270-335 顺序防死锁）
-            let fs_mode = self
-                .config_store
-                .get_value("/general/fullscreenMode")
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| "smart".to_string());
-            let fs_scope = if !is_fs {
-                t3k_hooks::FullscreenSuspendScope::None
-            } else if fs_mode.eq_ignore_ascii_case("strict") {
-                t3k_hooks::FullscreenSuspendScope::StrictAll
-            } else if fs_mode.eq_ignore_ascii_case("off") || fs_mode.eq_ignore_ascii_case("never") {
-                t3k_hooks::FullscreenSuspendScope::None
-            } else {
-                t3k_hooks::FullscreenSuspendScope::SmartFullscreen
-            };
-            let _ = self.hotkeys.set_fullscreen_suspend_scope(fs_scope);
-            let fs_suspended = fs_scope != t3k_hooks::FullscreenSuspendScope::None;
-            self.kbd_remapper.set_fullscreen_suspended(fs_suspended);
-            runtime_inbound::input_bridges::aux_runtime()
-                .fullscreen_suspended
-                .store(fs_suspended, Ordering::Relaxed);
-            runtime_inbound::input_bridges::poll_remote_master_and_sync_muted(
-                self,
-                hwnd as usize,
-                &exe,
-                &cls,
-                fs_suspended,
-            );
-            if !exe.is_empty() {
-                self.kbd_remapper.update_foreground_process(&exe);
-                self.mouse_remapper.update_foreground_process(&exe);
-                let _ = self.hotkeys.update_foreground_process(&exe);
-            }
+            runtime_inbound::input_bridges::poll_foreground_guards_cached(self, now);
             crate::clipboard_ui_bridge::overlay_nav::poll_clipboard_foreground_sync(self);
             crate::rpc_domains::system_ops::poll_auto_theme_schedule_tick(self);
             let ctx_bits = self.arbitrator.context_bits();

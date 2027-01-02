@@ -1170,8 +1170,8 @@ impl SpotlightOverlay {
 
         let has_moving =
             has_trail || (has_visual && self.ring_only_mode) || virtual_cursor_rect.is_some();
-        let lookahead = if has_moving { 80 } else { 0 };
-        let min_dim = if has_moving { 224 } else { 64 };
+        let lookahead = if has_moving { 128 } else { 0 };
+        let min_dim = if has_moving { 256 } else { 64 };
         let quant = if has_moving { 64 } else { 16 };
         self.sticky_local_viewport = apply_spatial_hysteresis_viewport(
             self.sticky_local_viewport,

@@ -2,7 +2,7 @@
 //!
 //! 从 `runtime_wiring.rs` 高内聚拆出，保持控制核模块单文件 `<= 2200` 行。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
@@ -121,6 +121,24 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
     let reg_sel = Arc::clone(coord.registry());
     let br_sel = Arc::clone(coord.bridge());
 
+    // 1ns 原子快退位：在 WH_MOUSE_LL 独立高优输入线程上杜绝 ConfigStore::RwLock 读锁与禁用态 WindowFromPoint/GetClassNameW
+    let sel_enabled_fast = Arc::new(AtomicBool::new(
+        cfg_sel.get_or("/translate/selectionIconEnabled", false),
+    ));
+    let orb_active_fast = Arc::new(AtomicBool::new(false));
+    {
+        let cfg_watch = Arc::clone(&cfg_sel);
+        let en_watch = Arc::clone(&sel_enabled_fast);
+        let _ = cfg_sel.on_change(move |key| {
+            if key == "*" || key == "/translate" || key.starts_with("/translate/") {
+                en_watch.store(
+                    cfg_watch.get_or("/translate/selectionIconEnabled", false),
+                    Ordering::Release,
+                );
+            }
+        });
+    }
+
     coord.arbitrator().set_mouse_slot(
         MouseSlotKind::SelectionTranslate,
         input_context_bits::DEFAULT_MOUSE_BYPASS_MASK
@@ -130,32 +148,39 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
             if ev.extra_info == TAG_INTERNAL_MOUSE || ev.extra_info == TAG_REMAPPER_OUTPUT {
                 return false;
             }
+            let enabled_now = sel_enabled_fast.load(Ordering::Acquire);
             if ev.msg == 0x0201 {
-                // QT-01：点击坐标落在划词悬浮球 (`Tools3000_SelectionTranslateOrb`) 自身矩形或窗口内时绝不发送隐藏，
-                // 避免用户点击角标准备翻译时悬浮球抢先自毁！
-                if is_point_inside_cached_orb_rect(ev.x, ev.y) {
+                // 未开启划词浮标且无活跃悬浮球时：1ns 零锁、零 WindowFromPoint 直接放行
+                if !enabled_now && !orb_active_fast.load(Ordering::Acquire) {
                     return false;
                 }
-                let clicked_on_orb = unsafe {
-                    let pt = windows::Win32::Foundation::POINT { x: ev.x, y: ev.y };
-                    let h = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt);
-                    if !h.0.is_null() {
-                        let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-                            h,
-                            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-                        );
-                        let probe = if !root.0.is_null() { root } else { h };
-                        let mut cls = [0u16; 64];
-                        let len = GetClassNameW(probe, &mut cls);
-                        len > 0
-                            && String::from_utf16_lossy(&cls[..len as usize])
-                                == "Tools3000_SelectionTranslateOrb"
-                    } else {
-                        false
+                // QT-01：点击坐标落在划词悬浮球 (`Tools3000_SelectionTranslateOrb`) 自身矩形或窗口内时绝不发送隐藏，
+                // 避免用户点击角标准备翻译时悬浮球抢先自毁！
+                if orb_active_fast.load(Ordering::Acquire) {
+                    if is_point_inside_cached_orb_rect(ev.x, ev.y) {
+                        return false;
                     }
-                };
-                if clicked_on_orb {
-                    return false;
+                    let clicked_on_orb = unsafe {
+                        let pt = windows::Win32::Foundation::POINT { x: ev.x, y: ev.y };
+                        let h = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt);
+                        if !h.0.is_null() {
+                            let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                                h,
+                                windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+                            );
+                            let probe = if !root.0.is_null() { root } else { h };
+                            let mut cls = [0u16; 64];
+                            let len = GetClassNameW(probe, &mut cls);
+                            len > 0
+                                && String::from_utf16_lossy(&cls[..len as usize])
+                                    == "Tools3000_SelectionTranslateOrb"
+                        } else {
+                            false
+                        }
+                    };
+                    if clicked_on_orb {
+                        return false;
+                    }
                 }
                 sel_seq.fetch_add(1, Ordering::AcqRel);
                 let mut should_hide = false;
@@ -164,6 +189,7 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                     st.down_ms = u64::from(ev.timestamp_ms);
                     if st.orb_active {
                         st.orb_active = false;
+                        orb_active_fast.store(false, Ordering::Release);
                         should_hide = true;
                     }
                 }
@@ -176,10 +202,7 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                 }
                 return false;
             }
-            if ev.msg != 0x0202 {
-                return false;
-            }
-            if !cfg_sel.get_or("/translate/selectionIconEnabled", false) {
+            if ev.msg != 0x0202 || !enabled_now {
                 return false;
             }
             let (dx, dy, is_dbl_click) = {
@@ -217,22 +240,17 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                 .try_lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| (0, String::new(), String::new()));
-            let blacklist: String = cfg_sel.get_or(
-                "/translate/selectionIconBlacklist",
-                "Code.exe,devenv.exe,WindowsTerminal.exe,cmd.exe,powershell.exe,pwsh.exe"
-                    .to_string(),
-            );
-            if SelectionTranslateTrigger::is_process_blacklisted(&fg_exe, &blacklist)
-                || SelectionTranslatePolicy::is_file_manager_container_class(&fg_cls)
-            {
+            if SelectionTranslatePolicy::is_file_manager_container_class(&fg_cls) {
                 return false;
             }
-
             let seq = sel_seq.fetch_add(1, Ordering::AcqRel) + 1;
             let seq_bg = Arc::clone(&sel_seq);
             let st_bg = Arc::clone(&sel_state);
+            let orb_bg = Arc::clone(&orb_active_fast);
             let reg_bg = Arc::clone(&reg_sel);
             let br_bg = Arc::clone(&br_sel);
+            let cfg_bg = Arc::clone(&cfg_sel);
+            let fg_exe_bg = fg_exe;
             let (pt_x, pt_y) = (ev.x, ev.y);
             let fg_at_release = unsafe { GetForegroundWindow().0 as isize };
             let trigger_kind = if is_dbl_click {
@@ -241,6 +259,15 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                 SelectionTriggerKind::Drag
             };
             let _ = thread::Builder::new().name("t3k-sel-orb".into()).spawn(move || {
+                // 将黑名单 ConfigStore::RwLock 读取下沉到后台线程，保证 WH_MOUSE_LL 热路径 0 RwLock！
+                let blacklist: String = cfg_bg.get_or(
+                    "/translate/selectionIconBlacklist",
+                    "Code.exe,devenv.exe,WindowsTerminal.exe,cmd.exe,powershell.exe,pwsh.exe"
+                        .to_string(),
+                );
+                if SelectionTranslateTrigger::is_process_blacklisted(&fg_exe_bg, &blacklist) {
+                    return;
+                }
                 // L1 非客户区过滤 (WM_NCHITTEST != HTCLIENT=1)
                 let pt = POINT { x: pt_x, y: pt_y };
                 let hit_hwnd = unsafe { WindowFromPoint(pt) };
@@ -298,6 +325,7 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                 if let Ok(mut st) = st_bg.lock() {
                     st.orb_active = true;
                 }
+                orb_bg.store(true, Ordering::Release);
                 if reg_bg
                     .ensure_resident(
                         ResidentRole::OverlayHost,

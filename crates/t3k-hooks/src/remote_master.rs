@@ -32,6 +32,10 @@ use crate::constants::{
     WIN_MOD_CONTROL, WIN_MOD_SHIFT, WIN_MOD_WIN,
 };
 use crate::policy::{HotkeySafetyLevel, classify_hotkey_safety};
+use crate::tsf_ime::{
+    TsfInputProfile, activate_tsf_profile_win32, capture_active_tsf_profile_win32,
+    query_ime_open_status_win32, query_per_window_input_method_win32,
+};
 
 /// 默认受管远程桌面客户端进程列表。
 pub const DEFAULT_REMOTE_TARGET_PROCESSES: &[&str] = &[
@@ -600,7 +604,7 @@ pub const fn make_key_lparam(
     lp as isize
 }
 
-/// 远控切窗输入法净化与还原抽象后端（支持 Win32 实机与 100% 离线确定性单元测试）。
+/// 远控切窗输入法净化与还原抽象后端（支持 Win32/TSF 实机与 100% 离线确定性单元测试）。
 pub trait ImeLayoutBackend: Send + Sync {
     /// 读取指定窗口线程当前激活的键盘布局句柄 (`HKL as isize`)。
     fn current_hkl_for_hwnd(&self, hwnd: usize) -> isize;
@@ -612,6 +616,22 @@ pub trait ImeLayoutBackend: Send + Sync {
     fn post_ime_open_status(&self, hwnd: usize, open: bool);
     /// 读取当前实际前台窗口句柄。
     fn current_foreground_hwnd(&self) -> usize;
+    /// 系统是否启用「允许我为每个应用窗口使用不同的输入法」(`SPI_GETTHREADLOCALINPUTSETTINGS`)。
+    fn is_per_window_input_method(&self) -> bool {
+        false
+    }
+    /// 非阻塞有界查询目标窗口当前 IME 中文组字态是否打开（`IMC_GETOPENSTATUS`）。
+    fn query_ime_open_status(&self, _hwnd: usize) -> Option<bool> {
+        None
+    }
+    /// 读取当前活跃的 Windows TSF 输入法配置文件（精确区分共享 `0x0804` HKL 的搜狗/微软/微信/小狼毫等 TIP）。
+    fn capture_active_tsf_profile(&self) -> Option<TsfInputProfile> {
+        None
+    }
+    /// 通过 TSF `ITfInputProcessorProfileMgr::ActivateProfile` 精准还原第三方输入法（严禁裸发 `0x0804` HKL 踢飞搜狗）。
+    fn activate_tsf_profile(&self, _profile: &TsfInputProfile) -> bool {
+        false
+    }
 }
 
 /// 生产级 Win32 输入法布局控制器（0 阻塞 `PostMessageW`，绝不强行 `LoadKeyboardLayoutW` 污染语言栏）。
@@ -710,6 +730,140 @@ impl ImeLayoutBackend for Win32ImeLayoutBackend {
     fn current_foreground_hwnd(&self) -> usize {
         unsafe { GetForegroundWindow().0 as usize }
     }
+
+    fn is_per_window_input_method(&self) -> bool {
+        query_per_window_input_method_win32()
+    }
+
+    fn query_ime_open_status(&self, hwnd: usize) -> Option<bool> {
+        query_ime_open_status_win32(hwnd)
+    }
+
+    fn capture_active_tsf_profile(&self) -> Option<TsfInputProfile> {
+        capture_active_tsf_profile_win32()
+    }
+
+    fn activate_tsf_profile(&self, profile: &TsfInputProfile) -> bool {
+        activate_tsf_profile_win32(profile)
+    }
+}
+
+/// 锁外执行的远控 IME 净化/还原工作项（确保 `RemoteMasterEngine` 互斥锁内 0 跨进程调用、0 COM 激活）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteImeWork {
+    None,
+    EnterOrSwitch {
+        remote_hwnd: usize,
+        first_entry: bool,
+        prev_local_hwnd: usize,
+    },
+    Exit {
+        prev_remote_hwnd: usize,
+        was_per_window: bool,
+        saved_open: Option<bool>,
+        saved_profile: Option<TsfInputProfile>,
+    },
+}
+
+/// 首次进入远控前从本地前台窗口捕获的只读输入法快照（仅在全局共享模式下用于离场无损还原）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RemoteImeCapturedSnapshot {
+    pub per_window_mode: bool,
+    pub saved_hkl: isize,
+    pub saved_open: Option<bool>,
+    pub saved_profile: Option<TsfInputProfile>,
+}
+
+#[inline]
+fn is_english_hkl(hkl: isize) -> bool {
+    hkl != 0 && (((hkl as usize) & 0x03FF) == 0x09)
+}
+
+/// 在不持有任何业务锁的上下文中执行远控 IME 净化或离场还原：
+/// 1. 进入远控：默认 100% 零布局切换，仅向远控窗口投递 `IMC_SETOPENSTATUS(false)` 关闭中文组字态，
+///    0 概率破坏键盘布局列表或把搜狗拼音踢成微软拼音；
+/// 2. 每窗独立模式 (`SPI_GETTHREADLOCALINPUTSETTINGS == true`)：离开远控时绝不向新本地前台窗投递任何输入法变更；
+/// 3. 全局共享模式 (`per_window == false`)：离开远控时若 TSF Profile 发生漂移则通过 `ActivateProfile` 精准恢复原搜狗/微信/小狼毫 TIP，
+///    并仅当进入前明确开启了中文组字态 (`Some(true)`) 时恢复 `IMC_SETOPENSTATUS(true)`。
+pub fn execute_remote_ime_work(
+    work: RemoteImeWork,
+    ime: &dyn ImeLayoutBackend,
+) -> Option<RemoteImeCapturedSnapshot> {
+    match work {
+        RemoteImeWork::None => None,
+        RemoteImeWork::EnterOrSwitch {
+            remote_hwnd,
+            first_entry,
+            prev_local_hwnd,
+        } => {
+            let captured = if first_entry {
+                let per_window_mode = ime.is_per_window_input_method();
+                if per_window_mode {
+                    Some(RemoteImeCapturedSnapshot {
+                        per_window_mode: true,
+                        saved_hkl: 0,
+                        saved_open: None,
+                        saved_profile: None,
+                    })
+                } else {
+                    let probe_hwnd = if prev_local_hwnd != 0 && prev_local_hwnd != remote_hwnd {
+                        prev_local_hwnd
+                    } else {
+                        0
+                    };
+                    let raw_hkl = if probe_hwnd != 0 {
+                        ime.current_hkl_for_hwnd(probe_hwnd)
+                    } else {
+                        0
+                    };
+                    let saved_hkl = if is_english_hkl(raw_hkl) { 0 } else { raw_hkl };
+                    let saved_open = if probe_hwnd != 0 {
+                        ime.query_ime_open_status(probe_hwnd)
+                    } else {
+                        None
+                    };
+                    let saved_profile = ime
+                        .capture_active_tsf_profile()
+                        .filter(TsfInputProfile::is_non_english_tip);
+                    Some(RemoteImeCapturedSnapshot {
+                        per_window_mode: false,
+                        saved_hkl,
+                        saved_open,
+                        saved_profile,
+                    })
+                }
+            } else {
+                None
+            };
+            if remote_hwnd != 0 {
+                // 零布局切换净化：仅关闭远控窗的中文组字态为英文半角，绝不强发 WM_INPUTLANGCHANGEREQUEST 破坏 TSF TIP
+                ime.post_ime_open_status(remote_hwnd, false);
+            }
+            captured
+        }
+        RemoteImeWork::Exit {
+            prev_remote_hwnd,
+            was_per_window,
+            saved_open,
+            saved_profile,
+        } => {
+            if was_per_window {
+                // 每窗独立输入法下，Windows 已原生保存每个本地应用的独立输入法状态，离开远控严禁污染 cur_fg！
+                return None;
+            }
+            let cur_fg = ime.current_foreground_hwnd();
+            if let Some(profile) = saved_profile {
+                let current_profile = ime.capture_active_tsf_profile();
+                if current_profile.as_ref() != Some(&profile) {
+                    let _ = ime.activate_tsf_profile(&profile);
+                }
+            }
+            if saved_open == Some(true) && cur_fg != 0 && cur_fg != prev_remote_hwnd {
+                ime.post_ime_open_status(cur_fg, true);
+            }
+            None
+        }
+    }
 }
 
 /// 前台远控窗状态跃迁描述。
@@ -803,9 +957,13 @@ pub struct RemoteMasterEngine {
     active_classification: RemoteClientClassification,
     active_hwnd: usize,
     last_remote_hwnd: usize,
+    last_local_hwnd: usize,
     active_process: String,
     ime_sanitized: bool,
+    ime_sanitized_per_window: bool,
     saved_hkl: isize,
+    saved_local_ime_open: Option<bool>,
+    saved_local_tsf_profile: Option<TsfInputProfile>,
     ime_closed_via_control: bool,
     win_key_down: bool,
     last_right_ctrl_up_ms: u64,
@@ -827,9 +985,13 @@ impl RemoteMasterEngine {
             active_classification: RemoteClientClassification::NotRemote,
             active_hwnd: 0,
             last_remote_hwnd: 0,
+            last_local_hwnd: 0,
             active_process: String::new(),
             ime_sanitized: false,
+            ime_sanitized_per_window: false,
             saved_hkl: 0,
+            saved_local_ime_open: None,
+            saved_local_tsf_profile: None,
             ime_closed_via_control: false,
             win_key_down: false,
             last_right_ctrl_up_ms: 0,
@@ -986,6 +1148,9 @@ impl RemoteMasterEngine {
         } else {
             self.active_hwnd = 0;
             self.active_process.clear();
+            if hwnd != 0 {
+                self.last_local_hwnd = hwnd;
+            }
             let lost = prev_is_remote || prev_hwnd != 0 || self.ime_sanitized;
             if lost {
                 self.reset_transient_key_state();
@@ -1002,56 +1167,63 @@ impl RemoteMasterEngine {
         }
     }
 
-    /// 按跃迁结果执行 `0409` 美式英文键盘布局激活（含 `A -> B` 切窗重投）与离开还原。
+    /// 锁内纯状态规划：生成待执行的 IME 净化/还原动作（零跨进程消息、零 COM 调用）。
+    pub fn begin_ime_transition(&mut self, tr: &RemoteForegroundTransition) -> RemoteImeWork {
+        if let Some(hwnd) = tr.gained_or_switched_hwnd {
+            if !self.settings.ime_sanitizer_enabled {
+                return RemoteImeWork::None;
+            }
+            let first_entry = !self.ime_sanitized;
+            let prev_local_hwnd = self.last_local_hwnd;
+            self.ime_sanitized = true;
+            self.ime_closed_via_control = true;
+            RemoteImeWork::EnterOrSwitch {
+                remote_hwnd: hwnd,
+                first_entry,
+                prev_local_hwnd,
+            }
+        } else if let Some(prev_hwnd) = tr.lost_prev_hwnd {
+            if !self.ime_sanitized {
+                return RemoteImeWork::None;
+            }
+            let was_per_window = self.ime_sanitized_per_window;
+            let saved_open = self.saved_local_ime_open.take();
+            let saved_profile = self.saved_local_tsf_profile.take();
+            self.saved_hkl = 0;
+            self.ime_sanitized_per_window = false;
+            self.ime_closed_via_control = false;
+            self.ime_sanitized = false;
+            RemoteImeWork::Exit {
+                prev_remote_hwnd: prev_hwnd,
+                was_per_window,
+                saved_open,
+                saved_profile,
+            }
+        } else {
+            RemoteImeWork::None
+        }
+    }
+
+    /// 锁内极速回写首次进入远控前捕获的本地输入法只读快照。
+    pub fn commit_ime_captured_snapshot(&mut self, snap: RemoteImeCapturedSnapshot) {
+        if !self.ime_sanitized {
+            return;
+        }
+        self.ime_sanitized_per_window = snap.per_window_mode;
+        self.saved_hkl = snap.saved_hkl;
+        self.saved_local_ime_open = snap.saved_open;
+        self.saved_local_tsf_profile = snap.saved_profile;
+    }
+
+    /// 按跃迁结果执行无损零布局切换远控 IME 净化（含 `A -> B` 切窗重投）与离开 TSF 精准还原。
     pub fn apply_transition_ime(
         &mut self,
         tr: &RemoteForegroundTransition,
         ime: &dyn ImeLayoutBackend,
     ) {
-        if let Some(hwnd) = tr.gained_or_switched_hwnd {
-            if !self.settings.ime_sanitizer_enabled {
-                return;
-            }
-            if !self.ime_sanitized {
-                self.saved_hkl = ime.current_hkl_for_hwnd(hwnd);
-            }
-            let eng_hkl = ime.find_english_hkl();
-            if hwnd != 0 {
-                if eng_hkl != 0 {
-                    ime.post_switch_layout(hwnd, eng_hkl);
-                }
-                ime.post_ime_open_status(hwnd, false);
-            }
-            self.ime_closed_via_control = eng_hkl == 0;
-            self.ime_sanitized = true;
-        } else if let Some(prev_hwnd) = tr.lost_prev_hwnd {
-            if !self.ime_sanitized {
-                return;
-            }
-            let saved = self.saved_hkl;
-            let reopen_ime = self.ime_closed_via_control
-                && saved != 0
-                && ((saved as usize) & 0x03FF) != 0x09;
-            self.saved_hkl = 0;
-            self.ime_closed_via_control = false;
-            self.ime_sanitized = false;
-
-            let restore_wnd = |target: usize| {
-                if target == 0 {
-                    return;
-                }
-                if saved != 0 {
-                    ime.post_switch_layout(target, saved);
-                }
-                if reopen_ime {
-                    ime.post_ime_open_status(target, true);
-                }
-            };
-            restore_wnd(prev_hwnd);
-            let cur_fg = ime.current_foreground_hwnd();
-            if cur_fg != 0 && cur_fg != prev_hwnd {
-                restore_wnd(cur_fg);
-            }
+        let work = self.begin_ime_transition(tr);
+        if let Some(snap) = execute_remote_ime_work(work, ime) {
+            self.commit_ime_captured_snapshot(snap);
         }
     }
 
@@ -1369,19 +1541,23 @@ mod tests {
     }
 
     #[test]
-    fn ime_sanitizer_switches_to_0409_across_a_to_b_and_restores_on_exit() {
+    fn ime_sanitizer_uses_zero_layout_switch_and_protects_sogou_tsf_and_per_window_mode() {
+        use windows::Win32::UI::TextServices::TF_PROFILETYPE_INPUTPROCESSOR;
+
         struct MockIme {
-            saved_initial: isize,
-            english_hkl: isize,
+            per_window: bool,
+            hkl_by_hwnd: std::collections::HashMap<usize, isize>,
+            open_by_hwnd: std::collections::HashMap<usize, bool>,
+            active_profile: Mutex<Option<TsfInputProfile>>,
             fg_hwnd: usize,
             calls: Arc<Mutex<Vec<String>>>,
         }
         impl ImeLayoutBackend for MockIme {
-            fn current_hkl_for_hwnd(&self, _hwnd: usize) -> isize {
-                self.saved_initial
+            fn current_hkl_for_hwnd(&self, hwnd: usize) -> isize {
+                *self.hkl_by_hwnd.get(&hwnd).unwrap_or(&0)
             }
             fn find_english_hkl(&self) -> isize {
-                self.english_hkl
+                0x0409_0409
             }
             fn post_switch_layout(&self, hwnd: usize, hkl: isize) {
                 self.calls
@@ -1398,45 +1574,51 @@ mod tests {
             fn current_foreground_hwnd(&self) -> usize {
                 self.fg_hwnd
             }
+            fn is_per_window_input_method(&self) -> bool {
+                self.per_window
+            }
+            fn query_ime_open_status(&self, hwnd: usize) -> Option<bool> {
+                self.open_by_hwnd.get(&hwnd).copied()
+            }
+            fn capture_active_tsf_profile(&self) -> Option<TsfInputProfile> {
+                *self.active_profile.lock().unwrap()
+            }
+            fn activate_tsf_profile(&self, profile: &TsfInputProfile) -> bool {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("tsf_activate:{:#06x}:{:02x}", profile.langid, profile.clsid[0]));
+                *self.active_profile.lock().unwrap() = Some(*profile);
+                true
+            }
         }
 
-        let ime = MockIme {
-            saved_initial: 0x0804_0804,
-            english_hkl: 0x0409_0409,
-            fg_hwnd: 0x300,
-            calls: Arc::new(Mutex::new(Vec::new())),
-        };
-        let mut engine = RemoteMasterEngine::new(RemoteMasterSettings {
-            enabled: true,
-            ime_sanitizer_enabled: true,
-            ..Default::default()
-        });
-        let probe_a = RemoteWindowProbe {
-            process_image_path: r"C:\Windows\System32\mstsc.exe",
-            class_name: "TscShellContainerClass",
-            window_title: "Host A",
-            visible: true,
-            iconic: false,
-            dwm_cloaked: 0,
-            on_current_virtual_desktop: true,
-            width_px: 1280,
-            height_px: 720,
-        };
-        let probe_b = RemoteWindowProbe {
-            process_image_path: r"C:\Program Files\RustDesk\RustDesk.exe",
-            class_name: "RustDesk",
-            window_title: "Host B",
-            visible: true,
-            iconic: false,
-            dwm_cloaked: 0,
-            on_current_virtual_desktop: true,
-            width_px: 1280,
-            height_px: 720,
-        };
         let probe_local = RemoteWindowProbe {
-            process_image_path: r"C:\Windows\notepad.exe",
-            class_name: "Notepad",
-            window_title: "Notepad",
+            process_image_path: r"C:\Apps\Antigravity.exe",
+            class_name: "Chrome_WidgetWin_1",
+            window_title: "Antigravity",
+            visible: true,
+            iconic: false,
+            dwm_cloaked: 0,
+            on_current_virtual_desktop: true,
+            width_px: 1920,
+            height_px: 1080,
+        };
+        let probe_todesk = RemoteWindowProbe {
+            process_image_path: r"C:\Program Files\ToDesk\ToDesk.exe",
+            class_name: "ToDesk_Remote",
+            window_title: "ToDesk",
+            visible: true,
+            iconic: false,
+            dwm_cloaked: 0,
+            on_current_virtual_desktop: true,
+            width_px: 1280,
+            height_px: 720,
+        };
+        let probe_vmware = RemoteWindowProbe {
+            process_image_path: r"C:\Program Files\VMware\vmware.exe",
+            class_name: "VMUIFrame",
+            window_title: "VMware",
             visible: true,
             iconic: false,
             dwm_cloaked: 0,
@@ -1445,37 +1627,161 @@ mod tests {
             height_px: 720,
         };
 
-        // 切入远控 A -> 保存 0x0804 并切至 0409
-        let tr_a = engine.on_foreground_changed_with_hwnd(0x100, &probe_a);
-        engine.apply_transition_ime(&tr_a, &ime);
-        assert!(engine.is_ime_sanitized());
-        assert_eq!(engine.saved_hkl(), 0x0804_0804);
+        // 场景 1：每窗独立输入法 (SPI_GETTHREADLOCALINPUTSETTINGS == true)
+        // ToDesk(0x0409) -> VMware(0x0409) -> 切回 Antigravity(0x0804 搜狗)：
+        // 严禁读取远控窗 0x0409 污染快照，严禁发送任何 WM_INPUTLANGCHANGEREQUEST，离场绝不碰 cur_fg！
+        {
+            let mut hkl_map = std::collections::HashMap::new();
+            hkl_map.insert(0x300, 0x0804_0804);
+            hkl_map.insert(0x100, 0x0409_0409);
+            hkl_map.insert(0x200, 0x0409_0409);
+            let ime = MockIme {
+                per_window: true,
+                hkl_by_hwnd: hkl_map,
+                open_by_hwnd: std::collections::HashMap::from([(0x300, true)]),
+                active_profile: Mutex::new(None),
+                fg_hwnd: 0x300,
+                calls: Arc::new(Mutex::new(Vec::new())),
+            };
+            let mut engine = RemoteMasterEngine::new(RemoteMasterSettings {
+                enabled: true,
+                ime_sanitizer_enabled: true,
+                ..Default::default()
+            });
+            let tr0 = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr0, &ime);
 
-        // 远控 A -> 远控 B 切窗：必须保留原始 saved_hkl，并向 B 重投 0409
-        let tr_b = engine.on_foreground_changed_with_hwnd(0x200, &probe_b);
-        assert_eq!(tr_b.gained_or_switched_hwnd, Some(0x200));
-        engine.apply_transition_ime(&tr_b, &ime);
-        assert!(engine.is_ime_sanitized());
-        assert_eq!(engine.saved_hkl(), 0x0804_0804);
+            let tr_a = engine.on_foreground_changed_with_hwnd(0x100, &probe_todesk);
+            engine.apply_transition_ime(&tr_a, &ime);
+            assert!(engine.is_ime_sanitized());
+            assert_eq!(engine.saved_hkl(), 0);
 
-        // 离开远控 -> 还原 saved_hkl 至 B 与当前本地窗口
-        let tr_exit = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
-        engine.apply_transition_ime(&tr_exit, &ime);
-        assert!(!engine.is_ime_sanitized());
-        assert_eq!(engine.saved_hkl(), 0);
+            let tr_b = engine.on_foreground_changed_with_hwnd(0x200, &probe_vmware);
+            engine.apply_transition_ime(&tr_b, &ime);
+            assert!(engine.is_ime_sanitized());
 
-        let log = ime.calls.lock().unwrap().clone();
-        assert_eq!(
-            log,
-            vec![
-                "switch:0x100:0x4090409",
-                "ime:0x100:false",
-                "switch:0x200:0x4090409",
-                "ime:0x200:false",
-                "switch:0x200:0x8040804",
-                "switch:0x300:0x8040804",
-            ]
-        );
+            let tr_exit = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr_exit, &ime);
+            assert!(!engine.is_ime_sanitized());
+
+            let log = ime.calls.lock().unwrap().clone();
+            assert_eq!(log, vec!["ime:0x100:false", "ime:0x200:false"]);
+        }
+
+        // 场景 2：全局共享输入法 (per_window == false) + 搜狗 TSF 中文态 + 远控 A -> B + 外部意外漂移成微软拼音
+        // 离开远控时必须通过 TSF ActivateProfile 精准恢复搜狗并恢复中文态，绝不发 WM_INPUTLANGCHANGEREQUEST(0x0804)！
+        {
+            let sogou_profile = TsfInputProfile {
+                profile_type: TF_PROFILETYPE_INPUTPROCESSOR,
+                langid: 0x0804,
+                clsid: [0xA1; 16],
+                guid_profile: [0xB2; 16],
+                hkl: 0x0804_0804,
+            };
+            let ms_pinyin_profile = TsfInputProfile {
+                profile_type: TF_PROFILETYPE_INPUTPROCESSOR,
+                langid: 0x0804,
+                clsid: [0x99; 16],
+                guid_profile: [0x88; 16],
+                hkl: 0x0804_0804,
+            };
+            let ime = MockIme {
+                per_window: false,
+                hkl_by_hwnd: std::collections::HashMap::from([
+                    (0x300, 0x0804_0804),
+                    (0x100, 0x0409_0409),
+                    (0x200, 0x0409_0409),
+                ]),
+                open_by_hwnd: std::collections::HashMap::from([(0x300, true)]),
+                active_profile: Mutex::new(Some(sogou_profile)),
+                fg_hwnd: 0x300,
+                calls: Arc::new(Mutex::new(Vec::new())),
+            };
+            let mut engine = RemoteMasterEngine::new(RemoteMasterSettings {
+                enabled: true,
+                ime_sanitizer_enabled: true,
+                ..Default::default()
+            });
+            let tr0 = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr0, &ime);
+
+            let tr_a = engine.on_foreground_changed_with_hwnd(0x100, &probe_todesk);
+            engine.apply_transition_ime(&tr_a, &ime);
+            assert_eq!(engine.saved_hkl(), 0x0804_0804);
+
+            // 模拟远控 A -> B 切窗，保留原始本地快照不被 B 的 0x0409 覆盖
+            let tr_b = engine.on_foreground_changed_with_hwnd(0x200, &probe_vmware);
+            engine.apply_transition_ime(&tr_b, &ime);
+            assert_eq!(engine.saved_hkl(), 0x0804_0804);
+
+            // 模拟外部把全局 TSF Profile 偷偷漂移成了微软拼音
+            *ime.active_profile.lock().unwrap() = Some(ms_pinyin_profile);
+
+            let tr_exit = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr_exit, &ime);
+            assert!(!engine.is_ime_sanitized());
+
+            let log = ime.calls.lock().unwrap().clone();
+            assert_eq!(
+                log,
+                vec![
+                    "ime:0x100:false",
+                    "ime:0x200:false",
+                    "tsf_activate:0x0804:a1",
+                    "ime:0x300:true",
+                ]
+            );
+        }
+
+        // 场景 3：全局共享模式下，本地窗进入远控前本身处于英文半角态 (open=false) -> 切回时绝不强行切中文！
+        {
+            let ime = MockIme {
+                per_window: false,
+                hkl_by_hwnd: std::collections::HashMap::from([(0x300, 0x0804_0804)]),
+                open_by_hwnd: std::collections::HashMap::from([(0x300, false)]),
+                active_profile: Mutex::new(None),
+                fg_hwnd: 0x300,
+                calls: Arc::new(Mutex::new(Vec::new())),
+            };
+            let mut engine = RemoteMasterEngine::new(RemoteMasterSettings {
+                enabled: true,
+                ime_sanitizer_enabled: true,
+                ..Default::default()
+            });
+            let tr0 = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr0, &ime);
+            let tr_a = engine.on_foreground_changed_with_hwnd(0x100, &probe_todesk);
+            engine.apply_transition_ime(&tr_a, &ime);
+            let tr_exit = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr_exit, &ime);
+
+            let log = ime.calls.lock().unwrap().clone();
+            assert_eq!(log, vec!["ime:0x100:false"]);
+        }
+
+        // 场景 4：冷启动首次前景就是远控窗 (未见过本地窗，远控自身为 0x0409) -> 离场绝不倒灌 0x0409 英文给本地窗！
+        {
+            let ime = MockIme {
+                per_window: false,
+                hkl_by_hwnd: std::collections::HashMap::from([(0x100, 0x0409_0409)]),
+                open_by_hwnd: std::collections::HashMap::new(),
+                active_profile: Mutex::new(None),
+                fg_hwnd: 0x300,
+                calls: Arc::new(Mutex::new(Vec::new())),
+            };
+            let mut engine = RemoteMasterEngine::new(RemoteMasterSettings {
+                enabled: true,
+                ime_sanitizer_enabled: true,
+                ..Default::default()
+            });
+            let tr_a = engine.on_foreground_changed_with_hwnd(0x100, &probe_todesk);
+            engine.apply_transition_ime(&tr_a, &ime);
+            assert_eq!(engine.saved_hkl(), 0);
+            let tr_exit = engine.on_foreground_changed_with_hwnd(0x300, &probe_local);
+            engine.apply_transition_ime(&tr_exit, &ime);
+            let log = ime.calls.lock().unwrap().clone();
+            assert_eq!(log, vec!["ime:0x100:false"]);
+        }
     }
 
     #[test]

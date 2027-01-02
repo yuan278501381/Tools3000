@@ -1777,6 +1777,10 @@ pub(crate) fn handle_mouse_remap_event(
     bus_ms: &Arc<BuiltinCommandBus>,
     br_ms: &Arc<MessageBridge>,
 ) -> bool {
+    // 1ns 无锁快退：禁用态绝对 0 Mutex、0 OpenProcess、0 WindowFromPoint
+    if !m_remap.is_enabled() {
+        return false;
+    }
     let aux = aux_runtime();
     if ev.msg == 0x0200
         || ev.extra_info == TAG_INTERNAL_MOUSE
@@ -1821,6 +1825,10 @@ pub(crate) struct RemoteMasterRuntimeState {
     pub(crate) engine: t3k_hooks::RemoteMasterEngine,
     pub(crate) window_kit: crate::window_manager_ctrl::lifecycle::WindowKitController,
     pub(crate) last_pushed_muted_flags: u32,
+    pub(crate) last_fg_hwnd: usize,
+    pub(crate) last_fg_rect: (i32, i32, i32, i32),
+    pub(crate) last_fg_check_ms: u64,
+    pub(crate) last_synced_exe: String,
 }
 
 impl Default for RemoteMasterRuntimeState {
@@ -1829,7 +1837,97 @@ impl Default for RemoteMasterRuntimeState {
             engine: t3k_hooks::RemoteMasterEngine::default(),
             window_kit: crate::window_manager_ctrl::lifecycle::WindowKitController::new(),
             last_pushed_muted_flags: u32::MAX,
+            last_fg_hwnd: 0,
+            last_fg_rect: (0, 0, 0, 0),
+            last_fg_check_ms: 0,
+            last_synced_exe: String::new(),
         }
+    }
+}
+
+/// 纯策略：判定 P1 主循环前景全屏/远控守卫是否需要执行完整内核重探（`hwnd` 或几何变动 0ms 立即重探，静止态 400ms 复验）。
+#[inline]
+pub(crate) const fn should_reprobe_foreground_guard(
+    same_hwnd: bool,
+    same_rect: bool,
+    elapsed_ms: u64,
+) -> bool {
+    !(same_hwnd && same_rect && elapsed_ms < 400)
+}
+
+/// 按 `hwnd` + 窗口矩形缓存去重驱动 P1 前景全屏避让、远控增强与进程感知热键/映射同步（大幅降低后台内核态 CPU 空转）。
+pub(crate) fn poll_foreground_guards_cached(coord: &Arc<P1RuntimeCoordinator>, now_ms: u64) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    let (hwnd, exe, cls) = crate::input_exec::probe_foreground_window_info();
+    let hwnd_u = hwnd as usize;
+    let cur_rect = if hwnd_u != 0 {
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(HWND(hwnd_u as *mut c_void), &mut rc) }.is_ok() {
+            (rc.left, rc.top, rc.right, rc.bottom)
+        } else {
+            (0, 0, 0, 0)
+        }
+    } else {
+        (0, 0, 0, 0)
+    };
+
+    let (need_reprobe, exe_changed) = {
+        let rt = remote_runtime_for(coord);
+        let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
+        let same_hwnd = st.last_fg_hwnd == hwnd_u;
+        let same_rect = st.last_fg_rect == cur_rect;
+        let reprobe = should_reprobe_foreground_guard(
+            same_hwnd,
+            same_rect,
+            now_ms.saturating_sub(st.last_fg_check_ms),
+        );
+        if reprobe {
+            st.last_fg_hwnd = hwnd_u;
+            st.last_fg_rect = cur_rect;
+            st.last_fg_check_ms = now_ms;
+        }
+        let exe_diff = !exe.is_empty() && st.last_synced_exe != exe;
+        if exe_diff {
+            st.last_synced_exe = exe.clone();
+        }
+        (reprobe, exe_diff)
+    };
+
+    if need_reprobe {
+        let is_fs = crate::keycast_bridge::is_keycast_fullscreen_exclusive(hwnd_u, &cls, &exe);
+        coord.set_cached_fg_fullscreen(is_fs);
+        if let Ok(mut guard) = coord.cached_fg_context().try_lock() {
+            *guard = (hwnd_u, exe.clone(), cls.clone());
+        }
+        let fs_mode = coord
+            .config_store()
+            .get_value("/general/fullscreenMode")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "smart".to_string());
+        let fs_scope = if !is_fs {
+            t3k_hooks::FullscreenSuspendScope::None
+        } else if fs_mode.eq_ignore_ascii_case("strict") {
+            t3k_hooks::FullscreenSuspendScope::StrictAll
+        } else if fs_mode.eq_ignore_ascii_case("off") || fs_mode.eq_ignore_ascii_case("never") {
+            t3k_hooks::FullscreenSuspendScope::None
+        } else {
+            t3k_hooks::FullscreenSuspendScope::SmartFullscreen
+        };
+        let _ = coord.hotkeys().set_fullscreen_suspend_scope(fs_scope);
+        let fs_suspended = fs_scope != t3k_hooks::FullscreenSuspendScope::None;
+        coord.kbd_remapper().set_fullscreen_suspended(fs_suspended);
+        aux_runtime()
+            .fullscreen_suspended
+            .store(fs_suspended, Ordering::Relaxed);
+        poll_remote_master_and_sync_muted(coord, hwnd_u, &exe, &cls, fs_suspended);
+    }
+
+    if exe_changed {
+        coord.kbd_remapper().update_foreground_process(&exe);
+        coord.mouse_remapper().update_foreground_process(&exe);
+        let _ = coord.hotkeys().update_foreground_process(&exe);
     }
 }
 
@@ -1972,22 +2070,35 @@ pub(crate) fn wire_native_capture_and_remote_hooks(coord: &Arc<P1RuntimeCoordina
 /// 从 `ConfigStore` 热同步 `RemoteMasterEngine` 配置（并在关闭时立刻恢复输入法与热键挂起态）。
 pub(crate) fn sync_remote_master_from_config(coord: &P1RuntimeCoordinator) {
     let settings = load_remote_settings_from_store(coord.config_store());
-    let rt = remote_runtime_for(coord);
-    let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
-    let was_remote = st.engine.is_remote_foreground();
-    let prev_hwnd = st.engine.active_hwnd();
-    st.engine.update_settings(settings.clone());
-    if !settings.enabled && (was_remote || st.engine.is_ime_sanitized()) {
-        let tr = t3k_hooks::RemoteForegroundTransition {
-            is_remote: false, prev_is_remote: was_remote,
-            gained_or_switched_hwnd: None, lost_prev_hwnd: Some(prev_hwnd),
-            was_raw_input: false, classification: t3k_hooks::RemoteClientClassification::NotRemote,
-            active_process: String::new(),
-        };
-        st.engine.apply_transition_ime(&tr, &t3k_hooks::Win32ImeLayoutBackend);
+    let (ime_work, fs) = {
+        let rt = remote_runtime_for(coord);
+        let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
+        let was_remote = st.engine.is_remote_foreground();
+        let prev_hwnd = st.engine.active_hwnd();
+        st.engine.update_settings(settings.clone());
+        if !settings.enabled && (was_remote || st.engine.is_ime_sanitized()) {
+            let tr = t3k_hooks::RemoteForegroundTransition {
+                is_remote: false,
+                prev_is_remote: was_remote,
+                gained_or_switched_hwnd: None,
+                lost_prev_hwnd: Some(prev_hwnd),
+                was_raw_input: false,
+                classification: t3k_hooks::RemoteClientClassification::NotRemote,
+                active_process: String::new(),
+            };
+            let work = st.engine.begin_ime_transition(&tr);
+            let fs = (coord.arbitrator().context_bits()
+                & t3k_hooks::input_context_bits::FULLSCREEN)
+                != 0;
+            push_muted_flags_if_changed(coord, &mut st, fs, false);
+            (work, Some(fs))
+        } else {
+            (t3k_hooks::RemoteImeWork::None, None)
+        }
+    };
+    if fs.is_some() {
+        let _ = t3k_hooks::execute_remote_ime_work(ime_work, &t3k_hooks::Win32ImeLayoutBackend);
         let _ = coord.hotkeys().set_remote_suspended(false);
-        let fs = (coord.arbitrator().context_bits() & t3k_hooks::input_context_bits::FULLSCREEN) != 0;
-        push_muted_flags_if_changed(coord, &mut st, fs, false);
     }
 }
 
@@ -2021,19 +2132,33 @@ pub(crate) fn poll_remote_master_and_sync_muted(
         (false, false, 0, 0, 0, String::new())
     };
 
-    let tr = {
+    let (tr, ime_work) = {
         let rt = remote_runtime_for(coord);
         let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
         let probe = t3k_hooks::RemoteWindowProbe {
-            process_image_path: exe, class_name: cls, window_title: &title,
-            visible, iconic, dwm_cloaked: cloaked, on_current_virtual_desktop: cloaked == 0,
-            width_px, height_px,
+            process_image_path: exe,
+            class_name: cls,
+            window_title: &title,
+            visible,
+            iconic,
+            dwm_cloaked: cloaked,
+            on_current_virtual_desktop: cloaked == 0,
+            width_px,
+            height_px,
         };
         let tr = st.engine.on_foreground_changed_with_hwnd(hwnd, &probe);
-        st.engine.apply_transition_ime(&tr, &t3k_hooks::Win32ImeLayoutBackend);
+        let ime_work = st.engine.begin_ime_transition(&tr);
         push_muted_flags_if_changed(coord, &mut st, fs_suspended, tr.is_remote);
-        tr
+        (tr, ime_work)
     };
+    // 严格释锁后执行跨窗口 IME / TSF COM 调用，彻底消除持锁期间键盘钩子 try_lock 竞争与 Rule-R4 风险
+    if let Some(snap) =
+        t3k_hooks::execute_remote_ime_work(ime_work, &t3k_hooks::Win32ImeLayoutBackend)
+    {
+        let rt = remote_runtime_for(coord);
+        let mut st = rt.lock().unwrap_or_else(|p| p.into_inner());
+        st.engine.commit_ime_captured_snapshot(snap);
+    }
 
     let _ = coord.hotkeys().set_remote_suspended(tr.is_remote);
     if tr.lost_prev_hwnd.is_some() && tr.prev_is_remote {
@@ -2299,5 +2424,14 @@ mod tests {
         assert_eq!((&r4["paused"], &r4["nativeCapture"], &r4["activeSources"]), (&json!(false), &json!(false), &json!(0)));
         assert!(!coord.hotkeys().is_paused());
         assert!(!coord.mouse_hook().is_paused());
+    }
+
+    #[test]
+    fn foreground_guard_cache_skips_redundant_kernel_probes_while_tracking_geometry() {
+        assert!(!should_reprobe_foreground_guard(true, true, 100));
+        assert!(!should_reprobe_foreground_guard(true, true, 399));
+        assert!(should_reprobe_foreground_guard(true, true, 400));
+        assert!(should_reprobe_foreground_guard(false, true, 10));
+        assert!(should_reprobe_foreground_guard(true, false, 10));
     }
 }

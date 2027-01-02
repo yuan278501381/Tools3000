@@ -19,6 +19,7 @@ mod layered_presenter;
 mod ledger_restore;
 mod native_win;
 mod overlay_i18n;
+mod overlay_shell_guard;
 mod overlays;
 mod probe;
 mod render;
@@ -240,6 +241,7 @@ fn run_message_loop(
     let mut msg = MSG::default();
     let mut last_parent_check = Instant::now();
     let mut last_scroll_z_ms = 0u64;
+    let mut last_dynamic_purge_ms = 0u64;
     let mut l1_surface_trimmed_for_idle = false;
     let mut cold_trimmed_for_warm_idle = false;
     let mut last_low_mem_epoch = current_low_memory_epoch();
@@ -312,7 +314,8 @@ fn run_message_loop(
             if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
                 && sp.needs_input_stream()
             {
-                sp.consume_stream_events(&stream_slots);
+                // 同帧延迟渲染：仅在此处吸收流事件与粒子采样，交由下方唯一 tick_animation 统一渲染，杜绝单帧双呈递
+                let _ = sp.consume_stream_events_deferred(&stream_slots);
             }
             if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
                 && an.needs_input_stream()
@@ -328,6 +331,10 @@ fn run_message_loop(
 
         // 驱动需要动画步进的轻量浮窗、贴图 GIF 帧调度与 QuickLook 播放计时
         let ts = now_epoch_ms();
+        if ts.saturating_sub(last_dynamic_purge_ms) >= 500 {
+            last_dynamic_purge_ms = ts;
+            crate::dcomp_surface::purge_expired_dynamic_dcomp_surfaces(ts);
+        }
         let _ = crate::capture::pin_windows::tick_gif_animations(16);
         crate::studio_ocr::recording_indicator::tick_recording_countdown_and_telemetry(ts);
         if let Ok(mut sc) = crate::capture::scroll_overlay::ScrollCaptureOverlay::global().try_lock()

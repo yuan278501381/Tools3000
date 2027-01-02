@@ -558,6 +558,13 @@ pub fn ensure_layered_popup_window_ex(
     let h = rect.height().max(1);
 
     let was_created = hwnd.0.is_null();
+    let owner_hwnd = if was_created
+        && crate::overlay_shell_guard::should_attach_overlay_helper_owner(app_window, no_activate)
+    {
+        crate::overlay_shell_guard::ensure_overlay_helper_owner_window()
+    } else {
+        None
+    };
     let hwnd = if was_created {
         let created = NATIVE_WIDE_STR_CACHE.with(|cache| {
             let mut map = cache.borrow_mut();
@@ -579,7 +586,7 @@ pub fn ensure_layered_popup_window_ex(
                     rect.top,
                     w,
                     h,
-                    None,
+                    owner_hwnd,
                     None,
                     Some(hinst),
                     Some(param_lparam as *const c_void),
@@ -587,6 +594,12 @@ pub fn ensure_layered_popup_window_ex(
             }
         })
         .map_err(|e| format!("CreateWindowExW({class_name}) failed: {e}"))?;
+        if crate::overlay_shell_guard::should_apply_non_rude_overlay_attrs(app_window) {
+            crate::overlay_shell_guard::apply_taskbar_safe_overlay_attributes(
+                created,
+                click_through,
+            );
+        }
         *existing = created.0 as usize;
         created
     } else {

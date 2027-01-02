@@ -35,11 +35,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSORINFO, DefWindowProcW, GetClassNameW, GetCursorInfo, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IDC_ARROW, IsIconic,
-    IsWindow, IsWindowVisible, SC_CONTEXTHELP, SC_KEYMENU, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HELP, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST,
+    IDC_ARROW, IsIconic, IsWindow, IsWindowVisible, SC_CONTEXTHELP, SC_KEYMENU, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HELP,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCHITTEST, WM_RBUTTONUP, WM_SYSCOMMAND, WM_SYSKEYDOWN,
 };
 
 use crate::dcomp_surface::{
@@ -1543,10 +1543,18 @@ impl SpotlightZoomHostOverlay {
             || after_trail > 0
     }
 
-    /// 消费来自 P1 主进程的共享内存键鼠输入流事件（支持独立波纹/流光/摇晃寻光标/分层 Esc 栈）。
+    /// 消费来自 P1 主进程的共享内存键鼠输入流事件并立即推进一帧（仅单测直调）。
+    #[cfg(test)]
     pub fn consume_stream_events(&mut self, slots: &[InputStreamSlot]) {
+        if self.consume_stream_events_deferred(slots) {
+            let _ = self.tick_animation();
+        }
+    }
+
+    /// 消费来自 P1 主进程的共享内存键鼠输入流事件（仅采样粒子与更新状态，交由主循环统一 `tick_animation` 渲染，消灭同帧双渲染）。
+    pub fn consume_stream_events_deferred(&mut self, slots: &[InputStreamSlot]) -> bool {
         if slots.is_empty() || self.spotlight.is_capture_overlay_visible() {
-            return;
+            return false;
         }
         let now = now_epoch_ms();
         let mut dirty = false;
@@ -1616,7 +1624,7 @@ impl SpotlightZoomHostOverlay {
                     && !self.mode.is_ring_companion()
                 {
                     self.dismiss_spotlight_graceful();
-                    return;
+                    return false;
                 }
                 if settings_snapshot.enabled
                     && settings_snapshot.click_ripple_enabled
@@ -1679,7 +1687,7 @@ impl SpotlightZoomHostOverlay {
                     } else {
                         self.dismiss_spotlight();
                     }
-                    return;
+                    return false;
                 }
                 if self.cinema_zoom_active {
                     let ctrl = unsafe {
@@ -1702,13 +1710,11 @@ impl SpotlightZoomHostOverlay {
                     && !is_pure_modifier(vk)
                 {
                     self.dismiss_spotlight_graceful();
-                    return;
+                    return false;
                 }
             }
         }
-        if dirty {
-            let _ = self.tick_animation();
-        }
+        dirty
     }
 
     /// 退场聚光灯与电影平滑放大（100% 确定性恢复 `MagShowSystemCursor(TRUE)`、1.0x 归零并清理画板激光笔）。
@@ -1809,6 +1815,7 @@ unsafe extern "system" fn spotlight_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;

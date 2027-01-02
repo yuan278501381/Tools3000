@@ -19,6 +19,7 @@ pub mod remote_master;
 pub mod scope_arbiter;
 pub mod shake_detector;
 pub mod spsc;
+pub mod tsf_ime;
 
 pub use arbitrator::{
     FixedVkTtlTable, InputArbitrator, KeyboardSlotDispatchResult, KeyboardSlotHandler,
@@ -88,13 +89,15 @@ pub use policy::{
 pub use remote_master::{
     DEFAULT_REMOTE_TARGET_CLASSES, DEFAULT_REMOTE_TARGET_PROCESSES, EMERGENCY_FLUSH_MODIFIERS,
     EmergencyFlushItem, EmergencyMouseButton, ImeLayoutBackend, ParsedEmergencyShortcut,
-    RemoteClientClassification, RemoteForegroundTransition, RemoteKeyEvalContext,
-    RemoteMasterEngine, RemoteMasterSettings, RemoteTunnelKeyAction, RemoteWindowProbe,
-    Win32ImeLayoutBackend, build_emergency_flush_inputs, build_emergency_flush_plan,
-    is_hwnd_cloaked, is_raw_input_remote_client, is_remote_process_or_class,
+    RemoteClientClassification, RemoteForegroundTransition, RemoteImeCapturedSnapshot,
+    RemoteImeWork, RemoteKeyEvalContext, RemoteMasterEngine, RemoteMasterSettings,
+    RemoteTunnelKeyAction, RemoteWindowProbe, Win32ImeLayoutBackend, build_emergency_flush_inputs,
+    build_emergency_flush_plan, execute_remote_ime_work, is_hwnd_cloaked,
+    is_raw_input_remote_client, is_remote_process_or_class,
     is_window_cloaked_or_off_current_desktop, is_wslg_proxy_process_or_window, make_key_lparam,
     parse_emergency_shortcut, post_key_to_remote_target,
 };
+pub use tsf_ime::TsfInputProfile;
 pub use scope_arbiter::{ShortcutScope, ShortcutScopeArbiter};
 pub use shake_detector::{MouseShakeConfig, MouseShakeDetector};
 pub use spsc::SpscRingBuffer;

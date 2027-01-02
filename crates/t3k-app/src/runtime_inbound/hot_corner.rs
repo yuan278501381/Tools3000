@@ -666,19 +666,13 @@ pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
                 return false;
             };
 
-            // P1-3: 钩子热路径零互斥锁实时坐标判区 + 拖拽滚轮保护 + 全屏/浮层/手势避让
+            // P1-3: 先 1ns 检查触发角总开关与纯整数几何热区命中，未启用或点击屏幕中心 0 FindWindowExW 立即放行！
             if ev.msg == WM_MOUSEWHEEL && any_mouse_button_currently_down() {
                 return false;
             }
             if c_hz.arbitrator().is_silenced(input_context_bits::FULLSCREEN) {
                 return false;
             }
-            if c_hz.has_active_gesture_input()
-                || crate::gesture_runtime::win32_probe::is_global_modal_overlay_visible()
-            {
-                return false;
-            }
-
             let Some(snap) = try_read_hot_corner_hook_snapshot(&c_hz) else {
                 return false;
             };
@@ -704,6 +698,11 @@ pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
             // 多屏拼接共享边界防误触：若处于两屏贴合内边/内角且不在已确认共享边上，直接放行
             if t3k_gesture::is_shared_monitor_boundary(live_pt, live_zone, mon, &snap.monitors)
                 && cached_active != live_zone
+            {
+                return false;
+            }
+            if c_hz.has_active_gesture_input()
+                || crate::gesture_runtime::win32_probe::is_global_modal_overlay_visible()
             {
                 return false;
             }

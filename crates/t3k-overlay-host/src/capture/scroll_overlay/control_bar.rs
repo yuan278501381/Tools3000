@@ -1916,6 +1916,7 @@ unsafe extern "system" fn scroll_tooltip_wnd_proc(
     let _ = RECT::default();
     let _ = GetWindowRect;
     match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {

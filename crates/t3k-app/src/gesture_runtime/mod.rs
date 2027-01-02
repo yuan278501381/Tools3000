@@ -50,8 +50,9 @@ use windows::core::PCWSTR;
 use self::engine::{AsyncContextResult, DispatchedMouseEvent, EngineEffect, GestureEngineState};
 use self::win32_probe::{
     Win32HookPlatformProbe, detect_screen_edge_zone_at_point, probe_window_scope_context,
-    query_live_gesture_modifiers, reinject_trigger_click_staged,
-    reinject_trigger_down_only_guarded, window_from_point_skipping_gesture_overlay,
+    query_live_gesture_modifiers, query_window_screen_rect, reinject_trigger_click_staged,
+    reinject_trigger_down_only_guarded, should_skip_cached_foreground_reprobe,
+    window_from_point_skipping_gesture_overlay,
 };
 use crate::input_exec::{monotonic_epoch_ms, monotonic_ms};
 use crate::managed_registry::{ManagedChildRegistry, ResidentRole};
@@ -111,6 +112,7 @@ struct BypassEvalCache {
     last_rect: ScreenRect,
     last_title: String,
     last_revision: u64,
+    last_full_probe_ms: u64,
 }
 
 /// 冷唤醒 P3 `OverlayHost` 期间的有序屏障：
@@ -1008,18 +1010,34 @@ impl GestureRuntime {
             return;
         }
 
+        let now_ms = monotonic_ms();
+        let fast_rect = query_window_screen_rect(root);
+        if let Ok(c) = self.bypass_cache.lock()
+            && should_skip_cached_foreground_reprobe(
+                force,
+                c.last_hwnd == root_raw,
+                c.last_rect == fast_rect,
+                c.last_revision == rev,
+                now_ms.saturating_sub(c.last_full_probe_ms),
+                400,
+            )
+        {
+            return;
+        }
+
         let (ctx, win_rect, client_rect) = probe_window_scope_context(root);
         if is_gesture_pass_through_class_name(&ctx.class_name) {
             return;
         }
 
         if !force
-            && let Ok(c) = self.bypass_cache.lock()
+            && let Ok(mut c) = self.bypass_cache.lock()
             && c.last_hwnd == root_raw
             && c.last_rect == win_rect
             && c.last_title == ctx.window_title
             && c.last_revision == rev
         {
+            c.last_full_probe_ms = now_ms;
             return;
         }
 
@@ -1136,6 +1154,7 @@ impl GestureRuntime {
             c.last_rect = win_rect;
             c.last_title = ctx.window_title;
             c.last_revision = rev;
+            c.last_full_probe_ms = now_ms;
         }
     }
 
@@ -1422,22 +1441,6 @@ impl GestureRuntime {
                         ResidentRole::OverlayHost,
                         &HostEnvelope::cmd("gesture", "trailCancel", json!({ "epoch": epoch })),
                         OutboundPriority::ControlHigh,
-                    );
-                }
-                EngineEffect::StandaloneToast {
-                    text,
-                    icon,
-                    hold_ms,
-                    fade_out_ms,
-                } => {
-                    self.send_overlay_gesture_cmd_with_wake(
-                        "standaloneToast",
-                        json!({
-                            "text": text,
-                            "icon": icon,
-                            "holdMs": hold_ms,
-                            "fadeOutMs": fade_out_ms,
-                        }),
                     );
                 }
                 EngineEffect::FinishScreenRecordBanner { captured_label } => {

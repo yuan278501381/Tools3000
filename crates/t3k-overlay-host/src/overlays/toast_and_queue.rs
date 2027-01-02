@@ -48,13 +48,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, VK_ESCAPE, VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DispatchMessageW, GetCursorPos, HWND_TOPMOST, IDC_ARROW, IsWindow, KillTimer,
-    MA_NOACTIVATE, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, QS_ALLINPUT, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SetTimer, SetWindowPos, TranslateMessage,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HELP,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_QUIT, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
+    DefWindowProcW, DispatchMessageW, GetCursorPos, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
+    IsWindow, KillTimer, MA_NOACTIVATE, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
+    SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetTimer,
+    SetWindowPos, TranslateMessage, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_QUIT, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::ipc_client::OverlayIpcClient;
@@ -1247,6 +1247,7 @@ unsafe extern "system" fn passive_toast_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 as u32) & 0xFFF0;

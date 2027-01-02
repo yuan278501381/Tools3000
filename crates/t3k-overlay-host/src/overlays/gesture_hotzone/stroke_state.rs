@@ -175,6 +175,42 @@ impl Drop for ScopedMmcss {
     }
 }
 
+/// 关闭渐隐动画时，瞬时无轨迹手势（摇杆/按住滚轮/边缘点击等）的纯硬切确认停留时长（ms，0 淡出拖尾）。
+pub(super) const INSTANT_HINT_NO_FADE_HOLD_MS: u32 = 350;
+
+/// 手势 `End` 渲染决策：区分隐藏、标准高光成功脉冲+平滑淡出、与关闭渐隐时的瞬时手势纯硬切停留（选项 B）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EndPresentationPlan {
+    Hide,
+    FadeWithPulse,
+    InstantNoFadeHold,
+}
+
+/// 纯策略：统一裁决 `TrailEnd` 的呈现策略，让普通画线手势与摇杆/滚轮/边缘手势在开关矩阵下 100% 一致且清晰可见。
+#[inline]
+pub(super) const fn resolve_end_presentation_plan(
+    fade_enabled: bool,
+    is_excessive: bool,
+    has_visual: bool,
+    has_points: bool,
+    show_action_hint: bool,
+    has_action_toast: bool,
+) -> EndPresentationPlan {
+    if !has_visual {
+        return EndPresentationPlan::Hide;
+    }
+    if fade_enabled || is_excessive {
+        return EndPresentationPlan::FadeWithPulse;
+    }
+    // 关闭渐隐动画：有轨迹绘制过程的手势在画线期已见过提示 -> 松手 0ms 瞬消；
+    // 无轨迹瞬时手势（摇杆/滚轮/边缘点击）没有绘制过程 -> 仅当用户开启 showActionHint 时保留 350ms 纯硬切短停留（0 淡出动画）。
+    if !has_points && show_action_hint && has_action_toast {
+        EndPresentationPlan::InstantNoFadeHold
+    } else {
+        EndPresentationPlan::Hide
+    }
+}
+
 /// 渲染线程持有的笔划、独立居中实时 OSD 与全屏手势录制顶部横幅完整状态。
 pub(super) struct RenderStrokeState {
     pub(super) style: GestureTrailVisualStyle,
@@ -198,6 +234,7 @@ pub(super) struct RenderStrokeState {
     pub(super) cancelled: bool,
     pub(super) excessive: bool,
     pub(super) standalone_toast_mode: bool,
+    pub(super) instant_no_fade_hold: bool,
     pub(super) standalone_toast_icon: StandaloneToastIcon,
     pub(super) standalone_toast_hold_ms: u32,
     pub(super) standalone_toast_fade_out_ms: u32,
@@ -231,6 +268,7 @@ impl Default for RenderStrokeState {
             cancelled: false,
             excessive: false,
             standalone_toast_mode: false,
+            instant_no_fade_hold: false,
             standalone_toast_icon: StandaloneToastIcon::None,
             standalone_toast_hold_ms: 750,
             standalone_toast_fade_out_ms: STANDALONE_TOAST_FADE_OUT_MS,
@@ -310,6 +348,7 @@ impl RenderStrokeState {
         self.is_recognized = true;
         self.cancelled = false;
         self.standalone_toast_mode = true;
+        self.instant_no_fade_hold = false;
         self.standalone_toast_icon = icon;
         self.standalone_toast_hold_ms = clamp_standalone_toast_hold_ms(hold_ms);
         self.standalone_toast_fade_out_ms = clamp_standalone_toast_fade_ms(fade_out_ms);
@@ -338,6 +377,7 @@ impl RenderStrokeState {
         self.fade_clock_started = false;
         self.post_pulse_baked = false;
         self.standalone_toast_mode = false;
+        self.instant_no_fade_hold = false;
         self.standalone_toast_icon = StandaloneToastIcon::None;
         self.excessive = false;
         self.cancelled = false;
@@ -449,6 +489,8 @@ impl RenderStrokeState {
                 self.standalone_toast_hold_ms,
                 self.standalone_toast_fade_out_ms,
             )
+        } else if self.instant_no_fade_hold {
+            (INSTANT_HINT_NO_FADE_HOLD_MS, 0)
         } else if self.excessive {
             (SPEECHLESS_FADE_HOLD_MS, SPEECHLESS_FADE_OUT_MS)
         } else {
@@ -706,5 +748,42 @@ mod tests {
         assert_eq!(st.ended_epoch, 71);
         assert_eq!(st.drawing_epoch, 0);
         assert!(st.should_accept_begin(72));
+    }
+
+    #[test]
+    fn unified_gesture_end_plan_honors_fade_switch_and_instant_rocker_visibility() {
+        // 1. 开启渐隐：有轨迹/无轨迹摇杆均走统一高光成功脉冲 + 平滑淡出
+        assert_eq!(
+            resolve_end_presentation_plan(true, false, true, true, true, true),
+            EndPresentationPlan::FadeWithPulse
+        );
+        assert_eq!(
+            resolve_end_presentation_plan(true, false, true, false, true, true),
+            EndPresentationPlan::FadeWithPulse
+        );
+        // 2. 关闭渐隐：有轨迹画线手势（绘制期已显示）松手 0ms 瞬消；无轨迹摇杆保留 350ms 硬切停留 (fade_ms=0)
+        assert_eq!(
+            resolve_end_presentation_plan(false, false, true, true, true, true),
+            EndPresentationPlan::Hide
+        );
+        assert_eq!(
+            resolve_end_presentation_plan(false, false, true, false, true, true),
+            EndPresentationPlan::InstantNoFadeHold
+        );
+        // 3. 关闭显示描述文字：摇杆无视觉内容，直接 Hide（0 弹窗）
+        assert_eq!(
+            resolve_end_presentation_plan(false, false, false, false, false, false),
+            EndPresentationPlan::Hide
+        );
+        let mut st = RenderStrokeState {
+            instant_no_fade_hold: true,
+            ..Default::default()
+        };
+        assert_eq!(st.effective_fade_durations(), (INSTANT_HINT_NO_FADE_HOLD_MS, 0));
+        st.instant_no_fade_hold = false;
+        assert_eq!(
+            st.effective_fade_durations(),
+            (DEFAULT_TRAIL_FADE_HOLD_MS, DEFAULT_TRAIL_FADE_OUT_MS)
+        );
     }
 }

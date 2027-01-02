@@ -278,6 +278,31 @@ pub struct KeycastStatusBanner {
     pub opacity: f32,
 }
 
+/// 纯策略：判定 Keycast 是否应切换为 `Alt+左键` 拖拽交互态（仅在拖拽中或按住 Alt 且光标位于面板 16px 邻域内为真）。
+#[inline]
+pub(crate) fn should_keycast_enter_alt_drag_hit_test(
+    docked: bool,
+    is_dragging: bool,
+    alt_down: bool,
+    cursor_pt: (i32, i32),
+    placement_rect: RectI,
+) -> bool {
+    if docked {
+        return false;
+    }
+    if is_dragging {
+        return true;
+    }
+    if !alt_down || !placement_rect.is_valid() {
+        return false;
+    }
+    const PAD: i32 = 16;
+    cursor_pt.0 >= placement_rect.left - PAD
+        && cursor_pt.0 <= placement_rect.right + PAD
+        && cursor_pt.1 >= placement_rect.top - PAD
+        && cursor_pt.1 <= placement_rect.bottom + PAD
+}
+
 /// `Alt + 左键` 自由拖拽定位运行态。
 #[derive(Debug, Clone, Copy, Default)]
 struct AltDragState {
@@ -788,14 +813,31 @@ impl KeycastHostOverlay {
         self.post_fade_cold_cleaned = true;
     }
 
-    /// 同步 `Alt + 左键` 自由拖拽命中穿透态（对齐 `main:KeycastOverlay::syncAltDragHitTestMode`）。
+    /// 同步 `Alt + 左键` 自由拖拽命中穿透态（仅当已处于拖拽态，或按住 `Alt` 且光标位于面板 16px 邻域内才解除穿透，
+    /// 杜绝日常 `Alt+Tab` / 跨应用 `Alt+点击` 把紧贴任务栏的按键回显浮窗剥离为实心拦截挡板）。
     pub fn sync_alt_drag_hit_test_mode(&mut self, ts_ms: u64) {
         if self.hwnd_raw == 0 || !self.visible {
             return;
         }
         let docked = self.machine.is_docked();
         let alt_down = unsafe { (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 };
-        let want_interactive = !docked && (self.alt_drag.is_dragging || alt_down);
+        let cursor_near = if alt_down && !self.alt_drag.is_dragging {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                should_keycast_enter_alt_drag_hit_test(
+                    docked,
+                    false,
+                    true,
+                    (pt.x, pt.y),
+                    self.placement_rect,
+                )
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let want_interactive = !docked && (self.alt_drag.is_dragging || cursor_near);
         if want_interactive != self.alt_drag.interactive_hit_test {
             let hwnd = HWND(self.hwnd_raw as *mut std::ffi::c_void);
             crate::dcomp_surface::sync_popup_click_through_ex_style(hwnd, !want_interactive, None);
@@ -2127,5 +2169,14 @@ mod tests {
         center_host.clear_all();
         crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
         crate::native_win::destroy_native_window("keycast_overlay", &mut center_host.hwnd_raw);
+    }
+
+    #[test]
+    fn alt_drag_hit_test_stays_click_through_when_cursor_far_from_keycast() {
+        let rect = RectI::new(1000, 1250, 1200, 1350);
+        assert!(!should_keycast_enter_alt_drag_hit_test(false, false, true, (400, 400), rect));
+        assert!(should_keycast_enter_alt_drag_hit_test(false, false, true, (1050, 1300), rect));
+        assert!(should_keycast_enter_alt_drag_hit_test(false, true, false, (200, 200), rect));
+        assert!(!should_keycast_enter_alt_drag_hit_test(true, false, true, (1050, 1300), rect));
     }
 }
