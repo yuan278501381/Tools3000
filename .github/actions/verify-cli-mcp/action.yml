@@ -1,0 +1,40 @@
+name: 'Verify Rust CLI & MCP Server'
+description: 'Reusable composite action: runs Clippy (-D warnings), tests, release build, and live stdio MCP JSON-RPC handshake.'
+
+inputs:
+  clean-release-after:
+    description: 'Remove target/release after verification to conserve runner disk space'
+    required: false
+    default: 'false'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Clippy, test, build & MCP stdio handshake (tools3000_cli)
+      shell: pwsh
+      env:
+        CLEAN_RELEASE_AFTER: ${{ inputs.clean-release-after }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        cargo clippy -p tools3000_cli --all-targets -- -D warnings
+        if ($LASTEXITCODE -ne 0) { throw "cargo clippy tools3000_cli failed (exit=$LASTEXITCODE)" }
+        cargo test -p tools3000_cli
+        if ($LASTEXITCODE -ne 0) { throw "cargo test tools3000_cli failed (exit=$LASTEXITCODE)" }
+        cargo build --release -p tools3000_cli
+        if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli failed (exit=$LASTEXITCODE)" }
+
+        $CliBin = if ($IsWindows) { "./target/release/tools3000-cli.exe" } else { "./target/release/tools3000-cli" }
+        $reqs = @(
+          '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}',
+          '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+          '{"jsonrpc":"2.0","id":3,"method":"resources/list"}',
+          '{"jsonrpc":"2.0","id":4,"method":"prompts/list"}'
+        ) -join "`n"
+        $out = @($reqs | & $CliBin mcp)
+        if ($LASTEXITCODE -ne 0) { throw "MCP stdio handshake exited with $LASTEXITCODE" }
+        if ($out.Count -ne 4) { throw "Expected 4 MCP responses, got $($out.Count)" }
+        Write-Host "[OK] MCP stdio introspection verified ($($out.Count) responses, bin=$CliBin)."
+
+        if ($env:CLEAN_RELEASE_AFTER -eq "true") {
+          Remove-Item -Path "target/release" -Recurse -Force -ErrorAction SilentlyContinue
+        }

@@ -1,0 +1,277 @@
+name: 'Nightly Verification, Supply-Chain Audit & Packaging Dry-Run'
+
+# 每日夜间自动化体检流水线（零发布副作用，100% 兼容 SignPath 正式证书尚未签发的现状）：
+#   1. supply-chain-cve-audit (ubuntu-latest):
+#      全套 17 重静态门禁 + Update Worker / Scripts 单测 + RustSec cargo-deny (advisories / bans / licenses / sources)；
+#   2. nightly-package-smoke-x64 (windows-latest):
+#      全量编译 7 大纯 Rust Release 成品 -> PE 架构与版本号核验 -> --probe-startup 零重型 DLL 预载审计 ->
+#      verify-packaged-smoke.ps1 实机心跳看门狗冒烟 -> Portable ZIP + Inno Setup 安装包无签名干跑编包验证；
+#   3. signpath-readiness-summary (ubuntu-latest):
+#      非阻断输出当前签名信任态诊断（github-attestation Ed25519 + SLSA 生效态 vs SignPath 正式证书待就绪态），
+#      绝不因 SignPath 正式证书尚未审批而误报红灯。
+on:
+  schedule:
+    # 每日 UTC 19:00（北京时间次日 03:00）自动执行
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+    inputs:
+      run_package_smoke:
+        description: 'Run full 7-binary Windows Release packaging, Inno Setup dry-run & live smoke gate'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: nightly-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  supply-chain-cve-audit:
+    name: Supply-Chain CVE (cargo-deny), Static Gates & Worker Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22 & Run 17 Static Quality Gates
+        uses: ./.github/actions/setup-node-and-gates
+
+      - name: Run Update Worker & Scripts Node Test Suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd infra/update-worker && npm test)
+          shopt -s globstar nullglob
+          test_files=(scripts/**/*.test.mjs tests/cat-tia/*.test.mjs)
+          node --test "${test_files[@]}"
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache cargo-deny binary
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-linux-x64-0.18
+
+      - name: Install cargo-deny if cache miss
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-deny >/dev/null 2>&1; then
+            cargo install --locked cargo-deny
+          fi
+          cargo-deny --version
+
+      - name: Run cargo-deny (RustSec advisories, bans, licenses, sources)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo-deny check advisories bans licenses sources
+
+  nightly-package-smoke-x64:
+    name: Nightly 7-Binary Release Build, Smoke & Inno Setup Dry-Run (x64)
+    if: github.event_name == 'schedule' || inputs.run_package_smoke == true
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Setup Rust Stable Toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Setup MSVC SDK & Resource Compiler
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+
+      - name: Cache Cargo Registry and Release Build Artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: t3k-pure-rust-nightly-x64-v1
+          cache-on-failure: false
+
+      - name: Build All 7 Pure Rust Release Binaries (Prod Namespace, Unsigned Dry-Run)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Test-Path -LiteralPath "scripts\generate-changelog-bundle.mjs") {
+            node scripts/generate-changelog-bundle.mjs
+            if ($LASTEXITCODE -ne 0) { throw "generate-changelog-bundle.mjs failed ($LASTEXITCODE)" }
+          }
+
+          $Targets = @(
+            @{ Package = "t3k-app";                 Bin = "Tools3000.exe";               SupportsProdNs = $true  },
+            @{ Package = "tools3000_gpui_host";     Bin = "Tools3000_GpuiHost.exe";      SupportsProdNs = $false },
+            @{ Package = "t3k-overlay-host";        Bin = "Tools3000_Overlay.exe";       SupportsProdNs = $true  },
+            @{ Package = "t3k-media-worker";        Bin = "Tools3000_Worker.exe";        SupportsProdNs = $true  },
+            @{ Package = "t3k-service";             Bin = "Tools3000_Service.exe";       SupportsProdNs = $true  },
+            @{ Package = "tools3000_picasa_viewer"; Bin = "Tools3000_Picasa_Viewer.exe"; SupportsProdNs = $false },
+            @{ Package = "tools3000_cli";           Bin = "tools3000-cli.exe";           SupportsProdNs = $false }
+          )
+
+          foreach ($t in $Targets) {
+            $cargoArgs = [System.Collections.Generic.List[string]]@("build", "--release", "-p", $t.Package)
+            if ($t.SupportsProdNs) {
+              $cargoArgs.Add("--features")
+              $cargoArgs.Add("prod-namespace")
+            }
+            Write-Host "[NIGHTLY] Building $($t.Bin) (package=$($t.Package))..." -ForegroundColor Cyan
+            & cargo @cargoArgs
+            if ($LASTEXITCODE -ne 0) { throw "[ERROR] Cargo build failed for $($t.Package) (exit=$LASTEXITCODE)" }
+          }
+
+      - name: Assemble deploy_dist, Verify PE/Version & Run --probe-startup + Smoke Watchdog
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Ver = (Get-Content -LiteralPath "VERSION" -Raw).Trim()
+          $Tag = "v$Ver"
+          if (Test-Path "deploy_dist") { Remove-Item -Recurse -Force "deploy_dist" }
+          New-Item -ItemType Directory -Path "deploy_dist" -Force | Out-Null
+
+          $Bins = @(
+            "Tools3000.exe",
+            "Tools3000_GpuiHost.exe",
+            "Tools3000_Overlay.exe",
+            "Tools3000_Worker.exe",
+            "Tools3000_Service.exe",
+            "Tools3000_Picasa_Viewer.exe",
+            "tools3000-cli.exe"
+          )
+          foreach ($b in $Bins) {
+            $src = Join-Path "target\release" $b
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "[ERROR] Missing release binary: $src"
+            }
+            $bytes = [System.IO.File]::ReadAllBytes($src)
+            $peOff = [BitConverter]::ToInt32($bytes, 0x3c)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+            if ($machine -ne 0x8664) {
+              throw ("[ERROR] PE Machine mismatch for {0}: expected 0x8664, got 0x{1:X4}" -f $b, $machine)
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path "deploy_dist" $b) -Force
+          }
+
+          if (Test-Path -LiteralPath "resources") {
+            New-Item -ItemType Directory -Path "deploy_dist\resources" -Force | Out-Null
+            Copy-Item -Path "resources\*" -Destination "deploy_dist\resources" -Recurse -Force
+            Remove-Item -LiteralPath "deploy_dist\resources\generated" -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          foreach ($f in @("LICENSE", "LICENSE-EXCEPTION.md", "VERSION")) {
+            if (Test-Path -LiteralPath $f -PathType Leaf) {
+              Copy-Item -LiteralPath $f -Destination (Join-Path "deploy_dist" $f) -Force
+            }
+          }
+
+          pwsh -NoProfile -File .\scripts\verify-version.ps1 -Tag $Tag -BinaryDir "deploy_dist" -RequireBinary
+          if ($LASTEXITCODE -ne 0) { throw "verify-version.ps1 failed ($LASTEXITCODE)" }
+
+          $ProbeRaw = (& .\deploy_dist\Tools3000.exe --probe-startup --namespace Tools3000NightlyProbe | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Tools3000.exe --probe-startup failed ($LASTEXITCODE)" }
+          $Probe = $ProbeRaw | ConvertFrom-Json
+          if (-not $Probe.ok -or -not $Probe.heavyDllAudit.zeroHeavyDllPassed -or $Probe.activeDomains -ne 0) {
+            throw "P1 startup probe failed: ok=$($Probe.ok), zeroHeavyDll=$($Probe.heavyDllAudit.zeroHeavyDllPassed), activeDomains=$($Probe.activeDomains)"
+          }
+          Write-Host "[OK] Nightly --probe-startup passed (0 heavy DLL preloads)." -ForegroundColor Green
+
+          & pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\verify-packaged-smoke.ps1" -BinDirectory "deploy_dist"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged artifact smoke watchdog failed ($LASTEXITCODE)" }
+
+      - name: Dry-Run Portable ZIP & Inno Setup Installer Compilation (No Code Signing Required)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Ver = (Get-Content -LiteralPath "VERSION" -Raw).Trim()
+          $Tag = "v$Ver"
+          if (-not (Test-Path "Output")) { New-Item -ItemType Directory -Path "Output" -Force | Out-Null }
+
+          $PortablePath = Join-Path "Output" "Tools3000-$Tag-win-x64-portable-nightly.zip"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\New-FastZipArchive.ps1 `
+            -DestinationPath $PortablePath `
+            -SourceDirectory "deploy_dist" `
+            -CompressionLevel "Fastest" `
+            -ExtraMarkerEntryName "portable.flag" `
+            -ExtraMarkerContent "Tools3000 Nightly Dry-Run"
+          if ($LASTEXITCODE -ne 0) { throw "Portable ZIP dry-run failed ($LASTEXITCODE)" }
+
+          choco upgrade innosetup --yes --no-progress
+          $Candidates = @(
+            if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
+            if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe" }
+            Get-Command "ISCC.exe" -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
+          )
+          $ISCC = $Candidates | Where-Object {
+            (Test-Path -LiteralPath $_ -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) "Default.isl") -PathType Leaf)
+          } | Select-Object -First 1
+          if (-not $ISCC) { throw "[ERROR] Inno Setup ISCC.exe not found." }
+          $ArabicIsl = Join-Path (Split-Path -Parent $ISCC) "Languages\Arabic.isl"
+          if (-not (Test-Path -LiteralPath $ArabicIsl -PathType Leaf)) {
+            throw "[ERROR] Inno Setup missing Languages\Arabic.isl (requires 6.4.1+)."
+          }
+
+          $SetupBase = "Tools3000-$Tag-Setup-nightly"
+          & $ISCC `
+            "/OOutput" `
+            "/DTools3000Version=$Ver" `
+            "/DTools3000Architecture=x64" `
+            "/DTools3000SetupBaseFilename=$SetupBase" `
+            "/DDeployDir=deploy_dist" `
+            "/DTools3000UiAccess=false" `
+            "/DCompressionLevel=lzma2/fast" `
+            "packaging\installer\installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup dry-run compilation failed ($LASTEXITCODE)" }
+          $SetupOut = Join-Path "Output" "$SetupBase.exe"
+          if (-not (Test-Path -LiteralPath $SetupOut -PathType Leaf)) {
+            throw "Expected dry-run installer missing: $SetupOut"
+          }
+          $SetupMb = [math]::Round((Get-Item -LiteralPath $SetupOut).Length / 1MB, 2)
+          $ZipMb = [math]::Round((Get-Item -LiteralPath $PortablePath).Length / 1MB, 2)
+          Write-Host "[OK] Nightly packaging dry-run passed (Setup=${SetupMb} MB, Portable=${ZipMb} MB, uiAccess=false, unsigned)." -ForegroundColor Green
+
+  signpath-readiness-summary:
+    name: Trust & Signing Posture Summary (Non-Blocking)
+    runs-on: ubuntu-latest
+    env:
+      HAS_ED25519_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY != '' }}
+      HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+      HAS_SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' || vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      HAS_AZURE_OIDC: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_SUBSCRIPTION_ID != '' }}
+    steps:
+      - name: Emit Trust Posture Diagnostic Summary
+        shell: bash
+        run: |
+          {
+            echo "## Tools3000 Trust & Code-Signing Readiness"
+            echo ""
+            echo "| Trust Layer | Status | Notes |"
+            echo "| :--- | :--- | :--- |"
+            if [ "${HAS_ED25519_KEY}" = "true" ]; then
+              echo "| Ed25519 Manifest Signing (SHA256SUMS.txt.sig) | [OK] Active | In-app updater cryptographic verification ready |"
+            else
+              echo "| Ed25519 Manifest Signing (SHA256SUMS.txt.sig) | [WARN] Secret Missing | Configure RELEASE_ED25519_PRIVATE_KEY |"
+            fi
+            echo "| GitHub SLSA Build Provenance | [OK] Active | Official attestation enabled in release.yml |"
+            if [ "${HAS_SIGNPATH_TOKEN}" = "true" ] && [ "${HAS_SIGNPATH_ORG}" = "true" ]; then
+              echo "| SignPath Authenticode (uiAccess=true) | [OK] Configured | Ready to switch release.yml signing_policy=release-signing |"
+            elif [ "${HAS_AZURE_OIDC}" = "true" ]; then
+              echo "| Azure Trusted Signing (uiAccess=true) | [OK] Configured | Ready to switch release.yml signing_policy=release-signing |"
+            else
+              echo "| Commercial / OSS Authenticode (SignPath #539) | [INFO] Pending Approval | Default github-attestation active; zero workflow changes needed once cert lands |"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

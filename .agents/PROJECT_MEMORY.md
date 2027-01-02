@@ -28,6 +28,22 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-02] 统一 GPU 渲染编辑器与增量长截图管线 + 历史剪贴板三大领域根治 (`perf/unified-gpu-editor-and-scroll-pipeline`)
+- **统一 GPU 渲染底座与增量长截图 (`crates/t3k-overlay-host`)**：
+  1. **通用输入合帧与 120Hz 节流 (`render/frame_pacer.rs`, `render/d2d.rs`)**：提供 `coalesce_pending_mouse_moves` + `DragFramePacer` + `present_d2d_layered_frame`，消除 `WM_MOUSEMOVE` 队列积压与全量软件重绘；推广至拼图编辑器、长截图覆盖层、演播室预览与 OCR 结果窗；
+  2. **分块 GPU 纹理缓存 + 无模独立标注 (`render/bitmap_cache.rs`, `live_window/{standalone_session,scene_render,wndproc,drag_sprite}.rs`)**：引入 `MAX_GPU_TILE_HEIGHT_PX`（2048px）竖向切块 GPU 缓存（突破长图/超宽拼图 16384px 纹理极限）与低延迟 `drag_sprite` 局部合成；
+  3. **增量长截图 O(1) 滚动预览与 7 窗全量 DComp 迁移 (`scroll_overlay/{auto_scroll,mod,dock,loupe,frame,control_bar}.rs`)**：`Vertical1D` 滚动期彻底消除逐帧全量拼图重建，改由 `build_preview_thumbnail`（O(dst_w*dst_h) 盒式采样）与 `extract_band_bgra` 按需切片，并将全部 7 个长截图浮窗统一迁至 `dcomp_surface` + GPU 纹理缓存；
+  4. **全仓同步渲染热点清零 (`live_window/collage_capture.rs`, `overlays/clipboard_hover_preview*.rs`, `capture/markup_d2d_handles.rs`)**：消除拼图选区 N+1 全屏重绘、为单栏悬停大图预览挂载分块 GPU 缓存、缓存 `WatermarkMode::ImageLogo` 消除逐帧读盘解码 PNG。
+- **历史剪贴板三大领域根治 (`tools3000_win32_shell`, `tools3000_clipboard_rs`, `t3k-clipboard`, `t3k-app`, `tools3000_gpui_host`)**：
+  1. **首次 `Alt+V` 卡顿 3~4s 根治**：实机取证发现 `%LOCALAPPDATA%\Tools3000\capture_sidecars` 非空时，`hydrate_snapshot_sidecar_flags` 在发 `show` 前于 P1 主线程同步解码首屏 55 张 PNG（59.5 MB -> 531.7 MB BGRA）计算 SHA-256；改为热路径 `hydrate_snapshot_sidecar_flags_cached_only`（0 解码秒推）+ `spawn_async_sidecar_flags_probe` 后台流式回推 `clipboard.patchSidecarFlags`；新增 `resolve_html_files_by_ids` 单次 SQL 批查消除 N+1（同时保住 `store::query_json` 精简契约）；`sync_system_clipboard_if_needed` 切换 0ms 非阻塞探针；剪贴板空闲回收延迟从 `quicklook_delay`（45s）升级至独立 `CLIPBOARD_IDLE_DESTROY_SSD_SECS = 180s / HDD = 600s`（息屏仍 0ms 立即销毁保 `#367`）。
+  2. **通用层无焦指针直拖（方案 A：`src/ui_shared/win32_shell/src/{drag_move.rs,resize.rs}`）**：根治 `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` + Medium-IL 前景锁死 `WM_SYSCOMMAND(SC_MOVE)` 导致必须先点进搜索框才能拖窗的问题；采用 `WM_MOUSEMOVE` + `8ms (125Hz) WM_TIMER` 全局 `GetCursorPos`/`GetAsyncKeyState` + `SetWindowPos(..., SWP_NOACTIVATE)` 混合直拖器（零抢焦、跨混合 DPI 比例重锚、虚拟桌面安全钳制、`Esc`/右键取消回退），配合顶边缩放热区收窄至 `4 DIP`（`hit_test_8way_with_top_edge`）与 `10 DIP` 拖动手柄带彻底解决 `HTTOP` 吞噬顶栏问题。
+  3. **256 桶分片拖放/悬停寻址全仓 SSOT 收敛 + 右侧预览图起拖**：修复 256 桶分片迁移遗漏的 3 处扁平 `blobs_dir.join(...)`（`native_drag.rs:180` 图片、`native_drag.rs:216` 富文本 HTML、`clipboard_toggle.rs:433` 单栏悬停预览），统一收敛至 `resolve_media_blob_path` / `resolve_blob_path`，彻底修复所有新分片图片向 High-IL Antigravity 拖放被秒退为 `0` 的硬断层；并为 `detail_pane.rs` 右侧大图预览框 `clip-detail-img-box` 补齐左键拖出与中键/`Alt+左键` 拖出贴图能力。
+- **DevOps 世界级加固（完全适配 SignPath `#539` 正式证书待签发现状）**：
+  1. **全仓 50-Crate Clippy 零告警门禁 (`.github/workflows/ci.yml`)**：与现有 10 Crate/批抗爆盘测试循环融为一体，将全仓 50 个桌面 Crate 纳入 `-D warnings` 阻断；
+  2. **可复用 Composite Actions (`.github/actions/{setup-node-and-gates,verify-cli-mcp}/action.yml`)**：消除 Linux/Windows 重复 YAML 漂移；
+  3. **供应链安全策略 (`deny.toml`) + 夜间自动化体检 (`.github/workflows/nightly-verify.yml`)**：每日定时执行 RustSec `cargo-deny`（漏洞/禁用/许可/源校验）+ 干净 Windows Runner 7 大纯 Rust 成品无签名干跑编译、`--probe-startup`、`verify-packaged-smoke.ps1`、Portable ZIP 与 Inno Setup 编译校验，并输出非阻断 SignPath 信任态就绪报告（绝不因 `#539` 未签发误报红灯）；
+  4. **静态门禁 S3 扩容 (`scripts/gates/check-security-hygiene.mjs`, `tests/cat-tia/security-hygiene.test.mjs`)**：强制校验 `.github/workflows/` 与 `.github/actions/` 中所有外部第三方 `uses:` 锁死 40 位 Commit SHA，防标签投毒。
+
 ### [2027-01-02] 通用外部窗口状态租约账本与 AlwaysOnTop 四重根治 (`fix/external-window-lease-ledger`)
 - **实机取证根因（Chrome 遮挡 Antigravity 点击任务栏切不出）**：
   - 实机检测发现 Chrome 主窗 (`HWND=0x605C2`) 被意外施加了 `WS_EX_TOPMOST`（`ex=0x00200108`），压住同级非置顶窗 `Antigravity` (`ex=0x00200100`)；`window_kit.log` 证实尽管用户配置 `features.alwaysOnTop == false` 且 `hotkeys.toggleAlwaysOnTop == ""`，QuickSwitch Dock 按钮与 `toggle_window` 仍绕过开关置顶了 Chrome，而 `sync_borders()` 却遵循开关未绘制高亮边框、且 `notify_host_always_on_top_result` 为零调用死代码（0 Toast、0 P1 账本记录）、进程重启/升级/崩溃后孤儿 `WS_EX_TOPMOST` 永久残留。
