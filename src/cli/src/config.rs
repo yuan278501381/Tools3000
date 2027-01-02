@@ -107,7 +107,12 @@ pub fn validate_existing_custom_data_dir(raw: &str) -> Option<PathBuf> {
         .and_then(|v| v.strip_suffix('"'))
         .map(str::trim)
         .unwrap_or(trimmed_outer);
-    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("\\\\.\\") {
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("\\\\.\\")
+        || (!cfg!(windows) && trimmed.starts_with("\\\\"))
+        || trimmed.contains("\\..\\")
+    {
         return None;
     }
     let path = Path::new(trimmed);
@@ -130,7 +135,12 @@ pub fn validate_existing_custom_data_dir(raw: &str) -> Option<PathBuf> {
         }
     }
 
-    if !has_local_disk || !has_root_dir || !has_normal {
+    let root_ok = if cfg!(windows) {
+        has_local_disk && has_root_dir
+    } else {
+        has_root_dir && !has_local_disk
+    };
+    if !root_ok || !has_normal {
         return None;
     }
     let cleaned = if let Some(stripped) = trimmed.strip_prefix("\\\\?\\") {
