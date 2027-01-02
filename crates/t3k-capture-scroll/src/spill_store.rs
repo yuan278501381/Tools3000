@@ -228,7 +228,11 @@ pub(crate) fn encode_pan_snapshot_blob(
     let canv_t = canvas.to_tight();
     let pb = prev_t.as_bytes();
     let cb = canv_t.as_bytes();
-    let mut out = Vec::with_capacity(28 + pb.len() + cb.len() + valid_mask.len());
+    // 记录像素格式与每像素字节数，避免解码端硬编码 Bgr8/stride 造成静默错位。
+    let format = prev_t.format();
+    let format_code = pixel_format_tag(format);
+    let bpp = format.bytes_per_pixel();
+    let mut out = Vec::with_capacity(42 + pb.len() + cb.len() + valid_mask.len());
     out.extend_from_slice(&prev_t.width().to_le_bytes());
     out.extend_from_slice(&prev_t.height().to_le_bytes());
     out.extend_from_slice(&(pb.len() as u64).to_le_bytes());
@@ -236,6 +240,8 @@ pub(crate) fn encode_pan_snapshot_blob(
     out.extend_from_slice(&canv_t.height().to_le_bytes());
     out.extend_from_slice(&(cb.len() as u64).to_le_bytes());
     out.extend_from_slice(&(valid_mask.len() as u64).to_le_bytes());
+    out.push(format_code);
+    out.push(bpp as u8);
     out.extend_from_slice(pb);
     out.extend_from_slice(cb);
     out.extend_from_slice(valid_mask);
@@ -243,7 +249,7 @@ pub(crate) fn encode_pan_snapshot_blob(
 }
 
 pub(crate) fn decode_pan_snapshot_blob(blob: &[u8]) -> Option<(ImageBuf, ImageBuf, Vec<u8>)> {
-    if blob.len() < 40 {
+    if blob.len() < 42 {
         return None;
     }
     let pw = u32::from_le_bytes(blob[0..4].try_into().ok()?);
@@ -253,29 +259,89 @@ pub(crate) fn decode_pan_snapshot_blob(blob: &[u8]) -> Option<(ImageBuf, ImageBu
     let ch = u32::from_le_bytes(blob[20..24].try_into().ok()?);
     let clen = u64::from_le_bytes(blob[24..32].try_into().ok()?) as usize;
     let mlen = u64::from_le_bytes(blob[32..40].try_into().ok()?) as usize;
-    let expected = 40usize
+    let format = pixel_format_from_tag(blob[40])?;
+    let bpp = blob[41] as usize;
+    if bpp != format.bytes_per_pixel() {
+        return None;
+    }
+    let expected = 42usize
         .checked_add(plen)?
         .checked_add(clen)?
         .checked_add(mlen)?;
     if blob.len() != expected {
         return None;
     }
-    let p_end = 40 + plen;
+    let p_end = 42 + plen;
     let c_end = p_end + clen;
+    let p_stride = (pw as usize).checked_mul(bpp)?;
+    let c_stride = (cw as usize).checked_mul(bpp)?;
     let prev = ImageBuf::from_vec(
         pw,
         ph,
-        (pw as usize) * 3,
-        PixelFormat::Bgr8,
-        blob[40..p_end].to_vec(),
+        p_stride,
+        format,
+        blob[42..p_end].to_vec(),
     )?;
     let canvas = ImageBuf::from_vec(
         cw,
         ch,
-        (cw as usize) * 3,
-        PixelFormat::Bgr8,
+        c_stride,
+        format,
         blob[p_end..c_end].to_vec(),
     )?;
     let mask = blob[c_end..].to_vec();
     Some((prev, canvas, mask))
+}
+
+fn pixel_format_tag(format: PixelFormat) -> u8 {
+    match format {
+        PixelFormat::Bgra8Premul => 1,
+        PixelFormat::Bgra8Straight => 2,
+        PixelFormat::Bgr8 => 3,
+        PixelFormat::Gray8 => 4,
+    }
+}
+
+fn pixel_format_from_tag(tag: u8) -> Option<PixelFormat> {
+    match tag {
+        1 => Some(PixelFormat::Bgra8Premul),
+        2 => Some(PixelFormat::Bgra8Straight),
+        3 => Some(PixelFormat::Bgr8),
+        4 => Some(PixelFormat::Gray8),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pan_snapshot_blob_roundtrips_and_rejects_unknown_format() {
+        // 1. Bgr8 快照应保留格式与 stride 无损往返
+        let prev = ImageBuf::filled_bgra(8, 4, PixelFormat::Bgr8, [10, 20, 30, 0]).unwrap();
+        let canvas = ImageBuf::filled_bgra(8, 4, PixelFormat::Bgr8, [40, 50, 60, 0]).unwrap();
+        let mask = vec![255u8; 8 * 4];
+        let blob = encode_pan_snapshot_blob(&prev, &canvas, &mask);
+        let (d_prev, d_canvas, d_mask) =
+            decode_pan_snapshot_blob(&blob).expect("valid bgr8 snapshot must decode");
+        assert_eq!(d_prev.format(), PixelFormat::Bgr8);
+        assert_eq!(d_canvas.format(), PixelFormat::Bgr8);
+        assert_eq!(d_prev.as_bytes(), prev.as_bytes());
+        assert_eq!(d_canvas.as_bytes(), canvas.as_bytes());
+        assert_eq!(d_mask, mask);
+
+        // 2. 未知格式标签必须被拒绝，而不是静默解成错误通道布局
+        let mut bogus = blob.clone();
+        bogus[40] = 99;
+        assert!(decode_pan_snapshot_blob(&bogus).is_none());
+
+        // 3. bpp 与格式标签不一致时必须被拒绝
+        let mut bogus_bpp = blob.clone();
+        bogus_bpp[41] = 4;
+        assert!(decode_pan_snapshot_blob(&bogus_bpp).is_none());
+
+        // 4. 旧版无格式尾字段的 40 字节头部截断 blob 必须被拒绝
+        assert!(decode_pan_snapshot_blob(&blob[..40]).is_none());
+    }
 }
