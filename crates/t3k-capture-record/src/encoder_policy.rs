@@ -576,8 +576,20 @@ fn parse_pci_ven_dev(matching_id: &str) -> Option<(u32, u32)> {
 #[cfg(not(feature = "full"))]
 fn parse_driver_version_str(ver: &str) -> u64 {
     let mut acc: u64 = 0;
-    for part in ver.trim().split('.').take(4) {
-        let num = part.trim().parse::<u64>().unwrap_or(0) & 0xFFFF;
+    let parts: Vec<&str> = ver.trim().split('.').take(4).collect();
+    for part in &parts {
+        let trimmed = part.trim();
+        let num = match trimmed.parse::<u64>() {
+            Ok(v) if v <= u64::from(u16::MAX) => v,
+            _ => {
+                t3k_warn!(
+                    "encoder_policy: driver version segment '{}' in '{}' is not a valid 16-bit number; treating as 0",
+                    trimmed,
+                    ver
+                );
+                0
+            }
+        };
         acc = (acc << 16) | num;
     }
     acc
@@ -1645,5 +1657,20 @@ mod tests {
             Some((0x10DE, 0x2684))
         );
         assert!(parse_driver_version_str("32.0.15.6636") > 0);
+    }
+
+    #[cfg(not(feature = "full"))]
+    #[test]
+    fn parse_driver_version_str_clamps_overlong_segments_and_recovers_from_garbage() {
+        // 合法 4 段版本: 32.0.15.6636 -> 0x0020_0000_000F_19EC
+        assert_eq!(
+            parse_driver_version_str("32.0.15.6636"),
+            0x0020_0000_000F_19EC
+        );
+        // 段值超过 16 位时必须夹紧到 0xFFFF，而非静默按位与截断（如 0x10000 -> 0x0000）
+        assert_eq!(parse_driver_version_str("1.65536.0.0"), 0x0001_FFFF_0000_0000);
+        // 畸形段（负数/空串/非数字）不得 panic，按 0 处理且不污染其余段
+        let torn = parse_driver_version_str("32.0..-1");
+        assert_eq!(torn >> 16, 0x0020_0000_0000);
     }
 }
