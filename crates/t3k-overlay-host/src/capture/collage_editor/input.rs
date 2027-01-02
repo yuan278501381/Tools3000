@@ -39,9 +39,7 @@ use crate::theme_sync::{
     DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners, handle_overlay_nc_message,
 };
 
-use super::render::{
-    CollageBtnId, bg_style_by_index, compute_canvas_transform, compute_stage_layout,
-};
+use super::render::{CollageBtnId, bg_style_by_index, compute_canvas_transform};
 use super::{
     CollageEditorWindow, CollagePendingWinClose, decode_image_file_wic,
     finalize_close_window_unlocked, finalize_copy_and_close_unlocked, render_window_surface,
@@ -426,13 +424,10 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             let _ = unsafe { ScreenToClient(hwnd, &mut cpt) };
             let fx = cpt.x as f32;
             let fy = cpt.y as f32;
-            if let Ok(g) = CollageEditorWindow::global().try_lock() {
-                let lay = compute_stage_layout(
-                    g.window_rect.width().max(320) as f32,
-                    g.window_rect.height().max(240) as f32,
-                    g.dpi_scale,
-                    &g,
-                );
+            if let Ok(mut g) = CollageEditorWindow::global().try_lock() {
+                let w = g.window_rect.width().max(320) as f32;
+                let h = g.window_rect.height().max(240) as f32;
+                let lay = g.stage_layout_cached(w, h);
                 if pt_in(lay.header_rect, fx, fy) {
                     for b in &lay.buttons {
                         if pt_in(b.rect, fx, fy) {
@@ -588,15 +583,12 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             let mut cpt = POINT { x: sx, y: sy };
             let _ = unsafe { ScreenToClient(hwnd, &mut cpt) };
             if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                let lay = compute_stage_layout(
-                    g.window_rect.width().max(320) as f32,
-                    g.window_rect.height().max(240) as f32,
-                    g.dpi_scale,
-                    &g,
-                );
+                let w = g.window_rect.width().max(320) as f32;
+                let h = g.window_rect.height().max(240) as f32;
+                let stage_rect = g.stage_layout_cached(w, h).stage_rect;
                 if apply_cursor_anchored_wheel_zoom(
                     &mut g,
-                    lay.stage_rect,
+                    stage_rect,
                     cpt.x as f32,
                     cpt.y as f32,
                     delta,
@@ -613,24 +605,23 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 .lock()
                 .ok()
                 .map(|mut g| {
-                    let lay = compute_stage_layout(
-                        g.window_rect.width().max(320) as f32,
-                        g.window_rect.height().max(240) as f32,
-                        g.dpi_scale,
-                        &g,
-                    );
-                    if pt_in(lay.stage_rect, fx, fy) {
+                    let w = g.window_rect.width().max(320) as f32;
+                    let h = g.window_rect.height().max(240) as f32;
+                    let (in_stage, in_header_empty) = {
+                        let lay = g.stage_layout_cached(w, h);
+                        (
+                            pt_in(lay.stage_rect, fx, fy),
+                            pt_in(lay.header_rect, fx, fy)
+                                && !lay.buttons.iter().any(|b| pt_in(b.rect, fx, fy)),
+                        )
+                    };
+                    if in_stage {
                         g.view_zoom = 1.0;
                         g.view_pan_x = 0.0;
                         g.view_pan_y = 0.0;
                         CollagePostLockAction::Invalidate
-                    } else if pt_in(lay.header_rect, fx, fy) {
-                        let on_btn = lay.buttons.iter().any(|b| pt_in(b.rect, fx, fy));
-                        if !on_btn {
-                            plan_button_click(&mut g, CollageBtnId::WinMax)
-                        } else {
-                            CollagePostLockAction::None
-                        }
+                    } else if in_header_empty {
+                        plan_button_click(&mut g, CollageBtnId::WinMax)
                     } else {
                         CollagePostLockAction::None
                     }
@@ -646,13 +637,10 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 .lock()
                 .ok()
                 .is_some_and(|mut g| {
-                    let lay = compute_stage_layout(
-                        g.window_rect.width().max(320) as f32,
-                        g.window_rect.height().max(240) as f32,
-                        g.dpi_scale,
-                        &g,
-                    );
-                    if pt_in(lay.stage_rect, fx, fy) {
+                    let w = g.window_rect.width().max(320) as f32;
+                    let h = g.window_rect.height().max(240) as f32;
+                    let stage_rect = g.stage_layout_cached(w, h).stage_rect;
+                    if pt_in(stage_rect, fx, fy) {
                         g.panning = true;
                         g.pan_start_x = fx;
                         g.pan_start_y = fy;
@@ -690,17 +678,18 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 .lock()
                 .ok()
                 .map(|mut g| {
-                    let lay = compute_stage_layout(
-                        g.window_rect.width().max(320) as f32,
-                        g.window_rect.height().max(240) as f32,
-                        g.dpi_scale,
-                        &g,
-                    );
-                    for b in &lay.buttons {
-                        if pt_in(b.rect, fx, fy) {
-                            g.pressed_btn = Some(b.id);
-                            return (true, true);
-                        }
+                    let w = g.window_rect.width().max(320) as f32;
+                    let h = g.window_rect.height().max(240) as f32;
+                    let (hit_btn, stage_rect) = {
+                        let lay = g.stage_layout_cached(w, h);
+                        (
+                            lay.buttons.iter().find(|b| pt_in(b.rect, fx, fy)).map(|b| b.id),
+                            lay.stage_rect,
+                        )
+                    };
+                    if let Some(bid) = hit_btn {
+                        g.pressed_btn = Some(bid);
+                        return (true, true);
                     }
 
                     if let Some(ti) = g.hover_action.tile_index
@@ -719,10 +708,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                             return (false, true);
                         }
                         if g.tiles.len() > 1 && pt_in(g.hover_action.remove_rect, fx, fy) {
-                            g.tiles.remove(ti);
-                            g.hover_tile = None;
-                            g.selected_tile = None;
-                            g.recompute_layout();
+                            let _ = g.remove_tile_at(ti);
                             return (false, true);
                         }
                         if g.options.mode == CollageLayoutMode::Freeform
@@ -731,12 +717,12 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                             g.resizing_tile = Some(ti);
                             g.selected_tile = Some(ti);
                             g.drag_orig_scale = g.tiles[ti].free_scale;
-                            g.begin_locked_freeform_interaction(lay.stage_rect, fx, fy);
+                            g.begin_locked_freeform_interaction(stage_rect, fx, fy);
                             return (true, false);
                         }
                     }
 
-                    if let Some(hit_i) = hit_test_tile(&g, lay.stage_rect, fx, fy) {
+                    if let Some(hit_i) = hit_test_tile(&g, stage_rect, fx, fy) {
                         g.selected_tile = Some(hit_i);
                         g.dragging_tile = Some(hit_i);
                         g.drag_hover_tile = Some(hit_i);
@@ -746,7 +732,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                             g.ensure_freeform_positions_initialized();
                             g.drag_orig_free_x = g.tiles[hit_i].free_x;
                             g.drag_orig_free_y = g.tiles[hit_i].free_y;
-                            g.begin_locked_freeform_interaction(lay.stage_rect, fx, fy);
+                            g.begin_locked_freeform_interaction(stage_rect, fx, fy);
                         }
                         return (true, true);
                     }
@@ -869,13 +855,10 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                         }
                         invalidate(hwnd);
                     } else {
-                        let lay = compute_stage_layout(
-                            g.window_rect.width().max(320) as f32,
-                            g.window_rect.height().max(240) as f32,
-                            g.dpi_scale,
-                            &g,
-                        );
-                        let nh = hit_test_tile(&g, lay.stage_rect, fx, fy);
+                        let w = g.window_rect.width().max(320) as f32;
+                        let h = g.window_rect.height().max(240) as f32;
+                        let stage_rect = g.stage_layout_cached(w, h).stage_rect;
+                        let nh = hit_test_tile(&g, stage_rect, fx, fy);
                         if nh != g.drag_hover_tile {
                             g.drag_hover_tile = nh;
                             invalidate(hwnd);
@@ -884,13 +867,15 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                     return LRESULT(0);
                 }
 
-                let lay = compute_stage_layout(
-                    g.window_rect.width().max(320) as f32,
-                    g.window_rect.height().max(240) as f32,
-                    g.dpi_scale,
-                    &g,
-                );
-                let next_btn = lay.buttons.iter().find(|b| pt_in(b.rect, fx, fy)).map(|b| b.id);
+                let w = g.window_rect.width().max(320) as f32;
+                let h = g.window_rect.height().max(240) as f32;
+                let (next_btn, stage_rect) = {
+                    let lay = g.stage_layout_cached(w, h);
+                    (
+                        lay.buttons.iter().find(|b| pt_in(b.rect, fx, fy)).map(|b| b.id),
+                        lay.stage_rect,
+                    )
+                };
                 let next_tile = if next_btn.is_some() {
                     None
                 } else if g.hover_action.tile_index.is_some()
@@ -901,7 +886,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 {
                     g.hover_action.tile_index
                 } else {
-                    hit_test_tile(&g, lay.stage_rect, fx, fy)
+                    hit_test_tile(&g, stage_rect, fx, fy)
                 };
                 if next_btn != g.hover_btn || next_tile != g.hover_tile {
                     g.hover_btn = next_btn;
@@ -953,19 +938,17 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 .lock()
                 .ok()
                 .map(|mut g| {
-                    let lay = compute_stage_layout(
-                        g.window_rect.width().max(320) as f32,
-                        g.window_rect.height().max(240) as f32,
-                        g.dpi_scale,
-                        &g,
-                    );
+                    let w = g.window_rect.width().max(320) as f32;
+                    let h = g.window_rect.height().max(240) as f32;
+                    let (released_btn, stage_rect) = {
+                        let lay = g.stage_layout_cached(w, h);
+                        (
+                            lay.buttons.iter().find(|b| pt_in(b.rect, fx, fy)).map(|b| b.id),
+                            lay.stage_rect,
+                        )
+                    };
                     if let Some(pressed) = g.pressed_btn.take() {
-                        let released = lay
-                            .buttons
-                            .iter()
-                            .find(|b| pt_in(b.rect, fx, fy))
-                            .map(|b| b.id);
-                        if released == Some(pressed) {
+                        if released_btn == Some(pressed) {
                             return plan_button_click(&mut g, pressed);
                         }
                         return CollagePostLockAction::Invalidate;
@@ -980,7 +963,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                             g.end_locked_freeform_interaction(true);
                         } else {
                             let dst_opt =
-                                hover_dst.or_else(|| hit_test_tile(&g, lay.stage_rect, fx, fy));
+                                hover_dst.or_else(|| hit_test_tile(&g, stage_rect, fx, fy));
                             if let Some(dst) = dst_opt {
                                 let _ = g.reorder_tile_insert(src, dst);
                             }
@@ -1034,13 +1017,8 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                         CollagePostLockAction::CopyAndClose(close_plan, img, anchor_rect)
                     } else if (vk == VK_DELETE.0 || vk == VK_BACK.0)
                         && let Some(si) = g.selected_tile
-                        && g.tiles.len() > 1
-                        && si < g.tiles.len()
+                        && g.remove_tile_at(si)
                     {
-                        g.tiles.remove(si);
-                        g.selected_tile = None;
-                        g.hover_tile = None;
-                        g.recompute_layout();
                         CollagePostLockAction::Invalidate
                     } else {
                         CollagePostLockAction::None
@@ -1202,7 +1180,7 @@ mod tests {
             let g = CollageEditorWindow::global().lock().unwrap();
             assert!(g.visible && g.hwnd_raw != 0);
             let h = HWND(g.hwnd_raw as *mut c_void);
-            let lay = compute_stage_layout(
+            let lay = super::super::render::compute_stage_layout(
                 g.window_rect.width().max(320) as f32,
                 g.window_rect.height().max(240) as f32,
                 g.dpi_scale,

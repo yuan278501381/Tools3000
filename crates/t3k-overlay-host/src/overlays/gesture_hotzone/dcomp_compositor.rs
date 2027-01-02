@@ -47,6 +47,7 @@ use crate::overlays::gesture_hotzone::trail_render::{
     StandaloneToastIcon, compute_screen_record_banner_center, draw_hud_card_v1725,
     draw_screen_record_banner_v1725, draw_standalone_toast_v1725, draw_trail_geometry_v1725,
     measure_banner_card_box_size, measure_result_card_box_size, measure_standalone_toast_box_size,
+    resolve_standalone_toast_hud_position,
 };
 use crate::overlays::shared_ui::overlay_text_format;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
@@ -833,7 +834,7 @@ impl DCompCompositorState {
             compute_screen_record_banner_center(work_rect, scale)
         } else {
             let effective_pos = if standalone_mode {
-                GestureHudPosition::Center
+                resolve_standalone_toast_hud_position(hud_pos)
             } else {
                 hud_pos
             };

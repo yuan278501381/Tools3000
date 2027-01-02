@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use t3k_gesture::{
-    DEFAULT_PULSE_FADE_MS, DEFAULT_PULSE_HOLD_MS, GestureHudPosition, ScreenRect, TrackPoint,
+    DEFAULT_PULSE_FADE_MS, DEFAULT_PULSE_HOLD_MS, ScreenRect, TrackPoint,
     compute_fullscreen_avoidance_span, compute_gesture_hud_center, gesture_fade_alpha,
     gesture_fade_should_finish, gesture_should_interpolate_cursor_tip,
     gesture_success_pulse_intensity, is_gesture_speechless_marker,
@@ -78,7 +78,7 @@ use crate::overlays::gesture_hotzone::stroke_state::{
 use crate::overlays::gesture_hotzone::trail_render::{
     GestureTrailVisualStyle, StandaloneToastIcon, compute_screen_record_banner_center,
     draw_hud_card_v1725, draw_screen_record_banner_v1725, draw_standalone_toast_v1725,
-    draw_trail_geometry_v1725, resolve_trail_rgb,
+    draw_trail_geometry_v1725, resolve_standalone_toast_hud_position, resolve_trail_rgb,
 };
 use crate::render::d2d::SharedGraphics;
 use crate::surface_host::{mark_layered_window_visible, mark_window_hidden};
@@ -892,6 +892,7 @@ fn run_gesture_render_thread(
                     visible_flag: &AtomicBool,
                     banner_active_flag: &AtomicBool| {
         st.is_drawing = false;
+        st.drawing_epoch = 0;
         st.is_fading = false;
         st.fade_clock_started = false;
         st.post_pulse_baked = false;
@@ -979,16 +980,22 @@ fn run_gesture_render_thread(
                     recognized,
                     style_override,
                 } => {
-                    if epoch != 0
-                        && ((st.active_epoch != 0 && epoch < st.active_epoch)
-                            || epoch <= st.ended_epoch)
-                    {
+                    if !st.should_accept_begin(epoch) {
+                        t3k_warn!(
+                            "手势渲染丢弃过时 Begin 指令: epoch={} active_epoch={} ended_epoch={}",
+                            epoch,
+                            st.active_epoch,
+                            st.ended_epoch
+                        );
                         continue;
                     }
                     if let Some(ov) = style_override {
                         st.style = ov;
                     }
-                    st.active_epoch = epoch.max(st.active_epoch);
+                    if epoch != 0 {
+                        st.active_epoch = epoch.max(st.active_epoch);
+                    }
+                    st.drawing_epoch = epoch;
                     st.is_drawing = true;
                     st.is_fading = false;
                     st.fade_clock_started = false;
@@ -1021,13 +1028,7 @@ fn run_gesture_render_thread(
                     recognized,
                     cancelled,
                 } => {
-                    if !st.is_drawing {
-                        continue;
-                    }
-                    if epoch != 0
-                        && ((st.active_epoch != 0 && epoch < st.active_epoch)
-                            || epoch <= st.ended_epoch)
-                    {
+                    if !st.should_accept_points(epoch) {
                         continue;
                     }
                     st.last_point_ms = now_ms;
@@ -1058,13 +1059,15 @@ fn run_gesture_render_thread(
                     cancelled,
                     fade_enabled,
                 } => {
-                    if epoch != 0 && st.active_epoch != 0 && epoch < st.active_epoch {
+                    if !st.should_accept_end(epoch) {
                         continue;
                     }
                     if epoch != 0 {
+                        st.active_epoch = st.active_epoch.max(epoch);
                         st.ended_epoch = st.ended_epoch.max(epoch);
                     }
                     st.is_drawing = false;
+                    st.drawing_epoch = 0;
                     let trimmed = hud_label.trim();
                     let is_exc = is_gesture_speechless_marker(trimmed);
                     st.excessive = is_exc;
@@ -1107,6 +1110,7 @@ fn run_gesture_render_thread(
                 GestureRenderCmd::HideImmediate { epoch } => {
                     if epoch == 0 || epoch >= st.active_epoch {
                         if epoch != 0 {
+                            st.active_epoch = st.active_epoch.max(epoch);
                             st.ended_epoch = st.ended_epoch.max(epoch);
                         }
                         hide_all(
@@ -1126,8 +1130,9 @@ fn run_gesture_render_thread(
                     cv.notify_all();
                 }
                 GestureRenderCmd::Cancel { epoch } => {
-                    if epoch == 0 || epoch >= st.active_epoch {
+                    if st.should_accept_cancel(epoch) {
                         if epoch != 0 {
+                            st.active_epoch = st.active_epoch.max(epoch);
                             st.ended_epoch = st.ended_epoch.max(epoch);
                         }
                         hide_all(
@@ -1213,7 +1218,7 @@ fn run_gesture_render_thread(
             shm_consumer = GestureTrailShmConsumer::try_attach_from_ipc();
         }
         if let Some(ref shm) = shm_consumer {
-            let drained = shm.drain_for_epoch(st.active_epoch, &mut shm_pts_buf);
+            let drained = shm.drain_for_epoch(st.drawing_epoch, &mut shm_pts_buf);
             if drained > 0 && st.is_drawing && !st.is_fading {
                 st.last_point_ms = now_ms;
                 if append_dedup_points(&mut st.points, &shm_pts_buf) {
@@ -1653,7 +1658,12 @@ fn run_gesture_render_thread(
                     presented = true;
                 }
             } else {
-                // 设备丢失，清空并回退 GDI
+                // 设备丢失或单帧渲染失败，记录诊断并清空回退 GDI
+                t3k_warn!(
+                    "手势 DComp 轨迹帧渲染失败，重置合成器并平滑回退 GDI 分层渲染 (epoch={}, points={})",
+                    st.active_epoch,
+                    st.points.len()
+                );
                 deferred.release();
                 compositor = None;
                 last_comp_fail = Some(Instant::now());
@@ -1767,7 +1777,7 @@ fn render_layered_fallback_frame(
         compute_screen_record_banner_center(work_rect, dpi_scale)
     } else {
         let effective_pos = if standalone_mode {
-            GestureHudPosition::Center
+            resolve_standalone_toast_hud_position(st.style.hud_position)
         } else {
             st.style.hud_position
         };

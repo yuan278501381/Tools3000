@@ -124,6 +124,15 @@ pub fn clamp_standalone_toast_fade_ms(fade_out_ms: u32) -> u32 {
     }
 }
 
+/// 独立实时 OSD（调亮度、调音量、静音、窗口置顶、暂停手势等）锚定位置单一事实源：
+/// 1:1 对齐 `v1.7.25` 屏幕正下方工作区 82% 黄金位，水平居中且永不遮挡屏幕中央视线焦点。
+#[inline]
+pub const fn resolve_standalone_toast_hud_position(
+    _user_hud_pos: GestureHudPosition,
+) -> GestureHudPosition {
+    GestureHudPosition::Bottom
+}
+
 /// 计算全屏手势录制顶部引导横幅中心坐标（1:1 对齐 `GestureTrailOverlay.cpp:3162-3165`）。
 #[inline]
 pub fn compute_screen_record_banner_center(work_rect: ScreenRect, ui_scale: f32) -> TrackPoint {
@@ -945,7 +954,7 @@ pub fn draw_screen_record_banner_v1725(
     }
 }
 
-/// 1:1 复刻独立居中实时 OSD（用于亮度/应用音量/录制捕获提示，支持文本 + 纯矢量图标 + 淡出）。
+/// 1:1 复刻独立底部实时 OSD（用于亮度/应用音量/录制捕获提示，支持文本 + 纯矢量图标 + 淡出）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_standalone_toast_v1725(
     gfx: &SharedGraphics,

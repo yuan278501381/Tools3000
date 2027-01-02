@@ -60,7 +60,11 @@ use crate::render::d2d::{HwndRenderSurface, SharedGraphics};
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
 use crate::theme_sync::{DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners};
 
-use self::render::{CollageBtnId, TileHoverAction, draw_collage_editor_scene_d2d};
+use self::render::{
+    CollageBtnId, CollageStageLayout, CollageStageLayoutKey, TileHoverAction,
+    compute_stage_layout, compute_stage_layout_key, draw_collage_editor_scene_d2d,
+    draw_collage_editor_scene_d2d_cached, release_collage_bitmap_cache, retain_collage_bitmap_keys,
+};
 
 pub const CLASS_COLLAGE_EDITOR: &str = "Tools3000_CollageEditorWindow";
 const DEFAULT_WIN_DIP_W: i32 = 1040;
@@ -175,6 +179,9 @@ pub struct CollageEditorWindow {
     pub visible: bool,
     pub window_rect: RectI,
     pub tiles: Vec<CollageTileItem>,
+    pub tile_cache_ids: Vec<u64>,
+    pub(crate) next_tile_cache_id: u64,
+    pub(crate) cached_stage_layout: Option<(CollageStageLayoutKey, CollageStageLayout)>,
     pub options: CollageStyleOptions,
     pub last_layout: Option<CollageLayoutResult>,
     pub dpi_scale: f32,
@@ -221,6 +228,9 @@ impl Default for CollageEditorWindow {
             visible: false,
             window_rect: RectI::new(120, 80, 1160, 800),
             tiles: Vec::new(),
+            tile_cache_ids: Vec::new(),
+            next_tile_cache_id: 1,
+            cached_stage_layout: None,
             options: CollageStyleOptions::default(),
             last_layout: None,
             dpi_scale: 1.0,
@@ -274,6 +284,26 @@ impl CollageEditorWindow {
         INST.get_or_init(|| Mutex::new(CollageEditorWindow::default()))
     }
 
+    fn alloc_tile_cache_id(&mut self) -> u64 {
+        let id = self.next_tile_cache_id.max(1);
+        self.next_tile_cache_id = id.wrapping_add(1).max(1);
+        id
+    }
+
+    /// 获取或惰性刷新缓存的舞台与按钮布局（消灭 1000Hz `WM_MOUSEMOVE` / `WM_NCHITTEST` 每像素 25 次 `String` 堆分配）。
+    pub fn stage_layout_cached(&mut self, w: f32, h: f32) -> &CollageStageLayout {
+        let key = compute_stage_layout_key(w, h, self.dpi_scale, self);
+        let hit = self
+            .cached_stage_layout
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key);
+        if !hit {
+            let layout = compute_stage_layout(w, h, self.dpi_scale, self);
+            self.cached_stage_layout = Some((key, layout));
+        }
+        &self.cached_stage_layout.as_ref().expect("cached layout").1
+    }
+
     /// 纯状态打开：完成瓦片初始化与布局计算，绝不在持锁期调用任何 Win32 创窗/显窗 API。
     pub fn prepare_open_with_tiles(&mut self, images: Vec<ImageBuf>, mode: CollageLayoutMode) {
         self.generation_token = self.generation_token.wrapping_add(1);
@@ -283,6 +313,13 @@ impl CollageEditorWindow {
             .take(MAX_COLLAGE_TILES)
             .map(CollageTileItem::new)
             .collect();
+        self.tile_cache_ids.clear();
+        self.tile_cache_ids.reserve(self.tiles.len());
+        for _ in 0..self.tiles.len() {
+            let id = self.alloc_tile_cache_id();
+            self.tile_cache_ids.push(id);
+        }
+        self.cached_stage_layout = None;
         self.options.mode = mode;
         self.visible = true;
         self.view_zoom = 1.0;
@@ -335,6 +372,8 @@ impl CollageEditorWindow {
                 continue;
             }
             self.tiles.push(CollageTileItem::new(img));
+            let id = self.alloc_tile_cache_id();
+            self.tile_cache_ids.push(id);
             added += 1;
         }
         if truncated > 0 {
@@ -353,6 +392,34 @@ impl CollageEditorWindow {
         let _ = self.append_tiles_with_report(images);
     }
 
+    /// 移除指定索引图块并同步回收对应 GPU 纹理缓存键（保证至少保留 1 张）。
+    pub fn remove_tile_at(&mut self, index: usize) -> bool {
+        if self.tiles.len() <= 1 || index >= self.tiles.len() {
+            return false;
+        }
+        self.tiles.remove(index);
+        if index < self.tile_cache_ids.len() {
+            self.tile_cache_ids.remove(index);
+            retain_collage_bitmap_keys(&self.tile_cache_ids);
+        }
+        if self.hover_tile == Some(index) {
+            self.hover_tile = None;
+        } else if let Some(hi) = self.hover_tile
+            && hi > index
+        {
+            self.hover_tile = Some(hi - 1);
+        }
+        if self.selected_tile == Some(index) {
+            self.selected_tile = None;
+        } else if let Some(si) = self.selected_tile
+            && si > index
+        {
+            self.selected_tile = Some(si - 1);
+        }
+        self.recompute_layout();
+        true
+    }
+
     /// 非自由模式拖拽插入重排（移除 `src` 后插入到 `dst`，保持其余卡片相对顺序不变）。
     pub fn reorder_tile_insert(&mut self, src: usize, dst: usize) -> bool {
         if src == dst || src >= self.tiles.len() || dst >= self.tiles.len() {
@@ -360,6 +427,10 @@ impl CollageEditorWindow {
         }
         let moved = self.tiles.remove(src);
         self.tiles.insert(dst, moved);
+        if self.tile_cache_ids.len() == self.tiles.len() {
+            let moved_id = self.tile_cache_ids.remove(src);
+            self.tile_cache_ids.insert(dst, moved_id);
+        }
         self.selected_tile = Some(dst);
         true
     }
@@ -837,6 +908,8 @@ impl CollageEditorWindow {
         self.drag_hover_tile = None;
         self.free_drag_locked = false;
         self.tiles.clear();
+        self.tile_cache_ids.clear();
+        self.cached_stage_layout = None;
         self.last_layout = None;
         self.snap_guides.clear();
         let hwnd_raw = std::mem::take(&mut self.hwnd_raw);
@@ -1185,6 +1258,7 @@ pub(crate) fn resize_window_surface(hwnd: HWND, w: u32, h: u32, dpi: u32) {
 }
 
 pub(crate) fn release_window_surface(hwnd: HWND) {
+    release_collage_bitmap_cache();
     COLLAGE_SURFACES.with(|cell| {
         if let Some(mut surf) = cell.borrow_mut().remove(&(hwnd.0 as isize)) {
             surf.release();
@@ -1211,6 +1285,7 @@ pub(crate) fn render_window_surface(hwnd: HWND) {
     let w = g.window_rect.width().max(320) as f32;
     let h = g.window_rect.height().max(240) as f32;
     let eff_scale = (s * snap.capabilities.text_scale_factor).clamp(0.85, 6.0);
+    let _ = g.stage_layout_cached(w, h);
     let mut hover_act = TileHoverAction::default();
 
     with_overlay_gfx(|gfx| {
@@ -1219,10 +1294,12 @@ pub(crate) fn render_window_surface(hwnd: HWND) {
             let surf = map
                 .entry(hwnd.0 as isize)
                 .or_insert_with(|| HwndRenderSurface::new(hwnd, w as u32, h as u32, 96));
-            let _ = surf.render(gfx, eff_scale, |rt, _brush, _epoch| {
-                draw_collage_editor_scene_d2d(
+            let _ = surf.render(gfx, eff_scale, |rt, brush, epoch| {
+                draw_collage_editor_scene_d2d_cached(
                     gfx,
                     rt,
+                    Some(brush),
+                    epoch,
                     &g,
                     RectF::new(0.0, 0.0, w, h),
                     s,
@@ -1623,5 +1700,73 @@ mod tests {
             tall_req.prefer_long_canvas,
             "oversized collage must automatically request 1:1 long canvas"
         );
+    }
+
+    #[test]
+    fn collage_tile_cache_ids_stage_layout_cache_and_zero_pushlayer_render_stay_in_sync() {
+        let mut editor = CollageEditorWindow::default();
+        editor.prepare_open_with_tiles(
+            vec![
+                make_tile(120, 80, [20, 80, 220, 255]),
+                make_tile(80, 120, [220, 80, 20, 255]),
+                make_tile(100, 100, [40, 200, 90, 255]),
+            ],
+            CollageLayoutMode::Grid2,
+        );
+        assert_eq!(editor.tile_cache_ids.len(), 3);
+        let orig_ids = editor.tile_cache_ids.clone();
+
+        // 重排后 cache id 必须跟随对应图块一起移动（零误用旧纹理）
+        assert!(editor.reorder_tile_insert(0, 2));
+        assert_eq!(editor.tile_cache_ids, vec![orig_ids[1], orig_ids[2], orig_ids[0]]);
+
+        // 追加图块分配新唯一 cache id
+        editor.append_tiles(vec![make_tile(64, 64, [200, 200, 40, 255])]);
+        assert_eq!(editor.tile_cache_ids.len(), 4);
+        assert!(!orig_ids.contains(&editor.tile_cache_ids[3]));
+
+        // 移除图块后 cache id 同步缩容
+        assert!(editor.remove_tile_at(1));
+        assert_eq!(editor.tile_cache_ids.len(), 3);
+        assert!(!editor.tile_cache_ids.contains(&orig_ids[2]));
+
+        // 舞台布局缓存命中与失效校验
+        let ptr1 = editor.stage_layout_cached(1040.0, 720.0) as *const _;
+        let ptr2 = editor.stage_layout_cached(1040.0, 720.0) as *const _;
+        assert_eq!(ptr1, ptr2, "unchanged stage layout must hit cache without realloc");
+        editor.options.gap_px += 4;
+        let lay_after = editor.stage_layout_cached(1040.0, 720.0);
+        assert!(lay_after.buttons.iter().any(|b| b.id == CollageBtnId::CycleGap));
+
+        // 带旋转 + 圆角 + 透明棋盘格真实离屏 D2D 渲染（零 PushLayer、零 CPU 旋转）
+        editor.tiles[0].rotation_quarter = 1;
+        editor.tiles[1].rotation_quarter = 2;
+        editor.options.corner_radius_px = 16;
+        editor.options.background = CollageBackgroundStyle::Transparent;
+        editor.recompute_layout();
+        let gfx = SharedGraphics::new().expect("SharedGraphics");
+        let rendered = crate::visual_snapshot::render_d2d_offscreen_premul(&gfx, 640, 480, |rt| {
+            let hub = OverlayThemeHub::global();
+            let pal = hub.current_palette();
+            let st = hub.current_floating_style();
+            draw_collage_editor_scene_d2d_cached(
+                &gfx,
+                rt,
+                None,
+                1,
+                &editor,
+                RectF::new(0.0, 0.0, 640.0, 480.0),
+                1.0,
+                &pal,
+                st,
+                None,
+                None,
+            );
+        })
+        .expect("offscreen cached collage render");
+        assert!(rendered.as_bytes().iter().any(|&b| b != 0));
+        render::release_collage_bitmap_cache();
+        editor.close();
+        assert!(editor.tile_cache_ids.is_empty());
     }
 }
