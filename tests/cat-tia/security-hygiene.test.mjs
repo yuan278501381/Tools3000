@@ -158,6 +158,24 @@ test('3. Rule-S3: 校验 .github/secret_scanning.yml 契约并拦截未授权私
       'utf8'
     );
     assert.deepEqual(auditRuleS3SecurityConfigAndKeyFiles(tmp), []);
+
+    // 未锁死 40 位 SHA 的第三方 GitHub Action 必须被 Rule-S3 拦截；锁死 40 位 SHA 与本地 Composite Action 合法放行
+    fs.mkdirSync(path.join(tmp, '.github', 'workflows'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, '.github', 'workflows', 'sample.yml'),
+      [
+        'jobs:',
+        '  test:',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '      - uses: ./.github/actions/setup-node-and-gates',
+        '      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4',
+      ].join('\n'),
+      'utf8'
+    );
+    const unpinnedRes = auditRuleS3SecurityConfigAndKeyFiles(tmp);
+    assert.equal(unpinnedRes.length, 1);
+    assert.ok(unpinnedRes[0].message.includes('actions/checkout@v4'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

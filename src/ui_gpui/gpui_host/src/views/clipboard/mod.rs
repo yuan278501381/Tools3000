@@ -1543,13 +1543,20 @@ mod tests {
         assert!(win32_src.contains("should_activate_on_mouse_activate"));
         assert!(win32_src.contains("promote_clipboard_foreground_and_keyboard_focus"));
         assert!(header_src.contains("focus_search_input_on_pointer_down"));
-        // 10. 原生 Win32 非客户区 8 向缩放防回归：严禁复燃前端假热区 div，必须复用通用层缩放壳并零 SWP_FRAMECHANGED 摘除无焦态
+        // 10. 原生 Win32 非客户区 8 向缩放 + 通用层无焦指针直拖 + 256 桶分片拖放防回归：
+        // 严禁复燃前端假热区 div，严禁在 native_drag.rs 退化回扁平 blobs_dir.join(...)，右侧详情预览图必须可起拖
         assert!(!overlays_src.contains("clip-rz-"));
         assert!(win32_src.contains("WM_NCHITTEST"));
         assert!(win32_src.contains("WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK"));
-        assert!(win32_src.contains("hit_test_8way_with_corner"));
+        assert!(win32_src.contains("hit_test_8way_with_top_edge"));
+        assert!(win32_src.contains("NoActivateDragSession"));
         assert!(win32_src.contains("strip_no_activate_style_in_place"));
         assert!(win32_src.contains("emit_host(\"sizeMoveEnd\""));
+        let native_drag_src = include_str!("native_drag.rs");
+        assert!(native_drag_src.contains("resolve_media_blob_path"));
+        assert!(!native_drag_src.contains("blobs_dir.join("));
+        let detail_src = include_str!("detail_pane.rs");
+        assert!(detail_src.contains("this.pending_card_drag = Some(PendingCardDrag"));
         assert!(include_str!("mod.rs").contains("resolve_split_pane_layout"));
     }
 

@@ -9,12 +9,13 @@
 //! - 基于 `stitched_revision` 的缩略图纹理缓存（无增量变化时 0 CPU 重缩放）；
 //! - 所在显示器工作区停靠 + `WM_CAPTURECHANGED` 清理 + `SC_KEYMENU`/`SC_CONTEXTHELP`/`WM_HELP` 拦截。
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 
 use t3k_capture_scroll::PAN_DEFAULT_BUDGET_BYTES;
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, RectF, RectI, ThemePalette,
-    draw_glass_panel,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, RectF, RectI, SharedGpuContext,
+    ThemePalette, draw_glass_panel,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1RenderTarget};
@@ -34,14 +35,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_numerics::Vector2;
 
+use crate::dcomp_surface::{
+    OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_glass_window,
+};
 use crate::native_win::{
     TextDrawOptions, apply_display_affinity, color_to_d2d, draw_image_buf_d2d,
-    draw_themed_text_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_glass_d2d_window,
+    draw_themed_text_d2d, draw_themed_text_with_options_d2d, hide_native_window,
+    make_backdrop_query, now_epoch_ms,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::bitmap_cache::{D2dBitmapCache, compute_image_buf_cache_key};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+use crate::render::frame_pacer::coalesce_pending_mouse_moves;
 use crate::theme_sync::OverlayThemeHub;
+
+thread_local! {
+    static DOCK_BITMAP_CACHE: RefCell<D2dBitmapCache> =
+        RefCell::new(D2dBitmapCache::new(4, 16 * 1024 * 1024));
+}
+
+/// 释放长截图预览胶片舱缩略图 GPU 纹理缓存（冷路径关闭/退场联动调用）。
+pub fn release_dock_bitmap_cache() {
+    DOCK_BITMAP_CACHE.with(|c| c.borrow_mut().clear());
+}
 
 use super::auto_scroll::{ScrollViewportRadar, query_work_area_for_rect};
 use super::editor_overlay::{MIN_CROP_DIMENSION_PX, clamp_scroll_crop_range};
@@ -786,7 +802,16 @@ fn draw_scroll_dock_scene_d2d_ex(
         );
     }
     if let Some(img) = preview_img {
-        draw_image_buf_d2d(rt, img, img_rc, 1.0);
+        let drawn = DOCK_BITMAP_CACHE.with(|cache| {
+            let epoch = SharedGpuContext::global().device_generation();
+            let key = compute_image_buf_cache_key(img);
+            cache
+                .borrow_mut()
+                .draw_image_cached(rt, epoch, key, img, img_rc, 0.0, 0, 1.0)
+        });
+        if !drawn {
+            draw_image_buf_d2d(rt, img, img_rc, 1.0);
+        }
     }
 
     // 裁剪暗幕遮罩
@@ -1018,15 +1043,11 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         ScrollOverlayMode::PanCanvas2D => 2,
     };
     ov.dock_orientation = orient;
-    let (full_w, full_h, est_bytes) = ov
-        .cached_stitched_full
-        .as_ref()
-        .map(|i| (i.width() as i32, i.height() as i32, i.as_bytes().len()))
-        .unwrap_or((
-            ov.capture_frame_rect.width().max(1),
-            ov.capture_frame_rect.height().max(1),
-            0,
-        ));
+    let (full_w, full_h) = ov.stitched_dimensions().unwrap_or((
+        ov.capture_frame_rect.width().max(1),
+        ov.capture_frame_rect.height().max(1),
+    ));
+    let est_bytes = ov.stitched_estimated_bytes();
 
     let work = query_work_area_for_rect(ov.capture_frame_rect);
     let (dw, dh) = compute_dock_target_size(full_w, full_h, work, s, orient);
@@ -1042,7 +1063,7 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     ov.thumbnail_rect = dock_rect;
 
     let was_created = ov.dock_hwnd_raw == 0;
-    let dock_hwnd = ensure_layered_popup_window(
+    let dock_hwnd = ensure_dcomp_popup_window(
         &mut ov.dock_hwnd_raw,
         CLASS_SCROLL_DOCK,
         "Tools3000 Scroll Dock",
@@ -1079,17 +1100,22 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     ov.dock_scroll_y = layout.clamped_scroll_y;
     ov.dock_layout = layout.clone();
 
-    // 基于 `stitched_revision` 缓存缩放缩略图，避免普通拖拽/悬停/滚卷每帧整图重缩放
+    // 基于 `stitched_revision` 缓存缩略图：`Vertical1D` 走 O(dst_w*dst_h) 跨段直采，彻底消除每步整图重建与全图重缩放
     let tw = (layout.image_rect.width().round() as u32).clamp(32, 640);
     let th = (layout.image_rect.height().round() as u32).clamp(32, 1600);
     if ov.dock_thumb_cache.is_none()
         || ov.dock_thumb_cache_rev != ov.stitched_revision
         || ov.dock_thumb_cache_size != (tw, th)
     {
-        ov.dock_thumb_cache = ov
-            .cached_stitched_full
-            .as_ref()
-            .and_then(|img| t3k_capture_scroll::resize_image_high_quality(img, tw, th));
+        ov.dock_thumb_cache = if ov.mode == ScrollOverlayMode::Vertical1D
+            && ov.vertical_session.stitched_dimensions().is_some()
+        {
+            ov.vertical_session.build_preview_thumbnail(tw, th)
+        } else {
+            ov.cached_stitched_full
+                .as_ref()
+                .and_then(|img| t3k_capture_scroll::resize_image_high_quality(img, tw, th))
+        };
         ov.dock_thumb_cache_rev = ov.stitched_revision;
         ov.dock_thumb_cache_size = (tw, th);
     }
@@ -1106,13 +1132,15 @@ pub fn render_dock_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
 
     let snap = OverlayThemeHub::global().snapshot();
     let bq = make_backdrop_query(dock_rect, &snap);
-    present_layered_glass_d2d_window(
+    present_dcomp_or_layered_glass_window(
+        OverlaySurfaceTier::DynamicSwapChain,
         "scroll_capture_dock",
         dock_hwnd,
         dock_rect,
         12,
         250,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             draw_scroll_dock_scene_d2d_ex(
@@ -1162,11 +1190,7 @@ pub fn stop_dock_auto_scroll_timer(ov: &mut ScrollCaptureOverlay) {
 }
 
 fn apply_dock_crop_at_virtual(ov: &mut ScrollCaptureOverlay, vx: f32, vy: f32) {
-    let Some((fw, fh)) = ov
-        .cached_stitched_full
-        .as_ref()
-        .map(|i| (i.width() as i32, i.height() as i32))
-    else {
+    let Some((fw, fh)) = ov.stitched_dimensions() else {
         return;
     };
     let eff_bot = ov.effective_bottom(fh);
@@ -1276,11 +1300,7 @@ fn handle_dock_auto_scroll_tick(ov: &mut ScrollCaptureOverlay) {
 }
 
 fn execute_dock_action(ov: &mut ScrollCaptureOverlay, target: ScrollDockHitTarget) {
-    let (fw, fh) = ov
-        .cached_stitched_full
-        .as_ref()
-        .map(|i| (i.width() as i32, i.height() as i32))
-        .unwrap_or((1, 1));
+    let (fw, fh) = ov.stitched_dimensions().unwrap_or((1, 1));
     match target {
         ScrollDockHitTarget::UndoSegment => {
             let _ = ov.undo_last_segment();
@@ -1320,11 +1340,7 @@ pub fn nudge_active_crop_edge(ov: &mut ScrollCaptureOverlay, vk: u16, shift: boo
     if ov.active_crop_edge == 0 {
         return false;
     }
-    let Some((fw, fh)) = ov
-        .cached_stitched_full
-        .as_ref()
-        .map(|i| (i.width() as i32, i.height() as i32))
-    else {
+    let Some((fw, fh)) = ov.stitched_dimensions() else {
         return false;
     };
     let step = if shift { 10 } else { 1 };
@@ -1501,6 +1517,7 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let (_, lparam) = coalesce_pending_mouse_moves(hwnd, wparam, lparam, 32);
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             unsafe {

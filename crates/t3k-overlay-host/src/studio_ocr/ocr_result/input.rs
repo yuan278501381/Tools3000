@@ -442,6 +442,12 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let (_latest_w, latest_l) = crate::render::frame_pacer::coalesce_pending_mouse_moves(
+                hwnd,
+                wparam,
+                lparam,
+                crate::render::frame_pacer::DEFAULT_MAX_MOUSEMOVE_COALESCE,
+            );
             TRACKING_MOUSE_LEAVE.with(|t| {
                 if !*t.borrow() {
                     let mut tme = TRACKMOUSEEVENT {
@@ -455,8 +461,8 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
                     }
                 }
             });
-            let x = signed_x_lparam(lparam) as f32;
-            let y = signed_y_lparam(lparam) as f32;
+            let x = signed_x_lparam(latest_l) as f32;
+            let y = signed_y_lparam(latest_l) as f32;
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
                 handle_mouse_move(&mut win, x, y);
             }

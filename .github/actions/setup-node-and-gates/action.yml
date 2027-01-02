@@ -1,0 +1,21 @@
+name: 'Setup Node.js 22 & Run 17 Static Quality Gates'
+description: 'Reusable composite action: sets up Node 22, verifies VERSION SSOT, and runs all 17 concurrent static quality gates.'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js 22
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '22'
+
+    - name: Verify version single source of truth
+      shell: pwsh
+      run: pwsh -NoProfile -File ./scripts/verify-version.ps1
+
+    - name: Run all 17 concurrent static quality gates
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        node scripts/gates/run-static-gates.mjs
+        if ($LASTEXITCODE -ne 0) { throw "Static quality gates failed (exit=$LASTEXITCODE)" }

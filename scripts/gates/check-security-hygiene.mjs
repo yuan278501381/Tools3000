@@ -17,9 +17,10 @@
  *      - 支持同作用域单跳 `let x = "literal";` 本地变量传播追踪，连同 `concat!(...)` 宏展开亦一并拦截；
  *      - 生产代码须来自 DPAPI/环境变量/随机熵，已知答案测试向量须走合成材料构造器或外置测试夹具。
  *
- *   3. [Rule-S3-SecurityConfigAndKeyFiles] 安全边界配置与私钥文件自洽守卫：
+ *   3. [Rule-S3-SecurityConfigAndKeyFiles] 安全边界配置、私钥文件与 CI 供应链 SHA 锁定守卫：
  *      - 校验 .github/secret_scanning.yml 存在且保持 16 语种词典排除契约；
- *      - 拦截仓库中未经授权提交的 .pem / .key / .p12 / .pfx 私钥文件。
+ *      - 拦截仓库中未经授权提交的 .pem / .key / .p12 / .pfx 私钥文件；
+ *      - 校验 .github/workflows/ 与 .github/actions/ 中所有第三方 GitHub Action `uses:` 均锁死 40 位 Commit SHA（防标签投毒）。
  */
 
 import fs from 'node:fs';
@@ -722,6 +723,41 @@ export function auditRuleS3SecurityConfigAndKeyFiles(repoRoot) {
         line: 1,
         message: `${rel} [Rule-S3] 禁止在仓库受控目录提交私钥/证书归档文件 (${path.extname(kf)})。`,
       });
+    }
+  }
+
+  // 校验所有 GitHub Workflows 与 Composite Actions 中的第三方 uses: 均锁死 40 位完整 Commit SHA
+  const ghYamlDirs = [
+    path.join(repoRoot, '.github', 'workflows'),
+    path.join(repoRoot, '.github', 'actions'),
+  ];
+  const usesLineRe = /^\s*(?:-\s*)?uses:\s*['"]?([^\s'"#]+)['"]?/;
+  const pinnedShaRe = /@[0-9a-f]{40}$/i;
+  for (const dir of ghYamlDirs) {
+    const ymlFiles = walkFiles(dir, (_full, name) => {
+      const ext = path.extname(name).toLowerCase();
+      return ext === '.yml' || ext === '.yaml';
+    });
+    for (const yf of ymlFiles) {
+      const rel = toRelPosix(repoRoot, yf);
+      const lines = fs.readFileSync(yf, 'utf8').split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (line.trimStart().startsWith('#')) continue;
+        const m = usesLineRe.exec(line);
+        if (!m) continue;
+        const target = m[1];
+        // 允许仓库内局部 Composite Action (`./.github/actions/...`) 或 Docker 显式 digest
+        if (target.startsWith('./') || target.startsWith('docker://')) continue;
+        if (!pinnedShaRe.test(target)) {
+          violations.push({
+            rule: 'Rule-S3-SecurityConfigAndKeyFiles',
+            file: rel,
+            line: i + 1,
+            message: `${rel}:${i + 1} [Rule-S3] 第三方 GitHub Action "${target}" 必须锁死 40 位完整 Commit SHA（严禁使用可变 Tag 如 @v4，防供应链标签投毒）。`,
+          });
+        }
+      }
     }
   }
 

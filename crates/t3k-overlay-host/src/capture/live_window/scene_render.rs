@@ -56,6 +56,7 @@ use crate::native_win::{
     draw_themed_text_with_options_d2d, now_epoch_ms, rect_f_to_d2d,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::bitmap_cache::{D2dBitmapCache, compute_image_buf_cache_key};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
 /// 工具栏布局脏签名缓存（对标 `main` `toolbarLayoutValid`：选区/模式/工具/属性/语言/避让未变时 0 重算布局）。
@@ -69,6 +70,12 @@ struct ToolbarLayoutCacheEntry {
 
 thread_local! {
     static TOOLBAR_LAYOUT_CACHE: RefCell<Option<ToolbarLayoutCacheEntry>> = const { RefCell::new(None) };
+    static MODELESS_BASE_BITMAP_CACHE: RefCell<D2dBitmapCache> = RefCell::new(D2dBitmapCache::default());
+}
+
+/// 清空非模态独立标注（拼图/长图/贴图/重标注）GPU 瓦片底图与棋盘格缓存，在关闭会话冷路径归还显存。
+pub fn clear_modeless_base_bitmap_cache() {
+    MODELESS_BASE_BITMAP_CACHE.with(|c| c.borrow_mut().clear());
 }
 
 static TOOLBAR_LAYOUT_SOLVE_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -479,8 +486,47 @@ pub fn draw_capture_scene_full_d2d(
             0.0
         };
 
+        let scroll_shift_y = if input.modeless && extras.is_long_canvas {
+            -(extras.long_canvas_scroll_y.round() as i32)
+        } else {
+            0
+        };
+        let editing_text_id = input.inline_text_edit.map(|ie| ie.element_id);
+        let shifted_elements: Vec<MarkupElement> = input
+            .elements
+            .iter()
+            .map(|e| {
+                let mut copy = e.clone();
+                if input.modeless {
+                    copy.translate(-s.left, -s.top + scroll_shift_y);
+                } else {
+                    copy.translate(-input.bounds.left, -input.bounds.top);
+                }
+                copy
+            })
+            .collect();
+        let visible_elements: Vec<MarkupElement> = shifted_elements
+            .iter()
+            .filter(|e| Some(e.id) != editing_text_id)
+            .cloned()
+            .collect();
+
+        // 仅当可见标注中确实包含读取底图像素的滤镜图元（马赛克/模糊/放大镜/智能消除）时，
+        // 才按需为非模态长画布或扩画布构建 CPU 采样视图；常规画笔/箭头/图形/文字/序号全程 0 CPU 拷图！
+        let needs_modeless_cpu_bg = input.modeless
+            && visible_elements.iter().any(|e| {
+                matches!(
+                    e.tool,
+                    MarkupTool::Mosaic
+                        | MarkupTool::Blur
+                        | MarkupTool::Magnifier
+                        | MarkupTool::Inpaint
+                )
+            });
+
         let mut checker_preview: Option<ImageBuf> = None;
         let mut long_slice_preview: Option<ImageBuf> = None;
+        let mut long_src_rect: Option<RectF> = None;
         if input.modeless
             && let Some(img) = input.frozen
         {
@@ -490,18 +536,18 @@ pub fn draw_capture_scene_full_d2d(
                 let max_scroll = (img.height() as i32 - src_h).max(0);
                 let sy = (extras.long_canvas_scroll_y.round() as i32).clamp(0, max_scroll);
                 let src_w = ((s.width() as f32) / zoom).round().clamp(1.0, img.width() as f32) as i32;
-                let crop_rc = RectI::from_xywh(
-                    0,
-                    sy,
-                    src_w.min(img.width() as i32),
-                    src_h.min((img.height() as i32 - sy).max(1)),
-                );
-                if let Some(sliced) = crop_image_buf(img, crop_rc) {
-                    long_slice_preview = Some(sliced);
+                let cw = src_w.min(img.width() as i32);
+                let ch = src_h.min((img.height() as i32 - sy).max(1));
+                long_src_rect = Some(RectF::from_xywh(0.0, sy as f32, cw as f32, ch as f32));
+                if needs_modeless_cpu_bg {
+                    let crop_rc = RectI::from_xywh(0, sy, cw, ch);
+                    if let Some(sliced) = crop_image_buf(img, crop_rc) {
+                        long_slice_preview = Some(sliced);
+                    }
                 }
             } else {
                 let base_rc = input.modeless_base_rect.unwrap_or(s);
-                if s != base_rc {
+                if s != base_rc && needs_modeless_cpu_bg {
                     checker_preview = build_default_checkerboard_preview(
                         img,
                         PointI::new(base_rc.left, base_rc.top),
@@ -512,15 +558,8 @@ pub fn draw_capture_scene_full_d2d(
             }
         }
 
-        let scroll_shift_y = if input.modeless && extras.is_long_canvas {
-            -(extras.long_canvas_scroll_y.round() as i32)
-        } else {
-            0
-        };
-        let (shift_x, shift_y, elem_origin, eff_frozen_bg) = if input.modeless {
+        let (elem_origin, eff_frozen_bg) = if input.modeless {
             (
-                -s.left,
-                -s.top + scroll_shift_y,
                 (lx, ty),
                 long_slice_preview
                     .as_ref()
@@ -528,34 +567,108 @@ pub fn draw_capture_scene_full_d2d(
                     .or(input.frozen),
             )
         } else {
-            (-input.bounds.left, -input.bounds.top, (0.0, 0.0), input.frozen)
+            ((0.0, 0.0), input.frozen)
         };
 
-        let editing_text_id = input.inline_text_edit.map(|ie| ie.element_id);
-        let shifted_elements: Vec<MarkupElement> = input
-            .elements
-            .iter()
-            .map(|e| {
-                let mut copy = e.clone();
-                copy.translate(shift_x, shift_y);
-                copy
-            })
-            .collect();
-        let visible_elements: Vec<MarkupElement> = shifted_elements
-            .iter()
-            .filter(|e| Some(e.id) != editing_text_id)
-            .cloned()
-            .collect();
-
-        // 美化外壳纯 GPU 外扩实时预览（复用已上传 GPU `CAPTURE_FROZEN_BITMAP` + 零拷贝 ROI 边缘采样，彻底消除 `crop_image_buf`！）
+        // 美化外壳纯 GPU 外扩实时预览（常规复用 `CAPTURE_FROZEN_BITMAP`，非模态走 4096px GPU 瓦片缓存 + WRAP 棋盘格！）
         let draw_inner = |target_rt: &ID2D1RenderTarget| {
-            if input.modeless {
-                if let Some(bg) = long_slice_preview
-                    .as_ref()
-                    .or(checker_preview.as_ref())
-                    .or(input.frozen)
-                {
-                    draw_image_buf_d2d(target_rt, bg, sel_local_f, 1.0);
+            if input.modeless
+                && let Some(img) = input.frozen
+            {
+                let img_key = compute_image_buf_cache_key(img);
+                let device_epoch = t3k_graphics::SharedGpuContext::global().device_generation();
+                if extras.is_long_canvas {
+                    let src_rc = long_src_rect.unwrap_or_else(|| {
+                        RectF::from_xywh(0.0, 0.0, img.width() as f32, img.height() as f32)
+                    });
+                    let drew = MODELESS_BASE_BITMAP_CACHE.with(|c| {
+                        c.borrow_mut().draw_tiled_image_subrect_cached(
+                            target_rt,
+                            device_epoch,
+                            img_key,
+                            img,
+                            src_rc,
+                            sel_local_f,
+                            1.0,
+                        )
+                    });
+                    if !drew && let Some(bg) = long_slice_preview.as_ref() {
+                        draw_image_buf_d2d(target_rt, bg, sel_local_f, 1.0);
+                    }
+                } else {
+                    let base_rc = input.modeless_base_rect.unwrap_or(s);
+                    if s != base_rc {
+                        // 扩画布棋盘格底纹：单 DrawCall GPU WRAP 纹理，彻底消灭每帧 CPU 逐像素重绘
+                        let (col_a, col_b) = if palette.is_dark {
+                            ([50, 44, 42, 255], [38, 34, 32, 255])
+                        } else {
+                            ([242, 238, 235, 255], [220, 214, 210, 255])
+                        };
+                        let cell_px = (12.0 * sel_scale).round().clamp(6.0, 48.0) as u32;
+                        unsafe {
+                            target_rt.PushAxisAlignedClip(
+                                &rect_f_to_d2d(sel_local_f),
+                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
+                            );
+                        }
+                        let cb_opt = MODELESS_BASE_BITMAP_CACHE.with(|c| {
+                            c.borrow_mut().get_or_create_checkerboard_brush(
+                                target_rt,
+                                device_epoch,
+                                cell_px,
+                                col_a,
+                                col_b,
+                            )
+                        });
+                        if let Some(cb) = cb_opt {
+                            unsafe {
+                                cb.SetTransform(&windows_numerics::Matrix3x2::translation(
+                                    sel_local_f.left,
+                                    sel_local_f.top,
+                                ));
+                                target_rt.FillRectangle(&rect_f_to_d2d(sel_local_f), &cb);
+                            }
+                        }
+                        let base_dst = RectF::from_xywh(
+                            sel_local_f.left + (base_rc.left - s.left) as f32,
+                            sel_local_f.top + (base_rc.top - s.top) as f32,
+                            base_rc.width().max(1) as f32,
+                            base_rc.height().max(1) as f32,
+                        );
+                        let full_src =
+                            RectF::from_xywh(0.0, 0.0, img.width() as f32, img.height() as f32);
+                        let _ = MODELESS_BASE_BITMAP_CACHE.with(|c| {
+                            c.borrow_mut().draw_tiled_image_subrect_cached(
+                                target_rt,
+                                device_epoch,
+                                img_key,
+                                img,
+                                full_src,
+                                base_dst,
+                                1.0,
+                            )
+                        });
+                        unsafe {
+                            target_rt.PopAxisAlignedClip();
+                        }
+                    } else {
+                        let full_src =
+                            RectF::from_xywh(0.0, 0.0, img.width() as f32, img.height() as f32);
+                        let drew = MODELESS_BASE_BITMAP_CACHE.with(|c| {
+                            c.borrow_mut().draw_tiled_image_subrect_cached(
+                                target_rt,
+                                device_epoch,
+                                img_key,
+                                img,
+                                full_src,
+                                sel_local_f,
+                                1.0,
+                            )
+                        });
+                        if !drew {
+                            draw_image_buf_d2d(target_rt, img, sel_local_f, 1.0);
+                        }
+                    }
                 }
             } else if input.beauty_shell.enabled
                 && !input.is_rec
@@ -579,7 +692,23 @@ pub fn draw_capture_scene_full_d2d(
                     .or(tr_state.rendered_translated.as_ref()),
             });
             if let Some(img) = overlay_img {
-                draw_image_buf_d2d(target_rt, img, sel_local_f, 1.0);
+                let ov_key = compute_image_buf_cache_key(img) ^ 0x5452_414E_534C_4154;
+                let device_epoch = t3k_graphics::SharedGpuContext::global().device_generation();
+                let drew = MODELESS_BASE_BITMAP_CACHE.with(|c| {
+                    c.borrow_mut().draw_image_cached(
+                        target_rt,
+                        device_epoch,
+                        ov_key,
+                        img,
+                        sel_local_f,
+                        0.0,
+                        0,
+                        1.0,
+                    )
+                });
+                if !drew {
+                    draw_image_buf_d2d(target_rt, img, sel_local_f, 1.0);
+                }
             }
             let clip_for_elements = if input.modeless {
                 Some(RectF::from_xywh(0.0, 0.0, sel_local_f.width(), sel_local_f.height()))

@@ -558,7 +558,7 @@ pub(super) fn create_or_recreate_capture_hwnd(
     Ok(hwnd)
 }
 
-fn ensure_presenter_for_capture(hwnd: HWND, bounds: RectI, transparent_per_pixel: bool) {
+pub(super) fn ensure_presenter_for_capture(hwnd: HWND, bounds: RectI, transparent_per_pixel: bool) {
     let win_rect = apply_focus_assist_avoidance_rect(bounds);
     CAPTURE_PRESENTER.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -927,6 +927,8 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
     clear_transient_hud_cache();
     clear_roi_bitmap_cache();
     clear_toolbar_layout_cache();
+    scene_render::clear_modeless_base_bitmap_cache();
+    wndproc::reset_modeless_region_cache();
     popover_widgets::clear_capture_frosted_backdrop();
     crate::render::d2d::clear_render_caches();
     CAPTURE_PRESENTER.with(|c| {
@@ -1019,6 +1021,8 @@ pub fn destroy_live_capture_windows() {
     clear_transient_hud_cache();
     clear_roi_bitmap_cache();
     clear_toolbar_layout_cache();
+    scene_render::clear_modeless_base_bitmap_cache();
+    wndproc::reset_modeless_region_cache();
     popover_widgets::clear_capture_frosted_backdrop();
     crate::render::d2d::clear_render_caches();
     CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
@@ -1599,7 +1603,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                 dragging_elem_handle,
                 inline_edit.as_ref().map(|ie| ie.element_id),
                 beauty_shell.enabled,
-                modeless,
+                modeless && is_long_canvas,
                 elem,
             ) {
                 return None;
@@ -1666,7 +1670,8 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             || sel.is_some()
             || is_rec
             || first_run_guide_snap.active_in_session;
-        let backdrop_ctx = if has_glass_hud
+        let backdrop_ctx = if !modeless
+            && has_glass_hud
             && should_use_frosted_backdrop(
                 fstyle,
                 material,

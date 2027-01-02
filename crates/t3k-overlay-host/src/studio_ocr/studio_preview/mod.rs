@@ -63,6 +63,7 @@ use windows::core::{HRESULT, PCSTR, PCWSTR};
 use crate::native_win::compute_effective_ui_scale;
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics};
+use crate::render::frame_pacer::with_dcomp_noredir_if_preferred;
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
 use crate::theme_sync::{
     DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners,
@@ -1249,7 +1250,7 @@ impl StudioPreviewWindow {
         let title_w: Vec<u16> = "Tools3000 Studio\0".encode_utf16().collect();
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_APPWINDOW,
+                with_dcomp_noredir_if_preferred(WS_EX_APPWINDOW),
                 PCWSTR(class_w.as_ptr()),
                 PCWSTR(title_w.as_ptr()),
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -1267,7 +1268,9 @@ impl StudioPreviewWindow {
             && !hwnd.is_invalid()
         {
             self.hwnd_raw = hwnd.0 as usize;
-            extend_dwm_frame_dynamic(hwnd);
+            if !crate::dcomp_surface::is_hwnd_dcomp_noredir(hwnd) {
+                extend_dwm_frame_dynamic(hwnd);
+            }
             unsafe {
                 let _ = SetWindowPos(
                     hwnd,

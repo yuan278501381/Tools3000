@@ -620,16 +620,18 @@ pub fn is_element_sprite_draggable(elem: &MarkupElement) -> bool {
 }
 
 /// 判定当前拖拽态是否允许启用 GPU 硬件平移精灵快路径。
+/// - 非模态普通画布（拼图/贴图/重标注）与常规截图完全共享同一渲染目标坐标系，同样启用 GPU 精灵平移；
+/// - 仅美壳开启或非模态长画布滚卷偏移态（`modeless_long_canvas == true`）安全回退常规裁剪管线。
 #[inline]
 pub fn can_use_drag_sprite_fast_path(
     dragging_element_id: Option<u64>,
     dragging_handle: Option<SelectionHandle>,
     editing_text_id: Option<u64>,
     beauty_shell_enabled: bool,
-    modeless: bool,
+    modeless_long_canvas: bool,
     elem: &MarkupElement,
 ) -> bool {
-    if beauty_shell_enabled || modeless {
+    if beauty_shell_enabled || modeless_long_canvas {
         return false;
     }
     if dragging_element_id != Some(elem.id) || editing_text_id == Some(elem.id) {
@@ -990,6 +992,23 @@ mod tests {
             Some(SelectionHandle::RightBottom),
             None,
             false,
+            false,
+            &arrow
+        ));
+        // 非长图无模式会话（拼图/贴图/剪贴板二次标注）也启用 GPU 拖拽精灵快路径，仅超长滚动视口回退
+        assert!(can_use_drag_sprite_fast_path(
+            Some(1),
+            Some(SelectionHandle::Body),
+            None,
+            false,
+            false,
+            &arrow
+        ));
+        assert!(!can_use_drag_sprite_fast_path(
+            Some(1),
+            Some(SelectionHandle::Body),
+            None,
+            true,
             false,
             &arrow
         ));

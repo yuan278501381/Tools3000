@@ -687,3 +687,72 @@ fn scroll_space_double_fire_debounces_and_start_grace_protects_auto_scroll() {
     }]);
     assert_eq!(ov.runtime_state, ScrollRuntimeState::PausedManual);
 }
+
+#[test]
+fn vertical_session_incremental_thumbnail_and_band_match_full_stitched_lazily() {
+    let mut ov = ScrollCaptureOverlay::default();
+    ov.open(RectI::new(100, 100, 260, 240), ScrollOverlayMode::Vertical1D);
+
+    let f0 = make_pattern_frame(160, 140, 48);
+    let f1 = make_pattern_frame(160, 140, 96);
+    let f2 = make_pattern_frame(160, 140, 144);
+    let f_top = make_pattern_frame(160, 140, 0);
+
+    assert!(ov.push_frame(&f0));
+    assert!(ov.push_frame(&f1));
+    assert!(ov.push_frame(&f2));
+    // 回到顶部并向上顶扩，形成跨多段（含前置段）拼接会话
+    assert!(!ov.push_frame(&f1));
+    assert!(!ov.push_frame(&f0));
+    assert!(ov.push_frame(&f_top));
+
+    // 1. 滚动热路径必须保持惰性：绝不提前物化 cached_stitched_full
+    assert!(
+        ov.cached_stitched_full.is_none(),
+        "Vertical1D live scroll must stay lazy without O(N^2) full-image rebuild"
+    );
+    let (fw, fh) = ov.stitched_dimensions().expect("O(1) stitched_dimensions");
+    assert_eq!(fw, 160);
+    assert_eq!(fh, 284);
+    assert_eq!(ov.stitched_estimated_bytes(), (fw as usize) * (fh as usize) * 3);
+
+    // 2. 跨段直取条带 extract_band_bgra 与完整拼接图裁剪结果必须逐像素 100% 一致
+    let full = ov
+        .full_stitched_image()
+        .expect("lazy full_stitched_image materialization");
+    assert_eq!(full.width(), 160);
+    assert_eq!(full.height(), 284);
+
+    let band_rc = RectI::new(20, 30, 140, 220);
+    let band = ov
+        .vertical_session
+        .extract_band_bgra(band_rc)
+        .expect("extract_band_bgra");
+    let ref_crop = crop_image_buf(&full, band_rc).expect("ref crop");
+    assert_eq!(band.width(), ref_crop.width());
+    assert_eq!(band.height(), ref_crop.height());
+    for y in 0..band.height() {
+        assert_eq!(
+            band.row(y),
+            ref_crop.row(y),
+            "extract_band_bgra row {y} must match full stitched crop byte-for-byte"
+        );
+    }
+
+    // 3. 跨段直采抗锯齿缩略图 build_preview_thumbnail 输出正确尺寸与不透明 BGRA 像素
+    let thumb = ov
+        .vertical_session
+        .build_preview_thumbnail(80, 142)
+        .expect("build_preview_thumbnail");
+    assert_eq!(thumb.width(), 80);
+    assert_eq!(thumb.height(), 142);
+    assert_eq!(thumb.format(), PixelFormat::Bgra8Premul);
+    let mid_px = &thumb.row(70)[40 * 4..40 * 4 + 4];
+    assert_eq!(mid_px[3], 255);
+    assert!(
+        mid_px[0] > 0 || mid_px[1] > 0 || mid_px[2] > 0,
+        "thumbnail center pixel must contain real sampled content"
+    );
+
+    ov.close();
+}

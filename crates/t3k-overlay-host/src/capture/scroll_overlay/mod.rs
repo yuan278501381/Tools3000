@@ -468,15 +468,40 @@ impl ScrollCaptureOverlay {
             || self.effective_right(full_w) < full_w
     }
 
+    /// O(1) 查询当前完整拼接图像素尺寸（`Vertical1D` 模式直读分段元数据，0 整图重建）。
+    pub fn stitched_dimensions(&self) -> Option<(i32, i32)> {
+        if self.mode == ScrollOverlayMode::Vertical1D
+            && let Some(dims) = self.vertical_session.stitched_dimensions()
+        {
+            return Some(dims);
+        }
+        self.cached_stitched_full
+            .as_ref()
+            .map(|i| (i.width() as i32, i.height() as i32))
+    }
+
+    /// O(1) 查询当前拼接画布估算内存占用字节数（0 整图重建）。
+    pub fn stitched_estimated_bytes(&self) -> usize {
+        if self.mode == ScrollOverlayMode::Vertical1D
+            && self.vertical_session.stitched_dimensions().is_some()
+        {
+            return self.vertical_session.estimated_stitched_bytes();
+        }
+        self.cached_stitched_full
+            .as_ref()
+            .map(|i| i.as_bytes().len())
+            .unwrap_or(0)
+    }
+
     pub fn effective_cropped_output_dimensions(&self) -> (i32, i32) {
-        let Some(ref img) = self.cached_stitched_full else {
+        let Some((raw_w, raw_h)) = self.stitched_dimensions() else {
             return (
                 self.capture_frame_rect.width().max(1),
                 self.capture_frame_rect.height().max(1),
             );
         };
-        let fw = img.width().max(1) as i32;
-        let fh = img.height().max(1) as i32;
+        let fw = raw_w.max(1);
+        let fh = raw_h.max(1);
         let top = self.crop.top_row.clamp(0, fh - 1);
         let bot = self.effective_bottom(fh).clamp(top + 1, fh);
         let left = self.crop.left_col.clamp(0, fw - 1);
@@ -485,12 +510,12 @@ impl ScrollCaptureOverlay {
     }
 
     pub fn reset_crop(&mut self) {
-        if let Some(ref img) = self.cached_stitched_full {
+        if let Some((fw, fh)) = self.stitched_dimensions() {
             self.crop = ScrollCropRange {
                 top_row: 0,
-                bottom_row: img.height() as i32,
+                bottom_row: fh,
                 left_col: 0,
-                right_col: img.width() as i32,
+                right_col: fw,
             };
         } else {
             self.crop = ScrollCropRange::default();
@@ -556,22 +581,31 @@ impl ScrollCaptureOverlay {
         }
     }
 
-    /// 仅当 `stitched_revision` 变更时重建 `cached_stitched_full`，避免每 25ms 整图全拷阻塞 UI 线程。
+    /// 同步裁切边界与非纵向模式缓存：
+    /// - `Vertical1D` 滚动热路径彻底惰性化，绝不重建 `cached_stitched_full`（仅 O(1) 读取分段尺寸刷新 `crop`），
+    ///   直到最终完成/导出/标注等冷路径再由 `full_stitched_image()` 一次性物化整图；
+    /// - `Horizontal1D` / `PanCanvas2D` 仅在 `stitched_revision` 变更时刷新缓存。
     fn sync_cached_stitched_if_dirty(&mut self) {
-        if self.cached_stitched_revision == self.stitched_revision
-            && self.cached_stitched_full.is_some()
-        {
-            return;
+        if self.mode == ScrollOverlayMode::Vertical1D {
+            if self.cached_stitched_revision == self.stitched_revision {
+                return;
+            }
+            self.cached_stitched_full = None;
+            self.cached_stitched_revision = self.stitched_revision;
+        } else {
+            if self.cached_stitched_revision == self.stitched_revision
+                && self.cached_stitched_full.is_some()
+            {
+                return;
+            }
+            self.cached_stitched_full = match self.mode {
+                ScrollOverlayMode::Vertical1D => None,
+                ScrollOverlayMode::Horizontal1D => self.horizontal_canvas.image().cloned(),
+                ScrollOverlayMode::PanCanvas2D => self.pan_canvas.image().cloned(),
+            };
+            self.cached_stitched_revision = self.stitched_revision;
         }
-        self.cached_stitched_full = match self.mode {
-            ScrollOverlayMode::Vertical1D => self.vertical_session.build_stitched_image(),
-            ScrollOverlayMode::Horizontal1D => self.horizontal_canvas.image().cloned(),
-            ScrollOverlayMode::PanCanvas2D => self.pan_canvas.image().cloned(),
-        };
-        self.cached_stitched_revision = self.stitched_revision;
-        if let Some(ref img) = self.cached_stitched_full {
-            let fw = img.width() as i32;
-            let fh = img.height() as i32;
+        if let Some((fw, fh)) = self.stitched_dimensions() {
             if !self.crop_modified {
                 self.crop = ScrollCropRange {
                     top_row: 0,
@@ -1533,8 +1567,18 @@ impl ScrollCaptureOverlay {
     }
 
     pub fn full_stitched_image(&self) -> Option<ImageBuf> {
-        self.cached_stitched_full
-            .clone()
+        let built = if self.mode == ScrollOverlayMode::Vertical1D {
+            self.vertical_session
+                .build_stitched_image()
+                .or_else(|| self.cached_stitched_full.clone())
+        } else {
+            self.cached_stitched_full.clone().or_else(|| match self.mode {
+                ScrollOverlayMode::Vertical1D => None,
+                ScrollOverlayMode::Horizontal1D => self.horizontal_canvas.image().cloned(),
+                ScrollOverlayMode::PanCanvas2D => self.pan_canvas.image().cloned(),
+            })
+        };
+        built
             .or_else(|| capture_virtual_screen_bgra(self.capture_frame_rect))
             .map(|i| i.convert_to(PixelFormat::Bgra8Straight))
     }
@@ -1843,6 +1887,8 @@ impl ScrollCaptureOverlay {
         self.dock_thumb_cache = None;
         self.dock_thumb_cache_rev = u64::MAX;
         self.stitched_frames = 0;
+        dock::release_dock_bitmap_cache();
+        loupe::release_loupe_bitmap_cache();
     }
 }
 
@@ -1996,7 +2042,12 @@ pub fn render_scroll_capture_snapshot_to_d2d(
         bar_ctx.as_ref(),
     );
 
-    let full_img = ov.cached_stitched_full.as_ref();
+    let owned_full = if ov.cached_stitched_full.is_none() {
+        ov.full_stitched_image()
+    } else {
+        None
+    };
+    let full_img = ov.cached_stitched_full.as_ref().or(owned_full.as_ref());
     let (fw, fh) = full_img
         .map(|i| (i.width() as i32, i.height() as i32))
         .unwrap_or((out_w, out_h));

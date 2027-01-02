@@ -6,9 +6,11 @@
 //! - 严格保持均匀 1:1 真实像素比例（裁切线恒居视口正中，边界处留白绝不拉伸变形）；
 //! - 拖拽起点锁定跨轴采样偏移，松手立即隐藏；仅键盘方向键微调时 950ms 自动收起。
 
+use std::cell::RefCell;
+
 use t3k_graphics::{
     ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, PixelFormat, RectF, RectI,
-    ThemePalette, draw_glass_panel,
+    SharedGpuContext, ThemePalette, draw_glass_panel,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
@@ -19,17 +21,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_numerics::Vector2;
 
+use crate::dcomp_surface::{
+    OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_glass_window,
+};
 use crate::native_win::{
     TextDrawOptions, apply_display_affinity, color_to_d2d, crop_image_buf, draw_image_buf_d2d,
-    draw_themed_text_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_glass_d2d_window,
+    draw_themed_text_d2d, draw_themed_text_with_options_d2d, hide_native_window,
+    make_backdrop_query, now_epoch_ms,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::bitmap_cache::{D2dBitmapCache, compute_image_buf_cache_key};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f};
 use crate::theme_sync::OverlayThemeHub;
 
 use super::auto_scroll::query_work_area_for_rect;
-use super::{CLASS_SCROLL_LOUPE, ScrollCaptureOverlay};
+use super::{CLASS_SCROLL_LOUPE, ScrollCaptureOverlay, ScrollOverlayMode};
+
+thread_local! {
+    static LOUPE_BITMAP_CACHE: RefCell<D2dBitmapCache> =
+        RefCell::new(D2dBitmapCache::new(4, 16 * 1024 * 1024));
+}
+
+/// 释放长截图 1:1 裁切/接缝放大镜 GPU 纹理缓存。
+pub fn release_loupe_bitmap_cache() {
+    LOUPE_BITMAP_CACHE.with(|c| c.borrow_mut().clear());
+}
 
 pub const LOUPE_AUTO_HIDE_MS: u64 = 950;
 
@@ -206,7 +222,7 @@ pub fn show_seam_warning_loupe(ov: &mut ScrollCaptureOverlay, msg: String) -> Re
 }
 
 pub fn show_crop_loupe(ov: &mut ScrollCaptureOverlay, auto_hide: bool) -> Result<(), String> {
-    if ov.active_crop_edge == 0 || ov.cached_stitched_full.is_none() {
+    if ov.active_crop_edge == 0 || ov.stitched_dimensions().is_none() {
         hide_loupe(ov);
         return Ok(());
     }
@@ -282,12 +298,12 @@ fn build_crop_slice_1to1(
     vp_w: f32,
     vp_h: f32,
 ) -> Option<BuiltLoupeSlice> {
-    let full = ov.cached_stitched_full.as_ref()?;
-    let fw = full.width() as i32;
-    let fh = full.height() as i32;
+    let (fw, fh) = ov.stitched_dimensions()?;
     if fw <= 0 || fh <= 0 {
         return None;
     }
+    let use_vertical_segments = ov.mode == ScrollOverlayMode::Vertical1D
+        && ov.vertical_session.stitched_dimensions().is_some();
     let edge = ov.active_crop_edge;
     let is_horizontal_cut = edge == 1 || edge == 2;
     if is_horizontal_cut {
@@ -311,12 +327,37 @@ fn build_crop_slice_1to1(
             return None;
         }
         let crop_src_w = ((vp_w / eff_scale).round() as i32).clamp(1, fw);
-        let locked_cx = *ov.loupe_locked_cross_offset.get_or_insert_with(|| {
-            pick_high_info_horiz_center(full, y0, y1 - y0, crop_src_w)
-        });
-        let x0 = (locked_cx - crop_src_w / 2).clamp(0, (fw - crop_src_w).max(0));
-        let x1 = (x0 + crop_src_w).min(fw);
-        let slice = crop_image_buf(full, RectI::new(x0, y0, x1, y1))?;
+        let slice = if use_vertical_segments {
+            if let Some(locked_cx) = ov.loupe_locked_cross_offset {
+                let x0 = (locked_cx - crop_src_w / 2).clamp(0, (fw - crop_src_w).max(0));
+                let x1 = (x0 + crop_src_w).min(fw);
+                ov.vertical_session
+                    .extract_band_bgra(RectI::new(x0, y0, x1, y1))?
+            } else {
+                // 仅按需提取 ~120 行薄条带计算高信息量中心，0 整图重建
+                let band = ov
+                    .vertical_session
+                    .extract_band_bgra(RectI::new(0, y0, fw, y1))?;
+                let locked_cx =
+                    pick_high_info_horiz_center(&band, 0, band.height() as i32, crop_src_w);
+                ov.loupe_locked_cross_offset = Some(locked_cx);
+                let x0 = (locked_cx - crop_src_w / 2).clamp(0, (fw - crop_src_w).max(0));
+                let x1 = (x0 + crop_src_w).min(fw);
+                if x0 == 0 && x1 == fw {
+                    band
+                } else {
+                    crop_image_buf(&band, RectI::new(x0, 0, x1, band.height() as i32))?
+                }
+            }
+        } else {
+            let full = ov.cached_stitched_full.as_ref()?;
+            let locked_cx = *ov.loupe_locked_cross_offset.get_or_insert_with(|| {
+                pick_high_info_horiz_center(full, y0, y1 - y0, crop_src_w)
+            });
+            let x0 = (locked_cx - crop_src_w / 2).clamp(0, (fw - crop_src_w).max(0));
+            let x1 = (x0 + crop_src_w).min(fw);
+            crop_image_buf(full, RectI::new(x0, y0, x1, y1))?
+        };
         Some(BuiltLoupeSlice {
             image: slice,
             slice_start_px: y0,
@@ -348,7 +389,13 @@ fn build_crop_slice_1to1(
         let locked_cy = *ov.loupe_locked_cross_offset.get_or_insert(fh / 2);
         let y0 = (locked_cy - crop_src_h / 2).clamp(0, (fh - crop_src_h).max(0));
         let y1 = (y0 + crop_src_h).min(fh);
-        let slice = crop_image_buf(full, RectI::new(x0, y0, x1, y1))?;
+        let slice = if use_vertical_segments {
+            ov.vertical_session
+                .extract_band_bgra(RectI::new(x0, y0, x1, y1))?
+        } else {
+            let full = ov.cached_stitched_full.as_ref()?;
+            crop_image_buf(full, RectI::new(x0, y0, x1, y1))?
+        };
         Some(BuiltLoupeSlice {
             image: slice,
             slice_start_px: x0,
@@ -473,7 +520,16 @@ fn draw_scroll_loupe_scene_d2d_ex(
             let dy = img_vp.top + (img_vp.height() - dh) * 0.5;
             RectF::new(dx, dy, dx + dw, dy + dh)
         });
-        draw_image_buf_d2d(rt, img, dst, 1.0);
+        let drawn = LOUPE_BITMAP_CACHE.with(|cache| {
+            let epoch = SharedGpuContext::global().device_generation();
+            let key = compute_image_buf_cache_key(img);
+            cache
+                .borrow_mut()
+                .draw_image_cached(rt, epoch, key, img, dst, 0.0, 0, 1.0)
+        });
+        if !drawn {
+            draw_image_buf_d2d(rt, img, dst, 1.0);
+        }
     }
 
     // 柔和被裁侧暗幕 + 1px 珊瑚红/琥珀金标尺线 + 两端微刻痕
@@ -602,16 +658,50 @@ pub fn build_seam_overlap_loupe_image(
     target_w: i32,
     target_h: i32,
 ) -> Option<(ImageBuf, f32)> {
-    let prev_src = ov.cached_stitched_full.as_ref().or(ov.seam_warning_curr_frame.as_ref())?;
-    let curr_src = ov.seam_warning_curr_frame.as_ref().or(ov.cached_stitched_full.as_ref())?;
     let slice_w = target_w.max(1);
     let slice_h = target_h.max(2);
     let top_h = slice_h / 2;
     let bot_h = slice_h - top_h;
 
-    let prev = prev_src.convert_to(PixelFormat::Bgra8Straight);
-    let curr = curr_src.convert_to(PixelFormat::Bgra8Straight);
-    let mut out = ImageBuf::new_zeroed(slice_w as u32, slice_h as u32, PixelFormat::Bgra8Straight)?;
+    // 优先在 Vertical1D 模式直接从分段尾端抽取 top_h 条带（0 整图重建）
+    let prev_band_owned = if ov.mode == ScrollOverlayMode::Vertical1D
+        && let Some((pw, ph)) = ov.vertical_session.stitched_dimensions()
+    {
+        let sticky_bot =
+            (ov.vertical_session.sticky_bottom_rows() as i32).clamp(0, (ph - 1).max(0));
+        let prev_end = (ph - sticky_bot).max(1);
+        let prev_rows = top_h.min(prev_end);
+        let prev_y0 = prev_end - prev_rows;
+        ov.vertical_session
+            .extract_band_bgra(RectI::new(0, prev_y0, pw, prev_end))
+    } else {
+        None
+    };
+
+    let prev_is_prebuilt_band = prev_band_owned.is_some();
+    let prev_src = prev_band_owned
+        .as_ref()
+        .or(ov.cached_stitched_full.as_ref())
+        .or(ov.seam_warning_curr_frame.as_ref())?;
+    let curr_src = ov
+        .seam_warning_curr_frame
+        .as_ref()
+        .or(ov.cached_stitched_full.as_ref())
+        .or(prev_band_owned.as_ref())?;
+
+    let prev = if prev_src.format() == PixelFormat::Bgra8Premul {
+        None
+    } else {
+        Some(prev_src.convert_to(PixelFormat::Bgra8Premul))
+    };
+    let prev_ref = prev.as_ref().unwrap_or(prev_src);
+    let curr = if curr_src.format() == PixelFormat::Bgra8Premul {
+        None
+    } else {
+        Some(curr_src.convert_to(PixelFormat::Bgra8Premul))
+    };
+    let curr_ref = curr.as_ref().unwrap_or(curr_src);
+    let mut out = ImageBuf::new_zeroed(slice_w as u32, slice_h as u32, PixelFormat::Bgra8Premul)?;
 
     let copy_strip = |dst: &mut ImageBuf, dst_y0: i32, src: &ImageBuf, src_y0: i32, rows: i32| {
         let sw = src.width() as i32;
@@ -639,17 +729,23 @@ pub fn build_seam_overlap_loupe_image(
         }
     };
 
-    let ph = prev.height() as i32;
-    let sticky_bot = (ov.vertical_session.sticky_bottom_rows() as i32).clamp(0, (ph - 1).max(0));
-    let prev_end = (ph - sticky_bot).max(1);
-    let prev_rows = top_h.min(prev_end);
-    let prev_y0 = prev_end - prev_rows;
-    copy_strip(&mut out, top_h - prev_rows, &prev, prev_y0, prev_rows);
+    if prev_is_prebuilt_band {
+        let prev_rows = (prev_ref.height() as i32).min(top_h);
+        copy_strip(&mut out, top_h - prev_rows, prev_ref, 0, prev_rows);
+    } else {
+        let ph = prev_ref.height() as i32;
+        let sticky_bot =
+            (ov.vertical_session.sticky_bottom_rows() as i32).clamp(0, (ph - 1).max(0));
+        let prev_end = (ph - sticky_bot).max(1);
+        let prev_rows = top_h.min(prev_end);
+        let prev_y0 = prev_end - prev_rows;
+        copy_strip(&mut out, top_h - prev_rows, prev_ref, prev_y0, prev_rows);
+    }
 
-    let ch = curr.height() as i32;
+    let ch = curr_ref.height() as i32;
     let sticky_top = (ov.vertical_session.sticky_top_rows() as i32).clamp(0, (ch - 1).max(0));
     let curr_rows = bot_h.min((ch - sticky_top).max(0));
-    copy_strip(&mut out, top_h, &curr, sticky_top, curr_rows);
+    copy_strip(&mut out, top_h, curr_ref, sticky_top, curr_rows);
 
     Some((out, top_h as f32))
 }
@@ -727,11 +823,7 @@ pub fn render_loupe_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> 
     };
 
     let (out_w, out_h) = ov.effective_cropped_output_dimensions();
-    let (fw, fh) = ov
-        .cached_stitched_full
-        .as_ref()
-        .map(|i| (i.width() as i32, i.height() as i32))
-        .unwrap_or((out_w, out_h));
+    let (fw, fh) = ov.stitched_dimensions().unwrap_or((out_w, out_h));
     let trimmed = match ov.active_crop_edge {
         1 => ov.crop.top_row.max(0),
         2 => (fh - ov.effective_bottom(fh)).max(0),
@@ -761,7 +853,7 @@ pub fn render_loupe_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> 
         i18n.tr("Shift 微调", "Shift fine")
     };
 
-    let hwnd = ensure_layered_popup_window(
+    let hwnd = ensure_dcomp_popup_window(
         &mut ov.loupe_hwnd_raw,
         CLASS_SCROLL_LOUPE,
         "Tools3000 Scroll Loupe",
@@ -779,13 +871,15 @@ pub fn render_loupe_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> 
     let active_edge = ov.active_crop_edge;
     let seam_warn = ov.loupe_is_seam_warning;
 
-    present_layered_glass_d2d_window(
+    present_dcomp_or_layered_glass_window(
+        OverlaySurfaceTier::DynamicSwapChain,
         "scroll_cut_loupe",
         hwnd,
         rect,
         10,
         250,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             draw_scroll_loupe_scene_d2d_ex(

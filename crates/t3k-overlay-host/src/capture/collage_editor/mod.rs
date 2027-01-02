@@ -57,6 +57,7 @@ use crate::native_win::{
     query_primary_work_area, to_wide_null, with_overlay_gfx, write_image_to_clipboard_dib,
 };
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics};
+use crate::render::frame_pacer::with_dcomp_noredir_if_preferred;
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
 use crate::theme_sync::{DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners};
 
@@ -1186,7 +1187,7 @@ fn create_collage_hwnd_unlocked() -> Result<(HWND, RectI, f32), String> {
     let title_w = to_wide_null(&title);
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_APPWINDOW | WS_EX_ACCEPTFILES,
+            with_dcomp_noredir_if_preferred(WS_EX_APPWINDOW | WS_EX_ACCEPTFILES),
             PCWSTR(cls_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -1206,7 +1207,9 @@ fn create_collage_hwnd_unlocked() -> Result<(HWND, RectI, f32), String> {
         let _ = ImmAssociateContextEx(hwnd, HIMC::default(), 0);
         DragAcceptFiles(hwnd, true);
     }
-    dyn_dwm_extend_frame_bottom_1px(hwnd);
+    if !crate::dcomp_surface::is_hwnd_dcomp_noredir(hwnd) {
+        dyn_dwm_extend_frame_bottom_1px(hwnd);
+    }
     unsafe {
         let _ = SetWindowPos(
             hwnd,

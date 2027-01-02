@@ -23,17 +23,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-
-      - name: Verify version single source of truth
-        shell: pwsh
-        run: pwsh -NoProfile -File ./scripts/verify-version.ps1
-
-      - name: Run repository-wide native & 16-lang static quality gates
-        run: node scripts/gates/run-static-gates.mjs
+      - name: Setup Node.js 22 & Run 17 Static Quality Gates
+        uses: ./.github/actions/setup-node-and-gates
 
       - name: Run Update Worker unit tests (all 3 suites via npm test)
         working-directory: infra/update-worker
@@ -73,30 +64,8 @@ jobs:
           shared-key: linux-x64-cli-v2
           cache-on-failure: false
 
-      - name: Clippy, test & build tools3000-cli MCP server (-D warnings)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo clippy -p tools3000_cli --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw "cargo clippy tools3000_cli failed (exit=$LASTEXITCODE)" }
-          cargo test -p tools3000_cli
-          if ($LASTEXITCODE -ne 0) { throw "cargo test tools3000_cli failed (exit=$LASTEXITCODE)" }
-          cargo build --release -p tools3000_cli
-          if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli failed (exit=$LASTEXITCODE)" }
-
-      - name: Verify live MCP stdio introspection handshake
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $reqs = @(
-            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}',
-            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
-            '{"jsonrpc":"2.0","id":3,"method":"resources/list"}',
-            '{"jsonrpc":"2.0","id":4,"method":"prompts/list"}'
-          ) -join "`n"
-          $out = @($reqs | ./target/release/tools3000-cli mcp)
-          if ($out.Count -ne 4) { throw "Expected 4 MCP responses, got $($out.Count)" }
-          Write-Host "[OK] MCP stdio introspection verified ($($out.Count) responses)."
+      - name: Clippy, test & verify tools3000-cli MCP server (linux-x64)
+        uses: ./.github/actions/verify-cli-mcp
 
   rust-workspace-win-x64:
     name: Rust CLI, MCP & Full Workspace Tests (windows-x64)
@@ -126,41 +95,25 @@ jobs:
           cache-on-failure: false
 
       - name: Clippy, test & verify tools3000-cli MCP handshake (Windows x64)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          cargo clippy -p tools3000_cli --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { throw "cargo clippy tools3000_cli failed (exit=$LASTEXITCODE)" }
-          cargo test -p tools3000_cli
-          if ($LASTEXITCODE -ne 0) { throw "cargo test tools3000_cli failed (exit=$LASTEXITCODE)" }
-          cargo build --release -p tools3000_cli
-          if ($LASTEXITCODE -ne 0) { throw "cargo build tools3000_cli failed (exit=$LASTEXITCODE)" }
-          $reqs = @(
-            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}',
-            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
-            '{"jsonrpc":"2.0","id":3,"method":"resources/list"}',
-            '{"jsonrpc":"2.0","id":4,"method":"prompts/list"}'
-          ) -join "`n"
-          $out = @($reqs | ./target/release/tools3000-cli.exe mcp)
-          if ($out.Count -ne 4) { throw "Expected 4 MCP responses, got $($out.Count)" }
-          Write-Host "[OK] Windows MCP stdio introspection verified ($($out.Count) responses)."
-          # 释放已验完的 release 目录空间，为 50-crate 全量 workspace 测试保留充裕磁盘余量
-          Remove-Item -Path "target/release" -Recurse -Force -ErrorAction SilentlyContinue
+        uses: ./.github/actions/verify-cli-mcp
+        with:
+          clean-release-after: 'true'
 
-      - name: Test all Windows desktop Rust crates in unified workspace (batched with artifact hygiene)
+      - name: Clippy & test all Windows desktop Rust crates in unified workspace (batched with artifact hygiene)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $driveName = (Get-Location).Drive.Name
-          Write-Host ("[INFO] Disk free before workspace test: {0:N2} GB" -f ((Get-PSDrive -Name $driveName).Free / 1GB))
+          Write-Host ("[INFO] Disk free before workspace clippy+test: {0:N2} GB" -f ((Get-PSDrive -Name $driveName).Free / 1GB))
 
-          # 通过 cargo metadata 动态发现全部 workspace crate（零硬编码），按 10 crate/批执行测试，
-          # 每批跑完仅按 Cargo JSON 精确清理本批 test executable (.exe/.pdb)，100% 保留共享 .rlib 与 build-script 缓存，
+          # 通过 cargo metadata 动态发现全部 workspace crate（零硬编码），按 10 crate/批执行
+          # 全仓零告警 Clippy (--all-targets -- -D warnings) + 单元测试，
+          # 每批跑完仅按 Cargo JSON 精确清理本批一次性 test executable (.exe/.pdb)，100% 保留共享 .rlib 与 build-script 缓存，
           # 将 50-crate 峰值磁盘占用锁死在低水位，根治 windows-latest 磁盘爆满与 Runner 失联。
           $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed (exit=$LASTEXITCODE)" }
           $pkgs = @($meta.packages | ForEach-Object { $_.name } | Sort-Object)
-          Write-Host "[INFO] Discovered $($pkgs.Count) workspace crates for full test coverage."
+          Write-Host "[INFO] Discovered $($pkgs.Count) workspace crates for full clippy + test coverage."
 
           $batchSize = 10
           $failedBatches = New-Object System.Collections.Generic.List[string]
@@ -169,12 +122,19 @@ jobs:
             $batch = @($pkgs[$i..$end])
             $batchIdx = [int]($i / $batchSize) + 1
             $totalBatches = [int][Math]::Ceiling($pkgs.Count / $batchSize)
-            Write-Host "=== [Batch $batchIdx/$totalBatches] Testing: $($batch -join ', ') ==="
+            Write-Host "=== [Batch $batchIdx/$totalBatches] Clippy + Testing: $($batch -join ', ') ==="
 
             $pkgArgs = New-Object System.Collections.Generic.List[string]
             foreach ($p in $batch) {
               $pkgArgs.Add("-p")
               $pkgArgs.Add($p)
+            }
+
+            # 0) 全仓零告警 Clippy 门禁（覆盖全部桌面 50 Crate，消除仅测 CLI 的 Lint 盲区）
+            cargo clippy @pkgArgs --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) {
+              $failedBatches.Add("Batch $batchIdx clippy ($($batch -join ', '))")
+              continue
             }
 
             # 1) 编译本批测试并经 Cargo JSON 精确记录一次性 test executable 路径

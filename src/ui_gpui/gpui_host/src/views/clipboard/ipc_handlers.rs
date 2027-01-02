@@ -423,6 +423,35 @@ impl ClipboardAppView {
         cx.notify();
     }
 
+    pub fn apply_sidecar_flags_patch(
+        &mut self,
+        flags: HashMap<u64, bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if flags.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for (id, has_sc) in flags {
+            if let Some(it) = self.viewport.find_by_id_mut(id)
+                && it.has_sidecar != has_sc
+            {
+                it.has_sidecar = has_sc;
+                changed = true;
+            }
+            if let Some(ref mut detail) = self.detail_item
+                && detail.id == id
+                && detail.has_sidecar != has_sc
+            {
+                detail.has_sidecar = has_sc;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn apply_app_meta(&mut self, map: HashMap<String, AppMetaDto>, cx: &mut Context<Self>) {
         if let Ok(mut mc) = self.media_cache.lock() {
             for (k, meta) in map {

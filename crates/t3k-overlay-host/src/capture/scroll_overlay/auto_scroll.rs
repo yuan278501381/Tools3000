@@ -1725,7 +1725,198 @@ impl VerticalStitchSession {
         true
     }
 
-    /// 构建完整拼接图（BGR8）。
+    /// O(1) 查询当前已拼接画布的逻辑像素尺寸（0 整图重建）。
+    pub fn stitched_dimensions(&self) -> Option<(i32, i32)> {
+        if self.records.is_empty() || self.width == 0 || self.total_rows == 0 {
+            return None;
+        }
+        Some((self.width as i32, self.total_rows as i32))
+    }
+
+    /// O(1) 估算完整拼接 BGR8 图像所占字节数（0 整图重建）。
+    pub fn estimated_stitched_bytes(&self) -> usize {
+        (self.width as usize)
+            .saturating_mul(self.total_rows)
+            .saturating_mul(3)
+    }
+
+    /// O(dst_w * dst_h) 跨段直采抗锯齿缩略图（输出 `Bgra8Premul`，彻底消除滚动期每步 `O(N^2)` 整图重建与全图重缩放）。
+    pub fn build_preview_thumbnail(&self, dst_w: u32, dst_h: u32) -> Option<ImageBuf> {
+        if self.records.is_empty()
+            || self.width == 0
+            || self.total_rows == 0
+            || dst_w == 0
+            || dst_h == 0
+        {
+            return None;
+        }
+        let src_w = self.width as usize;
+        let src_h = self.total_rows;
+        let dw = dst_w as usize;
+        let dh = dst_h as usize;
+
+        // 预计算每段在全局垂直坐标中的 [start, end)
+        let mut seg_bounds: Vec<(usize, usize)> = Vec::with_capacity(self.records.len());
+        let mut acc_y = 0usize;
+        for rec in &self.records {
+            let h = rec.segment.height() as usize;
+            seg_bounds.push((acc_y, acc_y + h));
+            acc_y += h;
+        }
+        if acc_y == 0 {
+            return None;
+        }
+
+        // 预计算水平方向每输出像素的 <= 4 采样点（箱式抗锯齿且 O(1) 封顶）
+        let mut x_taps: Vec<([usize; 4], usize)> = Vec::with_capacity(dw);
+        let scale_x = (src_w as f64) / (dw as f64);
+        for dx in 0..dw {
+            let fx0 = (dx as f64) * scale_x;
+            let fx1 = ((dx + 1) as f64) * scale_x;
+            let x0 = (fx0.floor() as usize).min(src_w - 1);
+            let x1 = (fx1.ceil() as usize).clamp(x0 + 1, src_w);
+            let span = x1 - x0;
+            let mut taps = [0usize; 4];
+            let count = if span <= 4 {
+                for (i, slot) in taps.iter_mut().take(span).enumerate() {
+                    *slot = (x0 + i) * 3;
+                }
+                span
+            } else {
+                for (i, slot) in taps.iter_mut().enumerate() {
+                    let sx = (x0 + ((i * 2 + 1) * span) / 8).min(x1 - 1);
+                    *slot = sx * 3;
+                }
+                4
+            };
+            x_taps.push((taps, count));
+        }
+
+        let mut out = ImageBuf::new_zeroed(dst_w, dst_h, PixelFormat::Bgra8Premul)?;
+        let scale_y = (src_h as f64) / (dh as f64);
+        let mut seg_cursor = 0usize;
+
+        for dy in 0..dh {
+            let fy0 = (dy as f64) * scale_y;
+            let fy1 = ((dy + 1) as f64) * scale_y;
+            let y0 = (fy0.floor() as usize).min(src_h - 1);
+            let y1 = (fy1.ceil() as usize).clamp(y0 + 1, src_h);
+            let y_span = y1 - y0;
+
+            let mut y_indices = [0usize; 4];
+            let y_count = if y_span <= 4 {
+                for (i, slot) in y_indices.iter_mut().take(y_span).enumerate() {
+                    *slot = y0 + i;
+                }
+                y_span
+            } else {
+                for (i, slot) in y_indices.iter_mut().enumerate() {
+                    *slot = (y0 + ((i * 2 + 1) * y_span) / 8).min(y1 - 1);
+                }
+                4
+            };
+
+            while seg_cursor + 1 < seg_bounds.len() && seg_bounds[seg_cursor].1 <= y0 {
+                seg_cursor += 1;
+            }
+
+            let mut row_slices: [&[u8]; 4] = [&[]; 4];
+            let mut probe_seg = seg_cursor;
+            let mut valid_rows = 0usize;
+            for &sy in y_indices.iter().take(y_count) {
+                while probe_seg + 1 < seg_bounds.len() && seg_bounds[probe_seg].1 <= sy {
+                    probe_seg += 1;
+                }
+                let (s_start, s_end) = seg_bounds[probe_seg];
+                if sy >= s_start && sy < s_end {
+                    let local_y = (sy - s_start) as u32;
+                    row_slices[valid_rows] = self.records[probe_seg].segment.row(local_y);
+                    valid_rows += 1;
+                }
+            }
+            if valid_rows == 0 {
+                continue;
+            }
+
+            let dst_row = out.row_mut(dy as u32);
+            for (dx, &(taps, x_count)) in x_taps.iter().enumerate() {
+                let mut sum_b = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_r = 0u32;
+                for src_row in row_slices.iter().take(valid_rows) {
+                    for &off in taps.iter().take(x_count) {
+                        if off + 2 < src_row.len() {
+                            sum_b += u32::from(src_row[off]);
+                            sum_g += u32::from(src_row[off + 1]);
+                            sum_r += u32::from(src_row[off + 2]);
+                        }
+                    }
+                }
+                let denom = (valid_rows * x_count) as u32;
+                let half = denom / 2;
+                let d_off = dx * 4;
+                dst_row[d_off] = ((sum_b + half) / denom) as u8;
+                dst_row[d_off + 1] = ((sum_g + half) / denom) as u8;
+                dst_row[d_off + 2] = ((sum_r + half) / denom) as u8;
+                dst_row[d_off + 3] = 255;
+            }
+        }
+        Some(out)
+    }
+
+    /// O(rect.w * rect.h) 跨段直取指定源子矩形（输出 `Bgra8Premul`，供 1:1 裁切/接缝放大镜零整图重建消费）。
+    pub fn extract_band_bgra(&self, rect: RectI) -> Option<ImageBuf> {
+        if self.records.is_empty() || self.width == 0 || self.total_rows == 0 {
+            return None;
+        }
+        let fw = self.width as i32;
+        let fh = self.total_rows as i32;
+        let x0 = rect.left.clamp(0, fw);
+        let x1 = rect.right.clamp(x0, fw);
+        let y0 = rect.top.clamp(0, fh);
+        let y1 = rect.bottom.clamp(y0, fh);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let out_w = (x1 - x0) as u32;
+        let out_h = (y1 - y0) as u32;
+        let mut out = ImageBuf::new_zeroed(out_w, out_h, PixelFormat::Bgra8Premul)?;
+
+        let mut seg_y0 = 0i32;
+        let x0_u = x0 as usize;
+        let cols = (x1 - x0) as usize;
+        for rec in &self.records {
+            let seg_h = rec.segment.height() as i32;
+            let seg_y1 = seg_y0 + seg_h;
+            if seg_y1 <= y0 {
+                seg_y0 = seg_y1;
+                continue;
+            }
+            if seg_y0 >= y1 {
+                break;
+            }
+            let ov_y0 = y0.max(seg_y0);
+            let ov_y1 = y1.min(seg_y1);
+            for gy in ov_y0..ov_y1 {
+                let src_row = rec.segment.row((gy - seg_y0) as u32);
+                let dst_row = out.row_mut((gy - y0) as u32);
+                for c in 0..cols {
+                    let s_off = (x0_u + c) * 3;
+                    let d_off = c * 4;
+                    if s_off + 2 < src_row.len() && d_off + 3 < dst_row.len() {
+                        dst_row[d_off] = src_row[s_off];
+                        dst_row[d_off + 1] = src_row[s_off + 1];
+                        dst_row[d_off + 2] = src_row[s_off + 2];
+                        dst_row[d_off + 3] = 255;
+                    }
+                }
+            }
+            seg_y0 = seg_y1;
+        }
+        Some(out)
+    }
+
+    /// 构建完整拼接图（BGR8，仅在结束导出/精修/标注/快照等冷路径按需调用）。
     pub fn build_stitched_image(&self) -> Option<ImageBuf> {
         if self.records.is_empty() || self.width == 0 || self.total_rows == 0 {
             return None;

@@ -7,8 +7,11 @@
 //! - 亮/暗双主题下透明 PNG 均自动铺设柔和对比棋盘格底托；
 //! - 超 24 行正文另起 `\n...`，文件行按文件名实测宽动态给父目录留足宽度。
 
+use std::cell::RefCell;
+
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, ThemePalette, VectorIconId,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, SharedGpuContext,
+    ThemePalette, VectorIconId,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
@@ -29,7 +32,18 @@ use crate::overlays::shared_ui::{
     draw_themed_window_card_d2d, fill_rounded_rect, measure_text_width_dip,
     overlay_dpi_scaled_font_px, overlay_text_format, resolve_wcag_accessible_fg, rtl_rect,
 };
+use crate::render::bitmap_cache::{D2dBitmapCache, compute_image_buf_cache_key};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f};
+
+thread_local! {
+    static HOVER_PREVIEW_BITMAP_CACHE: RefCell<D2dBitmapCache> =
+        RefCell::new(D2dBitmapCache::new(4, 16 * 1024 * 1024));
+}
+
+/// 释放剪贴板悬停预览 GPU 纹理缓存（隐藏或抑制态 0 显存常驻）。
+pub(crate) fn release_hover_preview_bitmap_cache() {
+    HOVER_PREVIEW_BITMAP_CACHE.with(|c| c.borrow_mut().clear());
+}
 
 /// 解析 `#RGB` / `#RRGGBB` / `#RRGGBBAA` 十六进制色值为 `(r, g, b, a)`。
 pub(crate) fn parse_hex_color_rgba(raw: &str) -> Option<(u8, u8, u8, u8)> {
@@ -364,10 +378,30 @@ pub fn render_clipboard_hover_preview_scene_d2d(
                 if layout.kind == HoverImageLayoutKind::LongVerticalTopCrop
                     && img.height() > (layout.src_crop_h.max(1) as u32)
                 {
-                    let cropped = crop_image_buf_top(img, layout.src_crop_h as u32);
-                    draw_image_buf_d2d(rt, &cropped, dst_rect, 1.0);
+                    let crop_h = (layout.src_crop_h.max(1) as u32).min(img.height());
+                    let src_rc = RectF::new(0.0, 0.0, img.width() as f32, crop_h as f32);
+                    let drawn = HOVER_PREVIEW_BITMAP_CACHE.with(|cache| {
+                        let epoch = SharedGpuContext::global().device_generation();
+                        let key = compute_image_buf_cache_key(img);
+                        cache.borrow_mut().draw_tiled_image_subrect_cached(
+                            rt, epoch, key, img, src_rc, dst_rect, 1.0,
+                        )
+                    });
+                    if !drawn {
+                        let cropped = crop_image_buf_top(img, crop_h);
+                        draw_image_buf_d2d(rt, &cropped, dst_rect, 1.0);
+                    }
                 } else {
-                    draw_image_buf_d2d(rt, img, dst_rect, 1.0);
+                    let drawn = HOVER_PREVIEW_BITMAP_CACHE.with(|cache| {
+                        let epoch = SharedGpuContext::global().device_generation();
+                        let key = compute_image_buf_cache_key(img);
+                        cache
+                            .borrow_mut()
+                            .draw_image_cached(rt, epoch, key, img, dst_rect, 0.0, 0, 1.0)
+                    });
+                    if !drawn {
+                        draw_image_buf_d2d(rt, img, dst_rect, 1.0);
+                    }
                 }
 
                 match layout.kind {

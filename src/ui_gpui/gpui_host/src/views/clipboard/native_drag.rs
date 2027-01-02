@@ -170,14 +170,17 @@ fn is_safe_relative_blob_name(name: &str) -> bool {
 
 /// 根据剪贴板条目与 blobs 目录构建原生 OLE 拖拽载荷：
 /// - 优先消费完整未截断 `item.text`；
-/// - 富文本仅消费真实哈希 `item.html_file`，严禁拼造不存在的 `item_<id>.html`；
-/// - 4K 图片采用按需懒加载，起拖 0ms 零阻塞。
+/// - 图片与富文本 `html_file` 统一经 SSOT `resolve_media_blob_path` 寻址（优先 256 桶分片 `blobs/<xx>/<name>`，自动兼容旧平铺目录）；
+/// - 严禁拼造不存在的 `item_<id>.html`；4K 图片采用按需懒加载，起拖 0ms 零阻塞。
 pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) -> NativeDragPayload {
     let mut out = NativeDragPayload::default();
     match item.kind.as_str() {
         "image" => {
             if is_safe_relative_blob_name(&item.image_file) {
-                let p = blobs_dir.join(&item.image_file);
+                let p = t3k_clipboard_ui_core::media::resolve_media_blob_path(
+                    blobs_dir,
+                    &item.image_file,
+                );
                 if p.is_file() {
                     out.file_paths.push(p.to_string_lossy().to_string());
                     out.lazy_image_path = Some(p);
@@ -211,9 +214,12 @@ pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) ->
                 .filter(|s| !s.is_empty())
                 .unwrap_or(item.preview.as_str());
             out.unicode_text = text.to_string();
-            // 仅读取真实哈希 htmlFile 富文本伴随文件，杜绝落入不存在的 item_<id>.html
+            // 仅读取真实哈希 htmlFile 富文本伴随文件（走 256 桶分片 + 旧平铺 SSOT 寻址），杜绝落入不存在的 item_<id>.html
             if item.has_rich_text && is_safe_relative_blob_name(&item.html_file) {
-                let html_path = blobs_dir.join(&item.html_file);
+                let html_path = t3k_clipboard_ui_core::media::resolve_media_blob_path(
+                    blobs_dir,
+                    &item.html_file,
+                );
                 if let Ok(meta) = std::fs::metadata(&html_path)
                     && meta.is_file()
                     && (meta.len() as usize) <= MAX_HTML_BYTES
@@ -1431,6 +1437,64 @@ mod tests {
         };
         let files_payload = build_drag_payload_for_item(&files_item, &dir);
         assert_eq!(files_payload.file_paths, many_files);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_drag_payload_resolves_256_bucket_sharded_image_and_html_blobs() {
+        let dir = std::env::temp_dir().join(format!("t3k_drag_sharded_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let img_name = "5738991eca9854d135bc7e5c847d3117.png";
+        let html_name = "a88c93c771d9f4b164a727b685bd8d24.html";
+        let expected_img =
+            t3k_clipboard_ui_core::media::resolve_media_blob_path(&dir, img_name);
+        // 首次尚无文件时 resolve_media_blob_path 回退平铺路径；按 256 桶规则写入分桶目录后必须精准命中分桶路径
+        let mut h_img: u32 = 0x811c_9dc5;
+        for b in img_name.bytes() {
+            h_img ^= b.to_ascii_lowercase() as u32;
+            h_img = h_img.wrapping_mul(0x0100_0193);
+        }
+        let img_bucket = format!("{:02x}", ((h_img >> 24) ^ (h_img & 0xFF)) as u8);
+        let sharded_img = dir.join(&img_bucket).join(img_name);
+        std::fs::create_dir_all(sharded_img.parent().unwrap()).unwrap();
+        std::fs::write(&sharded_img, b"\x89PNG\r\n\x1a\nFAKE").unwrap();
+        assert_ne!(expected_img, sharded_img);
+
+        let mut h_html: u32 = 0x811c_9dc5;
+        for b in html_name.bytes() {
+            h_html ^= b.to_ascii_lowercase() as u32;
+            h_html = h_html.wrapping_mul(0x0100_0193);
+        }
+        let html_bucket = format!("{:02x}", ((h_html >> 24) ^ (h_html & 0xFF)) as u8);
+        let sharded_html = dir.join(&html_bucket).join(html_name);
+        std::fs::create_dir_all(sharded_html.parent().unwrap()).unwrap();
+        let html_bytes = b"Version:0.9\r\n<b>sharded</b>";
+        std::fs::write(&sharded_html, html_bytes).unwrap();
+
+        let img_item = ClipboardItemDto {
+            id: 1352,
+            kind: "image".into(),
+            image_file: img_name.into(),
+            ..Default::default()
+        };
+        let img_payload = build_drag_payload_for_item(&img_item, &dir);
+        assert!(img_payload.has_any_format());
+        assert_eq!(img_payload.lazy_image_path.as_deref(), Some(sharded_img.as_path()));
+        assert_eq!(img_payload.file_paths, vec![sharded_img.to_string_lossy().to_string()]);
+
+        let rich_item = ClipboardItemDto {
+            id: 1353,
+            kind: "text".into(),
+            text: Some("sharded".into()),
+            html_file: html_name.into(),
+            has_rich_text: true,
+            ..Default::default()
+        };
+        let rich_payload = build_drag_payload_for_item(&rich_item, &dir);
+        assert_eq!(rich_payload.html_bytes, html_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

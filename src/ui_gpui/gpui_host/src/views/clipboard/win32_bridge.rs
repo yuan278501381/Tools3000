@@ -30,9 +30,10 @@ use t3k_clipboard_ui_core::win32_policy::{
 };
 use tools3000_win32_shell::{
     apply_dwm_surface_backdrop, cleanup_dwm_backdrop_cache,
-    ensure_resizable_frameless_style_in_place, hit_test_8way_with_corner, is_resize_hit_test,
-    strip_no_activate_style_in_place, DwmBackdropMode, DEFAULT_RESIZE_CORNER_DIP,
-    DEFAULT_RESIZE_EDGE_DIP,
+    ensure_resizable_frameless_style_in_place, hit_test_8way_with_top_edge, is_resize_hit_test,
+    strip_no_activate_style_in_place, DwmBackdropMode, NoActivateDragSession, NoActivateDragStep,
+    DEFAULT_RESIZE_CORNER_DIP, DEFAULT_RESIZE_EDGE_DIP,
+    DEFAULT_TOP_RESIZE_EDGE_WITH_DRAG_STRIP_DIP, NO_ACTIVATE_DRAG_TIMER_ID,
 };
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -67,13 +68,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SMTO_ABORTIFHUNG, SM_REMOTESESSION,
     SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
-    WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCPAINT, WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
+    WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCPAINT, WM_NULL, WM_QUERYENDSESSION,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_4743; // "T3GC"
@@ -146,6 +147,8 @@ thread_local! {
     static PIN_DRAG_SINK: RefCell<Option<PinDragSink>> = RefCell::new(None);
     static CLOSE_REQUEST_SINK: RefCell<Option<CloseRequestSink>> = RefCell::new(None);
     static ESCAPE_FALLBACK_SINK: RefCell<Option<EscapeFallbackSink>> = RefCell::new(None);
+    static CLIP_NO_ACTIVATE_DRAG: RefCell<NoActivateDragSession> =
+        const { RefCell::new(NoActivateDragSession::new()) };
 }
 
 pub fn set_host_event_sink(sink: Option<HostEventSink>) {
@@ -180,6 +183,7 @@ pub fn cleanup_thread_local_sinks() {
     set_close_request_sink(None);
     set_escape_fallback_sink(None);
     CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+    CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().reset());
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
     PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
@@ -833,6 +837,9 @@ pub fn restore_and_show_clipboard_hwnd(
 /// 0ms 本地强制隐藏，确保 X 按钮 / Esc / WM_CLOSE 永不被阻塞
 pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+    CLIP_NO_ACTIVATE_DRAG.with(|d| {
+        let _ = d.borrow_mut().finish(hwnd);
+    });
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
     PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
@@ -1059,7 +1066,36 @@ fn pack_lparam(x: i32, y: i32) -> LPARAM {
     LPARAM((ly << 16) | lx)
 }
 
-/// 异步触发原生 `SC_MOVE` 拖移窗口（摘除 WS_EX_NOACTIVATE + 非阻塞提焦 + 保全可调样式防静默失败）
+/// 完成一次无焦指针直拖后的统一收尾通知（同步解除 sizeMove 态、刷新圆角/上报持久化边界）
+fn finalize_no_activate_drag_notify(hwnd: HWND, moved: bool) {
+    CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+    emit_host("sizeMoveEnd", json!({}));
+    if moved && !hwnd.0.is_null() {
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rc).is_ok() } {
+            let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+            let maxd = unsafe { IsZoomed(hwnd).as_bool() };
+            let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
+            apply_popup_chrome(hwnd, dark, 12, maxd);
+            emit_host(
+                "boundsChanged",
+                json!({
+                    "left": rc.left,
+                    "top": rc.top,
+                    "right": rc.right,
+                    "bottom": rc.bottom,
+                    "dpi": dpi,
+                    "maximized": maxd,
+                }),
+            );
+        }
+    }
+    emit_local(LocalWin32Event::PointerGrabCancel);
+}
+
+/// 方案 A：通用层无焦指针直拖（零抢焦、零 `SWP_FRAMECHANGED`、零 `SetForegroundWindow` 前景锁依赖）：
+/// 无论窗口处于 `WS_EX_NOACTIVATE` 无焦态还是激活态，首次按住顶栏即可 0ms 跟手平滑拖移，
+/// 且全过程绝不抢走目标应用（IDE / Word / 浏览器）的输入光标焦点。
 pub fn begin_window_drag_move(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } || is_window_maximized(hwnd) {
         return;
@@ -1067,19 +1103,10 @@ pub fn begin_window_drag_move(hwnd: HWND) {
     if !is_primary_mouse_button_down() {
         return;
     }
-    sanitize_frameless_window_styles(hwnd);
-    set_no_activate_mode(hwnd, false);
-    emit_request_focus_coalesced(hwnd, "dragMove", true);
-    let _ = activate_window_for_typing_fast(hwnd);
-    unsafe {
-        let _ = ReleaseCapture();
-        let mut pt = POINT::default();
-        let lp = if GetCursorPos(&mut pt).is_ok() {
-            pack_lparam(pt.x, pt.y)
-        } else {
-            LPARAM(0)
-        };
-        let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(0xF012), lp);
+    let started = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().begin(hwnd));
+    if started {
+        CLIP_IN_SIZE_MOVE.store(true, Ordering::Release);
+        emit_host("sizeMoveBegin", json!({}));
     }
 }
 
@@ -1465,6 +1492,10 @@ unsafe fn clip_gpui_subclass_proc_inner(
         WM_NCDESTROY => {
             let raw = hwnd.0 as isize;
             CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
+            CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
+            CLIP_NO_ACTIVATE_DRAG.with(|d| {
+                let _ = d.borrow_mut().finish(hwnd);
+            });
             cleanup_dwm_backdrop_cache(hwnd);
             SUBCLASSED_HWNDS.with(|s| {
                 if let Ok(mut set) = s.try_borrow_mut() {
@@ -1473,7 +1504,41 @@ unsafe fn clip_gpui_subclass_proc_inner(
             });
             let _ = RemoveWindowSubclass(hwnd, Some(clip_gpui_subclass_proc), CLIP_SUBCLASS_ID);
         }
+        WM_TIMER => {
+            if wparam.0 == NO_ACTIVATE_DRAG_TIMER_ID {
+                let step = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().update(hwnd));
+                match step {
+                    NoActivateDragStep::Moved { .. } | NoActivateDragStep::Unchanged => {
+                        return LRESULT(0);
+                    }
+                    NoActivateDragStep::Finished { moved } => {
+                        finalize_no_activate_drag_notify(hwnd, moved);
+                        return LRESULT(0);
+                    }
+                    NoActivateDragStep::Cancelled => {
+                        finalize_no_activate_drag_notify(hwnd, false);
+                        return LRESULT(0);
+                    }
+                    NoActivateDragStep::NotActive => {}
+                }
+            }
+        }
         WM_MOUSEMOVE => {
+            let step = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().update(hwnd));
+            match step {
+                NoActivateDragStep::Moved { .. } | NoActivateDragStep::Unchanged => {
+                    return LRESULT(0);
+                }
+                NoActivateDragStep::Finished { moved } => {
+                    finalize_no_activate_drag_notify(hwnd, moved);
+                    return LRESULT(0);
+                }
+                NoActivateDragStep::Cancelled => {
+                    finalize_no_activate_drag_notify(hwnd, false);
+                    return LRESULT(0);
+                }
+                NoActivateDragStep::NotActive => {}
+            }
             if is_window_visible(hwnd) && !CLIP_TRACKING_MOUSE_LEAVE.swap(true, Ordering::AcqRel) {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1484,6 +1549,38 @@ unsafe fn clip_gpui_subclass_proc_inner(
                 if TrackMouseEvent(&mut tme).is_err() {
                     CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
                 }
+            }
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            let active_drag = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow().is_active_for(hwnd));
+            if active_drag && !is_primary_mouse_button_down() {
+                let moved = CLIP_NO_ACTIVATE_DRAG
+                    .with(|d| d.borrow_mut().finish(hwnd))
+                    .unwrap_or(false);
+                finalize_no_activate_drag_notify(hwnd, moved);
+            }
+        }
+        WM_RBUTTONDOWN => {
+            let cancelled = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().cancel(hwnd));
+            if cancelled {
+                finalize_no_activate_drag_notify(hwnd, false);
+                return LRESULT(0);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            // 非前景 WS_EX_NOACTIVATE 窗口可能无法持久保持内核 Capture；
+            // 只要物理主键仍处于按住态，交由 8ms 定时器继续跟手平滑平移，仅在主键已松开时收尾。
+            let active_drag = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow().is_active_for(hwnd));
+            if active_drag && !is_primary_mouse_button_down() {
+                let moved = CLIP_NO_ACTIVATE_DRAG
+                    .with(|d| d.borrow_mut().finish(hwnd))
+                    .unwrap_or(false);
+                finalize_no_activate_drag_notify(hwnd, moved);
+            }
+        }
+        WM_CANCELMODE => {
+            if let Some(moved) = CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().finish(hwnd)) {
+                finalize_no_activate_drag_notify(hwnd, moved);
             }
         }
         WM_MOUSELEAVE => {
@@ -1681,9 +1778,20 @@ unsafe fn clip_gpui_subclass_proc_inner(
                     let y = (((lparam.0 >> 16) & 0xFFFF) as u16 as i16) as i32;
                     let scale = (GetDpiForWindow(hwnd).max(96) as f32) / 96.0;
                     let edge_px = (DEFAULT_RESIZE_EDGE_DIP * scale).round().max(6.0) as i32;
+                    let top_edge_px = (DEFAULT_TOP_RESIZE_EDGE_WITH_DRAG_STRIP_DIP * scale)
+                        .round()
+                        .max(3.0) as i32;
                     let corner_px = (DEFAULT_RESIZE_CORNER_DIP * scale).round().max(10.0) as i32;
-                    let hit = hit_test_8way_with_corner(
-                        x, y, rc.left, rc.top, rc.right, rc.bottom, edge_px, corner_px,
+                    let hit = hit_test_8way_with_top_edge(
+                        x,
+                        y,
+                        rc.left,
+                        rc.top,
+                        rc.right,
+                        rc.bottom,
+                        edge_px,
+                        top_edge_px,
+                        corner_px,
                     );
                     if is_resize_hit_test(hit) {
                         return LRESULT(hit as isize);
@@ -1968,7 +2076,17 @@ unsafe fn clip_gpui_subclass_proc_inner(
         }
         WM_DPICHANGED => {
             let dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
-            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            let handled_by_no_activate_drag = if lparam.0 != 0 {
+                let suggested = *(lparam.0 as *const RECT);
+                CLIP_NO_ACTIVATE_DRAG.with(|d| d.borrow_mut().handle_dpi_changed(hwnd, suggested))
+            } else {
+                false
+            };
+            let res = if handled_by_no_activate_drag {
+                LRESULT(0)
+            } else {
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            };
             let dark = CLIP_LAST_DARK.load(Ordering::Acquire);
             let maxd = IsZoomed(hwnd).as_bool();
             apply_popup_chrome(hwnd, dark, 12, maxd);

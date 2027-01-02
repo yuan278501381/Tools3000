@@ -30,13 +30,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::Interface;
 use windows_numerics::Vector2;
 
+use crate::dcomp_surface::{
+    OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_glass_window,
+};
 use crate::native_win::{
     TextDrawOptions, apply_display_affinity, color_to_d2d, draw_themed_card_with_backdrop_d2d,
-    draw_themed_text_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_glass_d2d_window,
+    draw_themed_text_d2d, draw_themed_text_with_options_d2d, hide_native_window,
+    make_backdrop_query, now_epoch_ms,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+use crate::render::frame_pacer::coalesce_pending_mouse_moves;
 use crate::studio_ocr::glass_tooltip::{
     draw_glass_tooltip_bubble, measure_glass_tooltip_global, measure_themed_text_width_global,
 };
@@ -858,7 +862,7 @@ pub fn render_control_bar_window(ov: &mut ScrollCaptureOverlay) -> Result<(), St
         panel_rect.right + layout.pad_x,
         panel_rect.bottom + layout.pad_bot,
     );
-    let bar_hwnd = ensure_layered_popup_window(
+    let bar_hwnd = ensure_dcomp_popup_window(
         &mut ov.control_bar_hwnd_raw,
         CLASS_SCROLL_CONTROL_BAR,
         "Tools3000 Scroll Bar",
@@ -883,13 +887,15 @@ pub fn render_control_bar_window(ov: &mut ScrollCaptureOverlay) -> Result<(), St
     let pad_x = layout.pad_x as f32;
     let pad_top = layout.pad_top as f32;
 
-    present_layered_glass_d2d_window(
+    present_dcomp_or_layered_glass_window(
+        OverlaySurfaceTier::StaticSurface,
         "scroll_capture_control_bar",
         bar_hwnd,
         win_rect,
         12,
         252,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             draw_scroll_control_bar_scene_d2d(
@@ -1147,7 +1153,7 @@ pub fn render_popover_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String
         return Ok(());
     }
     let pop_rect = ov.popover_rect;
-    let pop_hwnd = ensure_layered_popup_window(
+    let pop_hwnd = ensure_dcomp_popup_window(
         &mut ov.popover_hwnd_raw,
         CLASS_SCROLL_POPOVER,
         "Tools3000 Scroll Popover",
@@ -1168,13 +1174,15 @@ pub fn render_popover_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String
     let hovered = ov.popover_hovered;
     let s = ov.dpi_scale.max(1.0);
 
-    present_layered_glass_d2d_window(
+    present_dcomp_or_layered_glass_window(
+        OverlaySurfaceTier::StaticSurface,
         "scroll_capture_popover",
         pop_hwnd,
         pop_rect,
         10,
         250,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             let pw = pop_rect.width().max(1) as f32;
@@ -1351,7 +1359,7 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     ov.tooltip_text = tip_text.clone();
     ov.tooltip_rect = panel_rect;
 
-    let hwnd = ensure_layered_popup_window(
+    let hwnd = ensure_dcomp_popup_window(
         &mut ov.tooltip_hwnd_raw,
         CLASS_SCROLL_TOOLTIP,
         "Tools3000 Scroll Tooltip",
@@ -1375,13 +1383,15 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         (sh_top + th) as f32,
     );
 
-    present_layered_glass_d2d_window(
+    present_dcomp_or_layered_glass_window(
+        OverlaySurfaceTier::StaticSurface,
         "scroll_tooltip",
         hwnd,
         win_rect,
         (8.0 * s).round() as i32,
         255,
         true,
+        Some(true),
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
             draw_glass_tooltip_bubble(
@@ -1615,6 +1625,7 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let (_, lparam) = coalesce_pending_mouse_moves(hwnd, wparam, lparam, 32);
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             unsafe {
@@ -1809,6 +1820,7 @@ pub unsafe extern "system" fn scroll_popover_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEMOVE => {
+            let (_, lparam) = coalesce_pending_mouse_moves(hwnd, wparam, lparam, 32);
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             unsafe {

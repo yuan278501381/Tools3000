@@ -88,6 +88,7 @@ pub enum ClipboardHostCommand {
         id: u64,
         raw: Value,
     },
+    PatchSidecarFlags(HashMap<u64, bool>),
     UpsertAppMeta(HashMap<String, AppMetaDto>),
     ApplyBounds {
         left: i32,
@@ -296,6 +297,18 @@ pub fn decode_clipboard_envelope(env: &HostEnvelope) -> Option<ClipboardHostComm
             let raw = p.get("item").cloned().unwrap_or_else(|| p.clone());
             Some(ClipboardHostCommand::SetItemDetail { id, raw })
         }
+        ("clipboard", "patchSidecarFlags") => {
+            let src = p.get("flags").unwrap_or(p);
+            let mut flags = HashMap::new();
+            if let Some(obj) = src.as_object() {
+                for (k, v) in obj {
+                    if let (Ok(id), Some(flag)) = (k.parse::<u64>(), v.as_bool()) {
+                        flags.insert(id, flag);
+                    }
+                }
+            }
+            Some(ClipboardHostCommand::PatchSidecarFlags(flags))
+        }
         ("clipboard", "upsertAppMeta") => {
             let src = p.get("apps").unwrap_or(p);
             let map: HashMap<String, AppMetaDto> =
@@ -437,6 +450,7 @@ pub(crate) struct ClipboardRoleState {
     pub(crate) pending_window_state: Option<WindowStatePayload>,
     pub(crate) pending_items: Option<(QuerySnapshotDto, u64)>,
     pub(crate) pending_trash: Option<(TrashSnapshotDto, u64)>,
+    pub(crate) pending_sidecar_flags: HashMap<u64, bool>,
     pub(crate) pending_app_meta: HashMap<String, AppMetaDto>,
     pub(crate) pending_show: Option<ShowPayload>,
     pub(crate) cancelled_during_open: bool,
@@ -836,6 +850,7 @@ pub(crate) fn ensure_clipboard_window_and_show(
             win_state_opt,
             items_opt,
             trash_opt,
+            sidecar_flags,
             app_meta,
             pending_show_opt,
             cancelled_open,
@@ -855,6 +870,7 @@ pub(crate) fn ensure_clipboard_window_and_show(
                 st.pending_window_state.clone(),
                 st.pending_items.take(),
                 st.pending_trash.take(),
+                std::mem::take(&mut st.pending_sidecar_flags),
                 std::mem::take(&mut st.pending_app_meta),
                 st.pending_show.take(),
                 std::mem::replace(&mut st.cancelled_during_open, false),
@@ -911,6 +927,9 @@ pub(crate) fn ensure_clipboard_window_and_show(
                     }
                     if let Some((tsnap, seq)) = trash_opt {
                         v.apply_trash_snapshot(tsnap, seq, cx);
+                    }
+                    if !sidecar_flags.is_empty() {
+                        v.apply_sidecar_flags_patch(sidecar_flags, cx);
                     }
                     refresh_surface_appearance(v, window, cx);
                     if should_hide_after_open {
@@ -1044,6 +1063,11 @@ pub(crate) fn apply_clipboard_host_command(
                         request_seq,
                     } => {
                         st.pending_trash = Some((snapshot.clone(), *request_seq));
+                    }
+                    ClipboardHostCommand::PatchSidecarFlags(flags) => {
+                        for (id, flag) in flags {
+                            st.pending_sidecar_flags.insert(*id, *flag);
+                        }
                     }
                     ClipboardHostCommand::UpsertAppMeta(m) => {
                         for (k, v) in m {
@@ -1183,6 +1207,7 @@ pub(crate) fn dispatch_command_to_view(
             request_seq,
         } => view.apply_trash_snapshot(snapshot, request_seq, cx),
         ClipboardHostCommand::SetItemDetail { id, raw } => view.apply_item_detail(id, raw, cx),
+        ClipboardHostCommand::PatchSidecarFlags(flags) => view.apply_sidecar_flags_patch(flags, cx),
         ClipboardHostCommand::UpsertAppMeta(map) => view.apply_app_meta(map, cx),
         ClipboardHostCommand::ApplyBounds { maximized, .. } => {
             let _ = view.apply_bounds_state_only(maximized, cx);

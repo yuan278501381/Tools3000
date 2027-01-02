@@ -63,10 +63,11 @@ use crate::surface_host::{UnifiedSurfacePresenter, mark_window_visible};
 
 use super::{
     CAPTURE_FLIP_DIRTY_TRACKER, CAPTURE_OVERLAY_ACTIVE, CAPTURE_PRESENTER, DCOMP_PRESENTED_ONCE,
-    INTERACTION_STATE, LAST_SPRING_TICK_MS, MODELESS_PIN_ID, NEEDS_RENDER, PENDING_DIRTY_RECT,
-    PENDING_FORCE_FULL_DIRTY, RECORDING_MODE_FLAG, ReentrancyGuard,
+    INTERACTION_STATE, LAST_SPRING_TICK_MS, LAYERED_PRESENTED_ONCE, MODELESS_PIN_ID, NEEDS_RENDER,
+    PENDING_DIRTY_RECT, PENDING_FORCE_FULL_DIRTY, RECORDING_MODE_FLAG, ReentrancyGuard,
     close_capture_overlay_with_reason, create_or_recreate_capture_hwnd,
-    ensure_capture_class_registered, render_capture_overlay_frame, sync_capture_ime_state,
+    ensure_capture_class_registered, ensure_presenter_for_capture, render_capture_overlay_frame,
+    resolve_capture_transparent_per_pixel, sync_capture_ime_state,
     sync_shortcut_hint_for_current_state,
 };
 
@@ -163,18 +164,35 @@ fn launch_modeless_overlay_session(
     let bounds = full_virtual_screen_rect();
     let topology = enumerate_monitor_topology(bounds);
 
-    let cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, false)?;
+    // 非模态独立标注（拼图进标注 / 长图进标注 / 贴图按 E / 剪贴板重标注）与常规截图同构启用
+    // DirectComposition 硬件透明直通 (DXGI_ALPHA_MODE_PREMULTIPLIED)，彻底消灭 4K 30MB/帧 CPU Layered 拷帧；
+    // 若运行环境不支持 DComp 或协商失败，则自动无感回退 LayeredPresenter。
+    let prefer_dcomp = crate::dcomp_presenter::DCompPresenter::should_prefer_dcomp();
+    let transparent_per_pixel = resolve_capture_transparent_per_pixel(false, true);
+    let mut cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, prefer_dcomp)?;
     DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+    LAYERED_PRESENTED_ONCE.with(|c| c.set(false));
     CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
     NEEDS_RENDER.store(false, Ordering::Release);
     PENDING_FORCE_FULL_DIRTY.with(|c| c.set(false));
     PENDING_DIRTY_RECT.with(|c| *c.borrow_mut() = None);
     crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
-    CAPTURE_PRESENTER.with(|c| {
-        *c.borrow_mut() = Some(UnifiedSurfacePresenter::Layered(LayeredPresenter::new(
-            cap_hwnd,
-        )));
+    crate::capture::live_window::scene_render::clear_modeless_base_bitmap_cache();
+    super::wndproc::reset_modeless_region_cache();
+    ensure_presenter_for_capture(cap_hwnd, bounds, transparent_per_pixel);
+    let fell_back_to_layered = CAPTURE_PRESENTER.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|p| p.kind() == crate::surface_host::SurfacePresenterKind::LayeredFallback)
     });
+    if prefer_dcomp && fell_back_to_layered {
+        cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, false)?;
+        CAPTURE_PRESENTER.with(|c| {
+            *c.borrow_mut() = Some(UnifiedSurfacePresenter::Layered(LayeredPresenter::new(
+                cap_hwnd,
+            )));
+        });
+    }
 
     let (tb_order, tb_hidden) = load_toolbar_custom_config();
     let phys_dpi = topology.physical_dpi_scale_for_rect(canvas_rect.to_rect_f());
@@ -208,6 +226,25 @@ fn launch_modeless_overlay_session(
     LAST_SPRING_TICK_MS.with(|c| c.set(now_epoch_ms()));
 
     render_capture_overlay_frame();
+    let downgraded_during_first_frame = prefer_dcomp
+        && CAPTURE_PRESENTER.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|p| p.kind() == crate::surface_host::SurfacePresenterKind::LayeredFallback)
+        });
+    if downgraded_during_first_frame {
+        cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, false)?;
+        super::wndproc::reset_modeless_region_cache();
+        CAPTURE_PRESENTER.with(|c| {
+            *c.borrow_mut() = Some(UnifiedSurfacePresenter::Layered(LayeredPresenter::new(
+                cap_hwnd,
+            )));
+        });
+        if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
+            guard.hwnd_raw = cap_hwnd.0 as usize;
+        }
+        render_capture_overlay_frame();
+    }
     sync_capture_ime_state(cap_hwnd, false, true);
     super::sync_render_timer(cap_hwnd);
 

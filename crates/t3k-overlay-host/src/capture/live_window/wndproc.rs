@@ -8,7 +8,7 @@
 //! - 修复 `[R-5]` 非模态覆盖层负坐标副屏局部坐标穿透与静止态 `SetWindowRgn` 复合并集；
 //! - 接通 `open_system_color_picker_ex` 系统拾色器定位置顶 Hook 与自定义色持久化。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
 
 use t3k_capture_grab::CAPTURE_ELEMENT_REFINED_MSG;
@@ -295,13 +295,36 @@ pub(super) fn plan_modeless_window_region(
     }
 }
 
+thread_local! {
+    static LAST_MODELESS_REGION_STATE: RefCell<Option<(isize, ModelessRegionPlan)>> =
+        const { RefCell::new(None) };
+}
+
+/// 清空非模态 `SetWindowRgn` 脏比对缓存（会话关闭、重建 HWND 或新会话启动时调用）。
+pub(super) fn reset_modeless_region_cache() {
+    LAST_MODELESS_REGION_STATE.with(|c| *c.borrow_mut() = None);
+}
+
 /// 锁外执行 Win32 `SetWindowRgn`（`SetWindowRgn` 会同步派发 `WM_WINDOWPOSCHANGING/WM_NCCALCSIZE`，必须在释锁后调用）。
+/// 内置 `(hwnd, plan)` 脏比对缓存：连续帧区域计划未变（如画笔拖拽连续 Relax 或静止态）直接 0 syscall 秒退！
 pub(super) fn apply_modeless_window_region(hwnd: HWND, plan: ModelessRegionPlan) {
     if hwnd.0.is_null() {
         return;
     }
-    match plan {
-        ModelessRegionPlan::Skip => {}
+    if plan == ModelessRegionPlan::Skip {
+        return;
+    }
+    let hwnd_key = hwnd.0 as isize;
+    let unchanged = LAST_MODELESS_REGION_STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|(h, prev)| *h == hwnd_key && *prev == plan)
+    });
+    if unchanged {
+        return;
+    }
+    match &plan {
+        ModelessRegionPlan::Skip => return,
         ModelessRegionPlan::Relax => unsafe {
             let _ = SetWindowRgn(hwnd, None, false);
         },
@@ -327,6 +350,9 @@ pub(super) fn apply_modeless_window_region(hwnd: HWND, plan: ModelessRegionPlan)
             }
         },
     }
+    LAST_MODELESS_REGION_STATE.with(|cell| {
+        *cell.borrow_mut() = Some((hwnd_key, plan));
+    });
 }
 
 /// 判定非模态二次标注点是否处于交互区（否则 `HTTRANSPARENT` 原生穿透至背后桌面窗，支持负坐标副屏与侧边 4 钮，[R-5]）。

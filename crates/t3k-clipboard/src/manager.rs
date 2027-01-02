@@ -812,6 +812,13 @@ impl ClipboardManager {
         serde_json::from_str(&raw).ok()
     }
 
+    pub fn resolve_html_files_by_ids(&self, ids: &[u64]) -> std::collections::HashMap<u64, String> {
+        self.store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .resolve_html_files_by_ids(ids)
+    }
+
     pub fn toggle_pin(&self, id: u64) -> Option<bool> {
         let pinned = self
             .store
