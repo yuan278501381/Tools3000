@@ -137,22 +137,10 @@ pub struct MacroSequenceSpec {
     pub steps: Vec<MacroStepSpec>,
 }
 
-/// 判定虚拟键码是否为 Win32 扩展键（方向键 / 导航键 / 右修饰键等）。
+/// 判定虚拟键码是否为 Win32 扩展键（方向键 / 导航键 / 右修饰键 / 音量键 / 媒体键等）。
+#[inline]
 pub const fn is_extended_virtual_key(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x21..=0x28 // PgUp/PgDn/End/Home/Left/Up/Right/Down
-            | 0x2C  // PrintScreen
-            | 0x2D  // Insert
-            | 0x2E  // Delete
-            | 0x5B  // LWin
-            | 0x5C  // RWin
-            | 0x5D  // Apps
-            | 0x6F  // Divide
-            | 0x90  // NumLock
-            | 0xA3  // RControl
-            | 0xA5  // RMenu
-    )
+    t3k_hooks::constants::is_extended_vk(vk)
 }
 
 /// OS 级硬安全放行保护：`Ctrl+Alt+Delete` 与 `Win+L` 永不拦截。

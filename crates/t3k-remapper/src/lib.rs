@@ -491,6 +491,21 @@ mod tests {
     }
 
     #[test]
+    fn remapped_volume_and_media_keys_carry_extended_flag() {
+        // #599：音量/媒体键扫描码与字母键冲突（如音量加 0xAF 扫描码 0x30 等同字母 B），
+        // 映射产物必须带 extended 标志，否则注入后会被网页误判为字母快捷键。
+        for vk in [0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3] {
+            let syn = TaggedKeySynthesis::remapped_output(vk, false);
+            assert!(syn.extended, "VK 0x{vk:02X} remapped output must set extended");
+            assert_eq!(syn.extra_info, constants::TAG_REMAPPER_OUTPUT);
+        }
+        // 普通字母键不得被标记为扩展键，避免映射输出标志错置。
+        for vk in [b'A' as u32, b'B' as u32, b'C' as u32] {
+            assert!(!TaggedKeySynthesis::remapped_output(vk, true).extended);
+        }
+    }
+
+    #[test]
     fn stripped_modifier_tracker_reference_counts_overlapping_keys() {
         let mut tracker = StrippedModifierTracker::new();
         // 两个键先后剥离同一个 Ctrl 位，首个键抬起时计数仍为 1 不得提前释放，第二个键抬起才归零

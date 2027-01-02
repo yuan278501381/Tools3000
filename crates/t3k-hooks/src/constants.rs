@@ -106,6 +106,37 @@ pub const VK_PACKET: u32 = 0xE7;
 pub const VK_START_MENU_MASK: u32 = 0xE8;
 pub const VK_NONAME: u32 = 0xFC;
 
+/// 判定虚拟键码是否为需要携带 `KEYEVENTF_EXTENDEDKEY` 的 Win32 扩展键（单一事实源）。
+///
+/// 除方向键 / 导航键 / 右修饰键外，还覆盖音量键（`VK_VOLUME_MUTE/DOWN/UP`）与
+/// 媒体控制键（`VK_MEDIA_NEXT_TRACK/PREV_TRACK/STOP/PLAY_PAUSE`）：它们的扫描码与
+/// 普通字母键共用（如 `VK_VOLUME_UP` 扫描码 `0x30` 与 `B` 相同），`SendInput` 注入时
+/// 缺少 `KEYEVENTF_EXTENDEDKEY` 会被前台应用（如浏览器网页）误判为字母键快捷键。
+#[inline]
+pub const fn is_extended_vk(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x21..=0x28 // PgUp/PgDn/End/Home/Left/Up/Right/Down
+            | 0x2C  // PrintScreen
+            | 0x2D  // Insert
+            | 0x2E  // Delete
+            | 0x5B  // LWin
+            | 0x5C  // RWin
+            | 0x5D  // Apps
+            | 0x6F  // Divide
+            | 0x90  // NumLock
+            | 0xA3  // RControl
+            | 0xA5  // RMenu
+            | 0xAD  // Volume Mute
+            | 0xAE  // Volume Down
+            | 0xAF  // Volume Up
+            | 0xB0  // Media Next Track
+            | 0xB1  // Media Prev Track
+            | 0xB2  // Media Stop
+            | 0xB3  // Media Play/Pause
+    )
+}
+
 /// 强制底层钩子接管热键配置路径单一事实源。
 pub const FORCE_HOOK_HOTKEYS_CONFIG_KEY: &str = "/hotkeys/forceHookHotkeys";
 /// 用户显式全屏豁免热键配置路径。
@@ -422,5 +453,53 @@ pub fn named_hotkey_zh_convert_peer(name: &str) -> Option<&'static str> {
         Some(HOTKEY_QUICK_TRANSLATE_ZH_CONVERT)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_extended_vk_keeps_classic_navigation_and_right_modifier_keys() {
+        for vk in [
+            0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C,
+            0x5D, 0x6F, 0x90, 0xA3, 0xA5,
+        ] {
+            assert!(is_extended_vk(vk), "VK 0x{vk:02X} should stay extended");
+        }
+    }
+
+    #[test]
+    fn is_extended_vk_covers_volume_and_media_keys() {
+        for vk in [
+            VK_VOLUME_MUTE,
+            VK_VOLUME_DOWN,
+            VK_VOLUME_UP,
+            VK_MEDIA_NEXT_TRACK,
+            VK_MEDIA_PREV_TRACK,
+            VK_MEDIA_STOP,
+            VK_MEDIA_PLAY_PAUSE,
+        ] {
+            assert!(is_extended_vk(vk), "VK 0x{vk:02X} must carry KEYEVENTF_EXTENDEDKEY");
+        }
+    }
+
+    #[test]
+    fn is_extended_vk_excludes_alphanumeric_and_left_modifier_keys() {
+        for range in [
+            0x30u32..=0x39, // 0-9
+            0x41..=0x5A,    // A-Z（含与 VK_VOLUME_UP 扫描码 0x30 冲突的字母 B）
+            0x60..=0x69,    // Numpad 0-9
+            0x70..=0x7B,    // F1-F12
+        ] {
+            for vk in range {
+                assert!(!is_extended_vk(vk), "VK 0x{vk:02X} must not be extended");
+            }
+        }
+        for vk in [0x08, 0x09, 0x0D, 0x1B, 0x20, 0xA0, 0xA2, 0xA4] {
+            // Backspace / Tab / Enter / Esc / Space / LShift / LCtrl / LAlt
+            assert!(!is_extended_vk(vk), "VK 0x{vk:02X} must not be extended");
+        }
     }
 }
