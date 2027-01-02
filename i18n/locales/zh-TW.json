@@ -11793,6 +11793,7 @@
     "catItem044": "通義千問 DashScope",
     "catItem045": "長句/術語",
     "catItem046": "阿里雲百煉 qwen-mt-turbo 專用翻譯模型，兼顧術語準確",
+    "catItem047": "單一金鑰呼叫多家實驗室的模型，相容標準 OpenAI 協定",
     "draftProbeOkMs": "草稿探測通過，耗時 {{ms}} ms",
     "leftAltSpaceOpt": "僅限左 Alt (LAlt+Space)",
     "leftCtrlSpaceOpt": "僅限左 Ctrl (LCtrl+Space)",

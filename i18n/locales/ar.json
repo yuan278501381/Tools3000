@@ -11793,6 +11793,7 @@
     "catItem044": "Qwen DashScope",
     "catItem045": "جمل/مصطلحات",
     "catItem046": "Alibaba DashScope dedicated qwen-mt-turbo translation model",
+    "catItem047": "مفتاح API واحد لنماذج من عدة مختبرات، متوافق مع OpenAI",
     "draftProbeOkMs": "نجح اختبار المسودة خلال {{ms}} مللي ثانية",
     "leftAltSpaceOpt": "مفتاح Alt الأيسر فقط (LAlt+Space)",
     "leftCtrlSpaceOpt": "مفتاح Ctrl الأيسر فقط (LCtrl+Space)",

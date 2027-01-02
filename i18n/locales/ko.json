@@ -11793,6 +11793,7 @@
     "catItem044": "Qwen DashScope",
     "catItem045": "장문/용어",
     "catItem046": "Alibaba DashScope dedicated qwen-mt-turbo translation model",
+    "catItem047": "API 키 하나로 여러 연구소의 모델 사용, OpenAI 호환",
     "draftProbeOkMs": "초안 연결 테스트 성공 ({{ms}} ms)",
     "leftAltSpaceOpt": "왼쪽 Alt만 (LAlt+Space)",
     "leftCtrlSpaceOpt": "왼쪽 Ctrl만 (LCtrl+Space)",

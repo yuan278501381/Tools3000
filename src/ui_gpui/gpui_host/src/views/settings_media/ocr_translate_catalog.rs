@@ -55,7 +55,7 @@ pub(super) struct TranslateServiceSpec {
     pub keywords: &'static str,
 }
 
-/// 全量 25 家翻译服务目录（SSOT：免 Key 免费 / 国内大模型 / 国内传统机翻 / 国际与本地）
+/// 全量 26 家翻译服务目录（SSOT：免 Key 免费 / 国内大模型 / 国内传统机翻 / 国际与本地）
 pub(super) const TRANSLATE_SERVICE_CATALOG: &[TranslateServiceSpec] = &[
     // ── 免 Key 免费 ──────────────────────────────────────────────────────────
     TranslateServiceSpec {
@@ -522,6 +522,27 @@ pub(super) const TRANSLATE_SERVICE_CATALOG: &[TranslateServiceSpec] = &[
         intl_group: 1,
         intl_order: 70,
         keywords: "groq lpu llama fast",
+    },
+    TranslateServiceSpec {
+        catalog_id: "aiapi_network",
+        kind: "openai_compatible",
+        display_name_zh: "AI API (aiapi.network)",
+        display_name_en: "AI API (aiapi.network)",
+        badge_zh: "聚合网关",
+        badge_en: "Aggregator",
+        desc_zh: "单一密钥调用多家实验室的模型，兼容标准 OpenAI 协议",
+        desc_en: "One API key for models from several labs, OpenAI-compatible",
+        base_url: "https://api.aiapi.network/v1",
+        model: "glm-5.3-flash",
+        region: "",
+        needs_api_key: true,
+        needs_app_id: false,
+        uses_region: false,
+        zh_group: 3,
+        zh_order: 75,
+        intl_group: 1,
+        intl_order: 80,
+        keywords: "aiapi aiapi.network aggregator",
     },
     TranslateServiceSpec {
         catalog_id: "ollama",
@@ -1052,6 +1073,7 @@ pub(super) fn friendly_translate_provider_label(raw: &str) -> String {
         "gemini" => i18n::t_or_str("", "当前通道：Google Gemini", "Channel: Google Gemini"),
         "openrouter" => i18n::t_or_str("", "当前通道：OpenRouter", "Channel: OpenRouter"),
         "groq" => i18n::t_or_str("", "当前通道：Groq", "Channel: Groq"),
+        "aiapi_network" => i18n::t_or_str("", "当前通道：AI API (aiapi.network)", "Channel: AI API (aiapi.network)"),
         "ollama" => i18n::t_or_str("", "当前通道：Ollama 本地模型", "Channel: Ollama Local"),
         "lm_studio" => i18n::t_or_str("", "当前通道：LM Studio 本地模型", "Channel: LM Studio Local"),
         _ => i18n::tr_zh_fmt_str("当前通道：{{v1}}", &[("v1", raw.trim())]),
@@ -1093,6 +1115,14 @@ mod tests {
         assert_eq!(azure.len(), 1);
         assert_eq!(azure[0].2[0].kind, "azure_translator");
 
+        let aiapi = grouped_service_catalog_for_region(RegionProfile::Global, "aiapi.network");
+        assert_eq!(aiapi.len(), 1);
+        assert_eq!(aiapi[0].2.len(), 1);
+        assert_eq!(aiapi[0].2[0].catalog_id, "aiapi_network");
+        assert_eq!(aiapi[0].2[0].base_url, "https://api.aiapi.network/v1");
+        assert!(aiapi[0].2[0].needs_api_key);
+        assert!(is_valid_profile_id_token(aiapi[0].2[0].catalog_id));
+
         let existing = vec!["baidu".to_string(), "baidu_2".to_string()];
         let next = generate_next_profile_id("baidu", &existing);
         assert_eq!(next, "baidu_3");
@@ -1118,6 +1148,7 @@ mod tests {
         assert!(!friendly_translate_provider_label("azure_translator").is_empty());
         assert!(!friendly_translate_provider_label("openrouter").is_empty());
         assert!(!friendly_translate_provider_label("groq").is_empty());
+        assert!(friendly_translate_provider_label("aiapi_network").contains("aiapi.network"));
         assert!(!friendly_translate_provider_label("lm_studio").is_empty());
     }
 
