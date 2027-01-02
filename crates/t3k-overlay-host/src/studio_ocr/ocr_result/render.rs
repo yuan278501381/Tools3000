@@ -7,7 +7,7 @@
 //! - 底栏：三视图均保留表格三按钮、主复制动态文案与成功绿态、高精度离线 OCR 升级进度胶囊 + 独立 `[x]`、左侧快捷引导；
 //! - 顶层全局轻浮提示气泡 (`tooltip::draw_active_tooltip_bubble`)。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -326,6 +326,7 @@ impl Drop for OcrOffscreenBackbuffer {
 thread_local! {
     static OCR_RENDER_SURFACES: RefCell<HashMap<isize, OcrOffscreenBackbuffer>> = RefCell::new(HashMap::new());
     static OCR_ICON_CACHE: RefCell<IconCache> = RefCell::new(IconCache::new());
+    static OCR_LAST_DWM_STATE: Cell<Option<(isize, u32, u32, i32, bool)>> = const { Cell::new(None) };
 }
 
 #[inline]
@@ -659,10 +660,24 @@ fn render_live_window_internal(
         );
         apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
         let _ = apply_overlay_rounded_corners(hwnd, pw as i32, ph as i32, radius);
+        OCR_LAST_DWM_STATE.with(|c| {
+            c.set(Some((hwnd.0 as isize, pw, ph, radius, snap.effective_dark)));
+        });
         raise_ocr_window_to_front(hwnd, win.always_on_top);
     } else {
-        apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
-        let _ = apply_overlay_rounded_corners(hwnd, pw as i32, ph as i32, radius);
+        let next_dwm = (hwnd.0 as isize, pw, ph, radius, snap.effective_dark);
+        let changed = OCR_LAST_DWM_STATE.with(|c| {
+            if c.get() == Some(next_dwm) {
+                false
+            } else {
+                c.set(Some(next_dwm));
+                true
+            }
+        });
+        if changed {
+            apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
+            let _ = apply_overlay_rounded_corners(hwnd, pw as i32, ph as i32, radius);
+        }
     }
 
     OCR_RENDER_SURFACES.with(|map| {

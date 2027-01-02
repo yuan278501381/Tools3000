@@ -787,19 +787,34 @@ pub fn draw_collage_capture_d2d(
     };
     let surface_rc = RectF::from_xywh(0.0, 0.0, bounds.width() as f32, bounds.height() as f32);
 
-    // 1. 整屏冻屏底图 + 暗场遮罩（支持纯 GPU 零拷贝冻屏与常规 CPU 底图双轨）
-    crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
-        rt, frozen, surface_rc,
-    );
-    if let Ok(dim) = unsafe {
-        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.50)), None)
-    } {
-        unsafe {
-            rt.FillRectangle(&rect_f_to_d2d(surface_rc), &dim);
+    // 1. GPU 预烘焙暗化底图一次性绘制（0 全屏实时 50% Alpha 混合开销，失败时自动回退）
+    if !crate::capture::live_window::popover_widgets::draw_cached_dimmed_backdrop_with_hole_opt_d2d(
+        gfx,
+        rt,
+        frozen,
+        surface_rc.width(),
+        surface_rc.height(),
+        None,
+        0.0,
+        0.50,
+        None,
+    ) {
+        crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
+            rt, frozen, surface_rc,
+        );
+        if let Ok(dim) = unsafe {
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.50)), None)
+        } {
+            unsafe {
+                rt.FillRectangle(&rect_f_to_d2d(surface_rc), &dim);
+            }
         }
     }
 
-    // 2. 逐个高亮透出已捕获区域与当前拖拽草稿区
+    // 2. 逐个高亮透出已捕获区域与当前拖拽草稿区（仅按 local_rc 精准局部直采，彻底消灭 N+1 次全屏重绘与 PushClip）
+    let border_br = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }.ok();
+    let has_frozen =
+        frozen.is_some() || crate::capture::live_window::gpu_freeze::has_active_gpu_frozen();
     let reveal_rect = |r: RectI| {
         let clipped = clip_rect_to_bounds(r, bounds);
         if clipped.width() < 2 || clipped.height() < 2 {
@@ -811,24 +826,14 @@ pub fn draw_collage_capture_d2d(
             (clipped.right - bounds.left) as f32,
             (clipped.bottom - bounds.top) as f32,
         );
-        if frozen.is_some() || crate::capture::live_window::gpu_freeze::has_active_gpu_frozen() {
-            unsafe {
-                rt.PushAxisAlignedClip(
-                    &rect_f_to_d2d(local_rc),
-                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
-                );
-            }
-            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_opt_d2d(
-                rt, frozen, surface_rc,
+        if has_frozen {
+            crate::capture::live_window::popover_widgets::draw_cached_frozen_subrect_opt_d2d(
+                rt, frozen, local_rc, local_rc, true,
             );
-            unsafe {
-                rt.PopAxisAlignedClip();
-            }
         }
-        if let Ok(border_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
-        {
+        if let Some(ref br) = border_br {
             unsafe {
-                rt.DrawRectangle(&rect_f_to_d2d(local_rc), &border_br, 1.0 * scale, None);
+                rt.DrawRectangle(&rect_f_to_d2d(local_rc), br, 1.0 * scale, None);
             }
         }
     };
@@ -840,19 +845,24 @@ pub fn draw_collage_capture_d2d(
         reveal_rect(collage.draft(bounds));
     }
 
-    // 3. 每个区域左上角 1..24 序号微晶徽章（1:1 对齐 main:CaptureCollageRenderer.cpp 曜石微晶底 + 纯白字号）
+    // 3. 每个区域左上角 1..24 序号微晶徽章（复用单只画刷，1:1 对齐 main 曜石微晶底 + 纯白字号）
+    let badge_bg_br = unsafe {
+        rt.CreateSolidColorBrush(
+            &color_to_d2d(t3k_graphics::CaptureHudPalette::LOUPE_INFO_BG),
+            None,
+        )
+    }
+    .ok();
     for (idx, r) in collage.regions.iter().enumerate() {
         let bx = (r.left - bounds.left) as f32 + 4.0 * scale;
         let by = (r.top - bounds.top) as f32 + 4.0 * scale;
         let badge_rc = RectF::from_xywh(bx, by, 24.0 * scale, 22.0 * scale);
-        if let Ok(bg_br) = unsafe {
-            rt.CreateSolidColorBrush(
-                &color_to_d2d(t3k_graphics::CaptureHudPalette::LOUPE_INFO_BG),
-                None,
-            )
-        } {
+        if let Some(ref bg_br) = badge_bg_br {
             unsafe {
-                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(badge_rc), 6.0 * scale), &bg_br);
+                rt.FillRoundedRectangle(
+                    &rounded_rect(rect_f_to_d2d(badge_rc), 6.0 * scale),
+                    bg_br,
+                );
             }
         }
         draw_themed_text_with_options_d2d(

@@ -1,5 +1,6 @@
 //! 演播室无边框 Win32 消息路由、E2E 命中测试、鼠标拖拽与全快捷键交互。
 
+use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -35,7 +36,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::frame_pacer::{
+    DEFAULT_MAX_MOUSEMOVE_COALESCE, InteractiveFramePacer, coalesce_pending_mouse_moves,
+};
 use crate::surface_host::mark_window_hidden;
+
+const TIMER_STUDIO_PACING_TAIL_ID: usize = 9003;
+
+thread_local! {
+    static STUDIO_PREVIEW_PACER: RefCell<InteractiveFramePacer> =
+        RefCell::new(InteractiveFramePacer::new());
+}
 use crate::theme_sync::{
     OverlayThemeHub, apply_overlay_rounded_corners, handle_overlay_nc_message,
 };
@@ -430,6 +441,8 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
         }
 
         WM_PAINT => unsafe {
+            STUDIO_PREVIEW_PACER
+                .with(|p| p.borrow_mut().on_paint_started(hwnd, TIMER_STUDIO_PACING_TAIL_ID));
             let _ = ValidateRect(Some(hwnd), None);
             if let Ok(mut guard) = global_studio_preview().try_lock() {
                 let _ = guard.render_preview_window();
@@ -439,6 +452,11 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
 
         WM_TIMER => {
             let timer_id = wparam.0;
+            if timer_id == TIMER_STUDIO_PACING_TAIL_ID {
+                STUDIO_PREVIEW_PACER
+                    .with(|p| p.borrow_mut().on_tail_timer(hwnd, TIMER_STUDIO_PACING_TAIL_ID));
+                return LRESULT(0);
+            }
             if let Ok(mut guard) = global_studio_preview().try_lock() {
                 if timer_id == TIMER_PLAYBACK_ID {
                     guard.on_playback_timer_tick();
@@ -493,7 +511,9 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
         }
 
         WM_MOUSEMOVE => {
-            let (lx, ly) = client_lparam_to_dip(hwnd, lparam);
+            let (_latest_w, latest_l) =
+                coalesce_pending_mouse_moves(hwnd, wparam, lparam, DEFAULT_MAX_MOUSEMOVE_COALESCE);
+            let (lx, ly) = client_lparam_to_dip(hwnd, latest_l);
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -506,9 +526,10 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
             if let Ok(mut guard) = global_studio_preview().try_lock()
                 && guard.handle_mouse_move(hwnd, lx, ly)
             {
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
+                STUDIO_PREVIEW_PACER.with(|p| {
+                    p.borrow_mut()
+                        .request_invalidate(hwnd, TIMER_STUDIO_PACING_TAIL_ID, false);
+                });
             }
             LRESULT(0)
         }
@@ -585,6 +606,8 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
         }
 
         WM_DESTROY => unsafe {
+            STUDIO_PREVIEW_PACER
+                .with(|p| p.borrow_mut().reset(hwnd, TIMER_STUDIO_PACING_TAIL_ID));
             let _ = KillTimer(Some(hwnd), TIMER_PLAYBACK_ID);
             let _ = KillTimer(Some(hwnd), TIMER_STABILITY_ID);
             release_studio_gpu_resources_for_hwnd(hwnd.0 as usize);

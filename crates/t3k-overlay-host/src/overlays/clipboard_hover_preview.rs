@@ -1324,9 +1324,10 @@ impl ClipboardHoverPreviewWindow {
     }
 
     pub fn hide(&mut self) {
-        // 作废全部在途异步 WIC 解码并释放已驻留位图（0 常驻内存）
+        // 作废全部在途异步 WIC 解码并释放已驻留位图与 GPU 纹理缓存（0 常驻内存）
         HOVER_PREVIEW_REQ_SEQ.fetch_add(1, Ordering::AcqRel);
         self.item.image_buf = None;
+        render::release_hover_preview_bitmap_cache();
         if self.hwnd_raw != 0 {
             let hwnd = HWND(self.hwnd_raw as *mut c_void);
             unsafe {

@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 
-use t3k_graphics::{ImageBuf, PixelFormat, RectF};
+use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
 };
@@ -27,7 +27,37 @@ use windows_numerics::Matrix3x2;
 use crate::native_win::rect_f_to_d2d;
 use crate::render::d2d::rounded_rect;
 
-/// 默认最大缓存纹理条目数（拼图上限 36 张 + 余量）。
+/// 单块 GPU 瓦片最大高度（严守 Direct2D 16384 纹理上限，4096px 兼顾超长图与显存粒度）。
+pub const MAX_GPU_TILE_HEIGHT_PX: u32 = 4096;
+
+/// O(1) 轻量图像缓存指纹（指针 + 尺寸 + 格式 + 稀疏像素采样，零全图扫描，用于自动识别图像内容替换）。
+#[inline]
+pub fn compute_image_buf_cache_key(img: &ImageBuf) -> u64 {
+    let bytes = img.as_bytes();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |acc: &mut u64, v: u64| {
+        *acc ^= v;
+        *acc = acc.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(&mut h, bytes.as_ptr() as u64);
+    mix(&mut h, bytes.len() as u64);
+    mix(&mut h, img.width() as u64);
+    mix(&mut h, img.height() as u64);
+    mix(&mut h, img.stride() as u64);
+    mix(&mut h, img.format() as u64);
+    if !bytes.is_empty() {
+        let step = (bytes.len() / 16).max(1);
+        let mut idx = 0usize;
+        for _ in 0..16 {
+            mix(&mut h, bytes[idx] as u64);
+            idx = (idx + step).min(bytes.len() - 1);
+        }
+        mix(&mut h, bytes[bytes.len() - 1] as u64);
+    }
+    h
+}
+
+/// 默认最大缓存条数上限（超出按 LRU 淘汰）。
 pub const DEFAULT_BITMAP_CACHE_MAX_ENTRIES: usize = 48;
 /// 默认最大 GPU 纹理字节预算（256 MiB，超出即按 LRU 淘汰最久未用项）。
 pub const DEFAULT_BITMAP_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -318,6 +348,131 @@ impl D2dBitmapCache {
         }
         true
     }
+
+    /// 零每帧 CPU 裁切、零每帧纹理上传绘制任意尺寸图像的指定源子矩形（自动支持 > 4096px 超长图 4096px GPU 瓦片常驻）。
+    ///
+    /// - 常规尺寸（`img.height() <= 4096 && img.width() <= 4096`）：整图一次性驻留显存，单次 `DrawBitmap(dst, src)` 采样；
+    /// - 超长图（`img.height() > 4096`）：仅对与 `src_rect` 相交的 4096px 水平瓦片惰性上传一次并驻留 LRU，
+    ///   滚动/缩放/标注全程 0 CPU `crop_image_buf`、0 PCIe 重传、0 Direct2D 最大纹理溢出。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_tiled_image_subrect_cached(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        device_epoch: u64,
+        base_key: u64,
+        img: &ImageBuf,
+        src_rect: RectF,
+        dst_rect: RectF,
+        opacity: f32,
+    ) -> bool {
+        let iw = img.width();
+        let ih = img.height();
+        if iw == 0
+            || ih == 0
+            || src_rect.width() <= 0.0
+            || src_rect.height() <= 0.0
+            || dst_rect.width() <= 0.0
+            || dst_rect.height() <= 0.0
+        {
+            return false;
+        }
+        let safe_op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if safe_op <= 0.001 {
+            return true;
+        }
+
+        let iw_f = iw as f32;
+        let ih_f = ih as f32;
+        let sx0 = src_rect.left.clamp(0.0, iw_f);
+        let sy0 = src_rect.top.clamp(0.0, ih_f);
+        let sx1 = src_rect.right.clamp(sx0, iw_f);
+        let sy1 = src_rect.bottom.clamp(sy0, ih_f);
+        if sx1 - sx0 <= 0.0 || sy1 - sy0 <= 0.0 {
+            return false;
+        }
+
+        if ih <= MAX_GPU_TILE_HEIGHT_PX && iw <= 8192 {
+            let Some((bmp, _)) = self.get_or_upload(rt, device_epoch, base_key, img) else {
+                return false;
+            };
+            let dst_d2d = rect_f_to_d2d(dst_rect);
+            let src_d2d = rect_f_to_d2d(RectF::new(sx0, sy0, sx1, sy1));
+            unsafe {
+                rt.DrawBitmap(
+                    &bmp,
+                    Some(&dst_d2d),
+                    safe_op,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    Some(&src_d2d),
+                );
+            }
+            return true;
+        }
+
+        // 超长图按 4096px 水平条带惰性切片并缓存 GPU 纹理，仅绘制与视口相交的可见条带
+        let scale_y = dst_rect.height() / (sy1 - sy0).max(1e-4);
+        let first_tile = (sy0.floor() as u32) / MAX_GPU_TILE_HEIGHT_PX;
+        let last_tile = ((sy1.ceil() as u32).saturating_sub(1)) / MAX_GPU_TILE_HEIGHT_PX;
+        let mut drew_any = false;
+        for tile_idx in first_tile..=last_tile {
+            let tile_y0 = tile_idx.saturating_mul(MAX_GPU_TILE_HEIGHT_PX);
+            if tile_y0 >= ih {
+                break;
+            }
+            let tile_h = (ih - tile_y0).min(MAX_GPU_TILE_HEIGHT_PX);
+            let tile_y1 = tile_y0 + tile_h;
+            let inter_y0 = sy0.max(tile_y0 as f32);
+            let inter_y1 = sy1.min(tile_y1 as f32);
+            if inter_y1 <= inter_y0 {
+                continue;
+            }
+            let tile_key = base_key ^ (((tile_idx as u64).wrapping_add(1)).rotate_left(48));
+            self.sync_target(rt, device_epoch);
+            let bmp_opt = if let Some(pos) = self
+                .entries
+                .iter()
+                .position(|e| e.key == tile_key && e.width == iw && e.height == tile_h)
+            {
+                if pos + 1 != self.entries.len()
+                    && let Some(entry) = self.entries.remove(pos)
+                {
+                    self.entries.push_back(entry);
+                }
+                self.entries.back().map(|e| e.bitmap.clone())
+            } else {
+                let slice_rect = RectI::from_xywh(0, tile_y0 as i32, iw as i32, tile_h as i32);
+                crate::native_win::crop_image_buf(img, slice_rect)
+                    .and_then(|slice_img| self.get_or_upload(rt, device_epoch, tile_key, &slice_img))
+                    .map(|(bmp, _)| bmp)
+            };
+            if let Some(bmp) = bmp_opt {
+                let dst_y0 = dst_rect.top + (inter_y0 - sy0) * scale_y;
+                let dst_y1 = dst_rect.top + (inter_y1 - sy0) * scale_y;
+                let dst_sub = rect_f_to_d2d(RectF::new(dst_rect.left, dst_y0, dst_rect.right, dst_y1));
+                let src_sub = rect_f_to_d2d(RectF::new(
+                    sx0,
+                    inter_y0 - (tile_y0 as f32),
+                    sx1,
+                    inter_y1 - (tile_y0 as f32),
+                ));
+                unsafe {
+                    rt.DrawBitmap(
+                        &bmp,
+                        Some(&dst_sub),
+                        safe_op,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        Some(&src_sub),
+                    );
+                }
+                drew_any = true;
+            }
+        }
+        drew_any
+    }
 }
 
 /// 纯数学计算将 `(src_w, src_h)` 源纹理经 `q * 90°` 顺时针旋转后精确映射至 `dst` 目标矩形的 D2D `Matrix3x2` 仿射矩阵。
@@ -579,5 +734,67 @@ mod tests {
         let c0 = &out.row(2)[2 * 4..2 * 4 + 4];
         let c1 = &out.row(2)[10 * 4..10 * 4 + 4];
         assert_ne!(c0[0], c1[0], "checkerboard adjacent cells must alternate colors");
+    }
+
+    #[test]
+    fn tiled_image_subrect_cache_slices_tall_images_over_4096px_and_reuses_gpu_tiles() {
+        let gfx = SharedGraphics::new().expect("SharedGraphics");
+        // 构造高度 5000px (> MAX_GPU_TILE_HEIGHT_PX=4096) 双色带长图：
+        // 0..4096 为纯红 (B=0,G=0,R=255)，4096..5000 为纯蓝 (B=255,G=0,R=0)
+        let mut tall = ImageBuf::new_zeroed(32, 5000, PixelFormat::Bgra8Straight).unwrap();
+        for y in 0..5000u32 {
+            let px = if y < MAX_GPU_TILE_HEIGHT_PX {
+                [0u8, 0, 255, 255]
+            } else {
+                [255u8, 0, 0, 255]
+            };
+            let row = tall.row_mut(y);
+            for x in 0..32usize {
+                row[x * 4..x * 4 + 4].copy_from_slice(&px);
+            }
+        }
+        let key = compute_image_buf_cache_key(&tall);
+        let mut cache = D2dBitmapCache::new(8, 32 * 1024 * 1024);
+
+        // 跨越 4096px 瓦片接缝采样 [4046..4146) (100px 高，上半红、下半蓝)
+        let out = render_d2d_offscreen_premul(&gfx, 32, 100, |rt| {
+            assert!(cache.draw_tiled_image_subrect_cached(
+                rt,
+                1,
+                key,
+                &tall,
+                RectF::new(0.0, 4046.0, 32.0, 4146.0),
+                RectF::new(0.0, 0.0, 32.0, 100.0),
+                1.0,
+            ));
+            let count_after_first = cache.len();
+            assert_eq!(
+                count_after_first, 2,
+                "crossing 4096px seam must cache exactly 2 GPU tiles"
+            );
+            // 二次重绘完全复用已有 2 张瓦片，缓存条目数不增长
+            assert!(cache.draw_tiled_image_subrect_cached(
+                rt,
+                1,
+                key,
+                &tall,
+                RectF::new(0.0, 4046.0, 32.0, 4146.0),
+                RectF::new(0.0, 0.0, 32.0, 100.0),
+                1.0,
+            ));
+            assert_eq!(cache.len(), count_after_first);
+        })
+        .expect("offscreen tiled render");
+
+        let top_px = &out.row(10)[16 * 4..16 * 4 + 4];
+        assert!(
+            top_px[2] > 200 && top_px[0] < 40,
+            "rows < 4096 must render red from tile 0, got BGRA={top_px:?}"
+        );
+        let bot_px = &out.row(90)[16 * 4..16 * 4 + 4];
+        assert!(
+            bot_px[0] > 200 && bot_px[2] < 40,
+            "rows >= 4096 must render blue from tile 1, got BGRA={bot_px:?}"
+        );
     }
 }

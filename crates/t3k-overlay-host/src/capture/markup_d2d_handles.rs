@@ -30,7 +30,7 @@ use t3k_capture_markup::{
     resolve_effective_beauty_padding, resolve_torn_edge_spec, sample_perimeter_luma_in_rect,
     sample_top_edge_bgr_and_dark_in_rect, solve_open_adaptive_dash,
 };
-use t3k_graphics::{ImageBuf, RectF, RectI};
+use t3k_graphics::{ImageBuf, RectF, RectI, SharedGpuContext};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
@@ -60,6 +60,7 @@ use crate::capture::markup_d2d::{
 };
 use crate::native_win::{draw_image_buf_d2d, rect_f_to_d2d};
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::bitmap_cache::{D2dBitmapCache, compute_image_buf_cache_key};
 use crate::render::d2d::{SharedGraphics, rect_f, rgba, rounded_rect};
 
 #[inline]
@@ -766,10 +767,89 @@ thread_local! {
     static MAGNIFIER_LAYER1_REBUILD_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
-/// 冷路径/离屏渲染目标销毁前清空放大镜 Layer 1 GPU 离屏位图缓存。
+struct CachedWatermarkLogo {
+    path: String,
+    file_len: u64,
+    modified_ns: u128,
+    image: ImageBuf,
+    cache_key: u64,
+}
+
+thread_local! {
+    static WATERMARK_LOGO_DECODED: RefCell<Option<CachedWatermarkLogo>> = const { RefCell::new(None) };
+    static WATERMARK_LOGO_GPU_CACHE: RefCell<D2dBitmapCache> =
+        RefCell::new(D2dBitmapCache::new(4, 16 * 1024 * 1024));
+}
+
+fn with_cached_watermark_logo<F>(path: &str, f: F)
+where
+    F: FnOnce(&ImageBuf, u64),
+{
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let meta = match std::fs::metadata(trimmed) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let file_len = meta.len();
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut f_opt = Some(f);
+    let hit = WATERMARK_LOGO_DECODED.with(|cell| {
+        let borrow = cell.borrow();
+        if let Some(ref entry) = *borrow
+            && entry.path == trimmed
+            && entry.file_len == file_len
+            && entry.modified_ns == modified_ns
+        {
+            if let Some(cb) = f_opt.take() {
+                cb(&entry.image, entry.cache_key);
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if hit {
+        return;
+    }
+
+    let Ok(bytes) = std::fs::read(trimmed) else {
+        return;
+    };
+    let Ok(img) = t3k_capture_markup::decode_png_bytes_to_bgra(&bytes) else {
+        return;
+    };
+    let cache_key = compute_image_buf_cache_key(&img) ^ (modified_ns as u64);
+    WATERMARK_LOGO_DECODED.with(|cell| {
+        *cell.borrow_mut() = Some(CachedWatermarkLogo {
+            path: trimmed.to_string(),
+            file_len,
+            modified_ns,
+            image: img,
+            cache_key,
+        });
+        if let Some(ref entry) = *cell.borrow()
+            && let Some(cb) = f_opt.take()
+        {
+            cb(&entry.image, entry.cache_key);
+        }
+    });
+}
+
+/// 冷路径/离屏渲染目标销毁前清空放大镜 Layer 1 与 Logo 水印 GPU 位图缓存。
 pub(crate) fn clear_magnifier_gpu_cache() {
     MAGNIFIER_LAYER1_CACHE.with(|cell| *cell.borrow_mut() = None);
     MAGNIFIER_BG_ROI_CACHE.with(|cell| *cell.borrow_mut() = None);
+    WATERMARK_LOGO_DECODED.with(|cell| *cell.borrow_mut() = None);
+    WATERMARK_LOGO_GPU_CACHE.with(|cell| cell.borrow_mut().clear());
 }
 
 #[cfg(test)]
@@ -1592,14 +1672,28 @@ pub(crate) fn draw_watermark_preview_impl(
 
     match config.mode {
         WatermarkMode::ImageLogo => {
-            if !config.image_path.trim().is_empty()
-                && let Ok(bytes) = std::fs::read(config.image_path.trim())
-                && let Ok(img) = t3k_capture_markup::decode_png_bytes_to_bgra(&bytes)
-            {
-                let (tw, th) = (((img.width() as f32) * scale).round().clamp(16.0, w as f32) as u32, ((img.height() as f32) * scale).round().clamp(16.0, h as f32) as u32);
+            with_cached_watermark_logo(&config.image_path, |img, cache_key| {
+                let (tw, th) = (
+                    ((img.width() as f32) * scale).round().clamp(16.0, w as f32) as u32,
+                    ((img.height() as f32) * scale).round().clamp(16.0, h as f32) as u32,
+                );
                 let b = WatermarkRenderer::compute_single_badge_bounds(w, h, tw, th, config);
-                draw_image_buf_d2d(rt, &img, RectF::new(target_rect.left + b.left as f32, target_rect.top + b.top as f32, target_rect.left + b.right as f32, target_rect.top + b.bottom as f32), opacity);
-            }
+                let dst = RectF::new(
+                    target_rect.left + b.left as f32,
+                    target_rect.top + b.top as f32,
+                    target_rect.left + b.right as f32,
+                    target_rect.top + b.bottom as f32,
+                );
+                let drawn = WATERMARK_LOGO_GPU_CACHE.with(|cache| {
+                    let epoch = SharedGpuContext::global().device_generation();
+                    cache
+                        .borrow_mut()
+                        .draw_image_cached(rt, epoch, cache_key, img, dst, 0.0, 0, opacity)
+                });
+                if !drawn {
+                    draw_image_buf_d2d(rt, img, dst, opacity);
+                }
+            });
         }
         WatermarkMode::CornerText => {
             let font_sz = (14.0 * scale).clamp(11.8, 48.0);

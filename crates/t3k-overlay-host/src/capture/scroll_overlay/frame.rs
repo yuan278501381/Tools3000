@@ -17,9 +17,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT,
 };
 
+use crate::dcomp_surface::{
+    OverlaySurfaceTier, ensure_dcomp_popup_window, present_dcomp_or_layered_d2d_window,
+};
 use crate::native_win::{
-    apply_display_affinity, color_to_d2d, draw_themed_card_d2d, draw_themed_text_d2d,
-    ensure_layered_popup_window, now_epoch_ms, present_layered_d2d_window,
+    apply_display_affinity, color_to_d2d, draw_themed_card_d2d, draw_themed_text_d2d, now_epoch_ms,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
@@ -171,7 +173,7 @@ pub fn render_frame_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> 
     let pad = (FRAME_PAD_DIP * s).ceil();
     let win_rect = frame_window_rect(ov.capture_frame_rect, s);
     let was_created = ov.hwnd_raw == 0;
-    let frame_hwnd = ensure_layered_popup_window(
+    let frame_hwnd = ensure_dcomp_popup_window(
         &mut ov.hwnd_raw,
         CLASS_SCROLL_OVERLAY,
         "Tools3000 Scroll Capture",
@@ -193,7 +195,8 @@ pub fn render_frame_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> 
 
     let now_ms = now_epoch_ms();
     let vstate = FrameBorderVisualState::resolve(ov, now_ms);
-    present_layered_d2d_window(
+    present_dcomp_or_layered_d2d_window(
+        OverlaySurfaceTier::StaticSurface,
         "scroll_capture_overlay",
         frame_hwnd,
         win_rect,
@@ -250,7 +253,7 @@ pub fn render_status_banner(ov: &mut ScrollCaptureOverlay, now_ms: u64) -> Resul
             rect = RectI::from_xywh(bx, alt_y, bw, bh);
         }
     }
-    let hwnd = ensure_layered_popup_window(
+    let hwnd = ensure_dcomp_popup_window(
         &mut ov.banner_hwnd_raw,
         CLASS_SCROLL_BANNER,
         "Tools3000 Scroll Banner",
@@ -265,7 +268,8 @@ pub fn render_status_banner(ov: &mut ScrollCaptureOverlay, now_ms: u64) -> Resul
     apply_display_affinity(hwnd, true);
     let txt = ov.banner_text.clone();
     let tone = ov.banner_tone;
-    present_layered_d2d_window(
+    present_dcomp_or_layered_d2d_window(
+        OverlaySurfaceTier::StaticSurface,
         "scroll_status_banner",
         hwnd,
         rect,

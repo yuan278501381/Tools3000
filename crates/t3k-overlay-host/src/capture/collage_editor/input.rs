@@ -1,5 +1,6 @@
 //! `CollageEditorWindow` — 原生无边框窗口消息协议、8 向缩放与全交互输入处理 (`input.rs`)。
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 
@@ -35,6 +36,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::capture::live_window::show_capture_overlay_live;
 use crate::overlay_i18n::OverlayI18n;
+use crate::render::frame_pacer::{
+    DEFAULT_MAX_MOUSEMOVE_COALESCE, InteractiveFramePacer, coalesce_pending_mouse_moves,
+};
 use crate::theme_sync::{
     DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners, handle_overlay_nc_message,
 };
@@ -49,6 +53,15 @@ pub const MIN_WIN_DIP_W: i32 = 680;
 pub const MIN_WIN_DIP_H: i32 = 480;
 pub const TIMER_ADD_CAPTURE_START: usize = 1001;
 pub const TIMER_ADD_CAPTURE_WATCH: usize = 1002;
+pub const TIMER_PACING_TAIL: usize = 1003;
+
+thread_local! {
+    static COLLAGE_PACER: RefCell<InteractiveFramePacer> = RefCell::new(InteractiveFramePacer::new());
+}
+
+fn invalidate_paced(hwnd: HWND) {
+    COLLAGE_PACER.with(|p| p.borrow_mut().request_invalidate(hwnd, TIMER_PACING_TAIL, false));
+}
 
 fn pt_in(r: RectF, x: f32, y: f32) -> bool {
     r.width() > 0.0 && r.height() > 0.0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
@@ -524,6 +537,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             LRESULT(0)
         }
         WM_PAINT => {
+            COLLAGE_PACER.with(|p| p.borrow_mut().on_paint_started(hwnd, TIMER_PACING_TAIL));
             let mut ps = PAINTSTRUCT::default();
             unsafe {
                 let _ = BeginPaint(hwnd, &mut ps);
@@ -768,8 +782,10 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEMOVE => {
-            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
-            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let (_latest_w, latest_l) =
+                coalesce_pending_mouse_moves(hwnd, wparam, lparam, DEFAULT_MAX_MOUSEMOVE_COALESCE);
+            let fx = (latest_l.0 & 0xFFFF) as i16 as f32;
+            let fy = ((latest_l.0 >> 16) & 0xFFFF) as i16 as f32;
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -783,7 +799,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 if g.panning {
                     g.view_pan_x = g.pan_orig_x + (fx - g.pan_start_x);
                     g.view_pan_y = g.pan_orig_y + (fy - g.pan_start_y);
-                    invalidate(hwnd);
+                    invalidate_paced(hwnd);
                     return LRESULT(0);
                 }
                 if let Some(ri) = g.resizing_tile
@@ -804,7 +820,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                         let new_h = ((base_h as f32) * new_scale * ds).round().max(16.0) as i32;
                         *rc = RectI::from_xywh(rc.left, rc.top, new_w, new_h);
                     }
-                    invalidate(hwnd);
+                    invalidate_paced(hwnd);
                     return LRESULT(0);
                 }
                 if let Some(di) = g.dragging_tile
@@ -853,7 +869,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                             let ny = ((next_y + sy) * ds).round() as i32;
                             *rc = RectI::from_xywh(nx, ny, rc.width(), rc.height());
                         }
-                        invalidate(hwnd);
+                        invalidate_paced(hwnd);
                     } else {
                         let w = g.window_rect.width().max(320) as f32;
                         let h = g.window_rect.height().max(240) as f32;
@@ -861,7 +877,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                         let nh = hit_test_tile(&g, stage_rect, fx, fy);
                         if nh != g.drag_hover_tile {
                             g.drag_hover_tile = nh;
-                            invalidate(hwnd);
+                            invalidate_paced(hwnd);
                         }
                     }
                     return LRESULT(0);
@@ -1028,6 +1044,10 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             execute_post_lock_action(hwnd, action);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_PACING_TAIL => {
+            COLLAGE_PACER.with(|p| p.borrow_mut().on_tail_timer(hwnd, TIMER_PACING_TAIL));
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_ADD_CAPTURE_START => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_ADD_CAPTURE_START);
@@ -1073,6 +1093,7 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            COLLAGE_PACER.with(|p| p.borrow_mut().reset(hwnd, TIMER_PACING_TAIL));
             super::release_window_surface(hwnd);
             DwmBackdropCache::global().forget_window(hwnd);
             LRESULT(0)

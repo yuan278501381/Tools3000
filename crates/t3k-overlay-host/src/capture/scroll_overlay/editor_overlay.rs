@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
     WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::PCWSTR;
 use windows_numerics::Vector2;
@@ -67,6 +67,10 @@ use crate::native_win::{
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::bitmap_cache::D2dBitmapCache;
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+use crate::render::frame_pacer::{
+    DEFAULT_MAX_MOUSEMOVE_COALESCE, InteractiveFramePacer, coalesce_pending_mouse_moves,
+    with_dcomp_noredir_if_preferred,
+};
 use crate::surface_host::{mark_window_hidden, mark_window_visible};
 use crate::theme_sync::{
     DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners, handle_overlay_nc_message,
@@ -82,11 +86,25 @@ const DEFAULT_EDITOR_W_DIP: i32 = 1060;
 const DEFAULT_EDITOR_H_DIP: i32 = 760;
 const MIN_EDITOR_W_DIP: i32 = 680;
 const MIN_EDITOR_H_DIP: i32 = 480;
+const TIMER_EDITOR_PACING_TAIL: usize = 2001;
 
 thread_local! {
     static SCROLL_EDITOR_CLASS_REG: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static SCROLL_EDITOR_SURFACES: RefCell<HashMap<isize, HwndRenderSurface>> = RefCell::new(HashMap::new());
     static SCROLL_EDITOR_BITMAP_CACHE: RefCell<D2dBitmapCache> = RefCell::new(D2dBitmapCache::default());
+    static SCROLL_EDITOR_PACER: RefCell<InteractiveFramePacer> = RefCell::new(InteractiveFramePacer::new());
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EditorButtonsCacheKey {
+    w_bits: u32,
+    h_bits: u32,
+    dpi_bits: u32,
+    maximized: bool,
+    fit_mode: bool,
+    zoom_is_100: bool,
+    crop_modified: bool,
+    lang: t3k_i18n::UiLanguage,
 }
 
 pub(crate) fn release_scroll_editor_bitmap_cache() {
@@ -345,6 +363,7 @@ pub struct ScrollCaptureEditorWindow {
     pub toast_text: String,
     pub toast_until_ms: u64,
     pub generation_token: u64,
+    cached_buttons: Option<(EditorButtonsCacheKey, Vec<EditorButton>)>,
 }
 
 impl Default for ScrollCaptureEditorWindow {
@@ -376,6 +395,7 @@ impl Default for ScrollCaptureEditorWindow {
             toast_text: String::new(),
             toast_until_ms: 0,
             generation_token: 0,
+            cached_buttons: None,
         }
     }
 }
@@ -823,6 +843,29 @@ impl ScrollCaptureEditorWindow {
         }
     }
 
+    fn buttons_cache_key(&self, lay: &ScrollEditorLayoutMetrics) -> EditorButtonsCacheKey {
+        EditorButtonsCacheKey {
+            w_bits: lay.top_header_rect.width().to_bits(),
+            h_bits: lay.bottom_bar_rect.bottom.to_bits(),
+            dpi_bits: self.dpi_scale.max(1.0).to_bits(),
+            maximized: self.maximized,
+            fit_mode: self.fit_mode,
+            zoom_is_100: !self.fit_mode && (self.zoom - 1.0).abs() < 0.02,
+            crop_modified: self.is_crop_modified(),
+            lang: OverlayI18n::global().current_language(),
+        }
+    }
+
+    fn buttons_cached(&mut self, lay: &ScrollEditorLayoutMetrics) -> &[EditorButton] {
+        let key = self.buttons_cache_key(lay);
+        let hit = self.cached_buttons.as_ref().is_some_and(|(k, _)| *k == key);
+        if !hit {
+            let btns = build_editor_buttons(self, lay);
+            self.cached_buttons = Some((key, btns));
+        }
+        &self.cached_buttons.as_ref().expect("cached editor buttons").1
+    }
+
     pub fn close(&mut self) {
         self.generation_token = self.generation_token.wrapping_add(1);
         self.visible = false;
@@ -999,7 +1042,16 @@ fn draw_scroll_editor_scene_d2d(
             .ok()
     });
     let (lay, disp_w, disp_h, _, _) = editor.stage_metrics();
-    let btns = build_editor_buttons(editor, &lay);
+    let btns_key = editor.buttons_cache_key(&lay);
+    let owned_btns;
+    let btns: &[EditorButton] = if let Some((k, ref cached)) = editor.cached_buttons
+        && k == btns_key
+    {
+        cached
+    } else {
+        owned_btns = build_editor_buttons(editor, &lay);
+        &owned_btns
+    };
 
     let radius = if editor.maximized { 0.0 } else { 10.0 * s };
     draw_glass_panel(
@@ -1018,13 +1070,14 @@ fn draw_scroll_editor_scene_d2d(
         ColorF::rgba(0.92, 0.94, 0.96, 1.0)
     };
     unsafe {
-        if let Ok(br) = rt.CreateSolidColorBrush(&color_to_d2d(stage_bg), None) {
+        if let Some(ref br) = frame_brush {
+            br.SetColor(&color_to_d2d(stage_bg));
             rt.FillRoundedRectangle(
                 &rounded_rect(
                     rect_f(lay.stage_rect.left, lay.stage_rect.top, lay.stage_rect.right, lay.stage_rect.bottom),
                     8.0 * s,
                 ),
-                &br,
+                br,
             );
             rt.FillRoundedRectangle(
                 &rounded_rect(
@@ -1036,12 +1089,11 @@ fn draw_scroll_editor_scene_d2d(
                     ),
                     8.0 * s,
                 ),
-                &br,
+                br,
             );
-        }
-        if let Ok(div) = rt.CreateSolidColorBrush(&color_to_d2d(palette.divider), None) {
-            rt.DrawLine(pt(0.0, lay.top_header_rect.bottom), pt(w, lay.top_header_rect.bottom), &div, 1.0, None);
-            rt.DrawLine(pt(0.0, lay.bottom_bar_rect.top), pt(w, lay.bottom_bar_rect.top), &div, 1.0, None);
+            br.SetColor(&color_to_d2d(palette.divider));
+            rt.DrawLine(pt(0.0, lay.top_header_rect.bottom), pt(w, lay.top_header_rect.bottom), br, 1.0, None);
+            rt.DrawLine(pt(0.0, lay.bottom_bar_rect.top), pt(w, lay.bottom_bar_rect.top), br, 1.0, None);
         }
     }
 
@@ -1157,34 +1209,33 @@ fn draw_scroll_editor_scene_d2d(
         let m_top_y = map_image_row_to_minimap_y(editor.crop.top_row, mrc, full.height() as i32);
         let m_bot_y = map_image_row_to_minimap_y(editor.crop.bottom_row, mrc, full.height() as i32);
         unsafe {
-            if let Ok(sbr) = rt.CreateSolidColorBrush(&color_to_d2d(scrim), None) {
+            if let Some(ref br) = frame_brush {
+                br.SetColor(&color_to_d2d(scrim));
                 if m_top_y > mrc.top {
-                    rt.FillRectangle(&rect_f(mrc.left, mrc.top, mrc.right, m_top_y), &sbr);
+                    rt.FillRectangle(&rect_f(mrc.left, mrc.top, mrc.right, m_top_y), br);
                 }
                 if m_bot_y < mrc.bottom {
-                    rt.FillRectangle(&rect_f(mrc.left, m_bot_y, mrc.right, mrc.bottom), &sbr);
+                    rt.FillRectangle(&rect_f(mrc.left, m_bot_y, mrc.right, mrc.bottom), br);
                 }
-            }
-            // 当前主视口在 Minimap 上的映射窗口
-            let vis_top_row = (((lay.stage_rect.top - oy) / editor.zoom).clamp(0.0, fh)) as i32;
-            let vis_bot_row = (((lay.stage_rect.bottom - oy) / editor.zoom).clamp(0.0, fh)) as i32;
-            let vy0 = map_image_row_to_minimap_y(vis_top_row, mrc, full.height() as i32);
-            let vy1 = map_image_row_to_minimap_y(vis_bot_row, mrc, full.height() as i32).max(vy0 + 8.0 * s);
-            let vfill = ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.16);
-            if let Ok(vf) = rt.CreateSolidColorBrush(&color_to_d2d(vfill), None) {
-                rt.FillRectangle(&rect_f(mrc.left, vy0, mrc.right, vy1.min(mrc.bottom)), &vf);
-            }
-            if let Ok(abr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) {
-                rt.DrawRectangle(&rect_f(mrc.left, vy0, mrc.right, vy1.min(mrc.bottom)), &abr, 1.4 * s, None);
+                // 当前主视口在 Minimap 上的映射窗口
+                let vis_top_row = (((lay.stage_rect.top - oy) / editor.zoom).clamp(0.0, fh)) as i32;
+                let vis_bot_row = (((lay.stage_rect.bottom - oy) / editor.zoom).clamp(0.0, fh)) as i32;
+                let vy0 = map_image_row_to_minimap_y(vis_top_row, mrc, full.height() as i32);
+                let vy1 = map_image_row_to_minimap_y(vis_bot_row, mrc, full.height() as i32).max(vy0 + 8.0 * s);
+                let vfill = ColorF::rgba(palette.accent.r, palette.accent.g, palette.accent.b, 0.16);
+                br.SetColor(&color_to_d2d(vfill));
+                rt.FillRectangle(&rect_f(mrc.left, vy0, mrc.right, vy1.min(mrc.bottom)), br);
+                br.SetColor(&color_to_d2d(palette.accent));
+                rt.DrawRectangle(&rect_f(mrc.left, vy0, mrc.right, vy1.min(mrc.bottom)), br, 1.4 * s, None);
                 // 顶/底无损裁切标尺线
-                rt.DrawLine(pt(mrc.left - 4.0 * s, m_top_y), pt(mrc.right + 4.0 * s, m_top_y), &abr, 2.0 * s, None);
-                rt.DrawLine(pt(mrc.left - 4.0 * s, m_bot_y), pt(mrc.right + 4.0 * s, m_bot_y), &abr, 2.0 * s, None);
+                rt.DrawLine(pt(mrc.left - 4.0 * s, m_top_y), pt(mrc.right + 4.0 * s, m_top_y), br, 2.0 * s, None);
+                rt.DrawLine(pt(mrc.left - 4.0 * s, m_bot_y), pt(mrc.right + 4.0 * s, m_bot_y), br, 2.0 * s, None);
             }
         }
     }
 
-    // 绘制所有按钮
-    for b in &btns {
+    // 绘制所有按钮（统一复用单支 frame_brush，0 次循环内 CreateSolidColorBrush）
+    for b in btns {
         let is_hov = editor.hover_btn == Some(b.id) && b.enabled;
         let is_prs = editor.pressed_btn == Some(b.id) && b.enabled;
         let bg = if b.primary {
@@ -1206,13 +1257,13 @@ fn draw_scroll_editor_scene_d2d(
             radiusY: 6.5 * s,
         };
         unsafe {
-            if let Ok(br) = rt.CreateSolidColorBrush(&color_to_d2d(bg), None) {
-                rt.FillRoundedRectangle(&rr, &br);
-            }
-            if b.outline
-                && let Ok(obr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None)
-            {
-                rt.DrawRoundedRectangle(&rr, &obr, 1.1 * s, None);
+            if let Some(ref br) = frame_brush {
+                br.SetColor(&color_to_d2d(bg));
+                rt.FillRoundedRectangle(&rr, br);
+                if b.outline {
+                    br.SetColor(&color_to_d2d(palette.accent));
+                    rt.DrawRoundedRectangle(&rr, br, 1.1 * s, None);
+                }
             }
         }
         let fg = if !b.enabled {
@@ -1327,7 +1378,7 @@ fn ensure_scroll_editor_hwnd(editor: &mut ScrollCaptureEditorWindow) -> Result<H
     let title_w = to_wide_null("Scroll Capture Editor - Tools3000");
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_APPWINDOW,
+            with_dcomp_noredir_if_preferred(WS_EX_APPWINDOW),
             PCWSTR(cls_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -1416,6 +1467,11 @@ fn invalidate(hwnd: HWND) {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }
+}
+
+fn invalidate_paced(hwnd: HWND) {
+    SCROLL_EDITOR_PACER
+        .with(|p| p.borrow_mut().request_invalidate(hwnd, TIMER_EDITOR_PACING_TAIL, false));
 }
 
 fn execute_editor_button(g: &mut ScrollCaptureEditorWindow, hwnd: HWND, id: EditorBtnId) {
@@ -1639,10 +1695,10 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
             }
             let mut cpt = POINT { x: sx, y: sy };
             let _ = unsafe { ScreenToClient(hwnd, &mut cpt) };
-            if let Ok(g) = ScrollCaptureEditorWindow::global().try_lock() {
+            if let Ok(mut g) = ScrollCaptureEditorWindow::global().try_lock() {
                 let (lay, _, _, _, _) = g.stage_metrics();
                 if pt_in(lay.top_header_rect, cpt.x as f32, cpt.y as f32) {
-                    let btns = build_editor_buttons(&g, &lay);
+                    let btns = g.buttons_cached(&lay);
                     if !btns.iter().any(|b| pt_in(b.rect, cpt.x as f32, cpt.y as f32)) {
                         return LRESULT(HTCAPTION as isize);
                     }
@@ -1726,6 +1782,8 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
             LRESULT(0)
         }
         WM_PAINT => {
+            SCROLL_EDITOR_PACER
+                .with(|p| p.borrow_mut().on_paint_started(hwnd, TIMER_EDITOR_PACING_TAIL));
             let mut ps = PAINTSTRUCT::default();
             unsafe {
                 let _ = BeginPaint(hwnd, &mut ps);
@@ -1734,6 +1792,11 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
             unsafe {
                 let _ = EndPaint(hwnd, &ps);
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_EDITOR_PACING_TAIL => {
+            SCROLL_EDITOR_PACER
+                .with(|p| p.borrow_mut().on_tail_timer(hwnd, TIMER_EDITOR_PACING_TAIL));
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -1843,8 +1906,10 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
-            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let (_latest_w, latest_l) =
+                coalesce_pending_mouse_moves(hwnd, wparam, lparam, DEFAULT_MAX_MOUSEMOVE_COALESCE);
+            let fx = (latest_l.0 & 0xFFFF) as i16 as f32;
+            let fy = ((latest_l.0 >> 16) & 0xFFFF) as i16 as f32;
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1860,12 +1925,12 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
                         g.scroll_x = g.drag_orig_scroll_x - (fx - g.drag_start_x);
                         g.scroll_y = g.drag_orig_scroll_y - (fy - g.drag_start_y);
                         g.clamp_scroll();
-                        invalidate(hwnd);
+                        invalidate_paced(hwnd);
                         return LRESULT(0);
                     }
                     EditorDragKind::MinimapScrub => {
                         scrub_minimap_to_y(&mut g, fy);
-                        invalidate(hwnd);
+                        invalidate_paced(hwnd);
                         return LRESULT(0);
                     }
                     EditorDragKind::CropEdge(edge) => {
@@ -1894,21 +1959,21 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
                                 }
                             }
                             g.crop = clamp_scroll_crop_range(cand, fw, fh, MIN_CROP_DIMENSION_PX, edge);
-                            invalidate(hwnd);
+                            invalidate_paced(hwnd);
                         }
                         return LRESULT(0);
                     }
                     EditorDragKind::None => {}
                 }
                 let (lay, _, _, _, _) = g.stage_metrics();
-                let btns = build_editor_buttons(&g, &lay);
-                let next_hov = btns
+                let next_hov = g
+                    .buttons_cached(&lay)
                     .iter()
                     .find(|b| b.enabled && pt_in(b.rect, fx, fy))
                     .map(|b| b.id);
                 if next_hov != g.hover_btn {
                     g.hover_btn = next_hov;
-                    invalidate(hwnd);
+                    invalidate_paced(hwnd);
                 }
             }
             LRESULT(0)
@@ -1988,6 +2053,8 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            SCROLL_EDITOR_PACER
+                .with(|p| p.borrow_mut().reset(hwnd, TIMER_EDITOR_PACING_TAIL));
             release_editor_surface(hwnd);
             DwmBackdropCache::global().forget_window(hwnd);
             LRESULT(0)
