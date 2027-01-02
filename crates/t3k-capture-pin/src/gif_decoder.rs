@@ -410,7 +410,7 @@ impl GifPlaybackScheduler {
             let next = self.current_frame + 1;
             if next < self.delays_ms.len() {
                 self.current_frame = next;
-            } else if self.loop_count == 0 || self.completed_loops + 1 < self.loop_count {
+            } else if self.loop_count == 0 || self.completed_loops < self.loop_count {
                 self.completed_loops = self.completed_loops.saturating_add(1);
                 self.current_frame = 0;
             } else {

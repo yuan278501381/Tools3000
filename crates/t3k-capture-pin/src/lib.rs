@@ -123,11 +123,22 @@ mod tests {
 
     #[cfg(feature = "full")]
     fn build_synthetic_gif(w: u16, h: u16, frame_count: usize, delay_cs: u16) -> Vec<u8> {
+        build_synthetic_gif_with_repeat(w, h, frame_count, delay_cs, Repeat::Infinite)
+    }
+
+    #[cfg(feature = "full")]
+    fn build_synthetic_gif_with_repeat(
+        w: u16,
+        h: u16,
+        frame_count: usize,
+        delay_cs: u16,
+        repeat: Repeat,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         {
             let palette = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
             let mut enc = GifEncoder::new(&mut out, w, h, &palette).unwrap();
-            enc.set_repeat(Repeat::Infinite).unwrap();
+            enc.set_repeat(repeat).unwrap();
             for i in 0..frame_count {
                 let color_idx = (i % 4) as u8;
                 let pixels = vec![color_idx; (w as usize) * (h as usize)];
@@ -354,6 +365,26 @@ mod tests {
         sched.set_playing(false);
         assert!(!sched.advance(500));
         assert_eq!(sched.current_frame(), 1);
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn gif_finite_repeat_count_plays_loop_count_plus_one_passes() {
+        // GIF89a NETSCAPE2.0 语义: loop_count > 0 表示"额外重复 N 次"(总播放 N+1 遍),
+        // 与本仓库编码侧 cursor_gif.rs 的 ">0 = 重复 N 次" 约定一致。
+        // 2 帧 x 100ms, 有限循环 loop_count=1 -> 应完整播放 2 遍(共 4 个帧延迟), 然后停在末帧。
+        let gif = build_synthetic_gif_with_repeat(16, 16, 2, 10, Repeat::Finite(1));
+        let decoded = PinGifDecoder::decode_bytes(&gif).unwrap();
+        assert_eq!(decoded.frame_count(), 2);
+        assert_eq!(decoded.loop_count, 1);
+
+        let mut sched = GifPlaybackScheduler::from_animation(&decoded);
+        assert_eq!(sched.current_frame(), 0);
+
+        // 单帧 100ms, 一次推进 1000ms 足以走完全部帧延迟
+        assert!(sched.advance(1000));
+        assert!(!sched.is_playing(), "finite repeat must stop at the last frame");
+        assert_eq!(sched.current_frame(), 1, "must stop on the last frame");
     }
 
     #[cfg(feature = "full")]
