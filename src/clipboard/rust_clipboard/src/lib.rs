@@ -1,9 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// lib.rs — Tools3000 轻量持久化剪贴板管理 Rust 内核 (tools3000_clipboard_rs)
+// lib.rs — Tools3000 SQLite WAL + 混合 FTS5 百万级剪贴板管理 Rust 内核 (tools3000_clipboard_rs)
 // ─────────────────────────────────────────────────────────────────────────────
 
+pub mod backup_io;
+pub mod blob_store;
+pub mod db;
 pub mod dedup;
 pub mod ffi;
+pub mod fts;
 pub mod model;
 pub mod pin_order;
 pub mod storage;
@@ -15,11 +19,6 @@ mod note_tests;
 use std::ffi::c_void;
 
 /// 刷新指定历史条目的 updated_ms 并重新排序浮顶至未固定区第 1 位。
-/// - `handle`：兼容句柄槽位（单实例全局存储传 null 即可）
-/// - `id`：历史条目 ID
-/// - `now_ms`：显式时间戳（传 0 时自动采用当前单调递增毫秒时间戳）
-///
-/// 返回 `1` 表示成功，`0` 表示条目不存在或存储未初始化。
 #[unsafe(no_mangle)]
 pub extern "C" fn t3k_clip_touch_item(_handle: *mut c_void, id: u64, now_ms: u64) -> i32 {
     if id == 0 {

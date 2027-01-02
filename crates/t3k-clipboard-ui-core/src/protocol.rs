@@ -77,6 +77,14 @@ fn default_trash_retention_days() -> u32 {
     7
 }
 
+fn default_max_items() -> u32 {
+    5000
+}
+
+fn default_max_image_storage_mb() -> u32 {
+    1024
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsPayload {
@@ -107,6 +115,10 @@ pub struct SettingsPayload {
     pub pin_paste_hotkey: String,
     #[serde(default = "default_trash_retention_days")]
     pub trash_retention_days: u32,
+    #[serde(default = "default_max_items")]
+    pub max_items: u32,
+    #[serde(default = "default_max_image_storage_mb")]
+    pub max_image_storage_mb: u32,
 }
 
 impl Default for SettingsPayload {
@@ -133,6 +145,8 @@ impl Default for SettingsPayload {
             paste_queue_hijack_ctrl_v: false,
             pin_paste_hotkey: String::new(),
             trash_retention_days: 7,
+            max_items: 5000,
+            max_image_storage_mb: 1024,
         }
     }
 }
@@ -375,6 +389,14 @@ pub struct QuerySnapshotDto {
     pub pinned_count: u64,
     pub hidden_pinned_count: u64,
     pub trash_count: u64,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub is_page: bool,
+    #[serde(default)]
+    pub max_items: Option<u32>,
     pub items: Vec<ClipboardItemDto>,
 }
 

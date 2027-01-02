@@ -14,6 +14,7 @@ use t3k_extension_sdk::{
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_system::events::EventBus;
 use t3k_system::fs_atomic::atomic_write_bytes;
+use tools3000_clipboard_rs::blob_store::{resolve_blob_read_path, resolve_blob_write_path};
 use tools3000_clipboard_rs::model::{ClipKind, fnv1a_128_hex, sanitize_blob_filename};
 use tools3000_clipboard_rs::storage::blobs_dir;
 use tools3000_clipboard_rs::store::ClipboardStore;
@@ -21,8 +22,9 @@ use tools3000_clipboard_rs::store::ClipboardStore;
 use crate::constants::{
     CLIPBOARD_DEBOUNCE_MS, CONFIG_SECTION_POINTER, DEFAULT_CLIPBOARD_MAX_DAYS,
     DEFAULT_CLIPBOARD_MAX_ITEMS, DEFAULT_EXCLUDED_APPS_CSV, DEFAULT_MAX_IMAGE_MB,
-    DEFAULT_PASTE_QUEUE_TAB_DELAY_MS, DEFAULT_TRASH_MAX_ITEMS, DEFAULT_TRASH_RETENTION_DAYS,
-    MAX_CLIPBOARD_MAX_ITEMS, MAX_TRASH_RETENTION_DAYS, MIN_CLIPBOARD_MAX_ITEMS, MODULE_ID,
+    DEFAULT_MAX_IMAGE_STORAGE_MB, DEFAULT_PASTE_QUEUE_TAB_DELAY_MS, DEFAULT_TRASH_MAX_ITEMS,
+    DEFAULT_TRASH_RETENTION_DAYS, MAX_IMAGE_STORAGE_MB, MAX_TRASH_RETENTION_DAYS, MODULE_ID,
+    normalize_clipboard_max_items,
 };
 use crate::events::{ClipboardHistoryChangedEvent, ClipboardImagesDeletedEvent};
 use crate::paste_queue::{AutoFillStep, PasteQueueEngine, PasteQueueItem, PasteQueueSnapshot};
@@ -42,6 +44,7 @@ pub struct ClipboardSettings {
     pub max_days: u32,
     pub trash_retention_days: u32,
     pub max_image_mb: u32,
+    pub max_image_storage_mb: u32,
     pub auto_paste: bool,
     pub plain_text_by_default: bool,
     pub capture_images: bool,
@@ -99,6 +102,7 @@ impl Default for ClipboardSettings {
             max_days: DEFAULT_CLIPBOARD_MAX_DAYS,
             trash_retention_days: DEFAULT_TRASH_RETENTION_DAYS,
             max_image_mb: DEFAULT_MAX_IMAGE_MB,
+            max_image_storage_mb: DEFAULT_MAX_IMAGE_STORAGE_MB,
             auto_paste: true,
             plain_text_by_default: false,
             capture_images: true,
@@ -179,11 +183,12 @@ pub struct ClipboardManager {
 }
 
 impl ClipboardManager {
-    /// 打开指定数据目录（自动加载 `history.t3k` V1~V5 持久化存储）。
+    /// 打开指定数据目录（SQLite WAL + FTS5 持久化引擎，自动无损迁移旧版 `history.t3k` V1~V5）。
     pub fn open(data_dir: PathBuf, event_bus: Arc<EventBus>) -> Self {
         let settings = ClipboardSettings::default();
         let mut store = ClipboardStore::open_with_dedup(data_dir.clone(), settings.dedup_enabled);
         store.set_trash_policy(settings.trash_retention_days, DEFAULT_TRASH_MAX_ITEMS);
+        store.set_image_storage_quota_mb(settings.max_image_storage_mb);
         Self {
             data_dir,
             store: Mutex::new(store),
@@ -231,9 +236,8 @@ impl ClipboardManager {
     }
 
     pub fn update_settings(&self, mut next: ClipboardSettings) -> ClipboardSettings {
-        next.max_items = next
-            .max_items
-            .clamp(MIN_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_MAX_ITEMS);
+        next.max_items = normalize_clipboard_max_items(next.max_items);
+        next.max_image_storage_mb = next.max_image_storage_mb.min(MAX_IMAGE_STORAGE_MB);
         next.trash_retention_days = next.trash_retention_days.min(MAX_TRASH_RETENTION_DAYS);
         next.list_density = normalize_list_density(&next.list_density);
         next.hover_preview_mode = normalize_hover_preview_mode(&next.hover_preview_mode);
@@ -254,7 +258,11 @@ impl ClipboardManager {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             store.set_dedup_enabled(next.dedup_enabled);
             store.set_trash_policy(next.trash_retention_days, DEFAULT_TRASH_MAX_ITEMS);
-            let _ = store.prune(next.max_items, next.max_days);
+            let _ = store.prune_with_image_quota(
+                next.max_items,
+                next.max_days,
+                next.max_image_storage_mb,
+            );
         }
         {
             let mut cur = self.settings.lock().unwrap_or_else(|p| p.into_inner());
@@ -277,29 +285,11 @@ impl ClipboardManager {
         }
         let ttl_ms = ttl_seconds.saturating_mul(1000);
         let cutoff_ms = now_ms.saturating_sub(ttl_ms);
-        let raw = self
+        let expired_ids: Vec<u64> = self
             .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .query_json_with_options("", "all", "", 5000, 0, false);
-        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-            return 0;
-        };
-        let Some(items) = parsed.get("items").and_then(Value::as_array) else {
-            return 0;
-        };
-        let expired_ids: Vec<u64> = items
-            .iter()
-            .filter_map(|item| {
-                let id = item.get("id").and_then(Value::as_u64).filter(|&v| v != 0)?;
-                let ts = item
-                    .get("updatedAt")
-                    .or_else(|| item.get("createdAt"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                (ts > 0 && ts < cutoff_ms).then_some(id)
-            })
-            .collect();
+            .collect_expired_active_ids(cutoff_ms, 5000);
         if expired_ids.is_empty() {
             return 0;
         }
@@ -461,9 +451,14 @@ impl ClipboardManager {
 
         let hash = fnv1a_128_hex(png_bytes);
         let rel_name = format!("{hash}.png");
-        let target_path = self.blobs_dir().join(&rel_name);
-        if !target_path.exists() && atomic_write_bytes(&target_path, png_bytes, false).is_err() {
-            return 0;
+        let existing_path = resolve_blob_read_path(&self.blobs_dir(), &rel_name);
+        if !existing_path.is_file() {
+            let Ok(target_path) = resolve_blob_write_path(&self.blobs_dir(), &rel_name) else {
+                return 0;
+            };
+            if atomic_write_bytes(&target_path, png_bytes, false).is_err() {
+                return 0;
+            }
         }
 
         let policy = policy_override.unwrap_or(s.same_base_image_policy);
@@ -537,10 +532,14 @@ impl ClipboardManager {
 
         let hash = fnv1a_128_hex(req.png_bytes);
         let rel_name = format!("{hash}.png");
-        let target_path = self.blobs_dir().join(&rel_name);
-        if !target_path.exists() && atomic_write_bytes(&target_path, req.png_bytes, false).is_err()
-        {
-            return ReannotatedImageIngestResult::default();
+        let existing_path = resolve_blob_read_path(&self.blobs_dir(), &rel_name);
+        if !existing_path.is_file() {
+            let Ok(target_path) = resolve_blob_write_path(&self.blobs_dir(), &rel_name) else {
+                return ReannotatedImageIngestResult::default();
+            };
+            if atomic_write_bytes(&target_path, req.png_bytes, false).is_err() {
+                return ReannotatedImageIngestResult::default();
+            }
         }
 
         let norm_group_key = req.base_group_key.trim().to_ascii_lowercase();
@@ -729,9 +728,14 @@ impl ClipboardManager {
         }
         let hash = fnv1a_128_hex(data);
         let rel = format!("{hash}.{ext}");
-        let path = self.blobs_dir().join(&rel);
-        if !path.exists() && atomic_write_bytes(&path, data, false).is_err() {
-            return String::new();
+        let existing = resolve_blob_read_path(&self.blobs_dir(), &rel);
+        if !existing.is_file() {
+            let Ok(path) = resolve_blob_write_path(&self.blobs_dir(), &rel) else {
+                return String::new();
+            };
+            if atomic_write_bytes(&path, data, false).is_err() {
+                return String::new();
+            }
         }
         rel
     }
@@ -754,7 +758,7 @@ impl ClipboardManager {
             if safe.is_empty() {
                 continue;
             }
-            let full = blobs.join(&safe);
+            let full = resolve_blob_read_path(&blobs, &safe);
             if let Ok(bytes) = fs::read(&full)
                 && !bytes.is_empty()
             {
@@ -1126,6 +1130,14 @@ impl ClipboardManager {
             .flush_durable();
     }
 
+    /// 优雅停机并释放 SQLite 句柄（先 WAL 截断落盘，再释放 OS 文件句柄以便退出清理或便携盘安全弹出）。
+    pub fn close_for_shutdown(&self) {
+        self.store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .close_for_shutdown();
+    }
+
     pub fn paste_queue_snapshot(&self) -> PasteQueueSnapshot {
         self.paste_queue.snapshot()
     }
@@ -1238,6 +1250,9 @@ impl ClipboardModule {
         }
         if let Some(v) = payload.get("maxImageMb").and_then(Value::as_u64) {
             cur.max_image_mb = v as u32;
+        }
+        if let Some(v) = payload.get("maxImageStorageMb").and_then(Value::as_u64) {
+            cur.max_image_storage_mb = v as u32;
         }
         if let Some(v) = payload.get("autoPaste").and_then(Value::as_bool) {
             cur.auto_paste = v;

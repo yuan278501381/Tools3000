@@ -367,7 +367,13 @@ impl SettingsAppView {
                 let min_v = def.min_val as i64;
                 let max_v = def.max_val as i64;
                 let unit = def.unit;
-                let val_text = if unit.is_empty() {
+                let is_zero_unlimited = matches!(def.id, "clip-max-items" | "clip-max-img-storage") && cur == 0;
+                let val_text = if is_zero_unlimited {
+                    format!(
+                        "{} (∞)",
+                        i18n::t_or("clipboard.unlimitedLabel", "无限制", "Unlimited")
+                    )
+                } else if unit.is_empty() {
                     cur.to_string()
                 } else {
                     format!("{cur} {unit}")
@@ -382,7 +388,11 @@ impl SettingsAppView {
                             .w(spx(BTN_H_COMPACT))
                             .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = (cur - step).clamp(min_v, max_v);
+                                let next = if def.id == "clip-max-items" && cur > 0 && cur <= step {
+                                    0
+                                } else {
+                                    (cur - step).clamp(min_v, max_v)
+                                };
                                 this.commit_setting(def, json!(next), cx);
                             })),
                     )
@@ -403,7 +413,11 @@ impl SettingsAppView {
                             .tabular_nums()
                             .whitespace_nowrap()
                             .text_color(pal.text_primary)
-                            .child(ltr_isolate(&val_text)),
+                            .child(if is_zero_unlimited {
+                                SharedString::from(val_text)
+                            } else {
+                                ltr_isolate(&val_text)
+                            }),
                     )
                     .child(
                         std_button(SharedString::from(format!("inc-{}", def.id)), "+", BTN_H_COMPACT)
@@ -411,7 +425,11 @@ impl SettingsAppView {
                             .w(spx(BTN_H_COMPACT))
                             .px(px(0.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = (cur + step).clamp(min_v, max_v);
+                                let next = if def.id == "clip-max-items" && cur == 0 {
+                                    step.clamp(20, max_v)
+                                } else {
+                                    (cur + step).clamp(min_v, max_v)
+                                };
                                 this.commit_setting(def, json!(next), cx);
                             })),
                     )

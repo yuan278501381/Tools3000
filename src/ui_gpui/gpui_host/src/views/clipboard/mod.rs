@@ -51,7 +51,9 @@ use t3k_clipboard_ui_core::pin_order::{density_row_height_logical, PinOrderUiSta
 use t3k_clipboard_ui_core::protocol::{
     resolve_effective_list_density, ClipboardItemDto, QueueStateDto, SettingsPayload,
 };
-use t3k_clipboard_ui_core::scroll_pool::ScrollFreezeState;
+use t3k_clipboard_ui_core::scroll_pool::{
+    compute_virtual_scroll_window_f64, ScrollFreezeState, VIRTUAL_POOL_OVERSCAN_ROWS,
+};
 use t3k_clipboard_ui_core::selection::SelectionState;
 use t3k_clipboard_ui_core::state_helpers::{
     resolve_clamped_active_index, should_show_hide_pinned_toggle,
@@ -59,6 +61,7 @@ use t3k_clipboard_ui_core::state_helpers::{
 use t3k_clipboard_ui_core::trash_ops::{
     format_trash_badge_text, format_trash_status_summary, format_undo_toast_text, TrashCoreState,
 };
+use t3k_clipboard_ui_core::viewport_cache::ClipboardViewportCache;
 use t3k_clipboard_ui_core::win32_policy::LocalWin32Event;
 
 use crate::i18n::h_dir;
@@ -345,7 +348,7 @@ pub struct ClipboardAppView {
     pub window_height: f32,
 
     pub settings: SettingsPayload,
-    pub items: Vec<ClipboardItemDto>,
+    pub viewport: ClipboardViewportCache,
     pub total_count: u64,
     pub matched_count: u64,
     pub pinned_count: u64,
@@ -364,7 +367,7 @@ pub struct ClipboardAppView {
     pub clear_history_confirm: bool,
     pub clear_confirm_gen: u64,
 
-    pub list_scroll_y: f32,
+    pub list_scroll_y: f64,
     pub list_viewport_h: f32,
     pub list_viewport_w: f32,
     pub list_hover_row: Option<usize>,
@@ -541,7 +544,7 @@ impl ClipboardAppView {
             window_width: 760.0,
             window_height: 560.0,
             settings: SettingsPayload::default(),
-            items: Vec::new(),
+            viewport: ClipboardViewportCache::default(),
             total_count: 0,
             matched_count: 0,
             pinned_count: 0,
@@ -759,7 +762,7 @@ impl ClipboardAppView {
             let _ = acx.update_window(win_h_drag, |_, _, cx| {
                 let _ = weak_drag.update(cx, |v, cx| {
                     if let Some(full) = fetched_full.take()
-                        && let Some(cached) = v.items.iter_mut().find(|it| it.id == item_id)
+                        && let Some(cached) = v.viewport.find_by_id_mut(item_id)
                     {
                         if full.text.is_some() {
                             cached.text = full.text;
@@ -900,16 +903,78 @@ impl ClipboardAppView {
         )
     }
 
+    #[inline]
+    pub fn total_rows(&self) -> usize {
+        self.viewport.total_rows()
+    }
+
+    #[inline]
+    pub fn item_at(&self, row: usize) -> Option<&ClipboardItemDto> {
+        self.viewport.get(row)
+    }
+
+    /// 检查当前可视窗口及相邻预取页是否缺失数据，缺失则向 P1 发送 `queryPage` / `queryTrash`。
+    pub fn ensure_viewport_pages_loaded(&mut self) {
+        let total = self.total_rows();
+        if total == 0 {
+            return;
+        }
+        let rh = self.row_height_px() as f64;
+        let vwin = compute_virtual_scroll_window_f64(
+            self.list_scroll_y,
+            self.list_viewport_h as f64,
+            rh,
+            total,
+            VIRTUAL_POOL_OVERSCAN_ROWS,
+        );
+        let reqs = self.viewport.plan_missing_page_requests(
+            vwin.overscan_start,
+            vwin.overscan_end,
+            Instant::now(),
+        );
+        if reqs.is_empty() {
+            return;
+        }
+        let exclude_pinned =
+            self.filter_kind != "pinned" && self.settings.hide_pinned_in_other_categories;
+        for (offset, limit) in reqs {
+            if self.trash.trash_mode {
+                emit_clipboard_action(
+                    "queryTrash",
+                    json!({
+                        "query": self.search_query,
+                        "offset": offset,
+                        "limit": limit,
+                        "requestSeq": self.query_seq,
+                    }),
+                );
+            } else {
+                emit_clipboard_action(
+                    "queryPage",
+                    json!({
+                        "query": self.search_query,
+                        "kind": self.filter_kind,
+                        "groupId": "",
+                        "excludePinned": exclude_pinned,
+                        "offset": offset,
+                        "limit": limit,
+                        "requestSeq": self.query_seq,
+                    }),
+                );
+            }
+        }
+    }
+
     pub fn find_item_by_id(&self, id: u64) -> Option<&ClipboardItemDto> {
         if let Some(d) = self.detail_item.as_ref().filter(|d| d.id == id) {
             return Some(d);
         }
-        self.items.iter().find(|it| it.id == id)
+        self.viewport.find_by_id(id)
     }
 
     pub fn active_item(&self) -> Option<&ClipboardItemDto> {
-        let idx = resolve_clamped_active_index(self.selection.active_index, self.items.len())?;
-        self.items.get(idx)
+        let idx = resolve_clamped_active_index(self.selection.active_index, self.total_rows())?;
+        self.item_at(idx)
     }
 
     pub fn queue_badge_for_item(&self, item_id: u64) -> String {
@@ -1163,17 +1228,20 @@ impl Render for ClipboardAppView {
                     return;
                 }
                 if this.scrollbar_dragging {
-                    let track_h = (this.list_viewport_h - 4.0).max(1.0);
-                    let total_h = (this.items.len() as f32 * this.row_height_px()).max(track_h);
-                    let thumb_h = ((this.list_viewport_h / total_h) * track_h).clamp(36.0, track_h);
+                    let track_h = (this.list_viewport_h - 4.0).max(1.0) as f64;
+                    let total_h =
+                        ((this.total_rows() as f64) * (this.row_height_px() as f64)).max(track_h);
+                    let thumb_h =
+                        (((this.list_viewport_h as f64) / total_h) * track_h).clamp(36.0, track_h);
                     let max_thumb_travel = (track_h - thumb_h).max(1.0);
                     let max_scroll = this.max_list_scroll_y();
                     if max_scroll > 0.0 {
                         let thumb_top =
-                            (my - this.scrollbar_track_top - this.scrollbar_grab_in_thumb)
+                            ((my - this.scrollbar_track_top - this.scrollbar_grab_in_thumb) as f64)
                                 .clamp(0.0, max_thumb_travel);
                         let ratio = (thumb_top / max_thumb_travel).clamp(0.0, 1.0);
                         this.list_scroll_y = ratio * max_scroll;
+                        this.ensure_viewport_pages_loaded();
                         this.prefetch_visible_thumbs();
                         cx.notify();
                     }
@@ -1426,7 +1494,8 @@ mod tests {
         assert!(list_src.contains("render_standard_card_body"));
         assert!(list_src.contains("render_compact_card_body"));
         assert!(list_src.contains("file-pen-line"));
-        assert!(list_src.contains("view.compute_top_chrome_height_px() + (row as f32) * rh"));
+        assert!(list_src.contains("view.compute_top_chrome_height_px() as f64"));
+        assert!(list_src.contains("(row as f64) * (rh as f64)"));
 
         let actions_src = include_str!("actions.rs");
         assert!(actions_src.contains("is_detail_viewer_focused"));

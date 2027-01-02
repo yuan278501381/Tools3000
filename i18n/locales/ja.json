@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "ポップアップ高さ",
     "popupHeightDesc": "クリップボード履歴ポップアップの高さを設定します（360~1600 px、即時反映）",
     "lockSizeAndBoundsTitle": "ポップアップサイズを固定（固定モード時は位置も固定）",
-    "lockSizeAndBoundsDesc": "誤ったリサイズやペイン切替による幅変化を防ぎ、ポップアップの縦横サイズを固定します。固定座標モード時は位置移動も禁止します"
+    "lockSizeAndBoundsDesc": "誤ったリサイズやペイン切替による幅変化を防ぎ、ポップアップの縦横サイズを固定します。固定座標モード時は位置移動も禁止します",
+    "capacityUnlimitedTip": "合計 {{total}} 件（ピン留め {{pinned}} 件を含む）・容量無制限",
+    "capacityLimitTip": "通常履歴 {{normal}} / {{max}} 件（ピン留め {{pinned}} 件は上限対象外）",
+    "unlimitedLabel": "無制限",
+    "maxItemsTitle": "履歴の最大保存件数（0 で無制限）",
+    "maxItemsDesc": "SQLite WAL + FTS5 インデックスにより 0（無制限）または 20〜1,000,000 件に対応（既定 5,000）。ピン留め項目は削除されません",
+    "maxImageStorageMbTitle": "画像ディスク容量上限（0 で無制限）",
+    "maxImageStorageMbDesc": "クリップボード画像の合計サイズが上限を超えると古い未ピン留め画像から自動削除し、ディスク圧迫を防ぎます（既定 1024 MB）",
+    "capacityPresetLabel": "容量プリセット",
+    "imageQuotaPresetLabel": "画像容量プリセット"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",

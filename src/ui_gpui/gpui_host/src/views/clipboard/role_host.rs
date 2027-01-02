@@ -536,12 +536,16 @@ fn make_standalone_demo_items() -> QuerySnapshotDto {
         pinned_count: 1,
         hidden_pinned_count: 0,
         trash_count: 0,
+        offset: 0,
+        limit: 160,
+        is_page: false,
+        max_items: Some(5000),
         items: vec![
             ClipboardItemDto {
                 id: 1,
                 kind: "text".into(),
                 preview: "Tools3000 GPUI 0.3 Native Clipboard (--role clipboard) preview item".into(),
-                text: Some("Tools3000 GPUI 0.3 Native Clipboard (--role clipboard) preview item\nSupports 5000-item virtual scrolling, ordered multi-select merge paste, paste queue, and drag-to-pin.".into()),
+                text: Some("Tools3000 GPUI 0.3 Native Clipboard (--role clipboard) preview item\nSupports 1,000,000-item viewport-paged virtual scrolling, ordered multi-select merge paste, paste queue, and drag-to-pin.".into()),
                 char_count: 165,
                 line_count: 2,
                 source_app: "Code.exe".into(),

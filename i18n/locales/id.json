@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Tinggi jendela",
     "popupHeightDesc": "Atur tinggi jendela papan klip (360-1600 px); langsung diterapkan",
     "lockSizeAndBoundsTitle": "Kunci ukuran jendela (dan posisi pada mode Tetap)",
-    "lockSizeAndBoundsDesc": "Menjaga lebar dan tinggi jendela tetap terkunci dari ubah ukuran tak sengaja atau ganti panel; di mode Tetap juga mengunci posisi geser"
+    "lockSizeAndBoundsDesc": "Menjaga lebar dan tinggi jendela tetap terkunci dari ubah ukuran tak sengaja atau ganti panel; di mode Tetap juga mengunci posisi geser",
+    "capacityUnlimitedTip": "Total {{total}} item ({{pinned}} disematkan) · Kapasitas tanpa batas",
+    "capacityLimitTip": "{{normal}} / {{max}} item riwayat (+{{pinned}} disematkan dikecualikan)",
+    "unlimitedLabel": "Tanpa batas",
+    "maxItemsTitle": "Batas maksimum item riwayat (0 = Tanpa batas)",
+    "maxItemsDesc": "Penyimpanan SQLite WAL + FTS5 mendukung 0 (tanpa batas) atau 20-1.000.000 item (default 5.000); item yang disematkan selalu dipertahankan",
+    "maxImageStorageMbTitle": "Kuota disk gambar (0 = Tanpa batas)",
+    "maxImageStorageMbDesc": "Otomatis menghapus gambar tidak disematkan yang paling lama (LRU) saat melebihi kuota untuk melindungi ruang disk (default 1024 MB)",
+    "capacityPresetLabel": "Preset kapasitas",
+    "imageQuotaPresetLabel": "Preset kuota gambar"
   },
   "clipboardPage": {
     "overviewGroup": "Riwayat Papan Klip Persisten",

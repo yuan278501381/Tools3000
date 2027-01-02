@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Alto de la ventana",
     "popupHeightDesc": "Establece el alto de la ventana del portapapeles (360-1600 px); se aplica al instante",
     "lockSizeAndBoundsTitle": "Fijar tamaño de ventana (y posición en modo Fijo)",
-    "lockSizeAndBoundsDesc": "Mantiene fijos el ancho y alto frente a cambios accidentales o al alternar el panel; en modo Fijo también bloquea el arrastre"
+    "lockSizeAndBoundsDesc": "Mantiene fijos el ancho y alto frente a cambios accidentales o al alternar el panel; en modo Fijo también bloquea el arrastre",
+    "capacityUnlimitedTip": "{{total}} elementos en total ({{pinned}} fijados) · Capacidad ilimitada",
+    "capacityLimitTip": "{{normal}} / {{max}} elementos del historial (+{{pinned}} fijados exentos)",
+    "unlimitedLabel": "Ilimitado",
+    "maxItemsTitle": "Máximo de elementos en el historial (0 = Ilimitado)",
+    "maxItemsDesc": "El motor SQLite WAL + FTS5 admite 0 (ilimitado) o entre 20 y 1.000.000 elementos (predeterminado 5.000); los elementos fijados nunca se eliminan",
+    "maxImageStorageMbTitle": "Cuota de disco para imágenes (0 = Ilimitado)",
+    "maxImageStorageMbDesc": "Elimina automáticamente las imágenes no fijadas más antiguas (LRU) cuando se supera la cuota para proteger el disco (predeterminado 1024 MB)",
+    "capacityPresetLabel": "Preajustes de capacidad",
+    "imageQuotaPresetLabel": "Preajustes de cuota de imágenes"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",

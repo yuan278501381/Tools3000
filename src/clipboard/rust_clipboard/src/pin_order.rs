@@ -1,24 +1,17 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// pin_order.rs — 剪贴板多条置顶自定义排序领域内核（单一事实源 SSOT）
+// pin_order.rs — 剪贴板多条置顶自定义排序领域内核（SQLite WAL 事务直写 SSOT）
 //
 // 核心契约 (Issue #81):
-//   1. 全局排序比较器:
-//      - 置顶条目恒优先于未置顶条目；
-//      - 置顶条目之间按 pin_order 降序（大在前），相同时按 updated_ms 降序、再按 id 降序；
-//      - 非置顶条目保持 updated_ms 降序、再按 id 降序。
-//   2. 顺序稳定性红线:
-//      - 新置顶条目赋予 max_pin_order + 1（自动居首）；
-//      - 再次复制/粘贴命中已置顶条目时绝不篡改其 pin_order；
-//      - 首次手工调序即对全部活跃置顶项执行 normalize_pinned_orders() 归一化为严格递减正整数
-//        (步长 PIN_ORDER_STEP = 1000)，此后无论粘贴复用哪条置顶项均纹丝不动。
-//   3. 支持按当前筛选/分组下的 visible_pinned_ids 所见即所得交换相邻项或置首/置底，
-//      以及拖拽直达任意目标置顶项之前/之后，调序后立即原子写盘。
+//   1. 全局排序: pinned DESC, pin_order DESC, updated_ms DESC, id DESC；
+//   2. 新置顶条目赋予 max_pin_order + 1（自动居首）；
+//   3. 再次复制/粘贴命中已置顶条目时绝不篡改其 pin_order；
+//   4. 首次手工调序即对全部活跃置顶项执行 normalize_pinned_orders() 归一化为严格递减正整数
+//      (步长 PIN_ORDER_STEP = 1000)，此后无论粘贴复用哪条置顶项均纹丝不动。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::model::ClipboardEntry;
 use crate::store::StoreInner;
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use rusqlite::params;
+use std::collections::HashSet;
 
 pub const PIN_ORDER_STEP: i64 = 1000;
 pub const PIN_MOVE_UP: i32 = -1;
@@ -26,59 +19,35 @@ pub const PIN_MOVE_DOWN: i32 = 1;
 pub const PIN_MOVE_TOP: i32 = -2;
 pub const PIN_MOVE_BOTTOM: i32 = 2;
 
-/// 剪贴板全局排序比较器 SSOT
-#[inline]
-pub(crate) fn compare_entries(a: &ClipboardEntry, b: &ClipboardEntry) -> Ordering {
-    b.pinned
-        .cmp(&a.pinned)
-        .then_with(|| {
-            if a.pinned && b.pinned {
-                b.pin_order.cmp(&a.pin_order)
-            } else {
-                Ordering::Equal
-            }
-        })
-        .then_with(|| b.updated_ms.cmp(&a.updated_ms))
-        .then_with(|| b.id.cmp(&a.id))
-}
-
-/// 计算新置顶条目的初始 pin_order（严格大于现有全部活跃置顶项，自动居首）
-#[inline]
-pub(crate) fn next_top_pin_order(entries: &[ClipboardEntry]) -> i64 {
-    let max_order = entries
-        .iter()
-        .filter(|e| !e.is_trashed() && e.pinned)
-        .map(|e| e.pin_order)
-        .max()
-        .unwrap_or(0);
-    max_order.max(0).saturating_add(1)
-}
-
 impl StoreInner {
-    /// 将当前全部活跃置顶项按现有顺序归一化为严格递减正整数（步长 PIN_ORDER_STEP）
-    pub(crate) fn normalize_pinned_orders(&mut self) {
-        self.entries.sort_by(compare_entries);
-        let pinned_indices: Vec<usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.is_trashed() && e.pinned)
-            .map(|(idx, _)| idx)
-            .collect();
-        let total = pinned_indices.len();
-        for (rank, entry_idx) in pinned_indices.into_iter().enumerate() {
-            let order = ((total - rank) as i64).saturating_mul(PIN_ORDER_STEP);
-            self.entries[entry_idx].pin_order = order;
-        }
+    /// 查询所有活跃置顶项按严格显示顺序排列的 `(id, pin_order)` 列表。
+    fn fetch_ordered_pinned_ids(&self) -> Vec<(u64, i64)> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, pin_order FROM entries \
+             WHERE deleted_at_ms = 0 AND pinned = 1 \
+             ORDER BY pin_order DESC, updated_ms DESC, id DESC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, i64>(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
-    /// 移动指定置顶条目：
-    /// - `action = -1` (PIN_MOVE_UP)：上移一位
-    /// - `action = +1` (PIN_MOVE_DOWN)：下移一位
-    /// - `action = -2` (PIN_MOVE_TOP)：移至最顶
-    /// - `action = +2` (PIN_MOVE_BOTTOM)：移至置顶区底部
-    ///
-    /// 当 `visible_pinned_ids` 非空时按当前可见筛选/分组下的置顶列表所见即所得与相邻项互换或置首/置底。
+    /// 计算新置顶条目的初始 pin_order（严格大于现有全部活跃置顶项，自动居首）。
+    pub(crate) fn next_top_pin_order_db(&self) -> i64 {
+        let max_order: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(pin_order), 0) FROM entries WHERE deleted_at_ms = 0 AND pinned = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        max_order.max(0).saturating_add(1)
+    }
+
+    /// 移动指定置顶条目（-1 上移 / +1 下移 / -2 置顶 / +2 置底）。
     pub(crate) fn move_pinned_item(
         &mut self,
         id: u64,
@@ -88,32 +57,26 @@ impl StoreInner {
         if id == 0 {
             return false;
         }
-        self.entries.sort_by(compare_entries);
-
-        let is_target_pinned = self
-            .entries
-            .iter()
-            .any(|e| e.id == id && !e.is_trashed() && e.pinned);
-        if !is_target_pinned {
+        let all_pinned: Vec<u64> = self
+            .fetch_ordered_pinned_ids()
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect();
+        if !all_pinned.contains(&id) {
             return false;
         }
 
         let scope_ids: Vec<u64> = if visible_pinned_ids.is_empty() {
-            self.entries
-                .iter()
-                .filter(|e| !e.is_trashed() && e.pinned)
-                .map(|e| e.id)
-                .collect()
+            all_pinned
         } else {
             let visible_set: HashSet<u64> = visible_pinned_ids
                 .iter()
                 .copied()
                 .filter(|&vid| vid != 0)
                 .collect();
-            self.entries
-                .iter()
-                .filter(|e| !e.is_trashed() && e.pinned && visible_set.contains(&e.id))
-                .map(|e| e.id)
+            all_pinned
+                .into_iter()
+                .filter(|pid| visible_set.contains(pid))
                 .collect()
         };
 
@@ -153,7 +116,7 @@ impl StoreInner {
         }
     }
 
-    /// 拖拽重排：将 `drag_id` 精确移动至 `target_id` 之前 (`insert_after = false`) 或之后 (`insert_after = true`)
+    /// 拖拽重排：将 `drag_id` 精确移动至 `target_id` 之前或之后，并把全部活跃置顶项归一化为步长 1000。
     pub(crate) fn reorder_pinned_item(
         &mut self,
         drag_id: u64,
@@ -163,22 +126,8 @@ impl StoreInner {
         if drag_id == 0 || target_id == 0 || drag_id == target_id {
             return false;
         }
-        if self
-            .entries
-            .iter()
-            .any(|e| !e.is_trashed() && e.pinned && e.pin_order <= 0)
-        {
-            self.normalize_pinned_orders();
-        } else {
-            self.entries.sort_by(compare_entries);
-        }
-
-        let current_order: Vec<u64> = self
-            .entries
-            .iter()
-            .filter(|e| !e.is_trashed() && e.pinned)
-            .map(|e| e.id)
-            .collect();
+        let ordered_pairs = self.fetch_ordered_pinned_ids();
+        let current_order: Vec<u64> = ordered_pairs.iter().map(|&(pid, _)| pid).collect();
         if current_order.len() < 2 {
             return false;
         }
@@ -205,22 +154,26 @@ impl StoreInner {
             return false;
         }
 
+        let Ok(tx) = self.conn.transaction() else {
+            return false;
+        };
         let total = next_order.len();
-        let mut rank_map: HashMap<u64, i64> = HashMap::with_capacity(total);
         for (rank, item_id) in next_order.into_iter().enumerate() {
             let order = ((total - rank) as i64).saturating_mul(PIN_ORDER_STEP);
-            rank_map.insert(item_id, order);
+            if tx
+                .execute(
+                    "UPDATE entries SET pin_order = ?1 WHERE id = ?2 AND deleted_at_ms = 0 AND pinned = 1",
+                    params![order, item_id as i64],
+                )
+                .is_err()
+            {
+                return false;
+            }
         }
-
-        for entry in &mut self.entries {
-            if !entry.is_trashed() && entry.pinned
-                && let Some(&new_order) = rank_map.get(&entry.id) {
-                    entry.pin_order = new_order;
-                }
+        if tx.commit().is_err() {
+            return false;
         }
-
-        self.entries.sort_by(compare_entries);
-        let _ = self.persist();
+        self.pending_durable_sync = true;
         true
     }
 }
@@ -333,40 +286,33 @@ mod tests {
             id_unpinned =
                 store.add_item(0, "Normal Delta", "", 0, 0, "", "Code.exe", 0, 100, 30, "", "");
 
-            // 依次置顶 id1 -> id2 -> id3，新置顶自动居首，因此初始顺序为 [id3, id2, id1]
             assert_eq!(store.toggle_pin(id1), Some(true));
             assert_eq!(store.toggle_pin(id2), Some(true));
             assert_eq!(store.toggle_pin(id3), Some(true));
             assert_eq!(query_pinned_ids(&store, ""), vec![id3, id2, id1]);
             assert_eq!(query_ids(&store, ""), vec![id3, id2, id1, id_unpinned]);
 
-            // 边界防误操作：第 1 位上移/置顶返回 false，末位下移/置底返回 false，未置顶项不可移动
             assert!(!store.move_pinned_item(id3, PIN_MOVE_UP, &[]));
             assert!(!store.move_pinned_item(id3, PIN_MOVE_TOP, &[]));
             assert!(!store.move_pinned_item(id1, PIN_MOVE_DOWN, &[]));
             assert!(!store.move_pinned_item(id1, PIN_MOVE_BOTTOM, &[]));
             assert!(!store.move_pinned_item(id_unpinned, PIN_MOVE_UP, &[]));
 
-            // 把第 3 位 id1 一键移至最顶 -> [id1, id3, id2]
             assert!(store.move_pinned_item(id1, PIN_MOVE_TOP, &[]));
             assert_eq!(query_pinned_ids(&store, ""), vec![id1, id3, id2]);
 
-            // 把第 1 位 id1 下移一位 -> [id3, id1, id2]
             assert!(store.move_pinned_item(id1, PIN_MOVE_DOWN, &[]));
             assert_eq!(query_pinned_ids(&store, ""), vec![id3, id1, id2]);
 
-            // 把末位 id2 上移一位 -> [id3, id2, id1]
             assert!(store.move_pinned_item(id2, PIN_MOVE_UP, &[]));
             assert_eq!(query_pinned_ids(&store, ""), vec![id3, id2, id1]);
 
-            // 把第 1 位 id3 移至置顶区底部 -> [id2, id1, id3]
             assert!(store.move_pinned_item(id3, PIN_MOVE_BOTTOM, &[]));
             assert_eq!(query_pinned_ids(&store, ""), vec![id2, id1, id3]);
 
             store.flush_durable();
         }
 
-        // 重启重新打开快照：验证 V4 pin_order 100% 持久化保持
         {
             let reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
             assert_eq!(query_pinned_ids(&reopened, ""), vec![id2, id1, id3]);
@@ -387,21 +333,17 @@ mod tests {
         store.toggle_pin(id2);
         store.toggle_pin(id3);
 
-        // 手工排成 [id1, id2, id3]
         assert!(store.move_pinned_item(id1, PIN_MOVE_TOP, &[]));
         assert!(store.move_pinned_item(id3, PIN_MOVE_BOTTOM, &[]));
         assert_eq!(query_pinned_ids(&store, ""), vec![id1, id2, id3]);
 
-        // 再次复制命中已置顶的第 3 条和第 2 条，并模拟 promoteOnPaste (touch_item)
         let dup3 = store.add_item(0, "Pinned Three", "", 0, 0, "", "Code.exe", 0, 100, 30, "", "");
         assert_eq!(dup3, id3);
         assert!(store.touch_item(id2, 0));
         assert!(store.touch_item(id3, 0));
 
-        // 顺序必须纹丝不动
         assert_eq!(query_pinned_ids(&store, ""), vec![id1, id2, id3]);
 
-        // 新置顶第 4 条自动居首，且原 3 条相对顺序严格不变
         let id4 = store.add_item(0, "Pinned Four", "", 0, 0, "", "Code.exe", 0, 100, 30, "", "");
         assert_eq!(store.toggle_pin(id4), Some(true));
         assert_eq!(query_pinned_ids(&store, ""), vec![id4, id1, id2, id3]);
@@ -421,18 +363,14 @@ mod tests {
         store.toggle_pin(b);
         store.toggle_pin(c);
         store.toggle_pin(d);
-        // 初始 [d, c, b, a]
         assert_eq!(query_pinned_ids(&store, ""), vec![d, c, b, a]);
 
-        // 拖拽末位 a 到首位 d 之前 -> [a, d, c, b]
         assert!(store.reorder_pinned_item(a, d, false));
         assert_eq!(query_pinned_ids(&store, ""), vec![a, d, c, b]);
 
-        // 拖拽首位 a 到 c 之后 -> [d, c, a, b]
         assert!(store.reorder_pinned_item(a, c, true));
         assert_eq!(query_pinned_ids(&store, ""), vec![d, c, a, b]);
 
-        // 拖拽到等效原地（c 放到 a 之前本来就在 a 之前）应返回 false 不做无效写盘
         assert!(!store.reorder_pinned_item(c, a, false));
         assert!(!store.reorder_pinned_item(c, c, false));
         assert_eq!(query_pinned_ids(&store, ""), vec![d, c, a, b]);
@@ -470,11 +408,9 @@ mod tests {
         store.toggle_pin(p_mid);
         store.toggle_pin(p2);
 
-        // 全局顺序 [p2, p_mid, p1]，Work 分组可见 [p2, p1]
         assert_eq!(query_pinned_ids(&store, ""), vec![p2, p_mid, p1]);
         assert_eq!(query_pinned_ids(&store, &g1), vec![p2, p1]);
 
-        // 在 Work 分组下把 p1 上移一位（传入可见置顶列表 [p2, p1]）-> 跨越 p_mid 精准排到 p2 之前
         assert!(store.move_pinned_item(p1, PIN_MOVE_UP, &[p2, p1]));
         assert_eq!(query_pinned_ids(&store, &g1), vec![p1, p2]);
         assert_eq!(query_pinned_ids(&store, ""), vec![p1, p2, p_mid]);
@@ -535,19 +471,15 @@ mod tests {
 
         write_legacy_v3_snapshot(&dir, &[e1, e2, e3]);
 
-        // 打开旧版 V3 快照：保留原 updated_ms 降序 [3, 2, 1]
         let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
         assert_eq!(query_pinned_ids(&store, ""), vec![3, 2, 1]);
 
-        // 首次调序把 1 上移一位 -> [3, 1, 2]，并自动归一化全部置顶项为严格递减 pin_order
         assert!(store.move_pinned_item(1, PIN_MOVE_UP, &[]));
         assert_eq!(query_pinned_ids(&store, ""), vec![3, 1, 2]);
 
-        // 复用 2（updated_ms 变最大），由于已归一化 pin_order，顺序依然稳固保持 [3, 1, 2]
         assert!(store.touch_item(2, 0));
         assert_eq!(query_pinned_ids(&store, ""), vec![3, 1, 2]);
 
-        // 重启验证已无损升级为 V4 快照持久化
         store.flush_durable();
         drop(store);
         let reopened = ClipboardStore::open_with_dedup(dir.clone(), true);

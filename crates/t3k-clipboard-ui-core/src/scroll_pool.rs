@@ -38,12 +38,12 @@ impl VirtualScrollWindow {
     }
 }
 
-/// 纯数学：给定滚动偏移（正值向下滚动像素）、视口高度、单行固定高度、总条目数与前后过扫行数，
-/// 计算定高虚拟滚动窗口。
-pub fn compute_virtual_scroll_window(
-    scroll_offset_y: f32,
-    viewport_height: f32,
-    row_height: f32,
+/// 纯数学（f64 高精度）：给定滚动偏移（支持 100 万+ 行，彻底消除 f32 在 1.67e7 px 后的精度跳行）、
+/// 视口高度、单行固定高度、总条目数与前后过扫行数，计算定高虚拟滚动窗口。
+pub fn compute_virtual_scroll_window_f64(
+    scroll_offset_y: f64,
+    viewport_height: f64,
+    row_height: f64,
     total_rows: usize,
     overscan_rows: usize,
 ) -> VirtualScrollWindow {
@@ -74,6 +74,23 @@ pub fn compute_virtual_scroll_window(
         overscan_start,
         overscan_end,
     }
+}
+
+/// 纯数学（f32 兼容包装）：委托至 `compute_virtual_scroll_window_f64`。
+pub fn compute_virtual_scroll_window(
+    scroll_offset_y: f32,
+    viewport_height: f32,
+    row_height: f32,
+    total_rows: usize,
+    overscan_rows: usize,
+) -> VirtualScrollWindow {
+    compute_virtual_scroll_window_f64(
+        scroll_offset_y as f64,
+        viewport_height as f64,
+        row_height as f64,
+        total_rows,
+        overscan_rows,
+    )
 }
 
 /// 滚动期双向预热缩略图窗口 [first_row - radius .. first_row + radius]（低优后台 WIC 解码）
@@ -355,5 +372,20 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(format_item_display_preview(&txt), "SELECT * FROM users");
+    }
+
+    #[test]
+    fn virtual_scroll_window_f64_preserves_exact_subpixel_precision_at_one_million_rows() {
+        // 1,000,000 行 × 116px = 1.16e8 px（远超 f32 24-bit 尾数精确整数上限 1.677e7 px）
+        let row_h = 116.0_f64;
+        let target_row = 999_990usize;
+        let scroll_y = (target_row as f64) * row_h + 17.5_f64;
+        let win = compute_virtual_scroll_window_f64(scroll_y, 580.0, row_h, 1_000_000, 3);
+        assert_eq!(win.first_visible_row, target_row);
+        assert_eq!(win.overscan_start, target_row - 3);
+        assert_eq!(win.overscan_end, 999_999);
+        // 验证在 f64 下局部顶偏移严格无精度漂移
+        let top_offset = ((win.overscan_start as f64) * row_h - scroll_y) as f32;
+        assert!((top_offset - (-3.0 * 116.0 - 17.5)).abs() < 0.01);
     }
 }

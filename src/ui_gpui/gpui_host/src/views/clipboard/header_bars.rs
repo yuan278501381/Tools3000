@@ -939,10 +939,45 @@ pub fn render_filter_bar(
     } else {
         "trashTooltip"
     });
-    let count_badge = view.tr_fmt(
-        "totalCountBadge",
-        &[("count", &view.matched_count.to_string())],
-    );
+    let count_badge = if !view.trash.trash_mode
+        && view.filter_kind == "all"
+        && view.search_query.trim().is_empty()
+    {
+        if view.settings.max_items == 0 {
+            format!("{} / ∞", view.matched_count)
+        } else {
+            format!("{} / {}", view.matched_count, view.settings.max_items)
+        }
+    } else {
+        view.tr_fmt(
+            "totalCountBadge",
+            &[("count", &view.matched_count.to_string())],
+        )
+    };
+    let non_pinned_total = view.total_count.saturating_sub(view.pinned_count);
+    let near_capacity = !view.trash.trash_mode
+        && view.settings.max_items > 0
+        && non_pinned_total.saturating_mul(10) >= (view.settings.max_items as u64).saturating_mul(9);
+    let count_tooltip = if view.trash.trash_mode {
+        count_badge.clone()
+    } else if view.settings.max_items == 0 {
+        view.tr_fmt(
+            "capacityUnlimitedTip",
+            &[
+                ("total", &view.total_count.to_string()),
+                ("pinned", &view.pinned_count.to_string()),
+            ],
+        )
+    } else {
+        view.tr_fmt(
+            "capacityLimitTip",
+            &[
+                ("normal", &non_pinned_total.to_string()),
+                ("max", &view.settings.max_items.to_string()),
+                ("pinned", &view.pinned_count.to_string()),
+            ],
+        )
+    };
     let show_trash_btn =
         view.trash.retention_days > 0 || view.trash.trash_count > 0 || view.trash.trash_mode;
     let compact_tools = view.window_width < 600.0;
@@ -1137,14 +1172,20 @@ pub fn render_filter_bar(
                             },
                         )),
                 )
-                // 匹配总数
+                // 匹配总数 / 容量上限指示
                 .child(
                     div()
+                        .id("clip-count-capacity-badge")
                         .px(spx(3.0))
                         .text_size(fpx(TYPE_CAPTION))
                         .font_weight(WEIGHT_STRONG)
-                        .text_color(pal.text_secondary)
+                        .text_color(if near_capacity {
+                            pal.warning
+                        } else {
+                            pal.text_secondary
+                        })
                         .tabular_nums()
+                        .tooltip(move |w, cx| Tooltip::new(count_tooltip.clone()).build(w, cx))
                         .child(count_badge),
                 )
                 // 回收站图标入口 + 角标

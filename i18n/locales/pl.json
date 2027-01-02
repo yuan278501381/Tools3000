@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Wysokość okna",
     "popupHeightDesc": "Ustaw wysokość okna schowka (360-1600 px); działa natychmiast",
     "lockSizeAndBoundsTitle": "Zablokuj rozmiar okna (w trybie Stałym też pozycję)",
-    "lockSizeAndBoundsDesc": "Utrzymuje stałą szerokość i wysokość okna mimo przypadkowej zmiany rozmiaru lub przełączania panelu; w trybie Stałym blokuje też przesuwanie"
+    "lockSizeAndBoundsDesc": "Utrzymuje stałą szerokość i wysokość okna mimo przypadkowej zmiany rozmiaru lub przełączania panelu; w trybie Stałym blokuje też przesuwanie",
+    "capacityUnlimitedTip": "Łącznie {{total}} elementów ({{pinned}} przypiętych) · Bez limitu",
+    "capacityLimitTip": "{{normal}} / {{max}} elementów historii (+{{pinned}} przypiętych bez limitu)",
+    "unlimitedLabel": "Bez limitu",
+    "maxItemsTitle": "Maks. liczba elementów historii (0 = Bez limitu)",
+    "maxItemsDesc": "Silnik SQLite WAL + FTS5 obsługuje 0 (bez limitu) lub 20–1 000 000 elementów (domyślnie 5 000); przypięte elementy są zawsze chronione",
+    "maxImageStorageMbTitle": "Limit dysku dla obrazów (0 = Bez limitu)",
+    "maxImageStorageMbDesc": "Po przekroczeniu limitu automatycznie usuwa najstarsze nieprzypięte obrazy (LRU), chroniąc miejsce na dysku (domyślnie 1024 MB)",
+    "capacityPresetLabel": "Presety pojemności",
+    "imageQuotaPresetLabel": "Presety limitu obrazów"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",

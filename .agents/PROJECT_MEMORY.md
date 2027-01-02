@@ -28,6 +28,17 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-02] 百万级/无限制剪贴板 SQLite WAL + 混合 FTS5 + 视口分页架构升级 (`feat/clipboard-sqlite-million-scale`)
+- **持久化底座重构 (`src/clipboard/rust_clipboard/src/{db,fts,blob_store,backup_io,store,trash,pin_order}.rs`)**：
+  - 引入静态链接 `rusqlite = "0.44"` (`bundled`，零外部 DLL，实测 `--probe-startup` 0 重型 DLL 违规)；
+  - 彻底替代旧版全量内存 `Vec<ClipboardEntry>` + 整文件重写 `history.t3k`，切换为 SQLite WAL + `synchronous=NORMAL` + `cache_size=-16384`（16MB 有界缓存）+ `auto_vacuum=INCREMENTAL` + `quick_check(1)` 损坏自动隔离自愈 + 12 组复合/局部索引；
+  - 混合 FTS5 检索引擎：`entries_fts` (`trigram case_sensitive 0`) 覆盖 3+ 字符中英代码任意子串，`entries_fts_cjk` (`unicode61` 2-gram) 补齐 2 字中文词（如“密码”“发票”），1~2 字符 ASCII 走线性兜底，并保留备注命中优先加权；
+  - 256 分桶媒体存储 `blobs/<xx>/<name>`（`resolve_blob_read_path` 优先命中分桶、自动回退旧版平铺 `blobs/<name>`，消除 NTFS 单目录万级文件退化，精准 O(1) unlink 同步覆盖独立分桶/同父桶/平铺三路缩略图）；
+  - 5,000+ 存量用户零损升级：首次打开自动将 V1~V5 `history.t3k` 原子迁移至 `history.db` 并保留原文件为 `history.t3k.migrated.bak`（实机验证 2.56MB 存量 `history.t3k` 秒级无损迁移）；新增 `close_for_shutdown()` 在退出/probe 清理前截断 WAL 并用内存连接置换释放 Windows 文件锁。
+- **容量策略、真视口分页与 `f64` 虚拟滚动 (`crates/t3k-clipboard`, `crates/t3k-clipboard-ui-core`, `crates/t3k-app/src/clipboard_ui_bridge`, `src/ui_gpui/gpui_host/src/views/{clipboard,settings_media/clipboard.rs}`)**:
+  - 容量策略开放 `maxItems`: `0`（无限制）或 `20..=1_000_000`（默认 `5000`），新增独立图片磁盘配额 `maxImageStorageMb`（`0` 无限制，默认 `1024 MB`，超额按最旧 LRU 淘汰非置顶图片，置顶与文本绝对豁免），设置页隐私 Tab 提供容量/配额快选胶囊并全量补齐 16 语种词典；
+  - 建立 P1 <-> P2 真视口分页协议（页宽 160、`ClipboardViewportCache` LRU 24 页常驻 < 4MB UI 内存、第 0 页锚定防抖、未就绪骨架行、`queryPage` 按需拉取）+ `compute_virtual_scroll_window_f64` 消除百万行下 `f32` 精度漂移，弹窗与设置页清晰展示 `matched / maxItems` 或 `matched / ∞`。
+
 ### [2027-01-02] 四大系统级领域加固：远控 TSF/IME 零误切保护、通用 DComp 浮层护栏与 3s 滞后回收、WH_MOUSE_LL 零锁净化与手势僵尸态自愈 (`fix/input-overlay-ime-domain-hardening`)
 - **1. 远控输入法老切回英文与搜狗被踢成微软拼音根治 (`crates/t3k-hooks/src/{tsf_ime.rs,remote_master.rs}`, `crates/t3k-app/src/runtime_inbound/input_bridges.rs`)**：
   - **实机根因**：`RemoteMasterEngine::apply_transition_ime` 进入远控（ToDesk/VMware）时误读**远控窗自身** HKL (`0x0409`) 存入 `saved_hkl`，离场切回本地窗（Antigravity/Chrome/微信）时又强向 `cur_fg` 投递 `WM_INPUTLANGCHANGEREQUEST(0x0409)` 倒灌英文；且在 Win10/11 TSF 下搜狗与微软拼音共享 `0x08040804`，裸发 `WM_INPUTLANGCHANGEREQUEST(0x08040804)` 会将窗口重置回首位系统拼音；同时完全无视 `SPI_GETTHREADLOCALINPUTSETTINGS == true`（每窗独立输入法）。

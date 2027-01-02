@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Fensterhöhe",
     "popupHeightDesc": "Höhe des Zwischenablage-Fensters festlegen (360-1600 px); wirkt sofort",
     "lockSizeAndBoundsTitle": "Fenstergröße fixieren (im festen Modus auch Position)",
-    "lockSizeAndBoundsDesc": "Hält Breite und Höhe strikt fest gegen versehentliches Skalieren oder Spaltenwechsel; sperrt im festen Modus auch das Verschieben"
+    "lockSizeAndBoundsDesc": "Hält Breite und Höhe strikt fest gegen versehentliches Skalieren oder Spaltenwechsel; sperrt im festen Modus auch das Verschieben",
+    "capacityUnlimitedTip": "{{total}} Einträge gesamt ({{pinned}} angeheftet) · Unbegrenzte Kapazität",
+    "capacityLimitTip": "{{normal}} / {{max}} Verlaufseinträge (+{{pinned}} angeheftete ausgenommen)",
+    "unlimitedLabel": "Unbegrenzt",
+    "maxItemsTitle": "Max. Verlaufseinträge (0 = Unbegrenzt)",
+    "maxItemsDesc": "SQLite WAL + FTS5 unterstützt 0 (unbegrenzt) oder 20 bis 1.000.000 Einträge (Standard 5.000); angeheftete Einträge bleiben stets erhalten",
+    "maxImageStorageMbTitle": "Speicherkontingent für Bilder (0 = Unbegrenzt)",
+    "maxImageStorageMbDesc": "Entfernt bei Überschreitung automatisch die ältesten nicht angehefteten Bilder (LRU), um Speicherplatz zu schützen (Standard 1024 MB)",
+    "capacityPresetLabel": "Kapazitäts-Presets",
+    "imageQuotaPresetLabel": "Bildkontingent-Presets"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",

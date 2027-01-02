@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Hauteur du panneau",
     "popupHeightDesc": "Définit la hauteur du panneau du presse-papiers (360-1600 px) ; appliqué immédiatement",
     "lockSizeAndBoundsTitle": "Verrouiller la taille (et la position en mode Fixe)",
-    "lockSizeAndBoundsDesc": "Maintient la largeur et la hauteur strictement fixes contre tout redimensionnement involontaire ; bloque aussi le déplacement en mode Fixe"
+    "lockSizeAndBoundsDesc": "Maintient la largeur et la hauteur strictement fixes contre tout redimensionnement involontaire ; bloque aussi le déplacement en mode Fixe",
+    "capacityUnlimitedTip": "{{total}} éléments au total ({{pinned}} épinglés) · Capacité illimitée",
+    "capacityLimitTip": "{{normal}} / {{max}} éléments d’historique (+{{pinned}} épinglés exemptés)",
+    "unlimitedLabel": "Illimité",
+    "maxItemsTitle": "Nombre maximal d’éléments (0 = Illimité)",
+    "maxItemsDesc": "Le stockage SQLite WAL + FTS5 prend en charge 0 (illimité) ou de 20 à 1 000 000 éléments (5 000 par défaut) ; les éléments épinglés sont conservés",
+    "maxImageStorageMbTitle": "Quota disque des images (0 = Illimité)",
+    "maxImageStorageMbDesc": "Supprime automatiquement les images non épinglées les plus anciennes (LRU) en cas de dépassement pour protéger le disque (1024 Mo par défaut)",
+    "capacityPresetLabel": "Préréglages de capacité",
+    "imageQuotaPresetLabel": "Préréglages de quota d’images"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",

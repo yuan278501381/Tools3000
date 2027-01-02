@@ -1,5 +1,7 @@
 use super::*;
+use crate::model::{base64_encode, parse_json};
 use std::env;
+use std::fs;
 
 fn make_temp_dir(tag: &str) -> PathBuf {
     let p = env::temp_dir().join(format!("t3k_clip_test_{}_{}", tag, now_epoch_ms()));
@@ -76,7 +78,8 @@ fn enforces_max_items_retention_and_gcs_orphan_blobs() {
     assert!(!orphan_blob.exists());
     assert!(img_blob.exists());
 
-    let snap = dir.join("history.t3k");
+    drop(store);
+    let snap = dir.join("history.db");
     let mut raw = fs::read(&snap).unwrap();
     raw[10] ^= 0xFF;
     fs::write(&snap, &raw).unwrap();
@@ -577,7 +580,11 @@ fn filtered_backup_export_enforces_mece_types_image_size_guards_and_no_file_read
             .and_then(|o| o.get("imageFile"))
             .and_then(|v| v.as_str())
             .unwrap();
-        let restored_bytes = fs::read(blobs_dir(&dir_dest).join(img_file)).unwrap();
+        let restored_bytes = fs::read(crate::blob_store::resolve_blob_read_path(
+            &blobs_dir(&dir_dest),
+            img_file,
+        ))
+        .unwrap();
         assert_eq!(restored_bytes.as_slice(), small_png);
     }
 
@@ -811,6 +818,334 @@ fn legacy_v4_snapshot_deserializes_with_empty_source_group_key() {
     assert!(detail.contains("\"note\":\"老版本图片\""), "detail={}", detail);
     assert!(detail.contains("\"pinOrder\":5"), "detail={}", detail);
     assert!(!detail.contains("sourceGroupKey"), "legacy V4 entry should default empty group key: {}", detail);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supports_unlimited_max_items_zero_and_up_to_one_million() {
+    let dir = make_temp_dir("unlimited_and_million");
+    let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+    // 1. max_items == 0 表示无限制：写入 150 条普通记录绝不触发裁剪
+    for i in 0..150u32 {
+        let id = store.add_item(
+            ClipKind::Text as u8,
+            &format!("unlimited_entry_{i}"),
+            "",
+            0,
+            0,
+            "",
+            "Code.exe",
+            0,
+            0,
+            0,
+            "",
+            "",
+        );
+        assert!(id > 0);
+    }
+    let stats_unlim = store.stats_json();
+    assert!(stats_unlim.contains("\"totalCount\":150"), "stats={}", stats_unlim);
+
+    // 2. max_items == 1_000_000（百万级上限）：写入与 prune 均保留全部记录
+    let removed_m = store.prune(1_000_000, 0);
+    assert_eq!(removed_m, 0);
+    assert!(store.stats_json().contains("\"totalCount\":150"));
+
+    // 3. 置顶 3 条后将上限降为 50：普通记录裁剪至 50，3 条置顶绝对豁免 -> 总计 53 条
+    for pin_id in [1u64, 2, 3] {
+        assert_eq!(store.toggle_pin(pin_id), Some(true));
+    }
+    let removed = store.prune(50, 0);
+    assert_eq!(removed, 97);
+    let stats_after = store.stats_json();
+    assert!(stats_after.contains("\"totalCount\":53"), "stats={}", stats_after);
+    assert!(stats_after.contains("\"pinnedCount\":3"), "stats={}", stats_after);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enforces_image_storage_disk_quota_lru_while_protecting_pinned_and_text() {
+    let dir = make_temp_dir("image_quota_lru");
+    let blobs = blobs_dir(&dir);
+    let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+    // 写入 2 条普通文本（绝不可被图片配额误删）
+    let t1 = store.add_item(ClipKind::Text as u8, "keep_text_alpha", "", 0, 0, "", "notepad.exe", 0, 0, 0, "", "");
+    let t2 = store.add_item(ClipKind::Text as u8, "keep_text_beta", "", 0, 0, "", "notepad.exe", 0, 0, 0, "", "");
+    assert!(t1 > 0 && t2 > 0);
+
+    // 写入 6 张约 350 KB 的分桶图片（总计 ~2.1 MB），并将最老的第 0 张置顶保护
+    let mut img_ids = Vec::new();
+    let mut img_files = Vec::new();
+    for i in 0..6u32 {
+        let name = format!("quota_img_{i}.png");
+        let target = crate::blob_store::resolve_blob_write_path(&blobs, &name).unwrap();
+        let payload = vec![(i as u8).wrapping_add(11); 350 * 1024];
+        fs::write(&target, &payload).unwrap();
+        let thumb_target = target.with_file_name(format!("quota_img_{i}_thumb.jpg"));
+        fs::write(&thumb_target, b"thumb_bytes").unwrap();
+
+        let id = store.add_item(
+            ClipKind::Image as u8,
+            "",
+            &name,
+            800,
+            600,
+            &format!("quota_hash_{i}"),
+            "Snip.exe",
+            payload.len() as u64,
+            0,
+            0,
+            "",
+            "",
+        );
+        assert!(id > 0);
+        img_ids.push(id);
+        img_files.push(name);
+    }
+    assert_eq!(store.toggle_pin(img_ids[0]), Some(true));
+
+    // 启用 1 MB 图片磁盘配额：最老未置顶图片应按 LRU 被淘汰且分桶文件+缩略图一并 unlink，
+    // 置顶图 (img_ids[0])、最新图与文本记录全部完好
+    let evicted = store.prune_with_image_quota(0, 0, 1);
+    assert!(evicted >= 3, "expected >=3 oldest unpinned images evicted, got {}", evicted);
+
+    assert!(store.get_item_json(t1).is_some(), "text item t1 must stay intact");
+    assert!(store.get_item_json(t2).is_some(), "text item t2 must stay intact");
+    assert!(store.get_item_json(img_ids[0]).is_some(), "pinned oldest image must be exempt from quota");
+    assert!(store.get_item_json(img_ids[5]).is_some(), "newest image must survive LRU");
+    assert!(store.get_item_json(img_ids[1]).is_none(), "oldest unpinned image #1 must be evicted");
+
+    let evicted_path = crate::blob_store::resolve_blob_read_path(&blobs, &img_files[1]);
+    assert!(!evicted_path.exists(), "evicted sharded blob must be unlinked from disk");
+    let evicted_thumb = evicted_path.with_file_name("quota_img_1_thumb.jpg");
+    assert!(!evicted_thumb.exists(), "evicted thumbnail must be unlinked from disk");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hybrid_fts_and_offset_paging_perform_fast_on_large_dataset() {
+    use std::time::Instant;
+
+    let dir = make_temp_dir("large_scale_fts_perf");
+    let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+    // 批量注入 20,000 条真实语料（含 2 字 CJK、3+ 字代码子串与 2 字 ASCII 回退）
+    let mut batch: Vec<(String, String, u64)> = Vec::with_capacity(20_000);
+    let base_ts: u64 = 1_760_000_000_000;
+    for i in 0..20_000u64 {
+        let txt = match i {
+            4_321 => "生产环境密钥密码校验脚本 config_prod_2026".to_string(),
+            9_876 => "采购订单发票编号 INV-2026-8899 核销完成".to_string(),
+            14_500 => "SELECT DocNum FROM OWOR_DETAIL WHERE Status = 'R'".to_string(),
+            18_200 => "rare token qx marker in tail".to_string(),
+            _ => format!("clipboard history benchmark entry #{i} payload_alpha_beta_gamma"),
+        };
+        batch.push((txt, "Code.exe".to_string(), base_ts + i * 10));
+    }
+    let inserted = store.bulk_insert_text_for_bench(&batch);
+    assert_eq!(inserted, 20_000);
+
+    // 给一条普通文本添加中文备注，验证 2 字 CJK 搜索同时命中正文与备注且备注高亮靠前
+    let note_id = store.add_item(
+        ClipKind::Text as u8,
+        "https://vault.internal.local/keys",
+        "",
+        0,
+        0,
+        "",
+        "chrome.exe",
+        0,
+        0,
+        0,
+        "",
+        "",
+    );
+    assert!(store.set_item_note(note_id, "关键密码清单"));
+    store.flush_durable();
+    drop(store);
+
+    // 1. 冷启动重开延迟：SQLite WAL 懒加载应远低于 500ms（典型 < 10ms）
+    let t_open = Instant::now();
+    let mut reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
+    let open_ms = t_open.elapsed().as_millis();
+    assert!(open_ms < 500, "cold reopen on 20k SQLite DB took {}ms", open_ms);
+    assert!(reopened.stats_json().contains("\"totalCount\":20001"));
+
+    // 2. 深分页查询 offset=15_000, limit=160：应走复合索引且稳定返回 160 条
+    let t_page = Instant::now();
+    let page_raw = reopened.query_json("", "all", "", 160, 15_000);
+    let page_ms = t_page.elapsed().as_millis();
+    assert!(page_ms < 500, "deep offset=15000 paging took {}ms", page_ms);
+    let page_json = parse_json(&page_raw).unwrap();
+    assert_eq!(page_json.get("matched").and_then(|v| v.as_i64()), Some(20_001));
+    assert_eq!(page_json.get("items").and_then(|v| v.as_array()).map(|a| a.len()), Some(160));
+
+    // 3. 2 字 CJK 混合 FTS5 搜索（"密码"）：精确命中正文与备注两条，且备注命中优先排前
+    let t_cjk = Instant::now();
+    let cjk_raw = reopened.query_json("密码", "all", "", 50, 0);
+    let cjk_ms = t_cjk.elapsed().as_millis();
+    assert!(cjk_ms < 500, "2-char CJK FTS search took {}ms", cjk_ms);
+    let cjk_json = parse_json(&cjk_raw).unwrap();
+    assert_eq!(cjk_json.get("matched").and_then(|v| v.as_i64()), Some(2));
+    let cjk_items = cjk_json.get("items").and_then(|v| v.as_array()).unwrap();
+    assert_eq!(cjk_items[0].get("note").and_then(|v| v.as_str()), Some("关键密码清单"));
+
+    // 4. 3+ 字英文/代码不区分大小写任意子串 FTS5 trigram 搜索（"owor"）
+    let t_tri = Instant::now();
+    let tri_raw = reopened.query_json("owor", "all", "", 50, 0);
+    let tri_ms = t_tri.elapsed().as_millis();
+    assert!(tri_ms < 500, "trigram substring search took {}ms", tri_ms);
+    assert!(tri_raw.contains("OWOR_DETAIL"), "trigram must match OWOR_DETAIL: {}", tri_raw);
+
+    // 5. 2 字 ASCII 线性回退（"qx"）精确命中
+    let asc_raw = reopened.query_json("qx", "all", "", 50, 0);
+    assert!(asc_raw.contains("rare token qx marker"), "2-char ASCII fallback failed: {}", asc_raw);
+
+    // 6. 单条增量写入性能：20,000+ 行表上写入一条新记录 < 250ms（典型 < 2ms）
+    let t_add = Instant::now();
+    let new_id = reopened.add_item(
+        ClipKind::Text as u8,
+        "incremental write on 20k sqlite wal",
+        "",
+        0,
+        0,
+        "",
+        "Code.exe",
+        0,
+        0,
+        0,
+        "",
+        "",
+    );
+    let add_ms = t_add.elapsed().as_millis();
+    assert!(new_id > 0);
+    assert!(add_ms < 250, "incremental write on 20k rows took {}ms", add_ms);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrates_legacy_v5_t3k_to_sqlite_losslessly_and_preserves_backup() {
+    let dir = make_temp_dir("legacy_v5_migration");
+    let blobs = blobs_dir(&dir);
+    fs::create_dir_all(&blobs).unwrap();
+    fs::write(blobs.join("legacy_flat.png"), b"\x89PNG\r\n\x1a\nLEGACY_FLAT").unwrap();
+
+    let groups = vec![crate::model::ClipboardGroup {
+        id: "g_1".to_string(),
+        name: "工作常用".to_string(),
+        created_ms: 1000,
+    }];
+    let entries = vec![
+        crate::model::ClipboardEntry {
+            id: 10,
+            kind: ClipKind::Image,
+            text: "Image 100x80".to_string(),
+            preview: "Image 100x80".to_string(),
+            image_rel_path: "legacy_flat.png".to_string(),
+            image_width: 100,
+            image_height: 80,
+            content_hash: "legacy_hash_10".to_string(),
+            source_app: "Snip.exe".to_string(),
+            color_hex: String::new(),
+            group_id: "g_1".to_string(),
+            html_rel_path: String::new(),
+            rtf_rel_path: String::new(),
+            note: "老版本置顶截图".to_string(),
+            byte_size: 19,
+            created_ms: 1000,
+            updated_ms: 2000,
+            pinned: true,
+            pin_order: 42,
+            copy_count: 3,
+            deleted_at_ms: 0,
+            source_group_key: "base_v5_key".to_string(),
+            search_blob_lower: String::new(),
+        },
+        crate::model::ClipboardEntry {
+            id: 11,
+            kind: ClipKind::Text,
+            text: "已进回收站的旧条".to_string(),
+            preview: "已进回收站的旧条".to_string(),
+            image_rel_path: String::new(),
+            image_width: 0,
+            image_height: 0,
+            content_hash: "legacy_hash_11".to_string(),
+            source_app: "notepad.exe".to_string(),
+            color_hex: String::new(),
+            group_id: String::new(),
+            html_rel_path: String::new(),
+            rtf_rel_path: String::new(),
+            note: String::new(),
+            byte_size: 24,
+            created_ms: 1100,
+            updated_ms: 1500,
+            pinned: false,
+            pin_order: 0,
+            copy_count: 1,
+            deleted_at_ms: crate::model::now_epoch_ms() as i64,
+            source_group_key: String::new(),
+            search_blob_lower: String::new(),
+        },
+    ];
+    crate::storage::save_snapshot(&dir, 12, 2, &groups, &entries).unwrap();
+    assert!(dir.join("history.t3k").is_file());
+
+    let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+    assert!(dir.join("history.db").is_file(), "SQLite history.db must be created");
+    assert!(!dir.join("history.t3k").exists(), "legacy history.t3k must be moved aside");
+    assert!(dir.join("history.t3k.migrated.bak").is_file(), "legacy backup must be preserved");
+
+    let item10 = store.get_item_json(10).expect("entry 10 must migrate losslessly");
+    assert!(item10.contains("\"note\":\"老版本置顶截图\""));
+    assert!(item10.contains("\"pinOrder\":42"));
+    assert!(item10.contains("\"groupId\":\"g_1\""));
+    assert!(item10.contains("\"sourceGroupKey\":\"base_v5_key\""));
+
+    let groups_raw = store.list_groups_json();
+    assert!(groups_raw.contains("工作常用"));
+    let trash_raw = store.query_trash_json("", 0, 20);
+    assert!(trash_raw.contains("已进回收站的旧条"));
+
+    let flat_resolved = crate::blob_store::resolve_blob_read_path(&blobs, "legacy_flat.png");
+    assert!(flat_resolved.is_file(), "legacy flat blob must remain readable after migration");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sharded_blob_write_read_and_legacy_flat_fallback() {
+    let dir = make_temp_dir("sharded_blob_rw");
+    let blobs = blobs_dir(&dir);
+    fs::create_dir_all(&blobs).unwrap();
+
+    // 1. 新文件落盘至 256 分桶子目录 blobs/<xx>/<name>
+    let bucket = crate::blob_store::blob_shard_bucket("deadbeef.png");
+    assert_eq!(bucket.len(), 2);
+    let write_path = crate::blob_store::resolve_blob_write_path(&blobs, "deadbeef.png").unwrap();
+    assert!(write_path.to_string_lossy().contains(&bucket));
+    fs::write(&write_path, b"sharded_payload").unwrap();
+    let thumb_path = write_path.with_file_name("deadbeef_thumb.jpg");
+    fs::write(&thumb_path, b"thumb_payload").unwrap();
+
+    let read_sharded = crate::blob_store::resolve_blob_read_path(&blobs, "deadbeef.png");
+    assert_eq!(read_sharded, write_path);
+
+    // 2. 精准清理同时移除分桶主文件与缩略图并返回释放字节数
+    let freed = crate::blob_store::remove_blob_and_thumb_exact(&blobs, "deadbeef.png");
+    assert!(freed >= (b"sharded_payload".len() + b"thumb_payload".len()) as u64);
+    assert!(!write_path.exists() && !thumb_path.exists());
+
+    // 3. 存量扁平 blobs/<name> 透明兼容回退
+    let legacy_flat = blobs.join("old_flat_img.png");
+    fs::write(&legacy_flat, b"flat_bytes").unwrap();
+    let read_flat = crate::blob_store::resolve_blob_read_path(&blobs, "old_flat_img.png");
+    assert_eq!(read_flat, legacy_flat);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -178,7 +178,11 @@ pub fn render_batch_selection_bar(
                 .cursor_pointer()
                 .hover(move |s| s.bg(pal.card_hover_bg))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    let ordered: Vec<u64> = this.items.iter().map(|i| i.id).collect();
+                    let ordered = this.viewport.collect_loaded_ids_in_range(
+                        0,
+                        this.total_rows().saturating_sub(1),
+                        t3k_clipboard_ui_core::viewport_cache::CLIPBOARD_SAFE_SELECT_ALL_CAP,
+                    );
                     this.selection = apply_select_all(&this.selection, &ordered);
                     if !this.selection.selected_ids.is_empty() {
                         this.multi_select_mode = true;

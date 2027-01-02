@@ -16,7 +16,7 @@ use t3k_clipboard_ui_core::pin_drag_out::{
 use t3k_clipboard_ui_core::pin_order::{
     build_move_pinned_item_payload, build_reorder_pinned_item_payload, can_reorder_pinned_list,
     compute_pin_drop_indicator, context_menu_pin_order_flags, pin_move_action_from_command,
-    visible_pinned_count, visible_pinned_ids, PIN_MOVE_DOWN, PIN_MOVE_TOP, PIN_MOVE_UP,
+    PIN_MOVE_DOWN, PIN_MOVE_TOP, PIN_MOVE_UP,
 };
 use t3k_clipboard_ui_core::protocol::{
     apply_density_scope_hint_decision, cycle_list_density_for_state, page_step_for_density,
@@ -29,8 +29,8 @@ use t3k_clipboard_ui_core::selection::{
 };
 use t3k_clipboard_ui_core::state_helpers::{
     attach_was_focused_flag, build_paste_item_action, resolve_effective_plain_text,
-    resolve_image_item_id_for_row,
 };
+use t3k_clipboard_ui_core::viewport_cache::CLIPBOARD_SAFE_SELECT_ALL_CAP;
 use t3k_clipboard_ui_core::trash_ops::{
     classify_trash_key_command, TrashKeyDecision, EMPTY_CONFIRM_TIMEOUT_MS, UNDO_TOAST_DURATION_MS,
 };
@@ -509,13 +509,17 @@ impl ClipboardAppView {
     }
 
     pub fn trigger_reannotate_row(&mut self, row: usize) {
-        if let Some(img_id) = resolve_image_item_id_for_row(&self.items, row) {
+        if let Some(img_id) = self
+            .item_at(row)
+            .filter(|i| i.kind == "image")
+            .map(|i| i.id)
+        {
             emit_clipboard_action("editImage", json!({ "id": img_id }));
         }
     }
 
     pub fn move_pinned_item(&mut self, item_id: u64, move_action: i32) {
-        let vis_ids = visible_pinned_ids(&self.items);
+        let vis_ids = self.viewport.visible_pinned_ids();
         if vis_ids.len() < 2 {
             return;
         }
@@ -524,6 +528,30 @@ impl ClipboardAppView {
             "movePinnedItem",
             build_move_pinned_item_payload(item_id, move_action, vis_ids),
         );
+    }
+
+    /// 构造局部已加载窗口有序 ID 切片及行号偏移映射，确保百万级列表点击/范围选 O(1) 不建百万数组。
+    fn build_selection_window_ids(&self, focus_row: usize) -> (usize, Vec<u64>) {
+        let total = self.total_rows();
+        if total == 0 {
+            return (0, Vec::new());
+        }
+        let anchor_row = self
+            .selection
+            .anchor_id
+            .and_then(|aid| self.viewport.find_row_by_id(aid))
+            .unwrap_or(focus_row);
+        let lo = anchor_row.min(focus_row).saturating_sub(32);
+        let hi = anchor_row
+            .max(focus_row)
+            .saturating_add(32)
+            .min(total - 1);
+        let capped_hi = hi.min(lo.saturating_add(CLIPBOARD_SAFE_SELECT_ALL_CAP * 2));
+        let mut ids = Vec::with_capacity(capped_hi - lo + 1);
+        for r in lo..=capped_hi {
+            ids.push(self.item_at(r).map(|i| i.id).unwrap_or(0));
+        }
+        (lo, ids)
     }
 
     /// 左键按下即时高亮该行并刷新右侧预览（0 抬起延迟，对齐 main 手感）；记录原生 click_count>=2 双击
@@ -543,11 +571,11 @@ impl ClipboardAppView {
             && !shift
             && !self.multi_select_mode
             && self.selection.selected_ids.is_empty()
-            && let Some(item) = self.items.get(row)
+            && let Some(item_id) = self.item_at(row).map(|item| item.id)
         {
             let changed = self.selection.active_index != row;
             self.selection.active_index = row;
-            self.selection.anchor_id = Some(item.id);
+            self.selection.anchor_id = Some(item_id);
             if changed {
                 self.sync_active_preview_and_media(cx);
                 cx.notify();
@@ -569,7 +597,7 @@ impl ClipboardAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clicked_item_id = self.items.get(row).map(|i| i.id);
+        let clicked_item_id = self.item_at(row).map(|i| i.id);
         // 拖拽触发或取消后的抬起事件严禁误触单击/双击粘贴
         if let Some(sup_id) = self.suppress_next_click_item_id.take()
             && clicked_item_id == Some(sup_id)
@@ -578,17 +606,24 @@ impl ClipboardAppView {
             return;
         }
 
-        let ordered: Vec<u64> = self.items.iter().map(|i| i.id).collect();
-        self.selection = apply_item_click_selection(
-            &self.selection,
-            &ordered,
-            row,
-            ClickModifiers {
-                ctrl,
-                shift,
-                toggle_mode: self.multi_select_mode,
-            },
-        );
+        let (base_row, window_ids) = self.build_selection_window_ids(row);
+        if row >= base_row && row - base_row < window_ids.len() {
+            let mut rel_sel = self.selection.clone();
+            rel_sel.active_index = self.selection.active_index.saturating_sub(base_row);
+            let mut next_sel = apply_item_click_selection(
+                &rel_sel,
+                &window_ids,
+                row - base_row,
+                ClickModifiers {
+                    ctrl,
+                    shift,
+                    toggle_mode: self.multi_select_mode,
+                },
+            );
+            next_sel.selected_ids.retain(|&id| id != 0);
+            next_sel.active_index = row;
+            self.selection = next_sel;
+        }
         self.ctx_menu.open = false;
         self.sync_active_preview_and_media(cx);
 
@@ -612,7 +647,7 @@ impl ClipboardAppView {
             && self.selection.selected_ids.is_empty()
             && (is_double || self.settings.single_click_paste);
         if let Some(it) = can_instant_paste
-            .then(|| self.items.get(row).cloned())
+            .then(|| self.item_at(row).cloned())
             .flatten()
         {
             self.activate_item_by_id(it.id, None, None, cx);
@@ -628,17 +663,24 @@ impl ClipboardAppView {
         if self.trash.trash_mode {
             return;
         }
-        let ordered: Vec<u64> = self.items.iter().map(|i| i.id).collect();
-        self.selection = apply_item_click_selection(
-            &self.selection,
-            &ordered,
-            row,
-            ClickModifiers {
-                ctrl: false,
-                shift: false,
-                toggle_mode: true,
-            },
-        );
+        let (base_row, window_ids) = self.build_selection_window_ids(row);
+        if row >= base_row && row - base_row < window_ids.len() {
+            let mut rel_sel = self.selection.clone();
+            rel_sel.active_index = self.selection.active_index.saturating_sub(base_row);
+            let mut next_sel = apply_item_click_selection(
+                &rel_sel,
+                &window_ids,
+                row - base_row,
+                ClickModifiers {
+                    ctrl: false,
+                    shift: false,
+                    toggle_mode: true,
+                },
+            );
+            next_sel.selected_ids.retain(|&id| id != 0);
+            next_sel.active_index = row;
+            self.selection = next_sel;
+        }
         if !self.selection.selected_ids.is_empty() {
             self.multi_select_mode = true;
         }
@@ -647,7 +689,7 @@ impl ClipboardAppView {
     }
 
     pub fn handle_card_inline_action(&mut self, row: usize, action: &str, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(row).cloned() else {
+        let Some(item) = self.item_at(row).cloned() else {
             return;
         };
         match action {
@@ -694,12 +736,12 @@ impl ClipboardAppView {
         if x < list_left || x >= list_right {
             return None;
         }
-        let rh = self.row_height_px();
+        let rh = self.row_height_px() as f64;
         if rh <= 0.0 {
             return None;
         }
-        let row = ((y - top + self.list_scroll_y) / rh).floor() as isize;
-        if row >= 0 && (row as usize) < self.items.len() {
+        let row = (((y - top) as f64 + self.list_scroll_y) / rh).floor() as isize;
+        if row >= 0 && (row as usize) < self.total_rows() {
             Some(row as usize)
         } else {
             None
@@ -707,7 +749,7 @@ impl ClipboardAppView {
     }
 
     pub fn open_context_menu_for_row(&mut self, row: usize, x: f32, y: f32, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(row).cloned() else {
+        let Some(item) = self.item_at(row).cloned() else {
             return;
         };
         // 对齐 main:ui_runtime.rs:2466：右键某行同时选中该行并同步右侧详情预览
@@ -716,8 +758,11 @@ impl ClipboardAppView {
             self.selection.anchor_id = Some(item.id);
             self.sync_active_preview_and_media(cx);
         }
-        let (show_po, can_top, can_up, can_down) =
-            context_menu_pin_order_flags(&self.items, row, self.trash.trash_mode);
+        let (show_po, can_top, can_up, can_down) = context_menu_pin_order_flags(
+            self.viewport.first_page_slice(),
+            row,
+            self.trash.trash_mode,
+        );
         let menu_w = self.sc(236.0);
         let menu_h = self.sc(if show_po { 340.0 } else { 252.0 });
         let clamped_x = x.clamp(8.0, (self.window_width - menu_w - 8.0).max(8.0));
@@ -789,9 +834,9 @@ impl ClipboardAppView {
 
     // ── 滚动 / 悬停放大预览 / 拖拽 / 置顶排序 ──────────────────────────────────
 
-    pub fn max_list_scroll_y(&self) -> f32 {
-        let total_h = (self.items.len() as f32) * self.row_height_px();
-        (total_h - self.list_viewport_h).max(0.0)
+    pub fn max_list_scroll_y(&self) -> f64 {
+        let total_h = (self.total_rows() as f64) * (self.row_height_px() as f64);
+        (total_h - self.list_viewport_h as f64).max(0.0)
     }
 
     pub fn clamp_list_scroll(&mut self) {
@@ -799,15 +844,17 @@ impl ClipboardAppView {
     }
 
     pub fn ensure_row_visible(&mut self, row: usize) {
-        let rh = self.row_height_px();
-        let top = (row as f32) * rh;
+        let rh = self.row_height_px() as f64;
+        let top = (row as f64) * rh;
         let bottom = top + rh;
+        let vp_h = self.list_viewport_h as f64;
         if top < self.list_scroll_y {
             self.list_scroll_y = top;
-        } else if bottom > self.list_scroll_y + self.list_viewport_h {
-            self.list_scroll_y = (bottom - self.list_viewport_h).max(0.0);
+        } else if bottom > self.list_scroll_y + vp_h {
+            self.list_scroll_y = (bottom - vp_h).max(0.0);
         }
         self.clamp_list_scroll();
+        self.ensure_viewport_pages_loaded();
         self.prefetch_visible_thumbs();
     }
 
@@ -815,7 +862,8 @@ impl ClipboardAppView {
         if delta_y == 0.0 || !delta_y.is_finite() {
             return;
         }
-        self.list_scroll_y = (self.list_scroll_y - delta_y).clamp(0.0, self.max_list_scroll_y());
+        self.list_scroll_y =
+            (self.list_scroll_y - delta_y as f64).clamp(0.0, self.max_list_scroll_y());
         self.cancel_hover_preview_now();
         let generation = self.scroll_freeze.on_scroll_activity();
         cx.spawn(async move |this, cx| {
@@ -829,6 +877,7 @@ impl ClipboardAppView {
             });
         })
         .detach();
+        self.ensure_viewport_pages_loaded();
         self.prefetch_visible_thumbs();
         cx.notify();
     }
@@ -851,7 +900,7 @@ impl ClipboardAppView {
         } else if self.list_hover_row == Some(row) {
             self.list_hover_row = None;
         }
-        let item = self.items.get(row).cloned();
+        let item = self.item_at(row).cloned();
         let hwnd = win32_bridge::active_hwnd();
         let inside = win32_bridge::is_cursor_inside_client_area(hwnd);
 
@@ -939,7 +988,7 @@ impl ClipboardAppView {
             if dx * dx + dy * dy < threshold * threshold {
                 return;
             }
-            let item = self.items.get(pending.row);
+            let item = self.item_at(pending.row);
             let eligible = evaluate_pin_drag_eligibility(PinDragEligibility {
                 trigger: Some(trigger),
                 item_pinnable: item.is_some_and(is_item_screen_pinnable),
@@ -995,15 +1044,15 @@ impl ClipboardAppView {
 
     pub fn start_pin_reorder_drag(&mut self, row: usize, cx: &mut Context<Self>) {
         if !can_reorder_pinned_list(
-            &self.items,
+            self.viewport.first_page_slice(),
             self.trash.trash_mode,
             self.multi_select_mode || !self.selection.selected_ids.is_empty(),
         ) {
             return;
         }
-        if let Some(item) = self.items.get(row).filter(|i| i.pinned) {
+        if let Some(item_id) = self.item_at(row).filter(|i| i.pinned).map(|i| i.id) {
             self.pin_order.drag_source_row = Some(row);
-            self.pin_order.drag_source_id = item.id;
+            self.pin_order.drag_source_id = item_id;
             self.pin_order.drop_target_id = None;
             self.pin_order.drop_indicator_slot = -1;
             self.cancel_hover_preview_now();
@@ -1015,16 +1064,16 @@ impl ClipboardAppView {
         let Some(drag_row) = self.pin_order.drag_source_row else {
             return;
         };
-        let pinned_cnt = visible_pinned_count(&self.items);
+        let pinned_cnt = self.viewport.visible_pinned_count();
         let rh = self.row_height_px();
         if let Some((target_row, insert_after, slot)) = compute_pin_drop_indicator(
             list_local_y,
-            -self.list_scroll_y,
+            -(self.list_scroll_y as f32),
             rh,
             pinned_cnt,
             drag_row,
         ) {
-            self.pin_order.drop_target_id = self.items.get(target_row).map(|i| i.id);
+            self.pin_order.drop_target_id = self.item_at(target_row).map(|i| i.id);
             self.pin_order.drop_insert_after = insert_after;
             self.pin_order.drop_indicator_slot = slot;
         } else {
@@ -1371,17 +1420,17 @@ impl ClipboardAppView {
             return;
         }
 
-        let ordered: Vec<u64> = self.items.iter().map(|i| i.id).collect();
+        let total_rows = self.total_rows();
         let step_page = page_step_for_density(self.effective_density());
         match key {
-            "ArrowUp" => self.move_active_by(-1, shift, true, &ordered, cx),
-            "ArrowDown" => self.move_active_by(1, shift, true, &ordered, cx),
-            "PageUp" => self.move_active_by(-step_page, shift, false, &ordered, cx),
-            "PageDown" => self.move_active_by(step_page, shift, false, &ordered, cx),
-            "Home" => self.jump_active_to(0, &ordered, cx),
+            "ArrowUp" => self.move_active_by(-1, shift, true, cx),
+            "ArrowDown" => self.move_active_by(1, shift, true, cx),
+            "PageUp" => self.move_active_by(-step_page, shift, false, cx),
+            "PageDown" => self.move_active_by(step_page, shift, false, cx),
+            "Home" => self.jump_active_to(0, cx),
             "End" => {
-                if let Some(last) = ordered.len().checked_sub(1) {
-                    self.jump_active_to(last, &ordered, cx);
+                if let Some(last) = total_rows.checked_sub(1) {
+                    self.jump_active_to(last, cx);
                 }
             }
             "Enter" => {
@@ -1441,7 +1490,7 @@ impl ClipboardAppView {
             }
             "AltDigit" => {
                 if (1..=9).contains(&digit)
-                    && let Some(it) = self.items.get((digit - 1) as usize).cloned()
+                    && let Some(it) = self.item_at((digit - 1) as usize).cloned()
                 {
                     self.activate_item_by_id(
                         it.id,
@@ -1454,8 +1503,8 @@ impl ClipboardAppView {
             "Digit" => {
                 if (1..=9).contains(&digit) {
                     let target = (digit - 1) as usize;
-                    if target < ordered.len() {
-                        self.jump_active_to(target, &ordered, cx);
+                    if target < total_rows {
+                        self.jump_active_to(target, cx);
                     }
                 }
             }
@@ -1486,6 +1535,11 @@ impl ClipboardAppView {
                     && !search_focused
                     && !self.is_detail_viewer_focused(window, cx)
                 {
+                    let ordered = self.viewport.collect_loaded_ids_in_range(
+                        0,
+                        total_rows.saturating_sub(1),
+                        CLIPBOARD_SAFE_SELECT_ALL_CAP,
+                    );
                     self.selection = apply_select_all(&self.selection, &ordered);
                     if !self.selection.selected_ids.is_empty() {
                         self.multi_select_mode = true;
@@ -1502,9 +1556,9 @@ impl ClipboardAppView {
                     // 否则在非多选态且选中项为图片时按 Space 一键打开看图预览
                     if self.hover_preview.active_id != 0
                         && let Some(hover_img_id) = self
-                            .items
-                            .iter()
-                            .find(|it| it.id == self.hover_preview.active_id && it.kind == "image")
+                            .viewport
+                            .find_by_id(self.hover_preview.active_id)
+                            .filter(|it| it.kind == "image")
                             .map(|it| it.id)
                     {
                         emit_clipboard_action("openImageViewer", json!({ "id": hover_img_id }));
@@ -1520,7 +1574,18 @@ impl ClipboardAppView {
                         emit_clipboard_action("openImageViewer", json!({ "id": img_id }));
                         return;
                     }
-                    self.selection = apply_toggle_active_selection(&self.selection, &ordered);
+                    let (base_row, window_ids) =
+                        self.build_selection_window_ids(self.selection.active_index);
+                    if self.selection.active_index >= base_row
+                        && self.selection.active_index - base_row < window_ids.len()
+                    {
+                        let mut rel_sel = self.selection.clone();
+                        rel_sel.active_index -= base_row;
+                        let mut next_sel = apply_toggle_active_selection(&rel_sel, &window_ids);
+                        next_sel.selected_ids.retain(|&id| id != 0);
+                        next_sel.active_index = self.selection.active_index;
+                        self.selection = next_sel;
+                    }
                     if !self.selection.selected_ids.is_empty() {
                         self.multi_select_mode = true;
                     }
@@ -1542,12 +1607,12 @@ impl ClipboardAppView {
         }
     }
 
-    fn jump_active_to(&mut self, target: usize, ordered: &[u64], cx: &mut Context<Self>) {
-        if target >= ordered.len() {
+    fn jump_active_to(&mut self, target: usize, cx: &mut Context<Self>) {
+        if target >= self.total_rows() {
             return;
         }
         self.selection.active_index = target;
-        self.selection.anchor_id = ordered.get(target).copied();
+        self.selection.anchor_id = self.item_at(target).map(|i| i.id);
         self.ensure_row_visible(target);
         self.sync_active_preview_and_media(cx);
         cx.notify();
@@ -1558,24 +1623,35 @@ impl ClipboardAppView {
         delta: i32,
         shift: bool,
         wrap_single_step: bool,
-        ordered: &[u64],
         cx: &mut Context<Self>,
     ) {
-        if ordered.is_empty() {
+        let len = self.total_rows();
+        if len == 0 {
             return;
         }
         if shift && !self.trash.trash_mode {
-            self.selection = apply_range_extend_by_keyboard(
-                &self.selection,
-                ordered,
-                delta,
-                self.multi_select_mode,
-            );
+            let target_hint = ((self.selection.active_index as i64) + (delta as i64))
+                .clamp(0, (len - 1) as i64) as usize;
+            let (base_row, window_ids) = self.build_selection_window_ids(target_hint);
+            if self.selection.active_index >= base_row
+                && self.selection.active_index - base_row < window_ids.len()
+            {
+                let mut rel_sel = self.selection.clone();
+                rel_sel.active_index -= base_row;
+                let mut next_sel = apply_range_extend_by_keyboard(
+                    &rel_sel,
+                    &window_ids,
+                    delta,
+                    self.multi_select_mode,
+                );
+                next_sel.selected_ids.retain(|&id| id != 0);
+                next_sel.active_index = (base_row + next_sel.active_index).min(len - 1);
+                self.selection = next_sel;
+            }
             if !self.selection.selected_ids.is_empty() {
                 self.multi_select_mode = true;
             }
         } else {
-            let len = ordered.len();
             let cur = self.selection.active_index.min(len - 1);
             let next = if wrap_single_step && delta == -1 {
                 // 对齐 main:ui_runtime.rs:2978 首尾循环
@@ -1583,10 +1659,10 @@ impl ClipboardAppView {
             } else if wrap_single_step && delta == 1 {
                 (cur + 1) % len
             } else {
-                ((cur as i32) + delta).clamp(0, (len - 1) as i32) as usize
+                ((cur as i64) + (delta as i64)).clamp(0, (len - 1) as i64) as usize
             };
             self.selection.active_index = next;
-            self.selection.anchor_id = ordered.get(next).copied();
+            self.selection.anchor_id = self.item_at(next).map(|i| i.id);
         }
         self.ensure_row_visible(self.selection.active_index);
         self.sync_active_preview_and_media(cx);

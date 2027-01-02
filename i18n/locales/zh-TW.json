@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "面板彈出高度",
     "popupHeightDesc": "設定歷史剪貼簿彈窗高度（360~1600 px），修改後立即生效",
     "lockSizeAndBoundsTitle": "固定彈窗尺寸（固定模式同步鎖位置）",
-    "lockSizeAndBoundsDesc": "保持彈窗寬高嚴格固定，防止誤拉縮放或切欄變寬；固定座標模式下同時禁止拖移位置"
+    "lockSizeAndBoundsDesc": "保持彈窗寬高嚴格固定，防止誤拉縮放或切欄變寬；固定座標模式下同時禁止拖移位置",
+    "capacityUnlimitedTip": "目前共 {{total}} 筆歷史（含 {{pinned}} 筆置頂）· 容量無限制",
+    "capacityLimitTip": "一般歷史 {{normal}} / {{max}} 筆（另含 {{pinned}} 筆不受限置頂）",
+    "unlimitedLabel": "無限制",
+    "maxItemsTitle": "歷史紀錄保留最大筆數（0 為無限制）",
+    "maxItemsDesc": "基於 SQLite WAL + FTS5 索引，支援 0（無限制）或 20~1,000,000 筆（預設 5,000），置頂項目不受上限淘汰",
+    "maxImageStorageMbTitle": "圖片磁碟配額上限（0 為無限制）",
+    "maxImageStorageMbDesc": "剪貼簿圖片總佔用超過配額時自動依最舊 LRU 淘汰非置頂圖片，防止無限歷史佔滿系統碟（預設 1024 MB）",
+    "capacityPresetLabel": "歷史容量快選",
+    "imageQuotaPresetLabel": "圖片配額快選"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",

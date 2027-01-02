@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Altezza pannello",
     "popupHeightDesc": "Imposta l'altezza della finestra degli appunti (360-1600 px); effetto immediato",
     "lockSizeAndBoundsTitle": "Blocca dimensioni pannello (e posizione in modalità Fissa)",
-    "lockSizeAndBoundsDesc": "Mantiene larghezza e altezza fisse contro ridimensionamenti accidentali o cambio pannello; in modalità Fissa blocca anche il trascinamento"
+    "lockSizeAndBoundsDesc": "Mantiene larghezza e altezza fisse contro ridimensionamenti accidentali o cambio pannello; in modalità Fissa blocca anche il trascinamento",
+    "capacityUnlimitedTip": "{{total}} elementi totali ({{pinned}} fissati) · Capacità illimitata",
+    "capacityLimitTip": "{{normal}} / {{max}} elementi cronologia (+{{pinned}} fissati esclusi)",
+    "unlimitedLabel": "Illimitato",
+    "maxItemsTitle": "Numero massimo di elementi (0 = Illimitato)",
+    "maxItemsDesc": "Lo storage SQLite WAL + FTS5 supporta 0 (illimitato) o 20–1.000.000 elementi (predefinito 5.000); gli elementi fissati non vengono mai rimossi",
+    "maxImageStorageMbTitle": "Quota disco per immagini (0 = Illimitato)",
+    "maxImageStorageMbDesc": "Rimuove automaticamente le immagini non fissate più vecchie (LRU) al superamento della quota per proteggere il disco (predefinito 1024 MB)",
+    "capacityPresetLabel": "Preset capacità",
+    "imageQuotaPresetLabel": "Preset quota immagini"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",

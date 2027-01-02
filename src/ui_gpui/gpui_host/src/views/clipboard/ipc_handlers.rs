@@ -17,7 +17,7 @@ use t3k_clipboard_ui_core::protocol::{
     ClipboardItemDto, DiagnosticsSnapshot, GroupsSnapshotDto, QuerySnapshotDto, QueueStateDto,
     SettingsPayload, ShowPayload, TrashSnapshotDto, WindowStatePayload,
 };
-use t3k_clipboard_ui_core::scroll_pool::prefetch_thumbs_around;
+use t3k_clipboard_ui_core::scroll_pool::{compute_prefetch_window, THUMB_PREFETCH_RADIUS_ROWS};
 use t3k_clipboard_ui_core::selection::SelectionState;
 use t3k_clipboard_ui_core::state_helpers::plan_items_snapshot_update;
 use t3k_clipboard_ui_core::win32_policy::resolve_clipboard_min_width_dip;
@@ -115,7 +115,7 @@ impl ClipboardAppView {
         if let Some(idx) =
             t3k_clipboard_ui_core::state_helpers::resolve_clamped_active_index(
                 self.selection.active_index,
-                self.items.len(),
+                self.total_rows(),
             )
         {
             self.selection.active_index = idx;
@@ -307,19 +307,43 @@ impl ClipboardAppView {
         self.matched_count = snap.matched;
         self.pinned_count = snap.pinned_count;
         self.trash.trash_count = snap.trash_count;
+        if let Some(max_it) = snap.max_items {
+            self.settings.max_items = max_it;
+        }
+
+        if snap.is_page {
+            let had_active_item = self.active_item().is_some();
+            self.viewport
+                .merge_page(snap.matched as usize, snap.offset, snap.items);
+            self.clamp_list_scroll();
+            if !had_active_item && self.active_item().is_some() {
+                self.sync_active_preview_and_media(cx);
+            }
+            self.prefetch_visible_thumbs();
+            cx.notify();
+            return;
+        }
 
         let outcome = plan_items_snapshot_update(
-            &self.items,
+            self.viewport.first_page_slice(),
             &snap.items,
             &self.selection,
             &mut self.pin_order.pending_focus_item_id,
         );
-        self.items = snap.items;
+        self.viewport
+            .install_root_snapshot(snap.matched as usize, snap.offset, snap.items);
         self.selection = outcome.selection;
+        if let Some(clamped) = t3k_clipboard_ui_core::state_helpers::resolve_clamped_active_index(
+            self.selection.active_index,
+            self.total_rows(),
+        ) {
+            self.selection.active_index = clamped;
+        }
         self.clamp_list_scroll();
         if let Some(follow_row) = outcome.follow_row {
             self.ensure_row_visible(follow_row);
         }
+        self.ensure_viewport_pages_loaded();
         self.sync_active_preview_and_media(cx);
         self.prefetch_visible_thumbs();
         cx.notify();
@@ -340,7 +364,8 @@ impl ClipboardAppView {
         self.trash.retention_days = snap.retention_days;
         self.total_count = snap.total;
         self.matched_count = snap.matched;
-        self.items = snap.items;
+        self.viewport
+            .install_root_snapshot(snap.matched as usize, 0, snap.items);
         self.selection = SelectionState::default();
         self.clamp_list_scroll();
         self.prefetch_visible_thumbs();
@@ -351,7 +376,7 @@ impl ClipboardAppView {
     pub fn apply_item_detail(&mut self, id: u64, raw: Value, cx: &mut Context<Self>) {
         let explicit_has_sc = raw.get("hasSidecar").and_then(Value::as_bool);
         if let Some(has_sc) = explicit_has_sc {
-            if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+            if let Some(it) = self.viewport.find_by_id_mut(id) {
                 it.has_sidecar = has_sc;
             }
             if let Some(d) = self.detail_item.as_mut().filter(|d| d.id == id) {
@@ -363,7 +388,7 @@ impl ClipboardAppView {
             && (!full.preview.is_empty() || full.text.is_some() || !full.image_file.is_empty())
         {
             let mut image_file_changed = false;
-            if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+            if let Some(it) = self.viewport.find_by_id_mut(id) {
                 if full.text.is_some() {
                     it.text = full.text.clone();
                 }
@@ -697,19 +722,38 @@ impl ClipboardAppView {
     }
 
     pub fn prefetch_visible_thumbs(&mut self) {
-        let rh = self.row_height_px();
+        let rh = self.row_height_px() as f64;
         let first_row = if rh > 0.0 {
             (self.list_scroll_y.max(0.0) / rh).floor() as usize
         } else {
             0
         };
+        let total = self.total_rows();
+        let range = compute_prefetch_window(first_row, total, THUMB_PREFETCH_RADIUS_ROWS);
+        if range.is_empty() {
+            return;
+        }
         let dpi_scale = (self.dpi as f32 / 96.0).max(1.0);
-        prefetch_thumbs_around(
-            Some(&self.media_cache),
-            &self.items,
-            first_row,
-            dpi_scale,
-            self.effective_ui_scale,
-        );
+        let eff_scale = (dpi_scale * self.effective_ui_scale.clamp(0.85, 1.50)).max(1.0);
+        let tw = (56.0 * eff_scale).round() as u32;
+        let th = (40.0 * eff_scale).round() as u32;
+        if let Ok(mut guard) = self.media_cache.lock() {
+            guard.update_viewport_row(first_row);
+            for row in range {
+                if let Some(item) = self.viewport.get(row)
+                    && item.kind == "image"
+                    && !item.image_file.is_empty()
+                {
+                    let _ = guard.request_thumb(
+                        row,
+                        &item.image_file,
+                        item.image_width,
+                        item.image_height,
+                        tw,
+                        th,
+                    );
+                }
+            }
+        }
     }
 }

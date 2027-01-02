@@ -40,6 +40,35 @@ use crate::domain::{ParsedFileEntry, parse_file_entries};
 const MAX_QUEUED_THUMBS: usize = 32;
 const VIEWPORT_HALF_WINDOW_ROWS: usize = 18;
 
+/// 与 `tools3000_clipboard_rs::blob_store::blob_shard_bucket` 1:1 对齐的 256 分桶哈希（零额外依赖）。
+#[inline]
+fn blob_shard_bucket_hex(safe_filename: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in safe_filename.bytes() {
+        h ^= b.to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    let byte = ((h >> 24) ^ (h & 0xFF)) as u8;
+    format!("{:02x}", byte)
+}
+
+/// 优先定位分桶目录 `blobs/<xx>/<name>`，未命中自动回退旧版平铺 `blobs/<name>`。
+pub fn resolve_media_blob_path(blobs_dir: &Path, file_name: &str) -> PathBuf {
+    let p = Path::new(file_name);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let base = file_name.rsplit(['\\', '/']).next().unwrap_or("").trim();
+    if !base.is_empty() && base != "." && base != ".." {
+        let sharded = blobs_dir.join(blob_shard_bucket_hex(base)).join(base);
+        if sharded.is_file() {
+            return sharded;
+        }
+        return blobs_dir.join(base);
+    }
+    blobs_dir.join(file_name)
+}
+
 #[derive(Debug, Clone)]
 pub struct RgbaBitmap {
     pub width: u32,
@@ -436,12 +465,15 @@ impl MediaCache {
             return Some(hit);
         }
 
-        let full_path = self.blobs_dir.join(image_file);
+        let full_path = resolve_media_blob_path(&self.blobs_dir, image_file);
         let (primary_path, fallback_path) =
             if let Some(thumb_name) =
                 crate::domain::resolve_thumbnail_filename(image_file, width, height)
             {
-                (self.blobs_dir.join(thumb_name), Some(full_path))
+                (
+                    resolve_media_blob_path(&self.blobs_dir, &thumb_name),
+                    Some(full_path),
+                )
             } else {
                 (full_path, None)
             };
@@ -483,7 +515,7 @@ impl MediaCache {
             return Some(bmp.clone());
         }
         let generation = self.preview_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let path = self.blobs_dir.join(image_file);
+        let path = resolve_media_blob_path(&self.blobs_dir, image_file);
         let (lock, cv) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
             q.preview = Some(PreviewJob {

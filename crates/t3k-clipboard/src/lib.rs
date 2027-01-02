@@ -15,6 +15,9 @@ pub mod paste_queue;
 pub mod policy;
 pub mod session;
 
+pub use tools3000_clipboard_rs::blob_store::{
+    blob_shard_bucket, resolve_blob_read_path, resolve_blob_write_path,
+};
 pub use events::{ClipboardHistoryChangedEvent, ClipboardImagesDeletedEvent};
 pub use manager::{
     ClipboardHostHooks, ClipboardManager, ClipboardModule, ClipboardSettings,
@@ -312,9 +315,9 @@ mod tests {
             DebounceDecision::SuppressedInternal
         );
 
-        // 4. 持久化 history.t3k 重开可读验证
+        // 4. 持久化 history.db 重开可读验证
         mgr.flush_durable();
-        assert!(dir.join("history.t3k").exists());
+        assert!(dir.join("history.db").exists());
         drop(mgr);
         let mgr_reopened = ClipboardManager::open(dir.clone(), Arc::clone(&bus));
         assert!(mgr_reopened.get_item_json(id1).is_some());
@@ -550,6 +553,55 @@ mod tests {
         assert_ne!(res3.item_id, res2.item_id);
         assert!(!res3.replaced_existing);
         assert_eq!(mgr.query_items_json("", "image", "", 20, 0, false)["total"], 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn supports_unlimited_and_million_max_items_and_image_storage_quota_settings() {
+        let dir = unique_temp_dir("million_quota_settings");
+        let bus = Arc::new(EventBus::new());
+        let mgr = ClipboardManager::open(dir.clone(), Arc::clone(&bus));
+
+        // 1. maxItems = 0（无限制）与 maxItems = 1_000_000（百万级）均原样归一化保留，不再截断至 5000
+        let mut s = mgr.get_settings();
+        s.max_items = 0;
+        let updated = mgr.update_settings(s);
+        assert_eq!(updated.max_items, 0);
+
+        let mut s2 = updated;
+        s2.max_items = 1_000_000;
+        let updated2 = mgr.update_settings(s2);
+        assert_eq!(updated2.max_items, 1_000_000);
+
+        // 2. 非零超界夹紧至 1_000_000，极小非零夹紧至 20
+        let mut s3 = updated2;
+        s3.max_items = 9_999_999;
+        assert_eq!(mgr.update_settings(s3).max_items, 1_000_000);
+        let mut s4 = mgr.get_settings();
+        s4.max_items = 5;
+        assert_eq!(mgr.update_settings(s4).max_items, 20);
+
+        // 3. 图片磁盘配额 patch 与实时 LRU 淘汰
+        let mut s5 = mgr.get_settings();
+        s5.max_items = 0;
+        s5.max_image_storage_mb = 1;
+        let updated5 = mgr.update_settings(s5);
+        assert_eq!(updated5.max_image_storage_mb, 1);
+
+        let mut ids = Vec::new();
+        for i in 0..5u8 {
+            let mut png = vec![i.wrapping_add(1); 400 * 1024];
+            png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            let id = mgr.ingest_image_png(&png, 640, 480, "Snip.exe", "", None);
+            assert!(id > 0);
+            ids.push(id);
+        }
+        // 5 * 400KB = 2MB > 1MB 配额 -> 最老图片被淘汰，最新图片保留
+        assert!(mgr.get_item_json(ids[0]).is_none(), "oldest image should be LRU-evicted by 1MB quota");
+        assert!(mgr.get_item_json(ids[4]).is_some(), "newest image must survive");
+        let stats = mgr.get_stats_json();
+        assert!(stats["imageDiskBytes"].as_u64().unwrap_or(u64::MAX) <= 1024 * 1024);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -98,6 +98,28 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
             push_items_snapshot(coord, query, kind, group_id, limit, offset, explicit_excl, seq);
         }
+        "queryPage" => {
+            let query = p.get("query").and_then(Value::as_str).unwrap_or("");
+            let kind = p
+                .get("category")
+                .or_else(|| p.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("all");
+            let group_id = p.get("groupId").and_then(Value::as_str).unwrap_or("");
+            let limit = p
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(CLIPBOARD_DEFAULT_QUERY_LIMIT);
+            let offset = p
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(0);
+            let seq = p.get("requestSeq").and_then(Value::as_u64).unwrap_or(0);
+            let explicit_excl = p.get("excludePinned").and_then(Value::as_bool);
+            push_items_page(coord, query, kind, group_id, limit, offset, explicit_excl, seq);
+        }
         "queryTrash" => {
             let query = p.get("query").and_then(Value::as_str).unwrap_or("");
             let limit = p

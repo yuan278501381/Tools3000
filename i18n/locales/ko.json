@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "팝업 높이",
     "popupHeightDesc": "클립보드 기록 팝업 높이를 설정합니다(360~1600 px, 즉시 적용)",
     "lockSizeAndBoundsTitle": "팝업 크기 고정(고정 모드에서는 위치도 잠금)",
-    "lockSizeAndBoundsDesc": "실수로 크기를 조절하거나 패널 전환으로 폭이 변하지 않도록 팝업 크기를 고정합니다. 고정 좌표 모드에서는 창 이동도 잠급니다"
+    "lockSizeAndBoundsDesc": "실수로 크기를 조절하거나 패널 전환으로 폭이 변하지 않도록 팝업 크기를 고정합니다. 고정 좌표 모드에서는 창 이동도 잠급니다",
+    "capacityUnlimitedTip": "전체 {{total}}개 항목 (고정 {{pinned}}개 포함) · 용량 무제한",
+    "capacityLimitTip": "일반 기록 {{normal}} / {{max}}개 (고정 {{pinned}}개는 제한 제외)",
+    "unlimitedLabel": "무제한",
+    "maxItemsTitle": "최대 기록 보관 개수 (0 = 무제한)",
+    "maxItemsDesc": "SQLite WAL + FTS5 인덱스로 0(무제한) 또는 20~1,000,000개 지원 (기본 5,000). 고정된 항목은 자동 삭제되지 않습니다",
+    "maxImageStorageMbTitle": "이미지 디스크 할당량 (0 = 무제한)",
+    "maxImageStorageMbDesc": "클립보드 이미지 총 용량이 할당량을 초과하면 오래된 비고정 이미지를 LRU 방식으로 자동 정리합니다 (기본 1024 MB)",
+    "capacityPresetLabel": "기록 용량 프리셋",
+    "imageQuotaPresetLabel": "이미지 할당량 프리셋"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
