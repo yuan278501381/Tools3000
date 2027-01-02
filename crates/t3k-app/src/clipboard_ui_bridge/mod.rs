@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use t3k_clipboard::{ClipboardSettings, DebounceDecision};
@@ -54,9 +54,9 @@ pub(crate) mod sidecar_probe;
 pub mod smart_drop_paste;
 pub(crate) mod tray_native;
 
-const CLIPBOARD_FIRST_PAINT_LIMIT: usize = 48;
-const CLIPBOARD_DEFAULT_QUERY_LIMIT: usize = 5000;
-const CLIPBOARD_MAX_QUERY_LIMIT: usize = 5000;
+const CLIPBOARD_VIEWPORT_PAGE_SIZE: usize = 160;
+const CLIPBOARD_DEFAULT_QUERY_LIMIT: usize = CLIPBOARD_VIEWPORT_PAGE_SIZE;
+const CLIPBOARD_MAX_QUERY_LIMIT: usize = 500;
 const PASTE_AFTER_HIDE_DELAY_MS: u64 = 35;
 const CLIPBOARD_PENDING_REVEAL_TIMEOUT_MS: u64 = 1500;
 const CLIPBOARD_OPEN_RETRY_DELAYS_MS: [u32; 5] = [45, 90, 160, 260, 420];
@@ -523,6 +523,8 @@ fn build_clipboard_settings_payload(coord: &P1RuntimeCoordinator) -> Value {
         "pinPasteHotkey": pin_hk,
         "hotkey": invoke_hk,
         "trashRetentionDays": s.trash_retention_days,
+        "maxItems": s.max_items,
+        "maxImageStorageMb": s.max_image_storage_mb,
     })
 }
 
@@ -784,6 +786,46 @@ pub(crate) fn hydrate_snapshot_rich_text_html_files(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn push_items_snapshot_ex(
+    coord: &P1RuntimeCoordinator,
+    query: &str,
+    kind: &str,
+    group_id: &str,
+    limit: usize,
+    offset: usize,
+    explicit_exclude_pinned: Option<bool>,
+    request_seq: u64,
+    is_page: bool,
+) {
+    let s = coord.clipboard_mgr().get_settings();
+    let exclude_pinned =
+        should_exclude_pinned_for_query(kind, s.hide_pinned_in_other_categories, explicit_exclude_pinned);
+    let eff_limit = limit.clamp(1, CLIPBOARD_MAX_QUERY_LIMIT);
+    let mut snapshot = coord.clipboard_mgr().query_items_json(
+        query,
+        kind,
+        group_id,
+        eff_limit,
+        offset,
+        exclude_pinned,
+    );
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.insert("offset".to_string(), json!(offset));
+        obj.insert("limit".to_string(), json!(eff_limit));
+        obj.insert("isPage".to_string(), json!(is_page));
+        obj.insert("maxItems".to_string(), json!(s.max_items));
+    }
+    sidecar_probe::hydrate_snapshot_sidecar_flags(coord, &mut snapshot);
+    hydrate_snapshot_rich_text_html_files(coord, &mut snapshot);
+    push_unseen_app_meta_for_snapshot(coord, &snapshot);
+    send_clipboard_cmd(
+        coord,
+        "setItemsSnapshot",
+        json!({ "requestSeq": request_seq, "snapshot": snapshot }),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn push_items_snapshot(
     coord: &P1RuntimeCoordinator,
     query: &str,
@@ -794,24 +836,40 @@ fn push_items_snapshot(
     explicit_exclude_pinned: Option<bool>,
     request_seq: u64,
 ) {
-    let s = coord.clipboard_mgr().get_settings();
-    let exclude_pinned =
-        should_exclude_pinned_for_query(kind, s.hide_pinned_in_other_categories, explicit_exclude_pinned);
-    let mut snapshot = coord.clipboard_mgr().query_items_json(
+    push_items_snapshot_ex(
+        coord,
         query,
         kind,
         group_id,
-        limit.clamp(1, CLIPBOARD_MAX_QUERY_LIMIT),
+        limit,
         offset,
-        exclude_pinned,
+        explicit_exclude_pinned,
+        request_seq,
+        false,
     );
-    sidecar_probe::hydrate_snapshot_sidecar_flags(coord, &mut snapshot);
-    hydrate_snapshot_rich_text_html_files(coord, &mut snapshot);
-    push_unseen_app_meta_for_snapshot(coord, &snapshot);
-    send_clipboard_cmd(
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_items_page(
+    coord: &P1RuntimeCoordinator,
+    query: &str,
+    kind: &str,
+    group_id: &str,
+    limit: usize,
+    offset: usize,
+    explicit_exclude_pinned: Option<bool>,
+    request_seq: u64,
+) {
+    push_items_snapshot_ex(
         coord,
-        "setItemsSnapshot",
-        json!({ "requestSeq": request_seq, "snapshot": snapshot }),
+        query,
+        kind,
+        group_id,
+        limit,
+        offset,
+        explicit_exclude_pinned,
+        request_seq,
+        true,
     );
 }
 
@@ -1090,7 +1148,7 @@ pub(crate) fn try_show_clipboard_window_with_sync(
         coord.clipboard_mgr().paste_queue().to_json(),
     );
 
-    // 首屏快路径：先秒推前 48 条，立即弹出窗口，随后后台异步补齐至最多 5000 条
+    // 视口分页首屏直推第 0 页（160 条 ≈ 40~60 KB，< 2ms 送达），后续滚动由前端按需拉页（0 管道爆帧）
     if trash_mode {
         refresh_current_clipboard_view(coord, 0);
     } else {
@@ -1099,7 +1157,7 @@ pub(crate) fn try_show_clipboard_window_with_sync(
             &last_query,
             &last_kind,
             &last_group_id,
-            CLIPBOARD_FIRST_PAINT_LIMIT,
+            CLIPBOARD_VIEWPORT_PAGE_SIZE,
             0,
             None,
             0,
@@ -1234,41 +1292,6 @@ pub(crate) fn try_show_clipboard_window_with_sync(
         return Err("send clipboard show envelope failed".to_string());
     }
 
-    // 阶段 2：后台补推全量列表（最多 5000 条），避免阻塞首屏弹出延迟
-    if !trash_mode {
-        let c_bg = Arc::clone(coord);
-        let q_bg = last_query;
-        let k_bg = last_kind;
-        let g_bg = last_group_id;
-        let _ = thread::Builder::new()
-            .name("t3k-clip-full-sync".to_string())
-            .spawn(move || {
-                thread::sleep(Duration::from_millis(24));
-                let still_same = bridge_ui_state()
-                    .lock()
-                    .map(|g| {
-                        g.visible
-                            && !g.trash_mode
-                            && g.current_show_epoch == epoch
-                            && g.last_query == q_bg
-                            && g.last_kind == k_bg
-                            && g.last_group_id == g_bg
-                    })
-                    .unwrap_or(false);
-                if still_same {
-                    push_items_snapshot(
-                        &c_bg,
-                        &q_bg,
-                        &k_bg,
-                        &g_bg,
-                        CLIPBOARD_DEFAULT_QUERY_LIMIT,
-                        0,
-                        None,
-                        0,
-                    );
-                }
-            });
-    }
     Ok(())
 }
 
@@ -2359,135 +2382,4 @@ pub(crate) fn execute_tray_or_panel_action(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::composition::{HostBootConfig, HostCompositionRoot};
-    use t3k_isolation::RuntimeNamespace;
-
-    fn make_bridge_test_root(tag: &str) -> (HostCompositionRoot, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("t3k_clip_mod_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kClipMod_{tag}_{}", std::process::id());
-        ns.allow_scm_service = false;
-        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, dir.clone()))
-            .expect("bootstrap");
-        (root, dir)
-    }
-
-    #[test]
-    fn persist_clipboard_settings_uses_merge_patch_preserving_dlp_and_fixed_rel_anchors() {
-        let _guard = overlay_nav::test_global_focus_state_lock();
-        let (root, dir) = make_bridge_test_root("MergePatch");
-        let coord = root.coordinator();
-        let cfg = coord.config_store();
-        let _ = cfg.set_value("/clipboard/dlp/ttlSeconds", json!(600));
-        let _ = cfg.set_value("/clipboard/dlp/excludePasswordManagers", json!(true));
-        let _ = cfg.set_value("/clipboard/fixedRelX", json!(0.25));
-        let _ = cfg.set_value("/clipboard/fixedRelY", json!(0.35));
-        let _ = cfg.set_value("/clipboard/lastRelX", json!(0.4));
-        let _ = cfg.set_value("/clipboard/lastRelY", json!(0.5));
-
-        let mut s = coord.clipboard_mgr().get_settings();
-        s.window_width_dip = 920;
-        s.lock_window_bounds = true;
-        persist_and_broadcast_clipboard_settings(&coord, &s);
-
-        assert_eq!(cfg.get_value("/clipboard/dlp/ttlSeconds"), Some(json!(600)));
-        assert_eq!(
-            cfg.get_value("/clipboard/dlp/excludePasswordManagers"),
-            Some(json!(true))
-        );
-        assert_eq!(cfg.get_value("/clipboard/fixedRelX"), Some(json!(0.25)));
-        assert_eq!(cfg.get_value("/clipboard/fixedRelY"), Some(json!(0.35)));
-        assert_eq!(cfg.get_value("/clipboard/lastRelX"), Some(json!(0.4)));
-        assert_eq!(cfg.get_value("/clipboard/lastRelY"), Some(json!(0.5)));
-        assert_eq!(cfg.get_value("/clipboard/windowWidthDip"), Some(json!(920)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn appearance_and_settings_payloads_keep_dark_theme_and_hotkey_geometry_fields() {
-        let _guard = overlay_nav::test_global_focus_state_lock();
-        let (root, dir) = make_bridge_test_root("AppearanceHotSync");
-        let coord = root.coordinator();
-        let cfg = coord.config_store();
-        let _ = cfg.set_value("/general/theme", json!("dark"));
-        let _ = cfg.set_value("/general/accentColor", json!("cyan"));
-        let _ = cfg.set_value("/general/surfaceMaterial", json!("acrylic"));
-        let _ = cfg.set_value("/general/uiScale", json!(1.25));
-        let _ = cfg.set_value("/general/language", json!("ar"));
-        let _ = cfg.set_value("/hotkeys/Clipboard", json!("Ctrl+Shift+V"));
-
-        let app = build_clipboard_appearance_payload(&coord);
-        assert_eq!(app["dark"], json!(true));
-        assert_eq!(app["accentColor"], json!("cyan"));
-        assert_eq!(app["surfaceMaterial"], json!("acrylic"));
-        assert_eq!(app["uiScale"], json!(1.25));
-        assert_eq!(app["languageTag"], json!("ar"));
-        assert_eq!(app["isRtl"], json!(true));
-
-        let mut s = coord.clipboard_mgr().get_settings();
-        s.window_width_dip = 880;
-        s.window_height_dip = 620;
-        s.lock_window_bounds = true;
-        s.paste_queue_show_overlay = false;
-        s.paste_queue_auto_fill_hotkey = "Ctrl+Shift+Tab".to_string();
-        coord.clipboard_mgr().update_settings(s);
-
-        let sp = build_clipboard_settings_payload(&coord);
-        assert_eq!(sp["windowWidthDip"], json!(880));
-        assert_eq!(sp["windowHeightDip"], json!(620));
-        assert_eq!(sp["lockWindowBounds"], json!(true));
-        assert_eq!(sp["pasteQueueShowOverlay"], json!(false));
-        assert_eq!(sp["pasteQueueAutoFillHotkey"], json!("Ctrl+Shift+Tab"));
-        assert_eq!(sp["hotkey"], json!("Ctrl+Shift+V"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn superpanel_action_invoked_routes_workflow_and_builtin_without_unknown_method() {
-        let _guard = overlay_nav::test_global_focus_state_lock();
-        let (root, dir) = make_bridge_test_root("SuperPanelRouting");
-        let coord = root.coordinator();
-
-        // 1. 真实 HostCompositionRoot 已挂载 workflow.execute：preset.* 必须成功命中真实工作流管线
-        let wf_res = execute_tray_or_panel_action(
-            &coord,
-            "preset.clean_copy",
-            &json!({ "input": "  hello   world  ", "param": "trim" }),
-        );
-        assert!(wf_res.is_ok(), "{wf_res:?}");
-
-        // 2. 未知 workflow.* 必须经 workflow.execute 返回 WORKFLOW_NOT_FOUND，绝非 UNKNOWN_METHOD
-        let missing_wf = execute_tray_or_panel_action(
-            &coord,
-            "workflow.nonexistent_w4d2c_check",
-            &json!({ "input": "abc" }),
-        );
-        if let Err(err) = missing_wf {
-            assert!(
-                !err.contains("UNKNOWN_METHOD"),
-                "workflow.* must route to workflow.execute rather than UNKNOWN_METHOD: {err}"
-            );
-        }
-
-        // 3. builtin.* 经 execute_builtin_command_code 调度，绝不返回 UNKNOWN_METHOD
-        let builtin_res = execute_tray_or_panel_action(&coord, "builtin.open_settings", &json!({}));
-        if let Err(err) = builtin_res {
-            assert!(!err.contains("UNKNOWN_METHOD"), "unexpected UNKNOWN_METHOD: {err}");
-        }
-
-        // 4. 验证 inbound_events 的 superpanel:actionInvoked 端到端入口不丢弃 preset.*/workflow.*
-        crate::clipboard_ui_bridge::handle_gpui_inbound_event(
-            &coord,
-            &HostEnvelope::event(
-                "superpanel",
-                "actionInvoked",
-                json!({ "actionId": "preset.clean_copy", "input": "a   b" }),
-            ),
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

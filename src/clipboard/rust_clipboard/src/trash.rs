@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// trash.rs — 剪贴板软删除回收站（后悔药 / 时光逆转）领域内核
+// trash.rs — 剪贴板软删除回收站（后悔药 / 时光逆转）SQLite 领域内核
 //
 // 核心契约:
 //   1. 用户主动单删 / 批量删 / 清空历史 -> 软删除标记 deleted_at_ms > 0；
@@ -9,12 +9,15 @@
 //   4. 还原时若主列表已存在同 content_hash 活跃条目，智能去重合并非空备注/置顶/分组并浮顶，不生脏副本。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::model::{now_epoch_ms, ClipboardEntry};
-use crate::storage::gc_unreferenced_blobs;
-use crate::store::{
-    entry_has_blob, monotonic_now_ms, sort_entries, StoreInner,
+use crate::db::{
+    delete_entry_fts_tx, insert_or_replace_entry_tx, load_all_groups, monotonic_now_ms_db,
+    monotonic_trash_now_ms_db, row_to_full_entry, ENTRY_FULL_COLUMNS,
 };
-use std::collections::{HashMap, HashSet};
+use crate::fts::{parse_query_terms, verify_entry_matches_terms};
+use crate::model::{now_epoch_ms, ClipboardEntry};
+use crate::store::{collect_entry_blobs, StoreInner};
+use rusqlite::{params, OptionalExtension};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 7;
@@ -67,21 +70,6 @@ pub fn is_trash_entry_expired(deleted_at_ms: i64, now_ms: i64, retention_days: u
     now_ms.saturating_sub(deleted_at_ms) > ttl_ms
 }
 
-fn monotonic_trash_now_ms(entries: &[ClipboardEntry], now_ms: i64) -> i64 {
-    let base = now_ms.max(1);
-    let max_deleted = entries
-        .iter()
-        .map(|e| e.deleted_at_ms)
-        .filter(|&ts| ts > 0)
-        .max()
-        .unwrap_or(0);
-    if max_deleted >= base {
-        max_deleted.saturating_add(1)
-    } else {
-        base
-    }
-}
-
 pub fn format_ids_action_json(removed: u32, trashed_ids: &[u64]) -> String {
     let mut out = String::with_capacity(40 + trashed_ids.len().saturating_mul(12));
     out.push_str("{\"removed\":");
@@ -98,18 +86,21 @@ pub fn format_ids_action_json(removed: u32, trashed_ids: &[u64]) -> String {
 }
 
 impl StoreInner {
-    /// 统计当前尚未过期的回收站条目数（纯只读，供主列表与统计接口实时渲染角标）
+    /// 统计当前尚未过期的回收站条目数（纯只读索引计数，供主列表与统计接口实时渲染角标）
     pub(crate) fn count_live_trash(&self, now_ms: i64) -> usize {
         if self.trash_retention_days == 0 {
             return 0;
         }
-        self.entries
-            .iter()
-            .filter(|e| {
-                e.is_trashed()
-                    && !is_trash_entry_expired(e.deleted_at_ms, now_ms, self.trash_retention_days)
-            })
-            .count()
+        let ttl_ms = (self.trash_retention_days as i64).saturating_mul(MS_PER_DAY);
+        let min_keep_ts = now_ms.saturating_sub(ttl_ms);
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE deleted_at_ms > 0 AND deleted_at_ms >= ?1",
+                params![min_keep_ts],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
     }
 
     /// 更新回收站策略并立即清理超期/超限（或禁用态全部）回收站条目
@@ -117,130 +108,185 @@ impl StoreInner {
         self.trash_retention_days = clamp_trash_retention_days(retention_days);
         self.trash_max_items = clamp_trash_max_items(max_items);
         let now_ms = now_epoch_ms() as i64;
-        let (purged, removed_had_blob) = self.enforce_trash_limits(now_ms);
+        let (purged, candidate_blobs) = self.enforce_trash_limits(now_ms);
         if purged > 0 {
-            let _ = self.persist();
-            if removed_had_blob || !self.initial_blob_gc_done {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                self.initial_blob_gc_done = true;
-            }
+            self.pending_durable_sync = true;
+            self.cleanup_candidate_blobs(&candidate_blobs);
         }
     }
 
     /// 回收站过期 & 条数上限物理清理：
     ///   - retention_days == 0 时物理清理全部回收站条目；
-    ///   - 否则先按 TTL 淘汰超时项，再按 deleted_at_ms 倒序仅保留最新 trash_max_items 条；
+    ///   - 否则先按 TTL 淘汰超时项，再按 deleted_at_ms DESC, updated_ms DESC, id DESC 仅保留最新 trash_max_items 条；
     ///
-    /// 返回 `(物理清理条数, 是否包含待 GC 的 Blob)`。
-    pub(crate) fn enforce_trash_limits(&mut self, now_ms: i64) -> (u32, bool) {
-        let before = self.entries.len();
-        let mut removed_had_blob = false;
+    /// 返回 `(物理清理条数, 待精准检查并 unlink 的候选 Blob 文件名列表)`。
+    pub(crate) fn enforce_trash_limits(&mut self, now_ms: i64) -> (u32, Vec<String>) {
+        let mut to_delete: Vec<(u64, String, String, String)> = Vec::new();
 
         if self.trash_retention_days == 0 {
-            self.entries.retain(|e| {
-                if !e.is_trashed() {
-                    return true;
-                }
-                if entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                false
-            });
-            return (before.saturating_sub(self.entries.len()) as u32, removed_had_blob);
-        }
-
-        let retention_days = self.trash_retention_days;
-        // 1. 清理超出保留天数的过期回收站条目
-        self.entries.retain(|e| {
-            if !e.is_trashed() {
-                return true;
+            if let Ok(mut stmt) = self.conn.prepare(
+                "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries WHERE deleted_at_ms > 0",
+            ) && let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u64,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                to_delete.extend(rows.flatten());
             }
-            if is_trash_entry_expired(e.deleted_at_ms, now_ms, retention_days) {
-                if entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                false
-            } else {
-                true
-            }
-        });
+        } else {
+            let ttl_ms = (self.trash_retention_days as i64).saturating_mul(MS_PER_DAY);
+            let min_keep_ts = now_ms.saturating_sub(ttl_ms);
 
-        // 2. 回收站总数超出上限时，按最旧 deleted_at_ms 优先淘汰（同时间戳按原 updated_ms 最旧淘汰）
-        let mut trashed_meta: Vec<(u64, i64, u64)> = self
-            .entries
-            .iter()
-            .filter(|e| e.is_trashed())
-            .map(|e| (e.id, e.deleted_at_ms, e.updated_ms))
-            .collect();
-        if trashed_meta.len() > self.trash_max_items {
-            // 按最新删除、最新更新降序排列，尾部即为最旧待淘汰记录
-            trashed_meta.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| b.2.cmp(&a.2))
-                    .then_with(|| b.0.cmp(&a.0))
-            });
-            let evict_ids: HashSet<u64> = trashed_meta
-                .into_iter()
-                .skip(self.trash_max_items)
-                .map(|(id, _, _)| id)
-                .collect();
-            self.entries.retain(|e| {
-                if e.is_trashed() && evict_ids.contains(&e.id) {
-                    if entry_has_blob(e) {
-                        removed_had_blob = true;
+            if let Ok(mut stmt) = self.conn.prepare(
+                "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                 WHERE deleted_at_ms > 0 AND deleted_at_ms < ?1",
+            ) && let Ok(rows) = stmt.query_map(params![min_keep_ts], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u64,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                to_delete.extend(rows.flatten());
+            }
+
+            let expired_ids: HashSet<u64> = to_delete.iter().map(|(id, _, _, _)| *id).collect();
+            let mut survivors: Vec<(u64, String, String, String)> = Vec::new();
+            if let Ok(mut stmt) = self.conn.prepare(
+                "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                 WHERE deleted_at_ms > 0 \
+                 ORDER BY deleted_at_ms DESC, updated_ms DESC, id DESC",
+            ) && let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u64,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    if !expired_ids.contains(&row.0) {
+                        survivors.push(row);
                     }
-                    false
-                } else {
-                    true
                 }
-            });
+            }
+            if survivors.len() > self.trash_max_items {
+                to_delete.extend(survivors.into_iter().skip(self.trash_max_items));
+            }
         }
 
-        (
-            before.saturating_sub(self.entries.len()) as u32,
-            removed_had_blob,
-        )
+        if to_delete.is_empty() {
+            return (0, Vec::new());
+        }
+
+        let mut blobs = Vec::new();
+        let Ok(tx) = self.conn.transaction() else {
+            return (0, Vec::new());
+        };
+        let mut removed = 0u32;
+        for (id, img, html, rtf) in to_delete {
+            if tx
+                .execute("DELETE FROM entries WHERE id = ?1", params![id as i64])
+                .unwrap_or(0)
+                > 0
+            {
+                let _ = delete_entry_fts_tx(&tx, id);
+                removed += 1;
+                if !img.is_empty() {
+                    blobs.push(img);
+                }
+                if !html.is_empty() {
+                    blobs.push(html);
+                }
+                if !rtf.is_empty() {
+                    blobs.push(rtf);
+                }
+            }
+        }
+        if tx.commit().is_err() {
+            return (0, Vec::new());
+        }
+        (removed, blobs)
     }
 
-    /// 单条删除：启用回收站时软删并保留原 Blob/置顶/分组/备注；关闭回收站时直接物理删除并 GC
+    /// 单条删除：启用回收站时软删并保留原 Blob/置顶/分组/备注；关闭回收站时直接物理删除并精准清理 Blob
     pub(crate) fn soft_or_hard_delete_item(&mut self, id: u64) -> (bool, Vec<u64>) {
         if self.trash_retention_days == 0 {
-            let before = self.entries.len();
-            let mut removed_had_blob = false;
-            self.entries.retain(|e| {
-                if e.id != id || e.is_trashed() {
-                    return true;
-                }
-                if entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                false
-            });
-            if self.entries.len() == before {
+            let row: Option<(String, String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                     WHERE id = ?1 AND deleted_at_ms = 0",
+                    params![id as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            let Some((img, html, rtf)) = row else {
+                return (false, Vec::new());
+            };
+            let Ok(tx) = self.conn.transaction() else {
+                return (false, Vec::new());
+            };
+            let _ = tx.execute("DELETE FROM entries WHERE id = ?1", params![id as i64]);
+            let _ = delete_entry_fts_tx(&tx, id);
+            if tx.commit().is_err() {
                 return (false, Vec::new());
             }
-            let _ = self.persist();
-            if removed_had_blob || !self.initial_blob_gc_done {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                self.initial_blob_gc_done = true;
-            }
+            self.pending_durable_sync = true;
+            let blobs: Vec<String> = [img, html, rtf]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+            self.cleanup_candidate_blobs(&blobs);
             return (true, Vec::new());
         }
 
-        let Some(pos) = self.entries.iter().position(|e| e.id == id && !e.is_trashed()) else {
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?1 AND deleted_at_ms = 0)",
+                params![id as i64],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .unwrap_or(false);
+        if !exists {
             return (false, Vec::new());
-        };
-        let now_ms = monotonic_trash_now_ms(&self.entries, now_epoch_ms() as i64);
-        self.entries[pos].deleted_at_ms = now_ms;
-        let (purged, purged_had_blob) = self.enforce_trash_limits(now_ms);
-        let _ = self.persist();
-        // 仅在有超期/超限淘汰出回收站的旧记录或首次启动清理历史孤儿时触发 GC，
-        // 传入全部 entries（含回收站），绝对保留刚移入回收站的图片与富文本 Blob！
-        if (purged > 0 && purged_had_blob) || !self.initial_blob_gc_done {
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
-            self.initial_blob_gc_done = true;
         }
-        let still_in_trash = self.entries.iter().any(|e| e.id == id && e.is_trashed());
+
+        let now_ms = monotonic_trash_now_ms_db(&self.conn, now_epoch_ms() as i64);
+        if self
+            .conn
+            .execute(
+                "UPDATE entries SET deleted_at_ms = ?1 WHERE id = ?2 AND deleted_at_ms = 0",
+                params![now_ms, id as i64],
+            )
+            .is_err()
+        {
+            return (false, Vec::new());
+        }
+        self.pending_durable_sync = true;
+
+        let (purged, purged_blobs) = self.enforce_trash_limits(now_ms);
+        if purged > 0 || !self.initial_blob_gc_done {
+            self.cleanup_candidate_blobs(&purged_blobs);
+        }
+
+        let still_in_trash: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?1 AND deleted_at_ms > 0)",
+                params![id as i64],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .unwrap_or(false);
         let trashed_ids = if still_in_trash { vec![id] } else { Vec::new() };
         (true, trashed_ids)
     }
@@ -254,60 +300,98 @@ impl StoreInner {
         if ids.is_empty() {
             return (0, Vec::new());
         }
-        let target: HashSet<u64> = ids.iter().copied().collect();
+        let unique_ids: Vec<u64> = {
+            let mut seen = HashSet::with_capacity(ids.len());
+            ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+        };
 
         if self.trash_retention_days == 0 {
-            let before = self.entries.len();
-            let mut removed_had_blob = false;
-            self.entries.retain(|e| {
-                if e.is_trashed() || !target.contains(&e.id) {
-                    return true;
+            let mut blobs = Vec::new();
+            let Ok(tx) = self.conn.transaction() else {
+                return (0, Vec::new());
+            };
+            let mut removed = 0u32;
+            for id in unique_ids {
+                let row: Option<(i64, String, String, String)> = tx
+                    .query_row(
+                        "SELECT pinned, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                         WHERE id = ?1 AND deleted_at_ms = 0",
+                        params![id as i64],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                if let Some((pinned, img, html, rtf)) = row {
+                    if skip_pinned && pinned != 0 {
+                        continue;
+                    }
+                    if tx
+                        .execute("DELETE FROM entries WHERE id = ?1", params![id as i64])
+                        .unwrap_or(0)
+                        > 0
+                    {
+                        let _ = delete_entry_fts_tx(&tx, id);
+                        removed += 1;
+                        if !img.is_empty() {
+                            blobs.push(img);
+                        }
+                        if !html.is_empty() {
+                            blobs.push(html);
+                        }
+                        if !rtf.is_empty() {
+                            blobs.push(rtf);
+                        }
+                    }
                 }
-                let keep = skip_pinned && e.pinned;
-                if !keep && entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                keep
-            });
-            let removed = before.saturating_sub(self.entries.len()) as u32;
+            }
+            if tx.commit().is_err() {
+                return (0, Vec::new());
+            }
             if removed > 0 {
-                let _ = self.persist();
-                if removed_had_blob || !self.initial_blob_gc_done {
-                    gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                    self.initial_blob_gc_done = true;
-                }
+                self.pending_durable_sync = true;
+                self.cleanup_candidate_blobs(&blobs);
             }
             return (removed, Vec::new());
         }
 
-        let base_ms = monotonic_trash_now_ms(&self.entries, now_epoch_ms() as i64);
-        let mut touched_ids: Vec<u64> = Vec::new();
-        for e in &mut self.entries {
-            if e.is_trashed() || !target.contains(&e.id) {
-                continue;
+        let base_ms = monotonic_trash_now_ms_db(&self.conn, now_epoch_ms() as i64);
+        let Ok(tx) = self.conn.transaction() else {
+            return (0, Vec::new());
+        };
+        let mut touched_ids = Vec::new();
+        for id in unique_ids {
+            let affected = if skip_pinned {
+                tx.execute(
+                    "UPDATE entries SET deleted_at_ms = ?1 WHERE id = ?2 AND deleted_at_ms = 0 AND pinned = 0",
+                    params![base_ms, id as i64],
+                )
+            } else {
+                tx.execute(
+                    "UPDATE entries SET deleted_at_ms = ?1 WHERE id = ?2 AND deleted_at_ms = 0",
+                    params![base_ms, id as i64],
+                )
             }
-            if skip_pinned && e.pinned {
-                continue;
+            .unwrap_or(0);
+            if affected > 0 {
+                touched_ids.push(id);
             }
-            e.deleted_at_ms = base_ms;
-            touched_ids.push(e.id);
+        }
+        if tx.commit().is_err() {
+            return (0, Vec::new());
         }
         let removed = touched_ids.len() as u32;
         if removed == 0 {
             return (0, Vec::new());
         }
-        let (purged, purged_had_blob) = self.enforce_trash_limits(base_ms);
-        let _ = self.persist();
-        if (purged > 0 && purged_had_blob) || !self.initial_blob_gc_done {
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
-            self.initial_blob_gc_done = true;
+        self.pending_durable_sync = true;
+
+        let (purged, purged_blobs) = self.enforce_trash_limits(base_ms);
+        if purged > 0 || !self.initial_blob_gc_done {
+            self.cleanup_candidate_blobs(&purged_blobs);
         }
-        let alive_set: HashSet<u64> = self
-            .entries
-            .iter()
-            .filter(|e| e.is_trashed())
-            .map(|e| e.id)
-            .collect();
+
+        let alive_set = self.collect_trashed_id_set();
         let kept_ids: Vec<u64> = touched_ids
             .into_iter()
             .filter(|id| alive_set.contains(id))
@@ -315,116 +399,154 @@ impl StoreInner {
         (removed, kept_ids)
     }
 
-    /// 清空活跃历史：启用回收站时全部符合条件的活跃条目移入回收站并返回精确批次 IDs（支持 Ctrl+Z 整批还原）
+    /// 清空活跃历史：启用回收站时符合条件的活跃条目移入回收站并返回留存批次 IDs（支持 Ctrl+Z 还原）
     pub(crate) fn soft_or_hard_clear_history(&mut self, keep_pinned: bool) -> (u32, Vec<u64>) {
         if self.trash_retention_days == 0 {
-            let before = self.entries.len();
-            let mut removed_had_blob = false;
-            self.entries.retain(|e| {
-                if e.is_trashed() {
-                    return true;
-                }
-                if keep_pinned && e.pinned {
-                    return true;
-                }
-                if entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                false
-            });
-            let removed = before.saturating_sub(self.entries.len()) as u32;
-            if removed > 0 {
-                let _ = self.persist();
-                if removed_had_blob || !self.initial_blob_gc_done {
-                    gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                    self.initial_blob_gc_done = true;
+            let where_clause = if keep_pinned {
+                "deleted_at_ms = 0 AND pinned = 0"
+            } else {
+                "deleted_at_ms = 0"
+            };
+            let mut blobs = Vec::new();
+            let select_sql = format!(
+                "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries WHERE {where_clause}"
+            );
+            let mut del_ids = Vec::new();
+            if let Ok(mut stmt) = self.conn.prepare(&select_sql)
+                && let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as u64,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+            {
+                for (id, img, html, rtf) in rows.flatten() {
+                    del_ids.push(id);
+                    if !img.is_empty() {
+                        blobs.push(img);
+                    }
+                    if !html.is_empty() {
+                        blobs.push(html);
+                    }
+                    if !rtf.is_empty() {
+                        blobs.push(rtf);
+                    }
                 }
             }
+            if del_ids.is_empty() {
+                return (0, Vec::new());
+            }
+            let Ok(tx) = self.conn.transaction() else {
+                return (0, Vec::new());
+            };
+            let del_sql = format!("DELETE FROM entries WHERE {where_clause}");
+            let removed = tx.execute(&del_sql, []).unwrap_or(0) as u32;
+            for id in &del_ids {
+                let _ = delete_entry_fts_tx(&tx, *id);
+            }
+            if tx.commit().is_err() {
+                return (0, Vec::new());
+            }
+            self.pending_durable_sync = true;
+            self.cleanup_candidate_blobs(&blobs);
             return (removed, Vec::new());
         }
 
-        let base_ms = monotonic_trash_now_ms(&self.entries, now_epoch_ms() as i64);
-        let mut touched_ids: Vec<u64> = Vec::new();
-        for e in &mut self.entries {
-            if e.is_trashed() {
-                continue;
-            }
-            if keep_pinned && e.pinned {
-                continue;
-            }
-            e.deleted_at_ms = base_ms;
-            touched_ids.push(e.id);
-        }
-        let removed = touched_ids.len() as u32;
+        let base_ms = monotonic_trash_now_ms_db(&self.conn, now_epoch_ms() as i64);
+        let where_clause = if keep_pinned {
+            "deleted_at_ms = 0 AND pinned = 0"
+        } else {
+            "deleted_at_ms = 0"
+        };
+        let update_sql = format!("UPDATE entries SET deleted_at_ms = ?1 WHERE {where_clause}");
+        let removed = self
+            .conn
+            .execute(&update_sql, params![base_ms])
+            .unwrap_or(0) as u32;
         if removed == 0 {
             return (0, Vec::new());
         }
-        // 超出回收站上限时，enforce_trash_limits 会优先保留最新 updated_ms 的条目，并物理 GC 溢出旧记录
-        let (purged, purged_had_blob) = self.enforce_trash_limits(base_ms);
-        let _ = self.persist();
-        if (purged > 0 && purged_had_blob) || !self.initial_blob_gc_done {
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
-            self.initial_blob_gc_done = true;
+        self.pending_durable_sync = true;
+
+        let (purged, purged_blobs) = self.enforce_trash_limits(base_ms);
+        if purged > 0 || !self.initial_blob_gc_done {
+            self.cleanup_candidate_blobs(&purged_blobs);
         }
-        let alive_set: HashSet<u64> = self
-            .entries
-            .iter()
-            .filter(|e| e.is_trashed())
-            .map(|e| e.id)
-            .collect();
-        let kept_ids: Vec<u64> = touched_ids
-            .into_iter()
-            .filter(|id| alive_set.contains(id))
-            .collect();
+
+        // 仅返回本批次在回收站中存活的 IDs（<= trash_max_items，绝不在 100 万条清空时分配百万数组）
+        let mut kept_ids = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id FROM entries WHERE deleted_at_ms = ?1 ORDER BY updated_ms DESC, id DESC",
+        ) && let Ok(rows) = stmt.query_map(params![base_ms], |r| Ok(r.get::<_, i64>(0)?.max(0) as u64))
+        {
+            kept_ids.extend(rows.flatten());
+        }
         (removed, kept_ids)
+    }
+
+    fn collect_trashed_id_set(&self) -> HashSet<u64> {
+        let mut set = HashSet::new();
+        if let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT id FROM entries WHERE deleted_at_ms > 0")
+            && let Ok(rows) = stmt.query_map([], |r| Ok(r.get::<_, i64>(0)?.max(0) as u64))
+        {
+            set.extend(rows.flatten());
+        }
+        set
     }
 
     /// 查询回收站列表：先懒清理过期项，再按 deleted_at_ms DESC 返回（支持关键词检索与备注优先）
     pub(crate) fn query_trash_json(&mut self, query: &str, offset: usize, limit: usize) -> String {
         let now_ms = now_epoch_ms() as i64;
-        let (purged, purged_had_blob) = self.enforce_trash_limits(now_ms);
+        let (purged, purged_blobs) = self.enforce_trash_limits(now_ms);
         if purged > 0 {
-            let _ = self.persist();
-            if purged_had_blob {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
-            }
+            self.pending_durable_sync = true;
+            self.cleanup_candidate_blobs(&purged_blobs);
         }
 
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|s| s.to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let cap = if limit == 0 { 100 } else { limit.min(MAX_TRASH_MAX_ITEMS) };
+        let terms = parse_query_terms(query);
+        let cap = if limit == 0 {
+            100
+        } else {
+            limit.min(MAX_TRASH_MAX_ITEMS)
+        };
 
-        let mut all_trashed: Vec<&ClipboardEntry> =
-            self.entries.iter().filter(|e| e.is_trashed()).collect();
-        all_trashed.sort_by(|a, b| {
-            b.deleted_at_ms
-                .cmp(&a.deleted_at_ms)
-                .then_with(|| b.updated_ms.cmp(&a.updated_ms))
-                .then_with(|| b.id.cmp(&a.id))
-        });
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+             WHERE deleted_at_ms > 0 \
+             ORDER BY deleted_at_ms DESC, updated_ms DESC, id DESC"
+        );
+        let all_trashed: Vec<ClipboardEntry> = self
+            .conn
+            .prepare(&sql)
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], row_to_full_entry)
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
 
         let total_trash = all_trashed.len();
         let mut note_hits: Vec<&ClipboardEntry> = Vec::new();
         let mut body_hits: Vec<&ClipboardEntry> = Vec::new();
-        for entry in all_trashed {
-            if !terms.is_empty()
-                && !terms
-                    .iter()
-                    .all(|term| entry.search_blob_lower.contains(term.as_str()))
-            {
-                continue;
-            }
-            if !terms.is_empty() && !entry.note.is_empty() {
-                let nl = entry.note.to_lowercase();
-                if terms.iter().all(|t| nl.contains(t.as_str())) {
+        for entry in &all_trashed {
+            if let Some(is_note_hit) = verify_entry_matches_terms(
+                &entry.note,
+                &entry.text,
+                &entry.source_app,
+                &entry.color_hex,
+                &terms,
+            ) {
+                if is_note_hit {
                     note_hits.push(entry);
-                    continue;
+                } else {
+                    body_hits.push(entry);
                 }
             }
-            body_hits.push(entry);
         }
 
         let total_matched = note_hits.len() + body_hits.len();
@@ -459,151 +581,143 @@ impl StoreInner {
 
     /// 还原指定 IDs 的回收站条目：
     ///   - 保留原 pinned、有效 group_id、note 及全部 Blob；
-    ///   - 若主列表已存在同 (kind, content_hash) 的活跃条目，智能去重合并并置顶，不生脏副本。
+    ///   - 若主列表已存在同 (kind, content_hash) 的活跃条目，智能去重合并并浮顶，不生脏副本。
     pub(crate) fn restore_trash_items(&mut self, ids: &[u64]) -> u32 {
         if ids.is_empty() {
             return 0;
         }
         let target: HashSet<u64> = ids.iter().copied().collect();
-        let valid_groups: HashSet<String> = self.groups.iter().map(|g| g.id.clone()).collect();
-
-        // 记录当前活跃条目的 (kind, content_hash) -> 条目 ID 映射（用于智能去重合并）
-        let mut active_by_hash: HashMap<(u8, String), u64> = HashMap::new();
-        for e in &self.entries {
-            if !e.is_trashed() && !e.content_hash.is_empty() {
-                active_by_hash
-                    .entry((e.kind as u8, e.content_hash.clone()))
-                    .or_insert(e.id);
-            }
-        }
-
-        // 找出待还原回收站条目 ID，按原 updated_ms 升序处理，使最新项浮在最上面
-        let mut candidate_ids: Vec<(u64, u64)> = self
-            .entries
-            .iter()
-            .filter(|e| e.is_trashed() && target.contains(&e.id))
-            .map(|e| (e.id, e.updated_ms))
+        let valid_groups: HashSet<String> = load_all_groups(&self.conn)
+            .into_iter()
+            .map(|g| g.id)
             .collect();
-        if candidate_ids.is_empty() {
+
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+             WHERE deleted_at_ms > 0 \
+             ORDER BY updated_ms ASC, id ASC"
+        );
+        let candidates: Vec<ClipboardEntry> = self
+            .conn
+            .prepare(&sql)
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], row_to_full_entry)
+                    .ok()
+                    .map(|rows| rows.flatten().filter(|e| target.contains(&e.id)).collect())
+            })
+            .unwrap_or_default();
+
+        if candidates.is_empty() {
             return 0;
         }
-        candidate_ids.sort_by_key(|&(id, upd)| (upd, id));
 
+        let mut next_ts = monotonic_now_ms_db(&self.conn, now_epoch_ms());
         let mut restored_count = 0u32;
-        let mut drop_duplicate_ids: HashSet<u64> = HashSet::new();
-        let mut dropped_blob = false;
+        let mut dropped_blobs = Vec::new();
+        let find_dup_sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+             WHERE deleted_at_ms = 0 AND kind = ?1 AND content_hash = ?2 \
+             LIMIT 1"
+        );
 
-        for (cand_id, _) in candidate_ids {
-            let Some(cand_pos) = self
-                .entries
-                .iter()
-                .position(|e| e.id == cand_id && e.is_trashed())
-            else {
-                continue;
-            };
-
-            let next_ts = monotonic_now_ms(&self.entries, now_epoch_ms());
-            let cand_kind = self.entries[cand_pos].kind as u8;
-            let cand_hash = self.entries[cand_pos].content_hash.clone();
-
-            let dup_active_id = if !cand_hash.is_empty() {
-                active_by_hash.get(&(cand_kind, cand_hash.clone())).copied()
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
+        };
+        for mut cand in candidates {
+            let dup_active_opt = if !cand.content_hash.is_empty() {
+                tx.query_row(
+                    &find_dup_sql,
+                    params![cand.kind as u8 as i64, cand.content_hash],
+                    row_to_full_entry,
+                )
+                .optional()
+                .ok()
+                .flatten()
             } else {
                 None
             };
 
-            if let Some(active_id) = dup_active_id
-                && let Some(active_pos) = self
-                    .entries
-                    .iter()
-                    .position(|e| e.id == active_id && !e.is_trashed())
-                {
-                    // 拷贝待合并属性，避免双可变借用
-                    let cand = self.entries[cand_pos].clone();
-                    let active = &mut self.entries[active_pos];
-                    if cand.pinned {
-                        active.pinned = true;
-                        active.pin_order = active.pin_order.max(cand.pin_order);
-                    }
-                    if active.group_id.is_empty()
-                        && !cand.group_id.is_empty()
-                        && valid_groups.contains(&cand.group_id)
-                    {
-                        active.group_id = cand.group_id;
-                    }
-                    if active.note.is_empty() && !cand.note.is_empty() {
-                        active.note = cand.note;
-                    }
-                    active.copy_count = active.copy_count.saturating_add(cand.copy_count.max(1));
-                    if cand.created_ms > 0
-                        && (active.created_ms == 0 || cand.created_ms < active.created_ms)
-                    {
-                        active.created_ms = cand.created_ms;
-                    }
-                    if active.source_app.is_empty() && !cand.source_app.is_empty() {
-                        active.source_app = cand.source_app;
-                    }
-                    if active.html_rel_path.is_empty() && !cand.html_rel_path.is_empty() {
-                        active.html_rel_path = cand.html_rel_path;
-                    } else if !cand.html_rel_path.is_empty()
-                        && cand.html_rel_path != active.html_rel_path
-                    {
-                        dropped_blob = true;
-                    }
-                    if active.rtf_rel_path.is_empty() && !cand.rtf_rel_path.is_empty() {
-                        active.rtf_rel_path = cand.rtf_rel_path;
-                    } else if !cand.rtf_rel_path.is_empty()
-                        && cand.rtf_rel_path != active.rtf_rel_path
-                    {
-                        dropped_blob = true;
-                    }
-                    if active.image_rel_path.is_empty() && !cand.image_rel_path.is_empty() {
-                        active.image_rel_path = cand.image_rel_path;
-                        if cand.image_width > 0 {
-                            active.image_width = cand.image_width;
-                        }
-                        if cand.image_height > 0 {
-                            active.image_height = cand.image_height;
-                        }
-                    } else if !cand.image_rel_path.is_empty()
-                        && cand.image_rel_path != active.image_rel_path
-                    {
-                        dropped_blob = true;
-                    }
-                    if active.source_group_key.is_empty() && !cand.source_group_key.is_empty() {
-                        active.source_group_key = cand.source_group_key;
-                    }
-                    active.updated_ms = next_ts;
-                    active.rebuild_derived_fields();
-
-                    drop_duplicate_ids.insert(cand_id);
-                    restored_count += 1;
-                    continue;
+            if let Some(mut active) = dup_active_opt {
+                if cand.pinned {
+                    active.pinned = true;
+                    active.pin_order = active.pin_order.max(cand.pin_order);
                 }
+                if active.group_id.is_empty()
+                    && !cand.group_id.is_empty()
+                    && valid_groups.contains(&cand.group_id)
+                {
+                    active.group_id = cand.group_id;
+                }
+                if active.note.is_empty() && !cand.note.is_empty() {
+                    active.note = cand.note;
+                }
+                active.copy_count = active.copy_count.saturating_add(cand.copy_count.max(1));
+                if cand.created_ms > 0
+                    && (active.created_ms == 0 || cand.created_ms < active.created_ms)
+                {
+                    active.created_ms = cand.created_ms;
+                }
+                if active.source_app.is_empty() && !cand.source_app.is_empty() {
+                    active.source_app = cand.source_app;
+                }
+                if active.html_rel_path.is_empty() && !cand.html_rel_path.is_empty() {
+                    active.html_rel_path = cand.html_rel_path;
+                } else if !cand.html_rel_path.is_empty()
+                    && cand.html_rel_path != active.html_rel_path
+                {
+                    dropped_blobs.push(cand.html_rel_path);
+                }
+                if active.rtf_rel_path.is_empty() && !cand.rtf_rel_path.is_empty() {
+                    active.rtf_rel_path = cand.rtf_rel_path;
+                } else if !cand.rtf_rel_path.is_empty() && cand.rtf_rel_path != active.rtf_rel_path
+                {
+                    dropped_blobs.push(cand.rtf_rel_path);
+                }
+                if active.image_rel_path.is_empty() && !cand.image_rel_path.is_empty() {
+                    active.image_rel_path = cand.image_rel_path;
+                    if cand.image_width > 0 {
+                        active.image_width = cand.image_width;
+                    }
+                    if cand.image_height > 0 {
+                        active.image_height = cand.image_height;
+                    }
+                } else if !cand.image_rel_path.is_empty()
+                    && cand.image_rel_path != active.image_rel_path
+                {
+                    dropped_blobs.push(cand.image_rel_path);
+                }
+                if active.source_group_key.is_empty() && !cand.source_group_key.is_empty() {
+                    active.source_group_key = cand.source_group_key;
+                }
+                active.updated_ms = next_ts;
+                next_ts = next_ts.saturating_add(1);
+                active.rebuild_derived_fields();
+                let _ = insert_or_replace_entry_tx(&tx, &active);
+                let _ = tx.execute("DELETE FROM entries WHERE id = ?1", params![cand.id as i64]);
+                let _ = delete_entry_fts_tx(&tx, cand.id);
+                restored_count += 1;
+                continue;
+            }
 
-            // 无重复冲突：直接原地复活并置顶
-            let entry = &mut self.entries[cand_pos];
-            entry.deleted_at_ms = 0;
-            entry.updated_ms = next_ts;
-            if !entry.group_id.is_empty() && !valid_groups.contains(&entry.group_id) {
-                entry.group_id.clear();
+            cand.deleted_at_ms = 0;
+            cand.updated_ms = next_ts;
+            next_ts = next_ts.saturating_add(1);
+            if !cand.group_id.is_empty() && !valid_groups.contains(&cand.group_id) {
+                cand.group_id.clear();
             }
-            entry.rebuild_derived_fields();
-            if !cand_hash.is_empty() {
-                active_by_hash.insert((cand_kind, cand_hash), cand_id);
-            }
+            cand.rebuild_derived_fields();
+            let _ = insert_or_replace_entry_tx(&tx, &cand);
             restored_count += 1;
         }
-
-        if !drop_duplicate_ids.is_empty() {
-            self.entries.retain(|e| !drop_duplicate_ids.contains(&e.id));
+        if tx.commit().is_err() {
+            return 0;
         }
 
         if restored_count > 0 {
-            sort_entries(&mut self.entries);
-            let _ = self.persist();
-            if dropped_blob {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
+            self.pending_durable_sync = true;
+            if !dropped_blobs.is_empty() {
+                self.cleanup_candidate_blobs(&dropped_blobs);
             }
         }
         restored_count
@@ -611,66 +725,108 @@ impl StoreInner {
 
     /// 一键还原回收站全部条目
     pub(crate) fn restore_all_trash(&mut self) -> u32 {
-        let all_ids: Vec<u64> = self
-            .entries
-            .iter()
-            .filter(|e| e.is_trashed())
-            .map(|e| e.id)
-            .collect();
+        let all_ids: Vec<u64> = self.collect_trashed_id_set().into_iter().collect();
         self.restore_trash_items(&all_ids)
     }
 
-    /// 彻底删除指定的回收站条目（绝不误删活跃条目），并立即物理 GC 其孤儿 Blob
+    /// 彻底删除指定的回收站条目（绝不误删活跃条目），并立即精准清理其孤儿 Blob
     pub(crate) fn purge_trash_items(&mut self, ids: &[u64]) -> u32 {
         if ids.is_empty() {
             return 0;
         }
-        let target: HashSet<u64> = ids.iter().copied().collect();
-        let before = self.entries.len();
-        let mut removed_had_blob = false;
-        self.entries.retain(|e| {
-            if e.is_trashed() && target.contains(&e.id) {
-                if entry_has_blob(e) {
-                    removed_had_blob = true;
+        let mut blobs = Vec::new();
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
+        };
+        let mut removed = 0u32;
+        for &id in ids {
+            let row: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                     WHERE id = ?1 AND deleted_at_ms > 0",
+                    params![id as i64],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some((img, html, rtf)) = row
+                && tx
+                    .execute(
+                        "DELETE FROM entries WHERE id = ?1 AND deleted_at_ms > 0",
+                        params![id as i64],
+                    )
+                    .unwrap_or(0)
+                    > 0
+            {
+                let _ = delete_entry_fts_tx(&tx, id);
+                removed += 1;
+                if !img.is_empty() {
+                    blobs.push(img);
                 }
-                false
-            } else {
-                true
+                if !html.is_empty() {
+                    blobs.push(html);
+                }
+                if !rtf.is_empty() {
+                    blobs.push(rtf);
+                }
             }
-        });
-        let removed = before.saturating_sub(self.entries.len()) as u32;
+        }
+        if tx.commit().is_err() {
+            return 0;
+        }
         if removed > 0 {
-            let _ = self.persist();
-            if removed_had_blob || !self.initial_blob_gc_done {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                self.initial_blob_gc_done = true;
-            }
+            self.pending_durable_sync = true;
+            self.cleanup_candidate_blobs(&blobs);
         }
         removed
     }
 
-    /// 清空全部回收站条目并物理 GC 孤儿 Blob
+    /// 清空全部回收站条目并物理清理孤儿 Blob
     pub(crate) fn empty_trash(&mut self) -> u32 {
-        let before = self.entries.len();
-        let mut removed_had_blob = false;
-        self.entries.retain(|e| {
-            if e.is_trashed() {
-                if entry_has_blob(e) {
-                    removed_had_blob = true;
+        let mut blobs = Vec::new();
+        let mut del_ids = Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries WHERE deleted_at_ms > 0",
+        ) && let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?.max(0) as u64,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) {
+            for (id, img, html, rtf) in rows.flatten() {
+                del_ids.push(id);
+                if !img.is_empty() {
+                    blobs.push(img);
                 }
-                false
-            } else {
-                true
-            }
-        });
-        let removed = before.saturating_sub(self.entries.len()) as u32;
-        if removed > 0 {
-            let _ = self.persist();
-            if removed_had_blob || !self.initial_blob_gc_done {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                self.initial_blob_gc_done = true;
+                if !html.is_empty() {
+                    blobs.push(html);
+                }
+                if !rtf.is_empty() {
+                    blobs.push(rtf);
+                }
             }
         }
+        if del_ids.is_empty() {
+            return 0;
+        }
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
+        };
+        let removed = tx
+            .execute("DELETE FROM entries WHERE deleted_at_ms > 0", [])
+            .unwrap_or(0) as u32;
+        for id in &del_ids {
+            let _ = delete_entry_fts_tx(&tx, *id);
+        }
+        if tx.commit().is_err() {
+            return 0;
+        }
+        self.pending_durable_sync = true;
+        let _ = collect_entry_blobs; // keep export clean
+        self.cleanup_candidate_blobs(&blobs);
         removed
     }
 }
@@ -759,9 +915,7 @@ mod tests {
             assert_eq!(store.set_items_group(&[id_img], "grp_1"), 1);
             assert!(store.set_item_note(id_img, "首页封面终稿"));
 
-            // 软删除图片条目
             assert!(store.delete_item(id_img));
-            // 活跃列表与统计严格隔离回收站条目
             let active = store.query_json("", "all", "", 20, 0);
             assert!(active.contains("\"total\":1"), "active={}", active);
             assert!(active.contains("\"trashCount\":1"), "active={}", active);
@@ -771,17 +925,22 @@ mod tests {
             assert!(stats.contains("\"pinnedCount\":0"), "stats={}", stats);
             assert!(stats.contains("\"trashCount\":1"), "stats={}", stats);
             assert!(store.list_groups_json().contains("\"count\":0"));
-            // 导出快照绝不包含回收站条目
-            let exported = store.export_filtered_json(true, true, true, true, 1024 * 1024, 10 * 1024 * 1024, 100);
+            let exported = store.export_filtered_json(
+                true,
+                true,
+                true,
+                true,
+                1024 * 1024,
+                10 * 1024 * 1024,
+                100,
+            );
             assert!(!exported.contains("hash_photo_safe"), "exported={}", exported);
 
-            // 图片原文件及缩略图在回收站保留期间绝不被 GC 删掉
             assert!(img_png.exists(), "image blob must survive in trash");
             assert!(img_thumb.exists(), "thumb blob must survive in trash");
             store.flush_durable();
         }
 
-        // 重启后回收站条目与元数据完整恢复，执行还原应 100% 无损恢复置顶/分组/备注/图片
         {
             let mut reopened = ClipboardStore::open_with_dedup(dir.clone(), true);
             reopened.set_trash_policy(7, 100);
@@ -802,7 +961,6 @@ mod tests {
             assert!(img_png.exists());
             assert!(img_thumb.exists());
 
-            // 彻底删除后图片与缩略图立即物理清除
             assert!(reopened.delete_item(id_img));
             assert_eq!(reopened.purge_trash_items(&[id_txt]), 0, "must never purge active item");
             assert_eq!(reopened.purge_trash_items(&[id_img]), 1);
@@ -824,12 +982,10 @@ mod tests {
         assert_eq!(store.toggle_pin(id_old), Some(true));
         assert!(store.delete_item(id_old));
 
-        // 软删后用户再次复制同样内容，主列表新增独立活跃条目，随后再加一条其他记录压在上面
         let id_new = store.add_item(0, "Shared Content", "", 0, 0, "", "Notepad.exe", 0, 50, 30, "", "");
         assert_ne!(id_new, id_old);
         let _id_other = store.add_item(0, "Other Entry", "", 0, 0, "", "Code.exe", 0, 50, 30, "", "");
 
-        // 还原旧条目：不应产生重复副本，且智能合并备注与置顶态并浮顶
         assert_eq!(store.restore_trash_items(&[id_old]), 1);
         let active = store.query_json("", "all", "", 20, 0);
         assert!(active.contains("\"total\":2"), "must deduplicate on restore: {}", active);
@@ -849,7 +1005,6 @@ mod tests {
         fs::write(&expired_png, b"exp").unwrap();
 
         let now = now_epoch_ms() as i64;
-        // 构造一条已超 8 天的过期回收站快照直接落盘
         let mut exp_entry = ClipboardEntry {
             id: 1,
             kind: ClipKind::Image,
@@ -879,12 +1034,10 @@ mod tests {
         save_snapshot(&dir, 2, 1, &[], &[exp_entry]).unwrap();
 
         let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
-        // 打开时自动按默认 7 天清理过期回收站条目并 GC 其图片
         let trash_after_open = store.query_trash_json("", 0, 20);
         assert!(trash_after_open.contains("\"total\":0"), "expired must be cleaned: {}", trash_after_open);
         assert!(!expired_png.exists(), "expired trash blob must be GCed");
 
-        // 限制回收站上限为 2 条：依次软删 3 条，最旧那条 (evicted_png) 应自动淘汰并 GC
         let evicted_png = blobs.join("evicted_cap.png");
         let kept_png = blobs.join("kept_cap.png");
         fs::write(&evicted_png, b"evi").unwrap();
@@ -900,14 +1053,12 @@ mod tests {
         assert!(kept_png.exists(), "latest trash blob must remain");
         assert!(store.query_trash_json("", 0, 20).contains("\"total\":2"));
 
-        // 正常 prune 超限淘汰绝不进入回收站，也不破坏已有回收站
         for i in 0..25 {
             store.add_item(0, &format!("rolling {}", i), "", 0, 0, "", "Code.exe", 0, 20, 30, "", "");
         }
         assert!(store.query_json("", "all", "", 50, 0).contains("\"total\":20"));
         assert!(store.query_trash_json("", 0, 20).contains("\"total\":2"));
 
-        // 禁用回收站 (retention_days = 0) 立即清空已有回收站并退回物理删除
         store.set_trash_policy(0, 100);
         assert!(!kept_png.exists(), "disabling trash must empty existing trash and GC");
         assert!(store.query_trash_json("", 0, 20).contains("\"total\":0"));
@@ -946,12 +1097,10 @@ mod tests {
         assert!(ids.contains(&a) && ids.contains(&b));
         assert!(store.query_json("", "all", "", 20, 0).contains("\"total\":1"));
 
-        // 模拟 Ctrl+Z 精准按批次还原
         assert_eq!(store.restore_trash_items(&ids), 2);
         assert!(store.query_json("", "all", "", 20, 0).contains("\"total\":3"));
         assert!(store.query_trash_json("", 0, 20).contains("\"total\":0"));
 
-        // 再次清空 -> 全部还原 -> 清空回收站
         let _ = store.clear_history(true);
         assert_eq!(store.restore_all_trash(), 2);
         assert!(store.query_json("", "all", "", 20, 0).contains("\"total\":3"));

@@ -439,11 +439,16 @@
         assert!(tr_target.choices.iter().any(|c| c.value == "zh-Hant"));
         assert!(!tr_target.choices.iter().any(|c| c.value == "zh-CN"));
 
-        // Clipboard 热键名与上限范围
+        // Clipboard 热键名与百万级/无限制上限及图片磁盘配额契约
         assert_eq!(find_setting_by_id("clip-hk-qrec").unwrap().hotkey_or_action, "Toggle Paste Queue Recording");
         assert_eq!(find_setting_by_id("clip-hk-qfill").unwrap().hotkey_or_action, "Paste Queue Auto-Fill Tab");
         let clip_max = find_setting_by_id("clip-max-items").unwrap();
-        assert_eq!((clip_max.min_val, clip_max.max_val), (20, 5000));
+        assert_eq!((clip_max.min_val, clip_max.max_val), (0, 1_000_000));
+        assert_eq!(default_value(clip_max), json!(5000));
+        let clip_img_quota = find_setting_by_id("clip-max-img-storage").expect("clip-max-img-storage must exist");
+        assert_eq!(clip_img_quota.field_path, "maxImageStorageMb");
+        assert_eq!((clip_img_quota.min_val, clip_img_quota.max_val), (0, 51200));
+        assert_eq!(default_value(clip_img_quota), json!(1024));
 
         // Search memoryMode / folder hotkey / maxResults
         let srch_mem = find_setting_by_id("srch-mem-mode").unwrap();

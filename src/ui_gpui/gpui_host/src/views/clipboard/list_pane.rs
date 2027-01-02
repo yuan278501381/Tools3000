@@ -27,10 +27,10 @@ use t3k_clipboard_ui_core::domain::{
 };
 use t3k_clipboard_ui_core::media::ImageCacheKey;
 use t3k_clipboard_ui_core::pin_drag_out::{is_item_screen_pinnable, PinDragTrigger};
-use t3k_clipboard_ui_core::pin_order::{can_reorder_pinned_list, visible_pinned_count};
+use t3k_clipboard_ui_core::pin_order::can_reorder_pinned_list;
 use t3k_clipboard_ui_core::protocol::ClipboardItemDto;
 use t3k_clipboard_ui_core::scroll_pool::{
-    compute_virtual_scroll_window, format_item_display_preview, VIRTUAL_POOL_OVERSCAN_ROWS,
+    compute_virtual_scroll_window_f64, format_item_display_preview, VIRTUAL_POOL_OVERSCAN_ROWS,
 };
 use t3k_clipboard_ui_core::trash_ops::format_trash_remaining_label;
 
@@ -156,7 +156,7 @@ pub fn render_list_pane(
     cx: &mut Context<ClipboardAppView>,
 ) -> impl IntoElement {
     let rtl = view.is_rtl();
-    let total_rows = view.items.len();
+    let total_rows = view.total_rows();
 
     if total_rows == 0 {
         let (icon_name, msg) = if view.is_loading {
@@ -197,16 +197,17 @@ pub fn render_list_pane(
     }
 
     let rh = view.row_height_px();
-    let vwin = compute_virtual_scroll_window(
+    let vwin = compute_virtual_scroll_window_f64(
         view.list_scroll_y,
-        view.list_viewport_h,
-        rh,
+        view.list_viewport_h as f64,
+        rh as f64,
         total_rows,
         VIRTUAL_POOL_OVERSCAN_ROWS,
     );
-    let top_offset = (vwin.overscan_start as f32) * rh - view.list_scroll_y;
+    // 先在 f64 域做差值再转 f32，彻底消除 100 万行滚动偏移 > 1.67e7 px 时的 f32 精度漂移
+    let top_offset = ((vwin.overscan_start as f64) * (rh as f64) - view.list_scroll_y) as f32;
     let can_reorder = can_reorder_pinned_list(
-        &view.items,
+        view.viewport.first_page_slice(),
         view.trash.trash_mode,
         view.multi_select_mode || !view.selection.selected_ids.is_empty(),
     );
@@ -216,13 +217,14 @@ pub fn render_list_pane(
     let eff_scale = (dpi_scale * view.effective_ui_scale.clamp(0.85, 1.50)).max(1.0);
     let thumb_w_px = (56.0 * eff_scale).round() as u32;
     let thumb_h_px = (40.0 * eff_scale).round() as u32;
-    let pinned_cnt = visible_pinned_count(&view.items);
+    let pinned_cnt = view.viewport.visible_pinned_count();
     let drop_slot = view.pin_order.drop_indicator_slot;
 
     let mut visible_rows: Vec<AnyElement> =
         Vec::with_capacity(vwin.overscan_end.saturating_sub(vwin.overscan_start));
     for row in vwin.overscan_start..vwin.overscan_end {
-        let Some(item) = view.items.get(row) else {
+        let Some(item) = view.item_at(row) else {
+            visible_rows.push(render_skeleton_card_row(row, rh, pal));
             continue;
         };
         let show_drop_top = drop_slot >= 0 && drop_slot as usize == row;
@@ -1184,7 +1186,11 @@ fn render_card_row(
     let is_image = item.kind == "image";
     let is_color = item.kind == "color";
     let item_id = item.id;
-    let anchor_y_dip = (view.compute_top_chrome_height_px() + (row as f32) * rh - view.list_scroll_y + rh * 0.5).max(16.0);
+    let anchor_y_dip = (view.compute_top_chrome_height_px() as f64
+        + (row as f64) * (rh as f64)
+        - view.list_scroll_y
+        + (rh as f64) * 0.5)
+        .max(16.0) as f32;
 
     // 1:1 复刻 main:list_pane.slint:174-206 同心圆角包边质感：
     // 外层壳在激活/勾选态呈主题色弯曲包边（左侧 3~4px，RTL 镜像），内层洁净卡面零尖角微染
@@ -1638,19 +1644,51 @@ fn render_card_row(
         .into_any_element()
 }
 
-/// 独立 14px 三态自绘微晶滚槽（静止 5px / 悬停 7px / 拖拽 8px，滑块内抓取 0 跳变，点击轨道瞬跳）
+/// 分页在途轻骨架占位卡（2ms 内由 SQLite WAL 按需分页无感替换，保障 100 万行高速拖动零空白闪烁）
+fn render_skeleton_card_row(row: usize, row_h: f32, pal: ClipPalette) -> AnyElement {
+    let inner_h = (row_h - 6.0).max(24.0);
+    div()
+        .id(SharedString::from(format!("clip-skel-row-{row}")))
+        .w_full()
+        .h(px(row_h))
+        .px(spx(8.0))
+        .py(px(3.0))
+        .child(
+            div()
+                .w_full()
+                .h(px(inner_h))
+                .rounded(px(R_CARD))
+                .bg(pal.card_bg)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .px(spx(10.0))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .h(px(10.0))
+                        .rounded(px(5.0))
+                        .bg(pal.bg_elevated),
+                ),
+        )
+        .into_any_element()
+}
+
+/// 独立 14px 三态自绘微晶滚槽（静止 5px / 悬停 7px / 拖拽 8px，滑块内抓取 0 跳变，点击轨道瞬跳，f64 支持 100 万+ 行）
 fn render_custom_scrollbar(
     view: &ClipboardAppView,
-    max_scroll: f32,
+    max_scroll: f64,
     pal: ClipPalette,
     cx: &mut Context<ClipboardAppView>,
 ) -> impl IntoElement {
-    let track_h = (view.list_viewport_h - 4.0).max(40.0);
-    let total_h = (view.items.len() as f32 * view.row_height_px()).max(track_h);
-    let thumb_h = ((view.list_viewport_h / total_h) * track_h).clamp(36.0, track_h);
-    let max_thumb_travel = (track_h - thumb_h).max(1.0);
+    let track_h = (view.list_viewport_h - 4.0).max(40.0) as f64;
+    let total_h = ((view.total_rows() as f64) * (view.row_height_px() as f64)).max(track_h);
+    let thumb_h_f64 = (((view.list_viewport_h as f64) / total_h) * track_h).clamp(36.0, track_h);
+    let max_thumb_travel = (track_h - thumb_h_f64).max(1.0);
     let ratio = (view.list_scroll_y / max_scroll.max(1.0)).clamp(0.0, 1.0);
-    let thumb_top = ratio * max_thumb_travel;
+    let thumb_top = (ratio * max_thumb_travel) as f32;
+    let thumb_h = thumb_h_f64 as f32;
     let bar_w = if view.scrollbar_dragging {
         8.0
     } else if view.scrollbar_hovered {
@@ -1693,9 +1731,10 @@ fn render_custom_scrollbar(
                 } else {
                     // 命中轨道空白：滑块中心瞬跳到鼠标处并顺势跟手拖
                     this.scrollbar_grab_in_thumb = thumb_h * 0.5;
-                    let next_top = (local_y - thumb_h * 0.5).clamp(0.0, max_thumb_travel);
+                    let next_top = ((local_y - thumb_h * 0.5) as f64).clamp(0.0, max_thumb_travel);
                     let next_ratio = (next_top / max_thumb_travel).clamp(0.0, 1.0);
                     this.list_scroll_y = next_ratio * this.max_list_scroll_y();
+                    this.ensure_viewport_pages_loaded();
                     this.prefetch_visible_thumbs();
                 }
                 cx.notify();

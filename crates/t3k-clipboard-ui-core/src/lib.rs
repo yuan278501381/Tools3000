@@ -16,4 +16,5 @@ pub mod scroll_pool;
 pub mod selection;
 pub mod state_helpers;
 pub mod trash_ops;
+pub mod viewport_cache;
 pub mod win32_policy;

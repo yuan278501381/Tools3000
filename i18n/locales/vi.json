@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Chiều cao bảng",
     "popupHeightDesc": "Đặt chiều cao cửa sổ bảng nhớ tạm (360-1600 px); áp dụng ngay lập tức",
     "lockSizeAndBoundsTitle": "Khóa kích thước bảng (khóa cả vị trí ở chế độ Cố định)",
-    "lockSizeAndBoundsDesc": "Giữ cố định chiều rộng và chiều cao cửa sổ, tránh kéo nhầm hoặc đổi kích thước khi bật/tắt khung xem trước; chế độ Cố định khóa cả di chuyển"
+    "lockSizeAndBoundsDesc": "Giữ cố định chiều rộng và chiều cao cửa sổ, tránh kéo nhầm hoặc đổi kích thước khi bật/tắt khung xem trước; chế độ Cố định khóa cả di chuyển",
+    "capacityUnlimitedTip": "Tổng cộng {{total}} mục ({{pinned}} đã ghim) · Không giới hạn",
+    "capacityLimitTip": "{{normal}} / {{max}} mục lịch sử (+{{pinned}} mục ghim không tính)",
+    "unlimitedLabel": "Không giới hạn",
+    "maxItemsTitle": "Số mục lịch sử tối đa (0 = Không giới hạn)",
+    "maxItemsDesc": "Cơ sở dữ liệu SQLite WAL + FTS5 hỗ trợ 0 (không giới hạn) hoặc 20–1.000.000 mục (mặc định 5.000); mục đã ghim luôn được giữ lại",
+    "maxImageStorageMbTitle": "Hạn mức ổ đĩa cho hình ảnh (0 = Không giới hạn)",
+    "maxImageStorageMbDesc": "Tự động xóa hình ảnh chưa ghim cũ nhất (LRU) khi vượt hạn mức để bảo vệ dung lượng ổ đĩa (mặc định 1024 MB)",
+    "capacityPresetLabel": "Mức dung lượng nhanh",
+    "imageQuotaPresetLabel": "Hạn mức ảnh nhanh"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",

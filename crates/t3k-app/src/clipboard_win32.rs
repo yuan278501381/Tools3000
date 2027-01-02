@@ -1779,12 +1779,7 @@ pub fn write_history_item_to_os_clipboard(
 }
 
 pub fn resolve_blob_path(blobs_dir: &Path, raw: &str) -> PathBuf {
-    let p = Path::new(raw);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        blobs_dir.join(p)
-    }
+    t3k_clipboard::resolve_blob_read_path(blobs_dir, raw)
 }
 
 /// 发送一次带内部标记 `TAG_INTERNAL_KB` 与真实硬件扫描码的 `Ctrl+V`（真实采样并释放物理残留 `Alt`/`Shift`/`Win`）。

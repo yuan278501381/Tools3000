@@ -3,10 +3,14 @@ name = "tools3000_clipboard_rs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Zero-dependency Rust persistent storage, deduplication and sub-millisecond search kernel for Tools3000 Clipboard Manager"
+description = "SQLite WAL + FTS5 persistent storage, deduplication and million-scale sub-millisecond search kernel for Tools3000 Clipboard Manager"
 license.workspace = true
 
 [lib]
 name = "tools3000_clipboard_rs"
 crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
 

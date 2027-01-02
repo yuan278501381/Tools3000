@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "面板弹出高度",
     "popupHeightDesc": "设定历史剪贴板弹窗高度（360~1600 px），修改后立即生效",
     "lockSizeAndBoundsTitle": "固定弹窗尺寸（固定模式同步锁位置）",
-    "lockSizeAndBoundsDesc": "保持弹窗宽高严格固定，防止误拉缩放或切栏变宽；固定坐标模式下同时禁止拖移位置"
+    "lockSizeAndBoundsDesc": "保持弹窗宽高严格固定，防止误拉缩放或切栏变宽；固定坐标模式下同时禁止拖移位置",
+    "capacityUnlimitedTip": "当前共 {{total}} 条历史（含 {{pinned}} 条置顶）· 容量无限制",
+    "capacityLimitTip": "普通历史 {{normal}} / {{max}} 条（另含 {{pinned}} 条不受限置顶）",
+    "unlimitedLabel": "无限制",
+    "maxItemsTitle": "历史记录保留最大条数（0 为无限制）",
+    "maxItemsDesc": "基于 SQLite WAL + FTS5 索引，支持 0（无限制）或 20~1,000,000 条（默认 5,000），置顶条目不受上限淘汰",
+    "maxImageStorageMbTitle": "图片磁盘配额上限（0 为无限制）",
+    "maxImageStorageMbDesc": "剪贴板图片总占用超过配额时自动按最旧 LRU 淘汰非置顶图片，防止无限历史占满系统盘（默认 1024 MB）",
+    "capacityPresetLabel": "历史容量快选",
+    "imageQuotaPresetLabel": "图片配额快选"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",

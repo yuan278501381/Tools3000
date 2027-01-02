@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Popup Height",
     "popupHeightDesc": "Set clipboard popup height (360-1600 px); applies immediately",
     "lockSizeAndBoundsTitle": "Lock Popup Size (and Fixed Position)",
-    "lockSizeAndBoundsDesc": "Keep popup width and height strictly fixed against accidental resize or pane-toggle drift; also prevents dragging in Fixed mode"
+    "lockSizeAndBoundsDesc": "Keep popup width and height strictly fixed against accidental resize or pane-toggle drift; also prevents dragging in Fixed mode",
+    "capacityUnlimitedTip": "{{total}} items total ({{pinned}} pinned) · Unlimited capacity",
+    "capacityLimitTip": "{{normal}} / {{max}} history items (+{{pinned}} pinned exempt)",
+    "unlimitedLabel": "Unlimited",
+    "maxItemsTitle": "Max History Items (0 = Unlimited)",
+    "maxItemsDesc": "SQLite WAL + FTS5 storage supports 0 (Unlimited) or 20-1,000,000 items (default 5,000); pinned items are always exempt",
+    "maxImageStorageMbTitle": "Image Storage Disk Quota (0 = Unlimited)",
+    "maxImageStorageMbDesc": "Automatically evicts oldest unpinned images (LRU) when total image storage exceeds quota to protect disk space (default 1024 MB)",
+    "capacityPresetLabel": "Capacity Presets",
+    "imageQuotaPresetLabel": "Image Quota Presets"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",

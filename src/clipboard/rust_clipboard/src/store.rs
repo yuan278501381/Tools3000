@@ -1,23 +1,41 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// store.rs — 剪贴板内存索引、去重、收藏分组、批量操作、内联编辑与富文本 GC 引擎
+// store.rs — 剪贴板百万级 SQLite WAL + 混合 FTS5 存储、去重、配额与分页查询引擎
 // ─────────────────────────────────────────────────────────────────────────────
 
+use crate::blob_store::{
+    gc_unreferenced_blobs_by_set, measure_blob_disk_bytes, remove_blob_and_thumb_exact,
+};
+use crate::db::{
+    adjust_blob_disk_bytes, alloc_next_id_tx, collect_all_referenced_blobs_lower,
+    delete_entry_fts_tx, estimate_total_disk_bytes, get_meta_u64, insert_or_replace_entry_tx,
+    is_blob_still_referenced, load_all_groups, monotonic_now_ms_db, open_and_initialize_db,
+    row_to_full_entry, row_to_list_summary, set_meta_u64, ListEntrySummary, ENTRY_FULL_COLUMNS,
+    ENTRY_LIST_COLUMNS,
+};
+use crate::fts::{
+    parse_query_terms, plan_search_acceleration, verify_entry_matches_terms, SearchAcceleration,
+};
 use crate::model::{
-    base64_decode, base64_encode, compute_text_content_hash, detect_color_hex,
-    extract_safe_image_ext_from_filename, fnv1a_128_hex, has_path_traversal_or_invalid_blob_name,
-    now_epoch_ms, parse_json, push_json_str, sanitize_blob_filename, sanitize_group_name,
-    sanitize_image_ext, ClipKind, ClipboardEntry, ClipboardGroup, MAX_GROUPS, MAX_TEXT_BYTES,
+    compute_text_content_hash, detect_color_hex, fnv1a_128_hex, normalize_note, now_epoch_ms,
+    push_json_str, sanitize_blob_filename, sanitize_group_name, ClipKind, ClipboardEntry,
+    ClipboardGroup, MAX_GROUPS, MAX_TEXT_BYTES,
 };
-use crate::storage::{
-    blobs_dir, gc_unreferenced_blobs, load_snapshot, save_snapshot_with_sync,
-};
-use std::collections::{HashMap, HashSet};
-use std::fs;
+use crate::storage::blobs_dir;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+/// 非零有限容量模式下允许的最小/最大历史条数（`0` 表示无限制）。
+pub const MIN_CLIPBOARD_MAX_ITEMS: u32 = 20;
+pub const MAX_CLIPBOARD_MAX_ITEMS: u32 = 1_000_000;
+/// 图片磁盘总配额默认上限（MB；`0` 表示无限制）。
+pub const DEFAULT_IMAGE_STORAGE_QUOTA_MB: u32 = 1024;
+pub const MAX_IMAGE_STORAGE_QUOTA_MB: u32 = 51_200;
+
 static GLOBAL_DEDUP_ENABLED: AtomicBool = AtomicBool::new(true);
+static GLOBAL_IMAGE_STORAGE_QUOTA_MB: AtomicU32 = AtomicU32::new(DEFAULT_IMAGE_STORAGE_QUOTA_MB);
 static ACTIVE_STORE_WEAK: OnceLock<Mutex<Weak<Mutex<StoreInner>>>> = OnceLock::new();
 
 fn active_store_slot() -> &'static Mutex<Weak<Mutex<StoreInner>>> {
@@ -28,18 +46,31 @@ pub fn set_global_dedup_enabled(enabled: bool) {
     GLOBAL_DEDUP_ENABLED.store(enabled, Ordering::Release);
     if let Ok(guard) = active_store_slot().lock()
         && let Some(arc) = guard.upgrade()
-            && let Ok(mut inner) = arc.lock() {
-                inner.dedup_enabled = enabled;
-            }
+        && let Ok(mut inner) = arc.lock()
+    {
+        inner.dedup_enabled = enabled;
+    }
 }
 
 pub fn set_global_trash_policy(retention_days: u32, max_items: usize) {
     let (d, m) = crate::trash::store_global_trash_policy(retention_days, max_items);
     if let Ok(guard) = active_store_slot().lock()
         && let Some(arc) = guard.upgrade()
-            && let Ok(mut inner) = arc.lock() {
-                inner.set_trash_policy(d, m);
-            }
+        && let Ok(mut inner) = arc.lock()
+    {
+        inner.set_trash_policy(d, m);
+    }
+}
+
+pub fn set_global_image_storage_quota_mb(quota_mb: u32) {
+    let clamped = quota_mb.min(MAX_IMAGE_STORAGE_QUOTA_MB);
+    GLOBAL_IMAGE_STORAGE_QUOTA_MB.store(clamped, Ordering::Release);
+    if let Ok(guard) = active_store_slot().lock()
+        && let Some(arc) = guard.upgrade()
+        && let Ok(mut inner) = arc.lock()
+    {
+        inner.image_storage_quota_mb = clamped;
+    }
 }
 
 pub fn touch_active_store_item(id: u64, now_ms: u64) -> bool {
@@ -48,23 +79,22 @@ pub fn touch_active_store_item(id: u64, now_ms: u64) -> bool {
         .ok()
         .and_then(|weak| weak.upgrade());
     if let Some(arc) = upgraded
-        && let Ok(mut inner) = arc.lock() {
-            return inner.touch_item(id, now_ms);
-        }
+        && let Ok(mut inner) = arc.lock()
+    {
+        return inner.touch_item(id, now_ms);
+    }
     false
 }
 
 pub(crate) struct StoreInner {
     pub(crate) data_dir: PathBuf,
-    pub(crate) next_id: u64,
-    pub(crate) next_group_id: u64,
-    pub(crate) groups: Vec<ClipboardGroup>,
-    pub(crate) entries: Vec<ClipboardEntry>,
+    pub(crate) conn: Connection,
     pub(crate) pending_durable_sync: bool,
     pub(crate) initial_blob_gc_done: bool,
     pub(crate) dedup_enabled: bool,
     pub(crate) trash_retention_days: u32,
     pub(crate) trash_max_items: usize,
+    pub(crate) image_storage_quota_mb: u32,
 }
 
 pub struct ClipboardStore {
@@ -82,22 +112,35 @@ impl ClipboardStore {
     }
 
     pub fn open_with_dedup(data_dir: PathBuf, dedup_enabled: bool) -> Self {
-        let _ = fs::create_dir_all(blobs_dir(&data_dir));
-        let loaded = load_snapshot(&data_dir);
         let (trash_retention_days, trash_max_items) = crate::trash::global_trash_policy();
-        let mut inner = StoreInner {
+        let image_storage_quota_mb = GLOBAL_IMAGE_STORAGE_QUOTA_MB.load(Ordering::Acquire);
+        let conn = open_and_initialize_db(
+            &data_dir,
+            dedup_enabled,
+            trash_retention_days,
+            trash_max_items,
+        )
+        .unwrap_or_else(|_| {
+            // 极端目录只读兜底：降级内存连接避免主进程崩溃
+            let mem = Connection::open_in_memory().expect("sqlite in-memory fallback");
+            let _ = open_and_initialize_db(
+                &std::env::temp_dir().join("tools3000_clip_fallback"),
+                dedup_enabled,
+                trash_retention_days,
+                trash_max_items,
+            );
+            mem
+        });
+        let inner = StoreInner {
             data_dir,
-            next_id: loaded.next_id,
-            next_group_id: loaded.next_group_id,
-            groups: loaded.groups,
-            entries: loaded.entries,
+            conn,
             pending_durable_sync: false,
             initial_blob_gc_done: false,
             dedup_enabled,
             trash_retention_days,
             trash_max_items,
+            image_storage_quota_mb,
         };
-        inner.migrate_and_dedup_on_open();
         Self {
             inner: Arc::new(Mutex::new(inner)),
         }
@@ -114,6 +157,12 @@ impl ClipboardStore {
             .lock()
             .map(|inner| inner.dedup_enabled)
             .unwrap_or(true)
+    }
+
+    pub fn set_image_storage_quota_mb(&mut self, quota_mb: u32) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.image_storage_quota_mb = quota_mb.min(MAX_IMAGE_STORAGE_QUOTA_MB);
+        }
     }
 
     pub fn touch_item(&mut self, id: u64, now_ms: u64) -> bool {
@@ -250,7 +299,7 @@ impl ClipboardStore {
                 )
             })
             .unwrap_or_else(|_| {
-                "{\"total\":0,\"matched\":0,\"pinnedCount\":0,\"hiddenPinnedCount\":0,\"trashCount\":0,\"items\":[]}"
+                "{\"total\":0,\"matched\":0,\"pinnedCount\":0,\"hiddenPinnedCount\":0,\"trashCount\":0,\"offset\":0,\"limit\":0,\"items\":[]}"
                     .to_string()
             })
     }
@@ -309,15 +358,24 @@ impl ClipboardStore {
     }
 
     pub fn update_item_text(&mut self, id: u64, raw_text: &str) -> bool {
-        self.inner.lock().map(|mut inner| inner.update_item_text(id, raw_text)).unwrap_or(false)
+        self.inner
+            .lock()
+            .map(|mut inner| inner.update_item_text(id, raw_text))
+            .unwrap_or(false)
     }
 
     pub fn set_item_note(&mut self, id: u64, raw_note: &str) -> bool {
-        self.inner.lock().map(|mut inner| inner.set_item_note(id, raw_note)).unwrap_or(false)
+        self.inner
+            .lock()
+            .map(|mut inner| inner.set_item_note(id, raw_note))
+            .unwrap_or(false)
     }
 
     pub fn set_note_by_content_hash(&mut self, content_hash: &str, raw_note: &str) -> u32 {
-        self.inner.lock().map(|mut inner| inner.set_note_by_content_hash(content_hash, raw_note)).unwrap_or(0)
+        self.inner
+            .lock()
+            .map(|mut inner| inner.set_note_by_content_hash(content_hash, raw_note))
+            .unwrap_or(0)
     }
 
     pub fn list_groups_json(&self) -> String {
@@ -420,12 +478,28 @@ impl ClipboardStore {
             .unwrap_or(0)
     }
 
+    /// 按条数、天数及图片总磁盘配额（MB；0=无限制）执行淘汰。
+    pub fn prune_with_image_quota(
+        &mut self,
+        max_items: u32,
+        max_days: u32,
+        max_image_storage_mb: u32,
+    ) -> u32 {
+        self.inner
+            .lock()
+            .map(|mut inner| {
+                inner.image_storage_quota_mb = max_image_storage_mb.min(MAX_IMAGE_STORAGE_QUOTA_MB);
+                inner.prune(max_items, max_days)
+            })
+            .unwrap_or(0)
+    }
+
     pub fn stats_json(&self) -> String {
         self.inner
             .lock()
             .map(|inner| inner.stats_json())
             .unwrap_or_else(|_| {
-                "{\"totalCount\":0,\"pinnedCount\":0,\"trashCount\":0,\"trashRetentionDays\":7,\"groupCount\":0,\"textCount\":0,\"imageCount\":0,\"filesCount\":0,\"colorCount\":0,\"contentBytes\":0,\"diskBytes\":0,\"dataDir\":\"\"}".to_string()
+                "{\"totalCount\":0,\"pinnedCount\":0,\"trashCount\":0,\"trashRetentionDays\":7,\"groupCount\":0,\"textCount\":0,\"imageCount\":0,\"filesCount\":0,\"colorCount\":0,\"contentBytes\":0,\"diskBytes\":0,\"imageDiskBytes\":0,\"dataDir\":\"\"}".to_string()
             })
     }
 
@@ -485,151 +559,102 @@ impl ClipboardStore {
         )
     }
 
+    /// 获取符合 DLP TTL 过期截止时间的活跃条目 ID（使用索引筛选，零全量 JSON 序列化）。
+    pub fn collect_expired_active_ids(&self, cutoff_ms: u64, max_batch: usize) -> Vec<u64> {
+        self.inner
+            .lock()
+            .map(|inner| inner.collect_expired_active_ids(cutoff_ms, max_batch))
+            .unwrap_or_default()
+    }
+
+    /// 优雅停机关闭 SQLite 文件句柄（先截断合并 WAL，再用纯内存空连接置换以立即释放 OS 文件锁，供退出/探测清理使用）。
+    pub fn close_for_shutdown(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let _ = inner.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            inner.pending_durable_sync = false;
+            if let Ok(mem) = Connection::open_in_memory() {
+                inner.conn = mem;
+            }
+        }
+    }
+
     #[cfg(test)]
-    fn is_pending_durable_sync(&self) -> bool {
+    pub(crate) fn is_pending_durable_sync(&self) -> bool {
         self.inner
             .lock()
             .map(|inner| inner.pending_durable_sync)
             .unwrap_or(false)
     }
+
+    /// 供百万级压测/迁移单测使用：单事务批量灌入多条纯文本条目（免逐条事务开销）。
+    #[cfg(test)]
+    pub(crate) fn bulk_insert_text_for_bench(&mut self, items: &[(String, String, u64)]) -> usize {
+        self.inner
+            .lock()
+            .map(|mut inner| inner.bulk_insert_text_for_bench(items))
+            .unwrap_or(0)
+    }
 }
 
 impl StoreInner {
-    /// 启动加载历史快照时，按归一化文本指纹执行一次幂等去重合并：
-    /// 保留置顶态与收藏分组、累加复制次数、保留最大 updated_ms，并清理被淘汰的孤儿富文本 blob。
-    fn migrate_and_dedup_on_open(&mut self) {
-        if self.entries.is_empty() {
-            return;
-        }
+    /// 精准清理候选已删/被替换 Blob 文件（O(1) 索引判重 + unlink）；首次回收顺带执行一次历史孤儿 GC。
+    pub(crate) fn cleanup_candidate_blobs(&mut self, candidates: &[String]) {
+        let blobs_root = blobs_dir(&self.data_dir);
+        let mut freed_bytes = 0u64;
+        let mut seen = HashSet::new();
 
-        // 先按最新更新倒序排列，确保每组重复记录的首条为最新内容主条目
-        self.entries.sort_by(|a, b| {
-            b.updated_ms
-                .cmp(&a.updated_ms)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-
-        let original = std::mem::take(&mut self.entries);
-        let mut deduped: Vec<ClipboardEntry> = Vec::with_capacity(original.len());
-        let mut seen: HashMap<(u8, String), usize> = HashMap::with_capacity(original.len());
-        let mut changed = false;
-        let mut dropped_blob = false;
-
-        for mut entry in original {
-            if matches!(entry.kind, ClipKind::Text | ClipKind::Color | ClipKind::Files) {
-                let normalized_hash = compute_text_content_hash(entry.kind, &entry.text);
-                if entry.content_hash != normalized_hash {
-                    entry.content_hash = normalized_hash;
-                    changed = true;
-                }
-            }
-
-            if entry.is_trashed() {
-                deduped.push(entry);
+        for raw in candidates {
+            let safe = sanitize_blob_filename(raw);
+            if safe.is_empty() || !seen.insert(safe.to_ascii_lowercase()) {
                 continue;
             }
-
-            if self.dedup_enabled && !entry.content_hash.is_empty() {
-                let key = (entry.kind as u8, entry.content_hash.clone());
-                if let Some(&master_idx) = seen.get(&key) {
-                    changed = true;
-                    let master = &mut deduped[master_idx];
-                    if entry.pinned {
-                        master.pinned = true;
-                        master.pin_order = master.pin_order.max(entry.pin_order);
-                    }
-                    if master.group_id.is_empty() && !entry.group_id.is_empty() {
-                        master.group_id = entry.group_id;
-                    }
-                    master.copy_count = master
-                        .copy_count
-                        .max(1)
-                        .saturating_add(entry.copy_count.max(1));
-                    if entry.created_ms > 0
-                        && (master.created_ms == 0 || entry.created_ms < master.created_ms)
-                    {
-                        master.created_ms = entry.created_ms;
-                    }
-                    if entry.updated_ms > master.updated_ms {
-                        master.updated_ms = entry.updated_ms;
-                    }
-                    if master.source_app.is_empty() && !entry.source_app.is_empty() {
-                        master.source_app = entry.source_app;
-                    }
-                    if master.color_hex.is_empty() && !entry.color_hex.is_empty() {
-                        master.color_hex = entry.color_hex;
-                    }
-                    if master.html_rel_path.is_empty() {
-                        master.html_rel_path = entry.html_rel_path;
-                    } else if !entry.html_rel_path.is_empty()
-                        && entry.html_rel_path != master.html_rel_path
-                    {
-                        dropped_blob = true;
-                    }
-                    if master.rtf_rel_path.is_empty() {
-                        master.rtf_rel_path = entry.rtf_rel_path;
-                    } else if !entry.rtf_rel_path.is_empty()
-                        && entry.rtf_rel_path != master.rtf_rel_path
-                    {
-                        dropped_blob = true;
-                    }
-                    if master.image_rel_path.is_empty() {
-                        master.image_rel_path = entry.image_rel_path;
-                        if entry.image_width > 0 {
-                            master.image_width = entry.image_width;
-                        }
-                        if entry.image_height > 0 {
-                            master.image_height = entry.image_height;
-                        }
-                    } else if !entry.image_rel_path.is_empty()
-                        && entry.image_rel_path != master.image_rel_path
-                    {
-                        dropped_blob = true;
-                    }
-                    if master.source_group_key.is_empty() && !entry.source_group_key.is_empty() {
-                        master.source_group_key = entry.source_group_key;
-                    }
-                    master.rebuild_derived_fields();
-                    continue;
-                }
-                seen.insert(key, deduped.len());
-            }
-
-            deduped.push(entry);
-        }
-
-        self.entries = deduped;
-        let (purged_trash, trash_had_blob) = self.enforce_trash_limits(now_epoch_ms() as i64);
-        if purged_trash > 0 {
-            changed = true;
-            if trash_had_blob {
-                dropped_blob = true;
+            if !is_blob_still_referenced(&self.conn, &safe) {
+                freed_bytes =
+                    freed_bytes.saturating_add(remove_blob_and_thumb_exact(&blobs_root, &safe));
             }
         }
-        sort_entries(&mut self.entries);
-
-        if changed {
-            let _ = self.persist();
-            if dropped_blob {
-                gc_unreferenced_blobs(&self.data_dir, &self.entries);
-                self.initial_blob_gc_done = true;
-            }
+        if freed_bytes > 0 {
+            adjust_blob_disk_bytes(&self.conn, -(freed_bytes as i64));
+        }
+        if !self.initial_blob_gc_done {
+            let referenced = collect_all_referenced_blobs_lower(&self.conn);
+            let remaining = gc_unreferenced_blobs_by_set(&self.data_dir, &referenced);
+            let _ = set_meta_u64(&self.conn, "blob_disk_bytes", remaining);
+            self.initial_blob_gc_done = true;
         }
     }
 
     fn touch_item(&mut self, id: u64, now_ms: u64) -> bool {
-        let Some(pos) = self.entries.iter().position(|e| e.id == id && !e.is_trashed()) else {
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?1 AND deleted_at_ms = 0)",
+                params![id as i64],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .unwrap_or(false);
+        if !exists {
             return false;
-        };
+        }
         let target_ms = if now_ms > 0 {
             now_ms
         } else {
-            monotonic_now_ms(&self.entries, now_epoch_ms())
+            monotonic_now_ms_db(&self.conn, now_epoch_ms())
         };
-        self.entries[pos].updated_ms = target_ms;
-        sort_entries(&mut self.entries);
-        let _ = self.persist();
-        true
+        if self
+            .conn
+            .execute(
+                "UPDATE entries SET updated_ms = ?1 WHERE id = ?2 AND deleted_at_ms = 0",
+                params![target_ms as i64, id as i64],
+            )
+            .is_ok()
+        {
+            self.pending_durable_sync = true;
+            true
+        } else {
+            false
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -685,7 +710,6 @@ impl StoreInner {
             return 0;
         }
 
-        // Text / Color / Files 强制按换行归一化后的纯内容计算指纹，彻底排除 HTML/RTF 路径差异导致的重复漏判
         let content_hash = if kind == ClipKind::Image {
             if !raw_hash.trim().is_empty() {
                 raw_hash.trim().to_ascii_lowercase()
@@ -704,30 +728,43 @@ impl StoreInner {
         } else {
             text.len() as u64
         };
-        let now = monotonic_now_ms(&self.entries, now_epoch_ms());
+        let now = monotonic_now_ms_db(&self.conn, now_epoch_ms());
+        let blobs_root = blobs_dir(&self.data_dir);
 
-        // 去重浮顶（第 1 层：全历史归一化内容指纹；第 2 层：短时间窗 650ms 上游清洗二段写回就地合并）
+        // 统计新入库条目带来的实际新增 Blob 字节数
+        let mut added_blob_bytes = 0u64;
+        for rel in [&image_rel_path, &html_rel_path, &rtf_rel_path] {
+            if !rel.is_empty() && !is_blob_still_referenced(&self.conn, rel) {
+                added_blob_bytes =
+                    added_blob_bytes.saturating_add(measure_blob_disk_bytes(&blobs_root, rel));
+            }
+        }
+
+        // 1. 去重浮顶（O(log N) 精确索引 + 650ms 上游清洗二段写回就地合并）
         if self.dedup_enabled {
-            let matched_idx = self
-                .entries
-                .iter()
-                .position(|e| {
-                    !e.is_trashed()
-                        && e.kind == kind
-                        && !e.content_hash.is_empty()
-                        && e.content_hash == content_hash
-                })
-                .or_else(|| {
-                    if kind != ClipKind::Text {
-                        return None;
-                    }
-                    let (idx, latest) = self
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| !e.is_trashed() && !e.pinned && e.kind == ClipKind::Text)
-                        .max_by_key(|(_, e)| (e.updated_ms, e.id))?;
-                    crate::dedup::should_coalesce_rapid_text_rewrite(
+            let dup_sql = format!(
+                "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+                 WHERE deleted_at_ms = 0 AND kind = ?1 AND content_hash = ?2 \
+                 LIMIT 1"
+            );
+            let mut matched = self
+                .conn
+                .query_row(&dup_sql, params![kind as u8 as i64, content_hash], row_to_full_entry)
+                .optional()
+                .ok()
+                .flatten();
+
+            if matched.is_none() && kind == ClipKind::Text {
+                let latest_sql = format!(
+                    "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+                     WHERE deleted_at_ms = 0 AND pinned = 0 AND kind = 0 \
+                     ORDER BY updated_ms DESC, id DESC LIMIT 1"
+                );
+                if let Ok(Some(latest)) = self
+                    .conn
+                    .query_row(&latest_sql, [], row_to_full_entry)
+                    .optional()
+                    && crate::dedup::should_coalesce_rapid_text_rewrite(
                         &latest.text,
                         &latest.source_app,
                         latest.updated_ms,
@@ -736,11 +773,13 @@ impl StoreInner {
                         source_app,
                         now,
                     )
-                    .then_some(idx)
-                });
-            if let Some(idx) = matched_idx {
-                let existing = &mut self.entries[idx];
-                let mut replaced_blob = false;
+                {
+                    matched = Some(latest);
+                }
+            }
+
+            if let Some(mut existing) = matched {
+                let mut replaced_blobs = Vec::new();
                 existing.updated_ms = now;
                 existing.copy_count = existing.copy_count.saturating_add(1);
                 if kind != ClipKind::Image {
@@ -760,21 +799,20 @@ impl StoreInner {
                     if !existing.image_rel_path.is_empty()
                         && existing.image_rel_path != image_rel_path
                     {
-                        replaced_blob = true;
+                        replaced_blobs.push(existing.image_rel_path.clone());
                     }
                     existing.image_rel_path = image_rel_path;
                 }
                 if !html_rel_path.is_empty() {
-                    if !existing.html_rel_path.is_empty()
-                        && existing.html_rel_path != html_rel_path
+                    if !existing.html_rel_path.is_empty() && existing.html_rel_path != html_rel_path
                     {
-                        replaced_blob = true;
+                        replaced_blobs.push(existing.html_rel_path.clone());
                     }
                     existing.html_rel_path = html_rel_path;
                 }
                 if !rtf_rel_path.is_empty() {
                     if !existing.rtf_rel_path.is_empty() && existing.rtf_rel_path != rtf_rel_path {
-                        replaced_blob = true;
+                        replaced_blobs.push(existing.rtf_rel_path.clone());
                     }
                     existing.rtf_rel_path = rtf_rel_path;
                 }
@@ -786,101 +824,100 @@ impl StoreInner {
                 }
                 existing.rebuild_derived_fields();
                 let id = existing.id;
-                if kind == ClipKind::Image && replace_same_group && !source_group_key.is_empty() {
-                    let before_len = self.entries.len();
-                    self.entries.retain(|e| {
-                        let drop_old = !e.is_trashed()
-                            && e.kind == ClipKind::Image
-                            && e.id != id
-                            && !e.pinned
-                            && e.source_group_key == source_group_key;
-                        if drop_old && entry_has_blob(e) {
-                            replaced_blob = true;
-                        }
-                        !drop_old
-                    });
-                    let _ = before_len;
+
+                let Ok(tx) = self.conn.transaction() else {
+                    return 0;
+                };
+                if insert_or_replace_entry_tx(&tx, &existing).is_err() {
+                    return 0;
                 }
-                sort_entries(&mut self.entries);
-                let _ = self.persist();
-                if replaced_blob {
-                    gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                if kind == ClipKind::Image && replace_same_group && !source_group_key.is_empty() {
+                    let dropped =
+                        delete_other_same_group_unpinned_tx(&tx, id, &source_group_key);
+                    replaced_blobs.extend(dropped);
+                }
+                if tx.commit().is_err() {
+                    return 0;
+                }
+                if added_blob_bytes > 0 {
+                    adjust_blob_disk_bytes(&self.conn, added_blob_bytes as i64);
+                }
+                self.pending_durable_sync = true;
+                if !replaced_blobs.is_empty() {
+                    self.cleanup_candidate_blobs(&replaced_blobs);
                 }
                 return id;
             }
         }
 
-        // 同底图原位覆盖策略（replace_base）：查找活跃同 source_group_key 最新图片条目并原地更新，
-        // 完整保留备注/分组/置顶状态，并清除其他同组未置顶旧重复条目，GC 自动回收旧图与缩略图。
+        // 2. 同底图原位覆盖策略（replace_base，O(log N) 索引命中）
         if kind == ClipKind::Image && replace_same_group && !source_group_key.is_empty() {
-            let master_idx = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    !e.is_trashed()
-                        && e.kind == ClipKind::Image
-                        && !e.source_group_key.is_empty()
-                        && e.source_group_key == source_group_key
-                })
-                .max_by_key(|(_, e)| (e.updated_ms, e.id))
-                .map(|(idx, _)| idx);
-
-            if let Some(idx) = master_idx {
-                let mut replaced_blob = false;
-                let master_id = {
-                    let master = &mut self.entries[idx];
-                    if !master.image_rel_path.is_empty() && master.image_rel_path != image_rel_path {
-                        replaced_blob = true;
-                    }
-                    master.image_rel_path = image_rel_path;
-                    master.image_width = image_width;
-                    master.image_height = image_height;
-                    master.byte_size = effective_bytes;
-                    master.content_hash = content_hash;
-                    master.updated_ms = now;
-                    master.copy_count = master.copy_count.saturating_add(1);
-                    master.text = if text.is_empty() {
-                        format!("Image {}x{}", image_width, image_height)
-                    } else {
-                        text
-                    };
-                    if !source_app.is_empty() {
-                        master.source_app = source_app.to_string();
-                    }
-                    master.source_group_key = source_group_key.clone();
-                    master.rebuild_derived_fields();
-                    master.id
+            let group_sql = format!(
+                "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+                 WHERE deleted_at_ms = 0 AND kind = 1 AND source_group_key = ?1 \
+                 ORDER BY updated_ms DESC, id DESC LIMIT 1"
+            );
+            if let Ok(Some(mut master)) = self
+                .conn
+                .query_row(&group_sql, params![source_group_key], row_to_full_entry)
+                .optional()
+            {
+                let mut replaced_blobs = Vec::new();
+                if !master.image_rel_path.is_empty() && master.image_rel_path != image_rel_path {
+                    replaced_blobs.push(master.image_rel_path.clone());
+                }
+                master.image_rel_path = image_rel_path;
+                master.image_width = image_width;
+                master.image_height = image_height;
+                master.byte_size = effective_bytes;
+                master.content_hash = content_hash;
+                master.updated_ms = now;
+                master.copy_count = master.copy_count.saturating_add(1);
+                master.text = if text.is_empty() {
+                    format!("Image {}x{}", image_width, image_height)
+                } else {
+                    text
                 };
+                if !source_app.is_empty() {
+                    master.source_app = source_app.to_string();
+                }
+                master.source_group_key = source_group_key.clone();
+                master.rebuild_derived_fields();
+                let master_id = master.id;
 
-                self.entries.retain(|e| {
-                    let drop_old = !e.is_trashed()
-                        && e.kind == ClipKind::Image
-                        && e.id != master_id
-                        && !e.pinned
-                        && e.source_group_key == source_group_key;
-                    if drop_old && entry_has_blob(e) {
-                        replaced_blob = true;
-                    }
-                    !drop_old
-                });
-
-                sort_entries(&mut self.entries);
-                let _ = self.persist();
-                if replaced_blob {
-                    gc_unreferenced_blobs(&self.data_dir, &self.entries);
+                let Ok(tx) = self.conn.transaction() else {
+                    return 0;
+                };
+                if insert_or_replace_entry_tx(&tx, &master).is_err() {
+                    return 0;
+                }
+                let dropped =
+                    delete_other_same_group_unpinned_tx(&tx, master_id, &source_group_key);
+                replaced_blobs.extend(dropped);
+                if tx.commit().is_err() {
+                    return 0;
+                }
+                if added_blob_bytes > 0 {
+                    adjust_blob_disk_bytes(&self.conn, added_blob_bytes as i64);
+                }
+                self.pending_durable_sync = true;
+                if !replaced_blobs.is_empty() {
+                    self.cleanup_candidate_blobs(&replaced_blobs);
                 }
                 return master_id;
             }
         }
 
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-
+        // 3. 新条目入库（单行 O(log N) WAL 事务 + FTS5 同步）
         if kind == ClipKind::Image && text.is_empty() {
             text = format!("Image {}x{}", image_width, image_height);
         }
-
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
+        };
+        let Ok(id) = alloc_next_id_tx(&tx) else {
+            return 0;
+        };
         let mut entry = ClipboardEntry {
             id,
             kind,
@@ -907,11 +944,15 @@ impl StoreInner {
             search_blob_lower: String::new(),
         };
         entry.rebuild_derived_fields();
-        self.entries.push(entry);
-        sort_entries(&mut self.entries);
+        if insert_or_replace_entry_tx(&tx, &entry).is_err() || tx.commit().is_err() {
+            return 0;
+        }
+        if added_blob_bytes > 0 {
+            adjust_blob_disk_bytes(&self.conn, added_blob_bytes as i64);
+        }
+        self.pending_durable_sync = true;
 
-        self.apply_retention(max_items, max_days, now);
-        let _ = self.persist();
+        let _ = self.apply_retention(max_items, max_days, now);
         id
     }
 
@@ -926,18 +967,31 @@ impl StoreInner {
         let mut candidates: Vec<String> = Vec::new();
         let mut seen_names: HashSet<String> = HashSet::new();
 
-        for e in &self.entries {
-            let matched = if from_trash {
-                e.is_trashed() && (target.is_empty() || target.contains(&e.id))
-            } else {
-                !e.is_trashed() && target.contains(&e.id) && !(skip_pinned && e.pinned)
-            };
-            if matched {
-                to_remove_ids.insert(e.id);
-                if e.kind == ClipKind::Image && !e.image_rel_path.is_empty() {
-                    let key = e.image_rel_path.to_ascii_lowercase();
-                    if seen_names.insert(key) {
-                        candidates.push(e.image_rel_path.clone());
+        let sql = if from_trash {
+            "SELECT id, pinned, image_rel_path FROM entries WHERE deleted_at_ms > 0 AND kind = 1 AND image_rel_path != ''"
+        } else {
+            "SELECT id, pinned, image_rel_path FROM entries WHERE deleted_at_ms = 0 AND kind = 1 AND image_rel_path != ''"
+        };
+
+        if let Ok(mut stmt) = self.conn.prepare(sql)
+            && let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u64,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+        {
+            for (id, pinned, img) in rows.flatten() {
+                let matched = if from_trash {
+                    target.is_empty() || target.contains(&id)
+                } else {
+                    target.contains(&id) && !(skip_pinned && pinned)
+                };
+                if matched {
+                    to_remove_ids.insert(id);
+                    if seen_names.insert(img.to_ascii_lowercase()) {
+                        candidates.push(img);
                     }
                 }
             }
@@ -947,15 +1001,16 @@ impl StoreInner {
             return "[]".to_string();
         }
 
-        // 若同一图像文件仍被本次未被删除的其他活跃条目引用，绝不误删其关联 Sidecar
         let mut still_active: HashSet<String> = HashSet::new();
-        for e in &self.entries {
-            if !e.is_trashed()
-                && !to_remove_ids.contains(&e.id)
-                && e.kind == ClipKind::Image
-                && !e.image_rel_path.is_empty()
-            {
-                still_active.insert(e.image_rel_path.to_ascii_lowercase());
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, image_rel_path FROM entries WHERE deleted_at_ms = 0 AND kind = 1 AND image_rel_path != ''",
+        ) && let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, String>(1)?))
+        }) {
+            for (id, img) in rows.flatten() {
+                if !to_remove_ids.contains(&id) {
+                    still_active.insert(img.to_ascii_lowercase());
+                }
             }
         }
 
@@ -980,14 +1035,16 @@ impl StoreInner {
         let mut seen_names: HashSet<String> = HashSet::new();
         let mut kept_active: HashSet<String> = HashSet::new();
 
-        for e in &self.entries {
-            if e.is_trashed() || e.kind != ClipKind::Image || e.image_rel_path.is_empty() {
-                continue;
-            }
-            if keep_pinned && e.pinned {
-                kept_active.insert(e.image_rel_path.to_ascii_lowercase());
-            } else if seen_names.insert(e.image_rel_path.to_ascii_lowercase()) {
-                candidates.push(e.image_rel_path.clone());
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT pinned, image_rel_path FROM entries WHERE deleted_at_ms = 0 AND kind = 1 AND image_rel_path != ''",
+        ) && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)))
+        {
+            for (pinned, img) in rows.flatten() {
+                if keep_pinned && pinned {
+                    kept_active.insert(img.to_ascii_lowercase());
+                } else if seen_names.insert(img.to_ascii_lowercase()) {
+                    candidates.push(img);
+                }
             }
         }
 
@@ -1016,108 +1073,375 @@ impl StoreInner {
         offset: usize,
         exclude_pinned: bool,
     ) -> String {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|s| s.to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let terms = parse_query_terms(query);
         let kind_filter = filter_kind.trim().to_ascii_lowercase();
         let group_filter = group_id.trim();
         let cap = if limit == 0 { 100 } else { limit.min(5000) };
         let should_exclude_pinned = exclude_pinned && kind_filter != "pinned";
 
-        let mut active_total = 0usize;
-        let mut total_matched = 0usize;
-        let mut total_pinned = 0usize;
+        let active_total: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries WHERE deleted_at_ms = 0", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            .max(0) as usize;
+        let total_pinned: usize = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE deleted_at_ms = 0 AND pinned = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize;
+        let trash_count = self.count_live_trash(now_epoch_ms() as i64);
+
+        let kind_sql = match kind_filter.as_str() {
+            "pinned" => " AND e.pinned = 1",
+            "text" => " AND (e.kind = 0 OR e.kind = 3)",
+            "image" => " AND e.kind = 1",
+            "files" | "file" => " AND e.kind = 2",
+            "color" => " AND e.kind = 3",
+            _ => "",
+        };
+
+        // 快路径：无搜索词 -> 100% SQLite 覆盖索引有序分页（100 万条毫秒级返回）
+        if terms.is_empty() {
+            let group_clause = if group_filter.is_empty() {
+                ""
+            } else {
+                " AND e.group_id = ?1"
+            };
+            let excl_clause = if should_exclude_pinned {
+                " AND e.pinned = 0"
+            } else {
+                ""
+            };
+
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM entries e WHERE e.deleted_at_ms = 0{kind_sql}{group_clause}{excl_clause}"
+            );
+            let total_matched: usize = if group_filter.is_empty() {
+                self.conn
+                    .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    .max(0) as usize
+            } else {
+                self.conn
+                    .query_row(&count_sql, params![group_filter], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    .max(0) as usize
+            };
+
+            let hidden_pinned: usize = if should_exclude_pinned {
+                let hp_sql = format!(
+                    "SELECT COUNT(*) FROM entries e WHERE e.deleted_at_ms = 0 AND e.pinned = 1{kind_sql}{group_clause}"
+                );
+                if group_filter.is_empty() {
+                    self.conn
+                        .query_row(&hp_sql, [], |r| r.get::<_, i64>(0))
+                        .unwrap_or(0)
+                        .max(0) as usize
+                } else {
+                    self.conn
+                        .query_row(&hp_sql, params![group_filter], |r| r.get::<_, i64>(0))
+                        .unwrap_or(0)
+                        .max(0) as usize
+                }
+            } else {
+                0
+            };
+
+            let items: Vec<ListEntrySummary> = if group_filter.is_empty() {
+                let page_sql = format!(
+                    "SELECT {ENTRY_LIST_COLUMNS} FROM entries e \
+                     WHERE e.deleted_at_ms = 0{kind_sql}{excl_clause} \
+                     ORDER BY e.pinned DESC, e.pin_order DESC, e.updated_ms DESC, e.id DESC \
+                     LIMIT ?1 OFFSET ?2"
+                );
+                self.conn
+                    .prepare(&page_sql)
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(params![cap as i64, offset as i64], row_to_list_summary)
+                            .ok()
+                            .map(|rows| rows.flatten().collect())
+                    })
+                    .unwrap_or_default()
+            } else {
+                let page_sql = format!(
+                    "SELECT {ENTRY_LIST_COLUMNS} FROM entries e \
+                     WHERE e.deleted_at_ms = 0{kind_sql} AND e.group_id = ?1{excl_clause} \
+                     ORDER BY e.pinned DESC, e.pin_order DESC, e.updated_ms DESC, e.id DESC \
+                     LIMIT ?2 OFFSET ?3"
+                );
+                self.conn
+                    .prepare(&page_sql)
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(
+                            params![group_filter, cap as i64, offset as i64],
+                            row_to_list_summary,
+                        )
+                        .ok()
+                        .map(|rows| rows.flatten().collect())
+                    })
+                    .unwrap_or_default()
+            };
+
+            return format_query_response_json(
+                active_total,
+                total_matched,
+                total_pinned,
+                hidden_pinned,
+                trash_count,
+                offset,
+                cap,
+                &items,
+            );
+        }
+
+        // 搜索路径：混合 FTS5 (Trigram + CJK 2-gram) 倒排索引召回 + 精确子串验证 + 备注命中提权
+        let accel = plan_search_acceleration(&terms);
+        let candidates: Vec<ClipboardEntry> = match accel {
+            SearchAcceleration::Indexed {
+                trigram_match,
+                cjk_bigram_match,
+            } => self.fetch_fts_search_candidates(
+                kind_sql,
+                group_filter,
+                trigram_match.as_deref(),
+                cjk_bigram_match.as_deref(),
+            ),
+            SearchAcceleration::LinearScan | SearchAcceleration::NoQuery => {
+                self.fetch_linear_search_candidates(kind_sql, group_filter)
+            }
+        };
+
         let mut hidden_pinned = 0usize;
         let mut note_hits: Vec<&ClipboardEntry> = Vec::new();
         let mut body_hits: Vec<&ClipboardEntry> = Vec::new();
-        for entry in &self.entries {
-            if entry.is_trashed() { continue; }
-            active_total += 1;
-            if entry.pinned { total_pinned += 1; }
-            if !matches_kind_filter(entry, &kind_filter) { continue; }
-            if !group_filter.is_empty() && entry.group_id != group_filter { continue; }
-            if !terms.is_empty() && !terms.iter().all(|term| entry.search_blob_lower.contains(term.as_str())) { continue; }
-            if should_exclude_pinned && entry.pinned { hidden_pinned += 1; continue; }
-            if !terms.is_empty() && !entry.note.is_empty() {
-                let nl = entry.note.to_lowercase();
-                if terms.iter().all(|t| nl.contains(t.as_str())) { note_hits.push(entry); total_matched += 1; continue; }
+        for entry in &candidates {
+            let Some(is_note_hit) = verify_entry_matches_terms(
+                &entry.note,
+                &entry.text,
+                &entry.source_app,
+                &entry.color_hex,
+                &terms,
+            ) else {
+                continue;
+            };
+            if should_exclude_pinned && entry.pinned {
+                hidden_pinned += 1;
+                continue;
             }
-            body_hits.push(entry);
-            total_matched += 1;
+            if is_note_hit {
+                note_hits.push(entry);
+            } else {
+                body_hits.push(entry);
+            }
         }
-        let matched: Vec<&ClipboardEntry> = note_hits.into_iter().chain(body_hits).skip(offset).take(cap).collect();
-        let trash_count = self.count_live_trash(now_epoch_ms() as i64);
 
-        let mut out = String::with_capacity(matched.len().saturating_mul(288) + 160);
-        out.push_str("{\"total\":");
-        out.push_str(&active_total.to_string());
-        out.push_str(",\"matched\":");
-        out.push_str(&total_matched.to_string());
-        out.push_str(",\"pinnedCount\":");
-        out.push_str(&total_pinned.to_string());
-        out.push_str(",\"hiddenPinnedCount\":");
-        out.push_str(&hidden_pinned.to_string());
-        out.push_str(",\"trashCount\":");
-        out.push_str(&trash_count.to_string());
-        out.push_str(",\"items\":[");
-        for (idx, item) in matched.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            append_list_item_json(item, &mut out);
+        let total_matched = note_hits.len() + body_hits.len();
+        let page_summaries: Vec<ListEntrySummary> = note_hits
+            .into_iter()
+            .chain(body_hits)
+            .skip(offset)
+            .take(cap)
+            .map(entry_to_list_summary)
+            .collect();
+
+        format_query_response_json(
+            active_total,
+            total_matched,
+            total_pinned,
+            hidden_pinned,
+            trash_count,
+            offset,
+            cap,
+            &page_summaries,
+        )
+    }
+
+    fn fetch_fts_search_candidates(
+        &self,
+        kind_sql: &str,
+        group_filter: &str,
+        trigram_match: Option<&str>,
+        cjk_bigram_match: Option<&str>,
+    ) -> Vec<ClipboardEntry> {
+        let mut joins = String::new();
+        let mut conds = String::from("WHERE e.deleted_at_ms = 0");
+        conds.push_str(kind_sql);
+        let mut bind_params: Vec<String> = Vec::new();
+
+        if let Some(tm) = trigram_match {
+            joins.push_str(" INNER JOIN entries_fts f ON f.rowid = e.id");
+            bind_params.push(tm.to_string());
+            conds.push_str(&format!(" AND entries_fts MATCH ?{}", bind_params.len()));
         }
-        out.push_str("]}");
-        out
+        if let Some(cm) = cjk_bigram_match {
+            joins.push_str(" INNER JOIN entries_fts_cjk fc ON fc.rowid = e.id");
+            bind_params.push(cm.to_string());
+            conds.push_str(&format!(" AND entries_fts_cjk MATCH ?{}", bind_params.len()));
+        }
+        if !group_filter.is_empty() {
+            bind_params.push(group_filter.to_string());
+            conds.push_str(&format!(" AND e.group_id = ?{}", bind_params.len()));
+        }
+
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries e{joins} {conds} \
+             ORDER BY e.pinned DESC, e.pin_order DESC, e.updated_ms DESC, e.id DESC"
+        );
+        let Ok(mut stmt) = self.conn.prepare(&sql) else {
+            return self.fetch_linear_search_candidates(kind_sql, group_filter);
+        };
+        let params_refs: Vec<&dyn rusqlite::ToSql> = bind_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
+        match stmt.query_map(params_refs.as_slice(), row_to_full_entry) {
+            Ok(rows) => rows.flatten().collect(),
+            Err(_) => self.fetch_linear_search_candidates(kind_sql, group_filter),
+        }
+    }
+
+    fn fetch_linear_search_candidates(
+        &self,
+        kind_sql: &str,
+        group_filter: &str,
+    ) -> Vec<ClipboardEntry> {
+        let group_clause = if group_filter.is_empty() {
+            ""
+        } else {
+            " AND e.group_id = ?1"
+        };
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries e \
+             WHERE e.deleted_at_ms = 0{kind_sql}{group_clause} \
+             ORDER BY e.pinned DESC, e.pin_order DESC, e.updated_ms DESC, e.id DESC"
+        );
+        let Ok(mut stmt) = self.conn.prepare(&sql) else {
+            return Vec::new();
+        };
+        let mapped = if group_filter.is_empty() {
+            stmt.query_map([], row_to_full_entry)
+        } else {
+            stmt.query_map(params![group_filter], row_to_full_entry)
+        };
+        mapped.map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
     pub fn get_item_json(&self, id: u64) -> Option<String> {
-        self.entries
-            .iter()
-            .find(|e| e.id == id)
+        let sql = format!("SELECT {ENTRY_FULL_COLUMNS} FROM entries WHERE id = ?1 LIMIT 1");
+        self.conn
+            .query_row(&sql, params![id as i64], row_to_full_entry)
+            .optional()
+            .ok()
+            .flatten()
             .map(|e| e.to_json(true))
     }
 
     pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
-        let pos = self.entries.iter().position(|e| e.id == id && !e.is_trashed())?;
-        let next_pinned = !self.entries[pos].pinned;
-        if next_pinned {
-            let next_order = crate::pin_order::next_top_pin_order(&self.entries);
-            self.entries[pos].pinned = true;
-            self.entries[pos].pin_order = next_order;
+        let current_pinned: i64 = self
+            .conn
+            .query_row(
+                "SELECT pinned FROM entries WHERE id = ?1 AND deleted_at_ms = 0",
+                params![id as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()??;
+        let next_pinned = current_pinned == 0;
+        let next_order = if next_pinned {
+            self.next_top_pin_order_db()
         } else {
-            self.entries[pos].pinned = false;
-            self.entries[pos].pin_order = 0;
-        }
-        sort_entries(&mut self.entries);
-        let _ = self.persist();
+            0
+        };
+        self.conn
+            .execute(
+                "UPDATE entries SET pinned = ?1, pin_order = ?2 WHERE id = ?3 AND deleted_at_ms = 0",
+                params![if next_pinned { 1i64 } else { 0i64 }, next_order, id as i64],
+            )
+            .ok()?;
+        self.pending_durable_sync = true;
         Some(next_pinned)
     }
 
     fn set_item_note(&mut self, id: u64, raw_note: &str) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.is_trashed()) else { return false; };
-        let norm = crate::model::normalize_note(raw_note);
-        if entry.note == norm { return true; }
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries WHERE id = ?1 AND deleted_at_ms = 0 LIMIT 1"
+        );
+        let Some(mut entry) = self
+            .conn
+            .query_row(&sql, params![id as i64], row_to_full_entry)
+            .optional()
+            .ok()
+            .flatten()
+        else {
+            return false;
+        };
+        let norm = normalize_note(raw_note);
+        if entry.note == norm {
+            return true;
+        }
         entry.note = norm;
         entry.rebuild_derived_fields();
-        let _ = self.persist();
+        let Ok(tx) = self.conn.transaction() else {
+            return false;
+        };
+        if insert_or_replace_entry_tx(&tx, &entry).is_err() || tx.commit().is_err() {
+            return false;
+        }
+        self.pending_durable_sync = true;
         true
     }
 
     fn set_note_by_content_hash(&mut self, content_hash: &str, raw_note: &str) -> u32 {
         let key = content_hash.trim();
-        if key.is_empty() { return 0; }
-        let norm = crate::model::normalize_note(raw_note);
+        if key.is_empty() {
+            return 0;
+        }
+        let norm = normalize_note(raw_note);
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+             WHERE deleted_at_ms = 0 AND lower(content_hash) = lower(?1)"
+        );
+        let matched: Vec<ClipboardEntry> = self
+            .conn
+            .prepare(&sql)
+            .ok()
+            .and_then(|mut s| {
+                s.query_map(params![key], row_to_full_entry)
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        if matched.is_empty() {
+            return 0;
+        }
+
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
+        };
         let mut updated = 0u32;
-        for entry in &mut self.entries {
-            if !entry.is_trashed() && entry.content_hash.eq_ignore_ascii_case(key) && entry.note != norm {
+        for mut entry in matched {
+            if entry.note != norm {
                 entry.note = norm.clone();
                 entry.rebuild_derived_fields();
-                updated += 1;
+                if insert_or_replace_entry_tx(&tx, &entry).is_ok() {
+                    updated += 1;
+                }
             }
         }
-        if updated > 0 { let _ = self.persist(); }
+        if tx.commit().is_err() {
+            return 0;
+        }
+        if updated > 0 {
+            self.pending_durable_sync = true;
+        }
         updated
     }
 
@@ -1131,12 +1455,19 @@ impl StoreInner {
             return false;
         }
 
-        let Some(target_idx) = self.entries.iter().position(|e| e.id == id && !e.is_trashed()) else {
+        let sql = format!(
+            "SELECT {ENTRY_FULL_COLUMNS} FROM entries WHERE id = ?1 AND deleted_at_ms = 0 LIMIT 1"
+        );
+        let Some(mut entry) = self
+            .conn
+            .query_row(&sql, params![id as i64], row_to_full_entry)
+            .optional()
+            .ok()
+            .flatten()
+        else {
             return false;
         };
-        if self.entries[target_idx].kind == ClipKind::Image
-            || self.entries[target_idx].kind == ClipKind::Files
-        {
+        if entry.kind == ClipKind::Image || entry.kind == ClipKind::Files {
             return false;
         }
 
@@ -1146,91 +1477,89 @@ impl StoreInner {
             (ClipKind::Text, String::new())
         };
         let new_hash = compute_text_content_hash(new_kind, &text);
-        let now = monotonic_now_ms(&self.entries, now_epoch_ms());
+        let now = monotonic_now_ms_db(&self.conn, now_epoch_ms());
 
-        let mut had_rich_blob = false;
-        {
-            let entry = &mut self.entries[target_idx];
-            entry.kind = new_kind;
-            entry.color_hex = new_color_hex;
-            if !entry.html_rel_path.is_empty() || !entry.rtf_rel_path.is_empty() {
-                had_rich_blob = true;
-                entry.html_rel_path.clear();
-                entry.rtf_rel_path.clear();
-            }
-            entry.content_hash = new_hash.clone();
-            entry.byte_size = text.len() as u64;
-            entry.text = text;
-            entry.updated_ms = now;
-            entry.rebuild_derived_fields();
+        let mut stale_blobs = Vec::new();
+        entry.kind = new_kind;
+        entry.color_hex = new_color_hex;
+        if !entry.html_rel_path.is_empty() {
+            stale_blobs.push(std::mem::take(&mut entry.html_rel_path));
         }
+        if !entry.rtf_rel_path.is_empty() {
+            stale_blobs.push(std::mem::take(&mut entry.rtf_rel_path));
+        }
+        entry.content_hash = new_hash.clone();
+        entry.byte_size = text.len() as u64;
+        entry.text = text;
+        entry.updated_ms = now;
 
-        // 若开启去重且编辑后内容与已有条目冲突，安全合重：保留置顶态、分组、累计复制次数并清理孤儿 blob
+        let Ok(tx) = self.conn.transaction() else {
+            return false;
+        };
+
         if self.dedup_enabled {
-            let mut merged_pinned = false;
-            let mut merged_pin_order = 0i64;
-            let mut merged_group = String::new();
-            let mut merged_copy_add = 0u32;
-            let mut merged_min_created = u64::MAX;
-            let mut conflict_ids: HashSet<u64> = HashSet::new();
+            let dup_sql = format!(
+                "SELECT {ENTRY_FULL_COLUMNS} FROM entries \
+                 WHERE deleted_at_ms = 0 AND id != ?1 AND kind = ?2 AND content_hash = ?3"
+            );
+            let conflicts: Vec<ClipboardEntry> = tx
+                .prepare(&dup_sql)
+                .ok()
+                .and_then(|mut s| {
+                    s.query_map(params![id as i64, new_kind as u8 as i64, new_hash], row_to_full_entry)
+                        .ok()
+                        .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
 
-            for other in &self.entries {
-                if !other.is_trashed() && other.id != id && other.kind == new_kind && other.content_hash == new_hash {
-                    conflict_ids.insert(other.id);
-                    if other.pinned {
-                        merged_pinned = true;
-                        merged_pin_order = merged_pin_order.max(other.pin_order);
-                    }
-                    if merged_group.is_empty() && !other.group_id.is_empty() {
-                        merged_group = other.group_id.clone();
-                    }
-                    merged_copy_add = merged_copy_add.saturating_add(other.copy_count.max(1));
-                    if other.created_ms > 0 && other.created_ms < merged_min_created {
-                        merged_min_created = other.created_ms;
-                    }
-                    if entry_has_blob(other) {
-                        had_rich_blob = true;
-                    }
+            for other in conflicts {
+                if other.pinned {
+                    entry.pinned = true;
+                    entry.pin_order = entry.pin_order.max(other.pin_order);
                 }
-            }
-
-            if !conflict_ids.is_empty() {
-                self.entries.retain(|e| !conflict_ids.contains(&e.id));
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
-                    if merged_pinned {
-                        entry.pinned = true;
-                        entry.pin_order = entry.pin_order.max(merged_pin_order);
-                    }
-                    if entry.group_id.is_empty() && !merged_group.is_empty() {
-                        entry.group_id = merged_group;
-                    }
-                    entry.copy_count = entry.copy_count.saturating_add(merged_copy_add);
-                    if merged_min_created < u64::MAX
-                        && (entry.created_ms == 0 || merged_min_created < entry.created_ms)
-                    {
-                        entry.created_ms = merged_min_created;
-                    }
-                    entry.rebuild_derived_fields();
+                if entry.group_id.is_empty() && !other.group_id.is_empty() {
+                    entry.group_id = other.group_id.clone();
                 }
+                entry.copy_count = entry.copy_count.saturating_add(other.copy_count.max(1));
+                if other.created_ms > 0
+                    && (entry.created_ms == 0 || other.created_ms < entry.created_ms)
+                {
+                    entry.created_ms = other.created_ms;
+                }
+                stale_blobs.extend(collect_entry_blobs(&other));
+                let _ = tx.execute("DELETE FROM entries WHERE id = ?1", params![other.id as i64]);
+                let _ = delete_entry_fts_tx(&tx, other.id);
             }
         }
 
-        sort_entries(&mut self.entries);
-        let _ = self.persist();
-        if had_rich_blob {
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
+        entry.rebuild_derived_fields();
+        if insert_or_replace_entry_tx(&tx, &entry).is_err() || tx.commit().is_err() {
+            return false;
+        }
+        self.pending_durable_sync = true;
+        if !stale_blobs.is_empty() {
+            self.cleanup_candidate_blobs(&stale_blobs);
         }
         true
     }
 
     pub fn list_groups_json(&self) -> String {
-        let mut out = String::with_capacity(self.groups.len().saturating_mul(96) + 32);
+        let groups = load_all_groups(&self.conn);
+        let mut out = String::with_capacity(groups.len().saturating_mul(96) + 32);
         out.push_str("{\"groups\":[");
-        for (idx, g) in self.groups.iter().enumerate() {
+        for (idx, g) in groups.iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
-            let count = self.entries.iter().filter(|e| !e.is_trashed() && e.group_id == g.id).count();
+            let count = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM entries WHERE deleted_at_ms = 0 AND group_id = ?1",
+                    params![g.id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as usize;
             out.push_str(&g.to_json(count));
         }
         out.push_str("]}");
@@ -1238,31 +1567,34 @@ impl StoreInner {
     }
 
     pub fn create_group(&mut self, raw_name: &str) -> Option<String> {
-        if self.groups.len() >= MAX_GROUPS {
+        let groups = load_all_groups(&self.conn);
+        if groups.len() >= MAX_GROUPS {
             return None;
         }
         let name = sanitize_group_name(raw_name);
         if name.is_empty() {
             return None;
         }
-        if self
-            .groups
-            .iter()
-            .any(|g| g.name.eq_ignore_ascii_case(&name))
-        {
+        if groups.iter().any(|g| g.name.eq_ignore_ascii_case(&name)) {
             return None;
         }
-        let gid = format!("grp_{}", self.next_group_id);
-        self.next_group_id = self.next_group_id.saturating_add(1);
+        let next_gid = get_meta_u64(&self.conn, "next_group_id", 1).max(1);
+        let gid = format!("grp_{}", next_gid);
+        let created_ms = now_epoch_ms();
+        self.conn
+            .execute(
+                "INSERT INTO groups (id, name, created_ms) VALUES (?1, ?2, ?3)",
+                params![gid, name, created_ms as i64],
+            )
+            .ok()?;
+        let _ = set_meta_u64(&self.conn, "next_group_id", next_gid.saturating_add(1));
+        self.pending_durable_sync = true;
         let group = ClipboardGroup {
             id: gid,
             name,
-            created_ms: now_epoch_ms(),
+            created_ms,
         };
-        let json = group.to_json(0);
-        self.groups.push(group);
-        let _ = self.persist();
-        Some(json)
+        Some(group.to_json(0))
     }
 
     pub fn rename_group(&mut self, group_id: &str, raw_new_name: &str) -> bool {
@@ -1270,37 +1602,49 @@ impl StoreInner {
         if group_id.is_empty() || new_name.is_empty() {
             return false;
         }
-        if self
-            .groups
+        let groups = load_all_groups(&self.conn);
+        if groups
             .iter()
             .any(|g| g.id != group_id && g.name.eq_ignore_ascii_case(&new_name))
         {
             return false;
         }
-        let Some(target) = self.groups.iter_mut().find(|g| g.id == group_id) else {
-            return false;
-        };
-        target.name = new_name;
-        let _ = self.persist();
-        true
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE groups SET name = ?1 WHERE id = ?2",
+                params![new_name, group_id],
+            )
+            .unwrap_or(0);
+        if affected > 0 {
+            self.pending_durable_sync = true;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn delete_group(&mut self, group_id: &str) -> bool {
         if group_id.is_empty() {
             return false;
         }
-        let before = self.groups.len();
-        self.groups.retain(|g| g.id != group_id);
-        if self.groups.len() == before {
+        let Ok(tx) = self.conn.transaction() else {
+            return false;
+        };
+        let affected = tx
+            .execute("DELETE FROM groups WHERE id = ?1", params![group_id])
+            .unwrap_or(0);
+        if affected == 0 {
             return false;
         }
-        // 安全解绑条目所属分组，绝不删除任何剪贴板历史条目
-        for e in &mut self.entries {
-            if e.group_id == group_id {
-                e.group_id.clear();
-            }
+        let _ = tx.execute(
+            "UPDATE entries SET group_id = '' WHERE group_id = ?1",
+            params![group_id],
+        );
+        if tx.commit().is_err() {
+            return false;
         }
-        let _ = self.persist();
+        self.pending_durable_sync = true;
         true
     }
 
@@ -1309,70 +1653,103 @@ impl StoreInner {
             return 0;
         }
         let trimmed = group_id.trim();
-        if !trimmed.is_empty() && !self.groups.iter().any(|g| g.id == trimmed) {
-            return 0;
-        }
-        let target: HashSet<u64> = ids.iter().copied().collect();
-        let mut updated = 0u32;
-        for e in &mut self.entries {
-            if !e.is_trashed() && target.contains(&e.id) && e.group_id != trimmed {
-                e.group_id = trimmed.to_string();
-                updated += 1;
+        if !trimmed.is_empty() {
+            let exists: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?1)",
+                    params![trimmed],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|v| v != 0)
+                .unwrap_or(false);
+            if !exists {
+                return 0;
             }
         }
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
+        };
+        let mut updated = 0u32;
+        for &id in ids {
+            let n = tx
+                .execute(
+                    "UPDATE entries SET group_id = ?1 WHERE id = ?2 AND deleted_at_ms = 0 AND group_id != ?1",
+                    params![trimmed, id as i64],
+                )
+                .unwrap_or(0);
+            updated += n as u32;
+        }
+        if tx.commit().is_err() {
+            return 0;
+        }
         if updated > 0 {
-            let _ = self.persist();
+            self.pending_durable_sync = true;
         }
         updated
     }
 
     pub fn prune(&mut self, max_items: u32, max_days: u32) -> u32 {
-        let removed = self.apply_retention(max_items, max_days, now_epoch_ms());
-        if removed > 0 {
-            let _ = self.persist();
-        }
-        removed
+        self.apply_retention(max_items, max_days, now_epoch_ms())
+    }
+
+    pub fn collect_expired_active_ids(&self, cutoff_ms: u64, max_batch: usize) -> Vec<u64> {
+        let cap = max_batch.clamp(1, 5000) as i64;
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id FROM entries \
+             WHERE deleted_at_ms = 0 AND updated_ms > 0 AND updated_ms < ?1 \
+             ORDER BY updated_ms ASC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![cutoff_ms as i64, cap], |r| {
+            Ok(r.get::<_, i64>(0)?.max(0) as u64)
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
     }
 
     pub fn stats_json(&self) -> String {
-        let mut active_total = 0usize;
-        let mut pinned_count = 0usize;
-        let mut image_count = 0usize;
-        let mut text_count = 0usize;
-        let mut files_count = 0usize;
-        let mut color_count = 0usize;
-        let mut total_bytes = 0u64;
+        let (active_total, pinned_count, text_count, image_count, files_count, color_count, total_bytes, image_bytes): (
+            u64, u64, u64, u64, u64, u64, u64, u64,
+        ) = self
+            .conn
+            .query_row(
+                "SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN pinned != 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 0 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 1 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 2 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN kind = 3 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(byte_size), 0),
+                    COALESCE(SUM(CASE WHEN kind = 1 THEN byte_size ELSE 0 END), 0)
+                 FROM entries WHERE deleted_at_ms = 0",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as u64,
+                        r.get::<_, i64>(1)?.max(0) as u64,
+                        r.get::<_, i64>(2)?.max(0) as u64,
+                        r.get::<_, i64>(3)?.max(0) as u64,
+                        r.get::<_, i64>(4)?.max(0) as u64,
+                        r.get::<_, i64>(5)?.max(0) as u64,
+                        r.get::<_, i64>(6)?.max(0) as u64,
+                        r.get::<_, i64>(7)?.max(0) as u64,
+                    ))
+                },
+            )
+            .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0));
 
-        for e in &self.entries {
-            if e.is_trashed() {
-                continue;
-            }
-            active_total += 1;
-            if e.pinned {
-                pinned_count += 1;
-            }
-            match e.kind {
-                ClipKind::Text => text_count += 1,
-                ClipKind::Image => image_count += 1,
-                ClipKind::Files => files_count += 1,
-                ClipKind::Color => color_count += 1,
-            }
-            total_bytes = total_bytes.saturating_add(e.byte_size);
-        }
+        let group_count: u64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM groups", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as u64;
         let trash_count = self.count_live_trash(now_epoch_ms() as i64);
+        let disk_bytes = estimate_total_disk_bytes(&self.conn, &self.data_dir);
 
-        let mut disk_bytes = fs::metadata(self.data_dir.join("history.t3k"))
-            .map(|m| m.len())
-            .unwrap_or(0);
-        if let Ok(rd) = fs::read_dir(blobs_dir(&self.data_dir)) {
-            for ent in rd.flatten() {
-                if let Ok(m) = ent.metadata() {
-                    disk_bytes = disk_bytes.saturating_add(m.len());
-                }
-            }
-        }
-
-        let mut out = String::with_capacity(320);
+        let mut out = String::with_capacity(360);
         out.push_str("{\"totalCount\":");
         out.push_str(&active_total.to_string());
         out.push_str(",\"pinnedCount\":");
@@ -1382,7 +1759,7 @@ impl StoreInner {
         out.push_str(",\"trashRetentionDays\":");
         out.push_str(&self.trash_retention_days.to_string());
         out.push_str(",\"groupCount\":");
-        out.push_str(&self.groups.len().to_string());
+        out.push_str(&group_count.to_string());
         out.push_str(",\"textCount\":");
         out.push_str(&text_count.to_string());
         out.push_str(",\"imageCount\":");
@@ -1395,784 +1772,413 @@ impl StoreInner {
         out.push_str(&total_bytes.to_string());
         out.push_str(",\"diskBytes\":");
         out.push_str(&disk_bytes.to_string());
+        out.push_str(",\"imageDiskBytes\":");
+        out.push_str(&image_bytes.to_string());
         out.push_str(",\"dataDir\":");
         push_json_str(&self.data_dir.to_string_lossy(), &mut out);
         out.push('}');
         out
     }
 
+    /// 3 维增量淘汰（均走局部索引 O(k log N)，置顶/分组/回收站项绝对豁免）：
+    ///   1. `max_days > 0`: 淘汰超期未置顶未归组记录；
+    ///   2. `max_items > 0`: 淘汰超出 `clamp(20, 1_000_000)` 的最旧普通记录（`max_items == 0` 表示无限制）；
+    ///   3. `image_storage_quota_mb > 0`: 图片总字节超出配额时按最旧 LRU 淘汰普通图片，防止无限历史撑爆磁盘。
     fn apply_retention(&mut self, max_items: u32, max_days: u32, now_ms: u64) -> u32 {
-        let before = self.entries.len();
-        let mut removed_had_blob = false;
+        let mut evicted_blobs = Vec::new();
+        let mut total_removed = 0u32;
 
-        // 1. 按保留天数淘汰非置顶过期活跃条目（置顶、收藏分组与回收站内条目绝不被主历史 prune 误删；超期活跃条目直接物理淘汰绝不进回收站）
+        // 1. 按保留天数淘汰
         if max_days > 0 {
             let cutoff_ms = now_ms.saturating_sub((max_days as u64).saturating_mul(86_400_000));
-            self.entries.retain(|e| {
-                if e.is_trashed() {
-                    return true;
-                }
-                let keep = e.pinned || !e.group_id.is_empty() || e.updated_ms >= cutoff_ms;
-                if !keep && entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                keep
-            });
-        }
-
-        // 2. 按最大条数上限淘汰最旧的普通未置顶未归组活跃条目（直接物理淘汰绝不进回收站）
-        const MIN_CLIPBOARD_MAX_ITEMS: usize = 20;
-        const MAX_CLIPBOARD_MAX_ITEMS: usize = 5000;
-        const DEFAULT_CLIPBOARD_MAX_ITEMS: usize = 5000;
-        let cap = if max_items == 0 {
-            DEFAULT_CLIPBOARD_MAX_ITEMS
-        } else {
-            (max_items as usize).clamp(MIN_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_MAX_ITEMS)
-        };
-        let mut transient_seen = 0usize;
-        self.entries.retain(|e| {
-            if e.is_trashed() || e.pinned || !e.group_id.is_empty() {
-                true
-            } else {
-                transient_seen += 1;
-                let keep = transient_seen <= cap;
-                if !keep && entry_has_blob(e) {
-                    removed_had_blob = true;
-                }
-                keep
+            let rows = self.fetch_fifo_rows(
+                "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                 WHERE deleted_at_ms = 0 AND pinned = 0 AND group_id = '' AND updated_ms < ?1",
+                params![cutoff_ms as i64],
+            );
+            if !rows.is_empty() {
+                let (n, blobs) = self.delete_rows_with_fts(rows);
+                total_removed += n;
+                evicted_blobs.extend(blobs);
             }
-        });
-
-        let removed = before.saturating_sub(self.entries.len()) as u32;
-        if removed > 0 && (removed_had_blob || !self.initial_blob_gc_done) {
-            gc_unreferenced_blobs(&self.data_dir, &self.entries);
-            self.initial_blob_gc_done = true;
         }
-        removed
-    }
 
-    /// 日常写入走 OS 页缓存原子写（保留 FNV-1a 校验与 .tmp/.bak 原子替换，消除每次复制触发硬件 FlushFileBuffers 阻塞 SSD 队列）
-    pub(crate) fn persist(&mut self) -> Result<(), String> {
-        let res = save_snapshot_with_sync(
-            &self.data_dir,
-            self.next_id,
-            self.next_group_id,
-            &self.groups,
-            &self.entries,
-            false,
-        );
-        if res.is_ok() {
+        // 2. 按最大条数上限淘汰（max_items == 0 表示无限制）
+        if max_items > 0 {
+            let cap = max_items.clamp(MIN_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_MAX_ITEMS) as i64;
+            let transient_count: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM entries WHERE deleted_at_ms = 0 AND pinned = 0 AND group_id = ''",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if transient_count > cap {
+                let excess = transient_count - cap;
+                let rows = self.fetch_fifo_rows(
+                    "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                     WHERE deleted_at_ms = 0 AND pinned = 0 AND group_id = '' \
+                     ORDER BY updated_ms ASC, id ASC LIMIT ?1",
+                    params![excess],
+                );
+                if !rows.is_empty() {
+                    let (n, blobs) = self.delete_rows_with_fts(rows);
+                    total_removed += n;
+                    evicted_blobs.extend(blobs);
+                }
+            }
+        }
+
+        // 3. 图片磁盘总容量配额 LRU 淘汰（image_storage_quota_mb == 0 表示不限制）
+        if self.image_storage_quota_mb > 0 {
+            let quota_bytes = (self.image_storage_quota_mb as u64).saturating_mul(1024 * 1024);
+            let current_img_bytes: u64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(SUM(byte_size), 0) FROM entries \
+                     WHERE deleted_at_ms = 0 AND kind = 1 AND pinned = 0 AND group_id = ''",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                .max(0) as u64;
+            if current_img_bytes > quota_bytes {
+                let mut excess_bytes = current_img_bytes - quota_bytes;
+                let mut to_evict: Vec<(u64, String, String, String)> = Vec::new();
+                if let Ok(mut stmt) = self.conn.prepare(
+                    "SELECT id, byte_size, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+                     WHERE deleted_at_ms = 0 AND kind = 1 AND pinned = 0 AND group_id = '' \
+                     ORDER BY updated_ms ASC, id ASC",
+                ) && let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?.max(0) as u64,
+                        r.get::<_, i64>(1)?.max(0) as u64,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                }) {
+                    for (id, sz, img, html, rtf) in rows.flatten() {
+                        to_evict.push((id, img, html, rtf));
+                        if sz >= excess_bytes {
+                            break;
+                        }
+                        excess_bytes -= sz;
+                    }
+                }
+                if !to_evict.is_empty() {
+                    let (n, blobs) = self.delete_rows_with_fts(to_evict);
+                    total_removed += n;
+                    evicted_blobs.extend(blobs);
+                }
+            }
+        }
+
+        if total_removed > 0 {
             self.pending_durable_sync = true;
+            self.cleanup_candidate_blobs(&evicted_blobs);
         }
-        res
+        total_removed
     }
 
-    /// 进程优雅退出时执行一次物理落盘 FlushFileBuffers，兼顾日常 0 卡顿与退出持久化零丢失
+    fn fetch_fifo_rows<P: rusqlite::Params>(
+        &self,
+        sql: &str,
+        params: P,
+    ) -> Vec<(u64, String, String, String)> {
+        let Ok(mut stmt) = self.conn.prepare(sql) else {
+            return Vec::new();
+        };
+        stmt.query_map(params, |r| {
+            Ok((
+                r.get::<_, i64>(0)?.max(0) as u64,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    fn delete_rows_with_fts(
+        &mut self,
+        rows: Vec<(u64, String, String, String)>,
+    ) -> (u32, Vec<String>) {
+        if rows.is_empty() {
+            return (0, Vec::new());
+        }
+        let Ok(tx) = self.conn.transaction() else {
+            return (0, Vec::new());
+        };
+        let mut removed = 0u32;
+        let mut blobs = Vec::new();
+        for (id, img, html, rtf) in rows {
+            if tx
+                .execute("DELETE FROM entries WHERE id = ?1", params![id as i64])
+                .unwrap_or(0)
+                > 0
+            {
+                let _ = delete_entry_fts_tx(&tx, id);
+                removed += 1;
+                if !img.is_empty() {
+                    blobs.push(img);
+                }
+                if !html.is_empty() {
+                    blobs.push(html);
+                }
+                if !rtf.is_empty() {
+                    blobs.push(rtf);
+                }
+            }
+        }
+        if tx.commit().is_err() {
+            return (0, Vec::new());
+        }
+        (removed, blobs)
+    }
+
+    /// 优雅退出时将 WAL 截断并刷入主库文件，兼顾日常 0 卡顿与退出持久化零残留。
     pub fn flush_durable(&mut self) {
         if !self.pending_durable_sync {
             return;
         }
-        if save_snapshot_with_sync(
-            &self.data_dir,
-            self.next_id,
-            self.next_group_id,
-            &self.groups,
-            &self.entries,
-            true,
-        )
-        .is_ok()
-        {
-            self.pending_durable_sync = false;
-        }
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        self.pending_durable_sync = false;
     }
 
-    /// 按类型与体积护栏导出剪贴板快照 JSON（严格 MECE 分类：Text/Color/Image/Files 互不串扰）
-    #[allow(clippy::too_many_arguments)]
-    pub fn export_filtered_json(
-        &self,
-        include_text: bool,
-        include_color: bool,
-        include_image: bool,
-        include_file: bool,
-        max_image_bytes: usize,
-        max_total_image_bytes: usize,
-        max_items: usize,
-    ) -> String {
-        let blobs = blobs_dir(&self.data_dir);
-        let item_cap = max_items.min(5000);
-
-        let mut text_count = 0usize;
-        let mut color_count = 0usize;
-        let mut image_count = 0usize;
-        let mut file_count = 0usize;
-        let mut skipped_images = 0usize;
-        let mut total_exported = 0usize;
-        let mut accumulated_image_bytes = 0usize;
-
-        let mut entries_json = String::with_capacity(item_cap.min(256).saturating_mul(256));
-        let mut first_entry = true;
-
-        for entry in &self.entries {
-            if entry.is_trashed() {
-                continue;
-            }
-            if total_exported >= item_cap {
-                break;
-            }
-            match entry.kind {
-                ClipKind::Text => {
-                    if !include_text {
-                        continue;
-                    }
-                    let html_b64 = read_optional_text_blob_base64(&blobs, &entry.html_rel_path);
-                    let rtf_b64 = read_optional_text_blob_base64(&blobs, &entry.rtf_rel_path);
-                    if !first_entry {
-                        entries_json.push(',');
-                    }
-                    first_entry = false;
-                    append_backup_entry_json(
-                        &mut entries_json,
-                        entry,
-                        None,
-                        None,
-                        html_b64.as_deref(),
-                        rtf_b64.as_deref(),
-                    );
-                    text_count += 1;
-                    total_exported += 1;
-                }
-                ClipKind::Color => {
-                    if !include_color {
-                        continue;
-                    }
-                    if !first_entry {
-                        entries_json.push(',');
-                    }
-                    first_entry = false;
-                    append_backup_entry_json(&mut entries_json, entry, None, None, None, None);
-                    color_count += 1;
-                    total_exported += 1;
-                }
-                ClipKind::Files => {
-                    if !include_file {
-                        continue;
-                    }
-                    // 文件类条目严格仅导出路径列表文本元数据，绝不读取任何实体磁盘文件
-                    if !first_entry {
-                        entries_json.push(',');
-                    }
-                    first_entry = false;
-                    append_backup_entry_json(&mut entries_json, entry, None, None, None, None);
-                    file_count += 1;
-                    total_exported += 1;
-                }
-                ClipKind::Image => {
-                    if !include_image {
-                        continue;
-                    }
-                    let safe_name = sanitize_blob_filename(&entry.image_rel_path);
-                    if safe_name.is_empty() || max_image_bytes == 0 || max_total_image_bytes == 0 {
-                        skipped_images += 1;
-                        continue;
-                    }
-                    let blob_path = blobs.join(&safe_name);
-                    let Ok(meta) = fs::metadata(&blob_path) else {
-                        skipped_images += 1;
-                        continue;
-                    };
-                    let fsz = meta.len() as usize;
-                    if fsz == 0
-                        || fsz > max_image_bytes
-                        || accumulated_image_bytes.saturating_add(fsz) > max_total_image_bytes
-                    {
-                        skipped_images += 1;
-                        continue;
-                    }
-                    let Ok(raw_bytes) = fs::read(&blob_path) else {
-                        skipped_images += 1;
-                        continue;
-                    };
-                    if raw_bytes.is_empty()
-                        || raw_bytes.len() > max_image_bytes
-                        || accumulated_image_bytes.saturating_add(raw_bytes.len())
-                            > max_total_image_bytes
-                    {
-                        skipped_images += 1;
-                        continue;
-                    }
-                    let ext = extract_safe_image_ext_from_filename(&safe_name);
-                    let b64 = base64_encode(&raw_bytes);
-                    accumulated_image_bytes = accumulated_image_bytes.saturating_add(raw_bytes.len());
-                    if !first_entry {
-                        entries_json.push(',');
-                    }
-                    first_entry = false;
-                    append_backup_entry_json(
-                        &mut entries_json,
-                        entry,
-                        Some(ext),
-                        Some(&b64),
-                        None,
-                        None,
-                    );
-                    image_count += 1;
-                    total_exported += 1;
-                }
-            }
-        }
-
-        let mut out = String::with_capacity(entries_json.len() + self.groups.len() * 80 + 192);
-        out.push_str("{\"version\":1,\"groups\":[");
-        for (idx, g) in self.groups.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push_str("{\"id\":");
-            push_json_str(&g.id, &mut out);
-            out.push_str(",\"name\":");
-            push_json_str(&g.name, &mut out);
-            out.push_str(",\"createdAt\":");
-            out.push_str(&g.created_ms.to_string());
-            out.push('}');
-        }
-        out.push_str("],\"counts\":{\"text\":");
-        out.push_str(&text_count.to_string());
-        out.push_str(",\"color\":");
-        out.push_str(&color_count.to_string());
-        out.push_str(",\"image\":");
-        out.push_str(&image_count.to_string());
-        out.push_str(",\"file\":");
-        out.push_str(&file_count.to_string());
-        out.push_str(",\"skippedImages\":");
-        out.push_str(&skipped_images.to_string());
-        out.push_str("},\"entries\":[");
-        out.push_str(&entries_json);
-        out.push_str("]}");
-        out
-    }
-
-    /// 按类型过滤并以幂等去重方式合并导入剪贴板快照（自动重建分组映射、严格拦截路径穿越、完成后刷盘）
-    pub fn import_filtered_json(
-        &mut self,
-        payload_json: &str,
-        include_text: bool,
-        include_color: bool,
-        include_image: bool,
-        include_file: bool,
-    ) -> Result<usize, String> {
-        const MAX_IMPORT_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-        const MAX_IMPORT_ENTRIES: usize = 5000;
-
-        let root = parse_json(payload_json)?;
-        if root.as_object().is_none() {
-            return Err("invalid_clipboard_backup_root".to_string());
-        }
-        let Some(entries_val) = root.get("entries").and_then(|v| v.as_array()) else {
-            return Err("missing_clipboard_entries".to_string());
+    #[cfg(test)]
+    fn bulk_insert_text_for_bench(&mut self, items: &[(String, String, u64)]) -> usize {
+        let Ok(tx) = self.conn.transaction() else {
+            return 0;
         };
-
-        let mut changed = false;
-        let mut group_id_map: HashMap<String, String> = HashMap::new();
-
-        // 1. 重建收藏分组并建立旧 ID -> 本机 ID 映射（按分组名不区分大小写幂等复用）
-        if let Some(groups_arr) = root.get("groups").and_then(|v| v.as_array()) {
-            for g in groups_arr {
-                let Some(old_id) = g.get("id").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let Some(raw_name) = g.get("name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                let old_id_clean = old_id.trim();
-                let name = sanitize_group_name(raw_name);
-                if old_id_clean.is_empty() || name.is_empty() {
-                    continue;
-                }
-                if let Some(existing) = self
-                    .groups
-                    .iter()
-                    .find(|cur| cur.name.eq_ignore_ascii_case(&name))
-                {
-                    group_id_map.insert(old_id_clean.to_string(), existing.id.clone());
-                    continue;
-                }
-                if self.groups.len() >= MAX_GROUPS {
-                    continue;
-                }
-                let new_gid = format!("grp_{}", self.next_group_id);
-                self.next_group_id = self.next_group_id.saturating_add(1);
-                let created_ms = g
-                    .get("createdAt")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or_else(now_epoch_ms);
-                self.groups.push(ClipboardGroup {
-                    id: new_gid.clone(),
-                    name,
-                    created_ms,
-                });
-                group_id_map.insert(old_id_clean.to_string(), new_gid);
-                changed = true;
+        let mut inserted = 0usize;
+        for (text, app, ts) in items {
+            let Ok(id) = alloc_next_id_tx(&tx) else {
+                break;
+            };
+            let hash = compute_text_content_hash(ClipKind::Text, text);
+            let mut entry = ClipboardEntry {
+                id,
+                kind: ClipKind::Text,
+                text: text.clone(),
+                preview: String::new(),
+                image_rel_path: String::new(),
+                image_width: 0,
+                image_height: 0,
+                content_hash: hash,
+                source_app: app.clone(),
+                color_hex: String::new(),
+                byte_size: text.len() as u64,
+                created_ms: *ts,
+                updated_ms: *ts,
+                pinned: false,
+                pin_order: 0,
+                copy_count: 1,
+                group_id: String::new(),
+                html_rel_path: String::new(),
+                rtf_rel_path: String::new(),
+                note: String::new(),
+                deleted_at_ms: 0,
+                source_group_key: String::new(),
+                search_blob_lower: String::new(),
+            };
+            entry.rebuild_derived_fields();
+            if insert_or_replace_entry_tx(&tx, &entry).is_ok() {
+                inserted += 1;
             }
         }
+        if tx.commit().is_ok() {
+            self.pending_durable_sync = true;
+            inserted
+        } else {
+            0
+        }
+    }
+}
 
-        let blobs = blobs_dir(&self.data_dir);
-        let _ = fs::create_dir_all(&blobs);
-
-        let mut imported_count = 0usize;
-        let now_fallback = now_epoch_ms();
-
-        for item in entries_val.iter().take(MAX_IMPORT_ENTRIES) {
-            let Some(kind_str) = item.get("kind").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(kind) = ClipKind::from_str_loose(kind_str) else {
-                continue;
-            };
-
-            let allowed = match kind {
-                ClipKind::Text => include_text,
-                ClipKind::Color => include_color,
-                ClipKind::Image => include_image,
-                ClipKind::Files => include_file,
-            };
-            if !allowed {
-                continue;
+fn delete_other_same_group_unpinned_tx(
+    tx: &rusqlite::Transaction<'_>,
+    keep_id: u64,
+    source_group_key: &str,
+) -> Vec<String> {
+    let mut dropped = Vec::new();
+    let mut ids = Vec::new();
+    if let Ok(mut stmt) = tx.prepare(
+        "SELECT id, image_rel_path, html_rel_path, rtf_rel_path FROM entries \
+         WHERE deleted_at_ms = 0 AND kind = 1 AND id != ?1 AND pinned = 0 AND source_group_key = ?2",
+    ) && let Ok(rows) = stmt.query_map(params![keep_id as i64, source_group_key], |r| {
+        Ok((
+            r.get::<_, i64>(0)?.max(0) as u64,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    }) {
+        for (id, img, html, rtf) in rows.flatten() {
+            ids.push(id);
+            if !img.is_empty() {
+                dropped.push(img);
             }
-
-            let raw_group_id = item
-                .get("groupId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let resolved_group_id = if raw_group_id.is_empty() {
-                String::new()
-            } else if let Some(mapped) = group_id_map.get(raw_group_id) {
-                mapped.clone()
-            } else if self.groups.iter().any(|g| g.id == raw_group_id) {
-                raw_group_id.to_string()
-            } else {
-                String::new()
-            };
-
-            let pinned = item.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
-            let pin_order = if pinned {
-                item.get("pinOrder").and_then(|v| v.as_i64()).unwrap_or(0)
-            } else {
-                0
-            };
-            let copy_count = item
-                .get("copyCount")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1)
-                .clamp(1, u32::MAX as u64) as u32;
-            let source_app = item
-                .get("sourceApp")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let created_ms = item
-                .get("createdAt")
-                .and_then(|v| v.as_u64())
-                .filter(|&v| v > 0)
-                .unwrap_or(now_fallback);
-            let updated_ms = item
-                .get("updatedAt")
-                .and_then(|v| v.as_u64())
-                .filter(|&v| v > 0)
-                .unwrap_or(created_ms);
-
-            match kind {
-                ClipKind::Image => {
-                    // 严格路径穿越防御：拒绝任何包含路径分隔符/.. 或非白名单扩展名的恶意图片元数据
-                    if let Some(raw_img_file) = item.get("imageFile").and_then(|v| v.as_str())
-                        && has_path_traversal_or_invalid_blob_name(raw_img_file) {
-                            continue;
-                        }
-                    let raw_ext = item
-                        .get("imageExt")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("png");
-                    let Some(safe_ext) = sanitize_image_ext(raw_ext) else {
-                        continue;
-                    };
-                    let Some(img_b64) = item.get("imageBase64").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let Ok(img_bytes) = base64_decode(img_b64, MAX_IMPORT_IMAGE_BYTES) else {
-                        continue;
-                    };
-                    if img_bytes.is_empty() {
-                        continue;
-                    }
-
-                    let blob_hash = fnv1a_128_hex(&img_bytes);
-                    let raw_hash = item
-                        .get("contentHash")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
-                    let content_hash = if !raw_hash.is_empty() && raw_hash.len() <= 128 {
-                        raw_hash
-                    } else {
-                        blob_hash.clone()
-                    };
-
-                    let image_width = item
-                        .get("imageWidth")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
-                        .min(u32::MAX as u64) as u32;
-                    let image_height = item
-                        .get("imageHeight")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0)
-                        .min(u32::MAX as u64) as u32;
-
-                    if let Some(existing) = self.entries.iter_mut().find(|e| {
-                        !e.is_trashed()
-                            && e.kind == ClipKind::Image
-                            && !e.content_hash.is_empty()
-                            && e.content_hash == content_hash
-                    }) {
-                        if pinned && !existing.pinned {
-                            existing.pinned = true;
-                            existing.pin_order = existing.pin_order.max(pin_order);
-                            changed = true;
-                        }
-                        if existing.group_id.is_empty() && !resolved_group_id.is_empty() {
-                            existing.group_id = resolved_group_id;
-                            changed = true;
-                        }
-                        if created_ms < existing.created_ms || existing.created_ms == 0 {
-                            existing.created_ms = created_ms;
-                            changed = true;
-                        }
-                        if updated_ms > existing.updated_ms {
-                            existing.updated_ms = updated_ms;
-                            changed = true;
-                        }
-                        // 若本机缺失图片文件，则原地补全
-                        if !existing.image_rel_path.is_empty() {
-                            let safe_existing = sanitize_blob_filename(&existing.image_rel_path);
-                            if !safe_existing.is_empty() && !blobs.join(&safe_existing).is_file() {
-                                let _ = write_safe_blob(&blobs, &safe_existing, &img_bytes);
-                            }
-                        }
-                        continue;
-                    }
-
-                    let safe_file = format!("img_imp_{}.{}", &blob_hash[..16], safe_ext);
-                    if write_safe_blob(&blobs, &safe_file, &img_bytes).is_err() {
-                        continue;
-                    }
-
-                    let mut text = item
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if text.is_empty() {
-                        text = format!("Image {}x{}", image_width, image_height);
-                    }
-                    let id = self.next_id;
-                    self.next_id = self.next_id.saturating_add(1);
-                    let mut entry = ClipboardEntry {
-                        id,
-                        kind: ClipKind::Image,
-                        text,
-                        preview: String::new(),
-                        image_rel_path: safe_file,
-                        image_width,
-                        image_height,
-                        content_hash,
-                        source_app,
-                        color_hex: String::new(),
-                        byte_size: img_bytes.len() as u64,
-                        created_ms,
-                        updated_ms,
-                        pinned,
-                        pin_order,
-                        copy_count,
-                        group_id: resolved_group_id,
-                        html_rel_path: String::new(),
-                        rtf_rel_path: String::new(),
-                        note: crate::model::normalize_note(item.get("note").and_then(|v| v.as_str()).unwrap_or("")),
-                        deleted_at_ms: 0,
-                        source_group_key: String::new(),
-                        search_blob_lower: String::new(),
-                    };
-                    entry.rebuild_derived_fields();
-                    self.entries.push(entry);
-                    imported_count += 1;
-                    changed = true;
-                }
-                ClipKind::Text | ClipKind::Color | ClipKind::Files => {
-                    let Some(raw_text) = item.get("text").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    let text = if raw_text.len() > MAX_TEXT_BYTES {
-                        truncate_utf8_bytes(raw_text, MAX_TEXT_BYTES)
-                    } else {
-                        raw_text.to_string()
-                    };
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    let color_hex = if kind == ClipKind::Color {
-                        let raw_hex = item
-                            .get("colorHex")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        if !raw_hex.is_empty() {
-                            detect_color_hex(raw_hex).unwrap_or_else(|| raw_hex.to_string())
-                        } else {
-                            detect_color_hex(&text).unwrap_or_else(|| text.trim().to_string())
-                        }
-                    } else {
-                        String::new()
-                    };
-
-                    let content_hash = compute_text_content_hash(kind, &text);
-                    if let Some(existing) = self.entries.iter_mut().find(|e| {
-                        !e.is_trashed()
-                            && e.kind == kind
-                            && !e.content_hash.is_empty()
-                            && e.content_hash == content_hash
-                    }) {
-                        if pinned && !existing.pinned {
-                            existing.pinned = true;
-                            existing.pin_order = existing.pin_order.max(pin_order);
-                            changed = true;
-                        }
-                        if existing.group_id.is_empty() && !resolved_group_id.is_empty() {
-                            existing.group_id = resolved_group_id;
-                            changed = true;
-                        }
-                        if created_ms < existing.created_ms || existing.created_ms == 0 {
-                            existing.created_ms = created_ms;
-                            changed = true;
-                        }
-                        if updated_ms > existing.updated_ms {
-                            existing.updated_ms = updated_ms;
-                            changed = true;
-                        }
-                        if existing.source_app.is_empty() && !source_app.is_empty() {
-                            existing.source_app = source_app;
-                            changed = true;
-                        }
-                        existing.rebuild_derived_fields();
-                        continue;
-                    }
-
-                    let mut html_rel_path = String::new();
-                    let mut rtf_rel_path = String::new();
-                    if kind == ClipKind::Text {
-                        if let Some(html_b64) = item.get("htmlBase64").and_then(|v| v.as_str())
-                            && let Ok(bytes) = base64_decode(html_b64, MAX_TEXT_BYTES)
-                                && !bytes.is_empty() {
-                                    let h = fnv1a_128_hex(&bytes);
-                                    let fname = format!("h_imp_{}.html", &h[..16]);
-                                    if write_safe_blob(&blobs, &fname, &bytes).is_ok() {
-                                        html_rel_path = fname;
-                                    }
-                                }
-                        if let Some(rtf_b64) = item.get("rtfBase64").and_then(|v| v.as_str())
-                            && let Ok(bytes) = base64_decode(rtf_b64, MAX_TEXT_BYTES)
-                                && !bytes.is_empty() {
-                                    let h = fnv1a_128_hex(&bytes);
-                                    let fname = format!("r_imp_{}.rtf", &h[..16]);
-                                    if write_safe_blob(&blobs, &fname, &bytes).is_ok() {
-                                        rtf_rel_path = fname;
-                                    }
-                                }
-                    }
-
-                    let byte_size = text.len() as u64;
-                    let id = self.next_id;
-                    self.next_id = self.next_id.saturating_add(1);
-                    let mut entry = ClipboardEntry {
-                        id,
-                        kind,
-                        text,
-                        preview: String::new(),
-                        image_rel_path: String::new(),
-                        image_width: 0,
-                        image_height: 0,
-                        content_hash,
-                        source_app,
-                        color_hex,
-                        byte_size,
-                        created_ms,
-                        updated_ms,
-                        pinned,
-                        pin_order,
-                        copy_count,
-                        group_id: resolved_group_id,
-                        html_rel_path, rtf_rel_path,
-                        note: crate::model::normalize_note(item.get("note").and_then(|v| v.as_str()).unwrap_or("")),
-                        deleted_at_ms: 0,
-                        source_group_key: String::new(),
-                        search_blob_lower: String::new(),
-                    };
-                    entry.rebuild_derived_fields();
-                    self.entries.push(entry);
-                    imported_count += 1;
-                    changed = true;
-                }
+            if !html.is_empty() {
+                dropped.push(html);
+            }
+            if !rtf.is_empty() {
+                dropped.push(rtf);
             }
         }
-
-        if changed {
-            sort_entries(&mut self.entries);
-            self.persist()?;
-            self.flush_durable();
-        }
-        Ok(imported_count)
     }
+    for id in ids {
+        let _ = tx.execute("DELETE FROM entries WHERE id = ?1", params![id as i64]);
+        let _ = delete_entry_fts_tx(tx, id);
+    }
+    dropped
 }
 
-fn read_optional_text_blob_base64(blobs_dir: &std::path::Path, rel_name: &str) -> Option<String> {
-    let safe = sanitize_blob_filename(rel_name);
-    if safe.is_empty() {
-        return None;
+pub(crate) fn collect_entry_blobs(entry: &ClipboardEntry) -> Vec<String> {
+    let mut out = Vec::new();
+    if !entry.image_rel_path.is_empty() {
+        out.push(entry.image_rel_path.clone());
     }
-    let path = blobs_dir.join(&safe);
-    let meta = fs::metadata(&path).ok()?;
-    if meta.len() == 0 || meta.len() as usize > MAX_TEXT_BYTES {
-        return None;
+    if !entry.html_rel_path.is_empty() {
+        out.push(entry.html_rel_path.clone());
     }
-    let bytes = fs::read(&path).ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
-        return None;
+    if !entry.rtf_rel_path.is_empty() {
+        out.push(entry.rtf_rel_path.clone());
     }
-    Some(base64_encode(&bytes))
+    out
 }
 
-fn write_safe_blob(blobs_dir: &std::path::Path, safe_file_name: &str, bytes: &[u8]) -> Result<(), String> {
-    if has_path_traversal_or_invalid_blob_name(safe_file_name) || safe_file_name.is_empty() {
-        return Err("invalid_blob_filename".to_string());
-    }
-    let dest = blobs_dir.join(safe_file_name);
-    if dest.parent() != Some(blobs_dir) {
-        return Err("blob_path_escape".to_string());
-    }
-    fs::write(&dest, bytes).map_err(|e| format!("write_blob_failed: {}", e))
-}
-
-fn append_backup_entry_json(
-    out: &mut String,
-    entry: &ClipboardEntry,
-    image_ext: Option<&str>,
-    image_b64: Option<&str>,
-    html_b64: Option<&str>,
-    rtf_b64: Option<&str>,
-) {
-    out.push_str("{\"kind\":");
-    push_json_str(entry.kind.as_str(), out);
-    out.push_str(",\"text\":");
-    push_json_str(&entry.text, out);
-    out.push_str(",\"colorHex\":");
-    push_json_str(&entry.color_hex, out);
-    out.push_str(",\"sourceApp\":");
-    push_json_str(&entry.source_app, out);
-    out.push_str(",\"contentHash\":");
-    push_json_str(&entry.content_hash, out);
-    out.push_str(",\"byteSize\":");
-    out.push_str(&entry.byte_size.to_string());
-    out.push_str(",\"createdAt\":");
-    out.push_str(&entry.created_ms.to_string());
-    out.push_str(",\"updatedAt\":");
-    out.push_str(&entry.updated_ms.to_string());
-    out.push_str(",\"pinned\":");
-    out.push_str(if entry.pinned { "true" } else { "false" });
-    out.push_str(",\"pinOrder\":");
-    out.push_str(&entry.pin_order.to_string());
-    out.push_str(",\"copyCount\":");
-    out.push_str(&entry.copy_count.to_string());
-    out.push_str(",\"groupId\":");
-    push_json_str(&entry.group_id, out);
-    if let (Some(ext), Some(b64)) = (image_ext, image_b64) {
-        out.push_str(",\"imageWidth\":");
-        out.push_str(&entry.image_width.to_string());
-        out.push_str(",\"imageHeight\":");
-        out.push_str(&entry.image_height.to_string());
-        out.push_str(",\"imageExt\":");
-        push_json_str(ext, out);
-        out.push_str(",\"imageBase64\":");
-        push_json_str(b64, out);
-    }
-    if let Some(hb) = html_b64 {
-        out.push_str(",\"htmlBase64\":");
-        push_json_str(hb, out);
-    }
-    if let Some(rb) = rtf_b64 {
-        out.push_str(",\"rtfBase64\":");
-        push_json_str(rb, out);
-    }
-    out.push('}');
-}
-
-/// 列表快照起拖保真内联上限：常规文本/长 URL/多文件路径直接随列表下发，杜绝起拖命中 320 字截断预览
-/// （保持 `query_json` 省略 `htmlFile` 契约，富文本哈希文件名由宿主桥接与起拖快查按需注入）
+/// 列表快照起拖保真内联上限（与旧版严格保持一致）
 const LIST_INLINE_TEXT_MAX_BYTES: usize = 16 * 1024;
 const LIST_INLINE_FILES_MAX_BYTES: usize = 64 * 1024;
 
-fn append_list_item_json(item: &ClipboardEntry, out: &mut String) {
-    let base = item.to_json(false);
-    let inline_text = match item.kind {
-        ClipKind::Files => !item.text.is_empty() && item.text.len() <= LIST_INLINE_FILES_MAX_BYTES,
-        ClipKind::Text | ClipKind::Color => {
-            !item.text.is_empty() && item.text.len() <= LIST_INLINE_TEXT_MAX_BYTES
+fn entry_to_list_summary(entry: &ClipboardEntry) -> ListEntrySummary {
+    let inline_text = match entry.kind {
+        ClipKind::Files if entry.text.len() <= LIST_INLINE_FILES_MAX_BYTES => entry.text.clone(),
+        ClipKind::Text | ClipKind::Color if entry.text.len() <= LIST_INLINE_TEXT_MAX_BYTES => {
+            entry.text.clone()
         }
-        ClipKind::Image => false,
+        _ => String::new(),
     };
-    if !inline_text || !base.ends_with('}') {
-        out.push_str(&base);
-        return;
+    let (char_count, line_count) = crate::db::compute_text_char_and_line_counts(&entry.text);
+    ListEntrySummary {
+        id: entry.id,
+        kind: entry.kind,
+        inline_text,
+        preview: entry.preview.clone(),
+        image_rel_path: entry.image_rel_path.clone(),
+        image_width: entry.image_width,
+        image_height: entry.image_height,
+        source_app: entry.source_app.clone(),
+        color_hex: entry.color_hex.clone(),
+        byte_size: entry.byte_size,
+        created_ms: entry.created_ms,
+        updated_ms: entry.updated_ms,
+        pinned: entry.pinned,
+        pin_order: entry.pin_order,
+        copy_count: entry.copy_count,
+        group_id: entry.group_id.clone(),
+        has_rich_text: entry.has_rich_text(),
+        note: entry.note.clone(),
+        deleted_at_ms: entry.deleted_at_ms,
+        source_group_key: entry.source_group_key.clone(),
+        char_count,
+        line_count,
     }
-    out.push_str(&base[..base.len() - 1]);
-    out.push_str(",\"text\":");
-    push_json_str(&item.text, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_query_response_json(
+    active_total: usize,
+    total_matched: usize,
+    total_pinned: usize,
+    hidden_pinned: usize,
+    trash_count: usize,
+    offset: usize,
+    limit: usize,
+    items: &[ListEntrySummary],
+) -> String {
+    let mut out = String::with_capacity(items.len().saturating_mul(288) + 192);
+    out.push_str("{\"total\":");
+    out.push_str(&active_total.to_string());
+    out.push_str(",\"matched\":");
+    out.push_str(&total_matched.to_string());
+    out.push_str(",\"pinnedCount\":");
+    out.push_str(&total_pinned.to_string());
+    out.push_str(",\"hiddenPinnedCount\":");
+    out.push_str(&hidden_pinned.to_string());
+    out.push_str(",\"trashCount\":");
+    out.push_str(&trash_count.to_string());
+    out.push_str(",\"offset\":");
+    out.push_str(&offset.to_string());
+    out.push_str(",\"limit\":");
+    out.push_str(&limit.to_string());
+    out.push_str(",\"items\":[");
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        append_list_summary_json(item, &mut out);
+    }
+    out.push_str("]}");
+    out
+}
+
+fn append_list_summary_json(item: &ListEntrySummary, out: &mut String) {
+    out.push_str("{\"id\":");
+    out.push_str(&item.id.to_string());
+    out.push_str(",\"kind\":");
+    push_json_str(item.kind.as_str(), out);
+    out.push_str(",\"preview\":");
+    push_json_str(&item.preview, out);
+    out.push_str(",\"hasRichText\":");
+    out.push_str(if item.has_rich_text { "true" } else { "false" });
+    out.push_str(",\"groupId\":");
+    push_json_str(&item.group_id, out);
+    out.push_str(",\"note\":");
+    push_json_str(&item.note, out);
+    out.push_str(",\"charCount\":");
+    out.push_str(&item.char_count.to_string());
+    out.push_str(",\"lineCount\":");
+    out.push_str(&item.line_count.to_string());
+    out.push_str(",\"imageFile\":");
+    push_json_str(&item.image_rel_path, out);
+    out.push_str(",\"imageWidth\":");
+    out.push_str(&item.image_width.to_string());
+    out.push_str(",\"imageHeight\":");
+    out.push_str(&item.image_height.to_string());
+    out.push_str(",\"sourceApp\":");
+    push_json_str(&item.source_app, out);
+    out.push_str(",\"colorHex\":");
+    push_json_str(&item.color_hex, out);
+    out.push_str(",\"byteSize\":");
+    out.push_str(&item.byte_size.to_string());
+    out.push_str(",\"createdAt\":");
+    out.push_str(&item.created_ms.to_string());
+    out.push_str(",\"updatedAt\":");
+    out.push_str(&item.updated_ms.to_string());
+    out.push_str(",\"pinned\":");
+    out.push_str(if item.pinned { "true" } else { "false" });
+    out.push_str(",\"pinOrder\":");
+    out.push_str(&item.pin_order.to_string());
+    out.push_str(",\"copyCount\":");
+    out.push_str(&item.copy_count.to_string());
+    out.push_str(",\"deletedAtMs\":");
+    out.push_str(&item.deleted_at_ms.to_string());
+    if !item.source_group_key.is_empty() {
+        out.push_str(",\"sourceGroupKey\":");
+        push_json_str(&item.source_group_key, out);
+    }
+    if !item.inline_text.is_empty() {
+        out.push_str(",\"text\":");
+        push_json_str(&item.inline_text, out);
+    }
     out.push('}');
 }
 
-#[inline]
-pub(crate) fn entry_has_blob(entry: &ClipboardEntry) -> bool {
-    !entry.image_rel_path.is_empty()
-        || !entry.html_rel_path.is_empty()
-        || !entry.rtf_rel_path.is_empty()
-}
-
-fn matches_kind_filter(entry: &ClipboardEntry, filter: &str) -> bool {
-    match filter {
-        "" | "all" => true,
-        "pinned" => entry.pinned,
-        "text" => entry.kind == ClipKind::Text || entry.kind == ClipKind::Color,
-        "image" => entry.kind == ClipKind::Image,
-        "files" => entry.kind == ClipKind::Files,
-        "color" => entry.kind == ClipKind::Color,
-        _ => true,
-    }
-}
-
-/// 保证同一毫秒内重复复制或触达浮顶时时间戳严格单调递增，确保新操作稳定排在未固定区第 1 位
-pub(crate) fn monotonic_now_ms(entries: &[ClipboardEntry], now: u64) -> u64 {
-    let max_existing = entries.iter().map(|e| e.updated_ms).max().unwrap_or(0);
-    if max_existing >= now {
-        max_existing.saturating_add(1)
-    } else {
-        now
-    }
-}
-
-/// 置顶优先（pin_order 降序），非置顶按最近更新时间戳倒序排列（单一事实源）
-pub(crate) fn sort_entries(entries: &mut [ClipboardEntry]) {
-    entries.sort_by(crate::pin_order::compare_entries);
-}
-
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }

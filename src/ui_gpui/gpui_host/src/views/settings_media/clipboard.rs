@@ -390,6 +390,15 @@ impl SettingsAppView {
         let total_str = total.to_string();
         let pinned_str = pinned.to_string();
         let images_str = images.to_string();
+        let max_items = clip_dom
+            .and_then(|v| v.get("maxItems"))
+            .and_then(Value::as_u64)
+            .unwrap_or(5000);
+        let total_cap_label = if max_items == 0 {
+            format!("{total_str} / ∞")
+        } else {
+            format!("{total_str} / {max_items}")
+        };
         let sep_dot = || {
             div()
                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
@@ -452,7 +461,7 @@ impl SettingsAppView {
                                             .child(fmt_bilingual(
                                                 "{{n}} 条历史",
                                                 "{{n}} items",
-                                                &[("n", &total_str)],
+                                                &[("n", &total_cap_label)],
                                             )),
                                     )
                                     .child(sep_dot())
@@ -926,8 +935,48 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (total, pinned, _images, db_bytes) = self.clipboard_stats_snapshot();
-        let total_str = total.to_string();
+        let clip_dom = self.domains.get("clipboard");
+        let max_items = clip_dom
+            .and_then(|d| d.get("maxItems"))
+            .and_then(Value::as_u64)
+            .unwrap_or(5000);
+        let capture_images = clip_dom
+            .and_then(|d| d.get("captureImages"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let max_img_storage_mb = clip_dom
+            .and_then(|d| d.get("maxImageStorageMb"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1024);
+        let image_disk_bytes = self
+            .clipboard_stats
+            .get("imageDiskBytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total_cap_str = if max_items == 0 {
+            format!("{total} / ∞")
+        } else {
+            format!("{total} / {max_items}")
+        };
         let pinned_str = pinned.to_string();
+        let unlimited_str = format!(
+            "{} (∞)",
+            i18n::t_or("clipboard.unlimitedLabel", "无限制", "Unlimited")
+        );
+        let capacity_presets: &[(u64, &str)] = &[
+            (5_000, "5,000"),
+            (50_000, "50,000"),
+            (200_000, "200,000"),
+            (1_000_000, "1,000,000"),
+            (0, ""),
+        ];
+        let img_quota_presets: &[(u64, &str)] = &[
+            (512, "512 MB"),
+            (1024, "1 GB"),
+            (4096, "4 GB"),
+            (10240, "10 GB"),
+            (0, ""),
+        ];
 
         let excluded_apps = parse_clipboard_excluded_apps(
             self.domains
@@ -993,7 +1042,7 @@ impl SettingsAppView {
                                             .child(fmt_bilingual(
                                                 "{{n}} 条记录",
                                                 "{{n}} records",
-                                                &[("n", &total_str)],
+                                                &[("n", &total_cap_str)],
                                             )),
                                     )
                                     .child(sep_dot())
@@ -1018,7 +1067,16 @@ impl SettingsAppView {
                                             .text_color(pal.text_secondary)
                                             .whitespace_nowrap()
                                             .tabular_nums()
-                                            .child(format_bytes_human(db_bytes)),
+                                            .child(if image_disk_bytes > 0 && max_img_storage_mb > 0 {
+                                                format!(
+                                                    "{} (IMG {} / {} MB)",
+                                                    format_bytes_human(db_bytes),
+                                                    format_bytes_human(image_disk_bytes),
+                                                    max_img_storage_mb
+                                                )
+                                            } else {
+                                                format_bytes_human(db_bytes)
+                                            }),
                                     ),
                             )
                             .child(
@@ -1119,6 +1177,97 @@ impl SettingsAppView {
                                         })),
                                     ),
                             ),
+                    )
+                    .child(flat_divider(pal))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(14.0))
+                            .py(px(10.0))
+                            .gap(px(8.0))
+                            .child(
+                                h_dir()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .whitespace_nowrap()
+                                            .child(i18n::t_or(
+                                                "clipboard.capacityPresetLabel",
+                                                "历史容量快选",
+                                                "Capacity Presets",
+                                            )),
+                                    )
+                                    .children(capacity_presets.iter().map(|&(preset_val, raw_lbl)| {
+                                        let active = max_items == preset_val;
+                                        let lbl = if preset_val == 0 {
+                                            unlimited_str.clone()
+                                        } else {
+                                            raw_lbl.to_string()
+                                        };
+                                        let btn = std_button(
+                                            SharedString::from(format!("clip-cap-preset-{preset_val}")),
+                                            lbl,
+                                            BTN_H_COMPACT,
+                                        )
+                                        .flex_shrink_0();
+                                        let btn = if active { btn.primary() } else { btn.outline() };
+                                        btn.on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(def) = tools3000_settings_model::find_setting_by_id("clip-max-items") {
+                                                this.commit_setting(def, json!(preset_val), cx);
+                                            }
+                                        }))
+                                    })),
+                            )
+                            .when(capture_images, |col| {
+                                col.child(
+                                    h_dir()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .whitespace_nowrap()
+                                                .child(i18n::t_or(
+                                                    "clipboard.imageQuotaPresetLabel",
+                                                    "图片配额快选",
+                                                    "Image Quota Presets",
+                                                )),
+                                        )
+                                        .children(img_quota_presets.iter().map(|&(quota_mb, raw_lbl)| {
+                                            let active = max_img_storage_mb == quota_mb;
+                                            let lbl = if quota_mb == 0 {
+                                                unlimited_str.clone()
+                                            } else {
+                                                raw_lbl.to_string()
+                                            };
+                                            let btn = std_button(
+                                                SharedString::from(format!("clip-img-quota-preset-{quota_mb}")),
+                                                lbl,
+                                                BTN_H_COMPACT,
+                                            )
+                                            .flex_shrink_0();
+                                            let btn = if active { btn.primary() } else { btn.outline() };
+                                            btn.on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(def) = tools3000_settings_model::find_setting_by_id("clip-max-img-storage") {
+                                                    this.commit_setting(def, json!(quota_mb), cx);
+                                                }
+                                            }))
+                                        })),
+                                )
+                            }),
                     )
                     .child(flat_divider(pal))
                     .child(

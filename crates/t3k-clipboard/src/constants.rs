@@ -4,16 +4,32 @@
 pub const MODULE_ID: &str = "clipboard";
 pub const CONFIG_SECTION_POINTER: &str = "/clipboard";
 
-/// 剪贴板容量、保留期与回收站边界常量。
+/// 剪贴板容量、保留期与回收站边界常量（`maxItems = 0` / `maxDays = 0` / `maxImageStorageMb = 0` 均表示无限制）。
 pub const MIN_CLIPBOARD_MAX_ITEMS: u32 = 20;
-pub const MAX_CLIPBOARD_MAX_ITEMS: u32 = 5000;
+pub const MAX_CLIPBOARD_MAX_ITEMS: u32 = 1_000_000;
 pub const DEFAULT_CLIPBOARD_MAX_ITEMS: u32 = 5000;
 pub const DEFAULT_CLIPBOARD_MAX_DAYS: u32 = 30;
 pub const DEFAULT_TRASH_RETENTION_DAYS: u32 = 7;
 pub const MAX_TRASH_RETENTION_DAYS: u32 = 30;
 pub const DEFAULT_TRASH_MAX_ITEMS: usize = 100;
 pub const DEFAULT_MAX_IMAGE_MB: u32 = 16;
+pub const DEFAULT_MAX_IMAGE_STORAGE_MB: u32 = 1024;
+pub const MAX_IMAGE_STORAGE_MB: u32 = 51_200;
 pub const MAX_RICH_TEXT_BYTES: usize = 512 * 1024;
+
+/// 规范化剪贴板最大保留条数：`0` 保留为无限制，非零值钳制至 `20..=1_000_000`。
+#[inline]
+pub const fn normalize_clipboard_max_items(raw: u32) -> u32 {
+    if raw == 0 {
+        0
+    } else if raw < MIN_CLIPBOARD_MAX_ITEMS {
+        MIN_CLIPBOARD_MAX_ITEMS
+    } else if raw > MAX_CLIPBOARD_MAX_ITEMS {
+        MAX_CLIPBOARD_MAX_ITEMS
+    } else {
+        raw
+    }
+}
 
 /// 剪贴板去抖与云盘安全探测超时（毫秒）。
 pub const CLIPBOARD_DEBOUNCE_MS: u64 = 85;

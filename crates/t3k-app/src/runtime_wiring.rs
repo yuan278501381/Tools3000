@@ -2054,6 +2054,7 @@ impl P1RuntimeCoordinator {
         if let Ok(mut g) = self.probe_clip_dir.lock()
             && let Some(dir) = g.take()
         {
+            self.clipboard_mgr.close_for_shutdown();
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

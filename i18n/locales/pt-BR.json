@@ -4500,7 +4500,16 @@
     "popupHeightTitle": "Altura da janela",
     "popupHeightDesc": "Define a altura da janela da área de transferência (360-1600 px); aplica imediatamente",
     "lockSizeAndBoundsTitle": "Fixar tamanho da janela (e posição no modo Fixo)",
-    "lockSizeAndBoundsDesc": "Mantém largura e altura fixas contra redimensionamento acidental ou troca de painel; no modo Fixo também bloqueia arrastar"
+    "lockSizeAndBoundsDesc": "Mantém largura e altura fixas contra redimensionamento acidental ou troca de painel; no modo Fixo também bloqueia arrastar",
+    "capacityUnlimitedTip": "{{total}} itens no total ({{pinned}} fixados) · Capacidade ilimitada",
+    "capacityLimitTip": "{{normal}} / {{max}} itens no histórico (+{{pinned}} fixados isentos)",
+    "unlimitedLabel": "Ilimitado",
+    "maxItemsTitle": "Limite de itens no histórico (0 = Ilimitado)",
+    "maxItemsDesc": "O armazenamento SQLite WAL + FTS5 suporta 0 (ilimitado) ou 20 a 1.000.000 itens (padrão 5.000); itens fixados nunca são removidos",
+    "maxImageStorageMbTitle": "Cota de disco para imagens (0 = Ilimitado)",
+    "maxImageStorageMbDesc": "Remove automaticamente as imagens não fixadas mais antigas (LRU) ao exceder a cota para proteger o disco (padrão 1024 MB)",
+    "capacityPresetLabel": "Predefinições de capacidade",
+    "imageQuotaPresetLabel": "Predefinições de cota de imagens"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",
