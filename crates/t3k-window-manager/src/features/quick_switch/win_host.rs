@@ -7,15 +7,18 @@ use super::{
     resolve_initial_alt_tab_index, resolve_quick_switch_preview_norm_rect,
     should_accept_mouse_hover_select, should_auto_commit_stale_alt_release,
     should_dismiss_on_focus_loss, should_refocus_quick_switch_on_transient_focus_loss,
-    sort_entries_by_mru, update_mru_stack, ProcessIdentity, QuickSwitchDelegatedAction,
-    RowActionKind, SwitchEntry, SwitchScope, COMMIT_FG_GRACE_MS, MAX_MRU_HISTORY, MIN_WIN_H_DIP,
-    MIN_WIN_W_DIP, QUICK_SWITCH_HAS_QUERY, QUICK_SWITCH_IS_OPEN, QUICK_SWITCH_SEARCH_LOCKED,
+    sort_entries_by_mru, update_mru_stack, CachedRgbaIcon, PersistentIconCache, ProcessIdentity,
+    QuickSwitchDelegatedAction, RowActionKind, SwitchEntry, SwitchScope, COMMIT_FG_GRACE_MS,
+    MAX_MRU_HISTORY, MIN_WIN_H_DIP, MIN_WIN_W_DIP, QUICK_SWITCH_HAS_QUERY, QUICK_SWITCH_IS_OPEN,
+    QUICK_SWITCH_SEARCH_LOCKED,
 };
-use crate::core::app_icon::compute_icon_target_px_for_dpi;
+use crate::core::app_icon::{
+    compute_icon_target_px_for_dpi, extract_window_icon_fast_nonblocking_rgba8,
+};
 use crate::core::config::WindowKitConfig;
 use crate::core::constants::{
     FILE_QUICKSWITCH_BOUNDS_RESULT, HOST_MESSAGE_WINDOW_CLASS, QS_MOD_ALT, QS_MOD_CTRL,
-    QS_MOD_SHIFT,
+    QS_MOD_SHIFT, WM_WK_INTERNAL_SLINT_EVENT,
 };
 use crate::core::geometry::{
     clamp_finite_f32, clamp_i32_safe, RectI,
@@ -29,7 +32,7 @@ use crate::core::topology::{
 };
 use crate::core::win_utils::{
     activate_window_or_popup, clear_stale_phys_alt_bits, close_window_async, enumerate_monitors,
-    enumerate_user_windows, extract_window_icon_rgba8_themed, format_recent_hook_diag,
+    enumerate_user_windows_with_vd_filter, extract_window_icon_rgba8_themed, format_recent_hook_diag,
     get_window_aumid, get_window_class_name, get_window_normal_placement_rect,
     get_window_process_info, is_phys_alt_held, is_uwp_frame_class, kill_window_process_safe,
     minimize_window_async, monitor_for_hwnd, monitor_for_point,
@@ -44,7 +47,8 @@ use crate::{wk_debug, wk_info};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -58,8 +62,33 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WS_EX_TOPMOST,
 };
 
+struct AsyncIconJob {
+    hwnd_raw: isize,
+    pid: u32,
+    exe_path: String,
+    class_name: String,
+}
+
+struct AsyncIconResult {
+    session_gen: u64,
+    icon_px: u32,
+    dark_theme: bool,
+    hwnd_raw: isize,
+    pid: u32,
+    shared_key: Option<String>,
+    rgba: CachedRgbaIcon,
+}
+
 pub struct QuickSwitchManager {
+    control_hwnd: HWND,
     icon_cache: HashMap<isize, (u32, u32, Vec<u8>)>,
+    /// 跨会话有界两级 LRU 图标缓存（重复 Alt+Tab 0ms 瞬出图标，避免每次重抽 48 窗）
+    persistent_icons: PersistentIconCache,
+    /// 跨会话复用的 COM 虚拟桌面过滤器（消除每次 Alt+Tab 反复 CoCreateInstance）
+    vd_filter: Option<VirtualDesktopFilter>,
+    /// 后台非阻塞高清图标补齐通道与代次取消令牌
+    async_icon_results: Arc<Mutex<Vec<AsyncIconResult>>>,
+    async_icon_latest_gen: Arc<AtomicU64>,
     all_entries: Vec<SwitchEntry>,
     filtered: Vec<SwitchEntry>,
     selected_index: usize,
@@ -91,9 +120,14 @@ pub struct QuickSwitchManager {
 }
 
 impl QuickSwitchManager {
-    pub fn new(_control_hwnd: HWND) -> Self {
+    pub fn new(control_hwnd: HWND) -> Self {
         Self {
+            control_hwnd,
             icon_cache: HashMap::new(),
+            persistent_icons: PersistentIconCache::new(),
+            vd_filter: None,
+            async_icon_results: Arc::new(Mutex::new(Vec::new())),
+            async_icon_latest_gen: Arc::new(AtomicU64::new(0)),
             all_entries: Vec::new(),
             filtered: Vec::new(),
             selected_index: 0,
@@ -1174,6 +1208,7 @@ impl QuickSwitchManager {
         cfg: &WindowKitConfig,
         trace_id: &str,
     ) {
+        let open_t0 = Instant::now();
         let effective_fg_raw = self.resolve_effective_foreground_raw();
         if effective_fg_raw != 0 {
             update_mru_stack(&mut self.mru_history, effective_fg_raw);
@@ -1191,12 +1226,32 @@ impl QuickSwitchManager {
             SwitchScope::SameApp => true,
             SwitchScope::GlobalAll => cfg.quick_switch.include_minimized,
         };
-        let mut raw_windows = enumerate_user_windows(include_min, &cfg.excluded_apps);
+        let vd_filter = self.vd_filter.get_or_insert_with(VirtualDesktopFilter::new);
+        vd_filter.reset_cached_current_guid();
 
+        let enum_t0 = Instant::now();
+        let mut raw_windows = enumerate_user_windows_with_vd_filter(
+            include_min,
+            &cfg.excluded_apps,
+            Some(&monitors),
+            Some(vd_filter),
+        );
+        let enum_ms = enum_t0.elapsed().as_millis();
+
+        let vd_t0 = Instant::now();
         if cfg.quick_switch.current_desktop_only {
-            let mut vd_filter = VirtualDesktopFilter::new();
             raw_windows.retain(|w| vd_filter.is_on_current_desktop(w.hwnd));
         }
+        let vd_ms = vd_t0.elapsed().as_millis();
+        wk_debug!(
+            trace_id,
+            "quickSwitch",
+            "[PERF] open_card prep: enum={}ms vd={}ms total={}ms count={}",
+            enum_ms,
+            vd_ms,
+            open_t0.elapsed().as_millis(),
+            raw_windows.len()
+        );
 
         // 按事件驱动真 MRU 前景栈重排：当前前景恒居 0 位、上一真实活动窗恒居 1 位，彻底免疫 TopMost 置顶窗挤占！
         sort_entries_by_mru(&mut raw_windows, &self.mru_history, effective_fg_raw, |w| {
@@ -1343,7 +1398,43 @@ impl QuickSwitchManager {
         true
     }
 
+    /// 消费后台非阻塞高清图标线程回填的增量批次：写入跨会话缓存，并在面板可见时平滑原地刷新。
+    pub fn drain_async_icon_updates(&mut self, cfg: &WindowKitConfig) {
+        let pending = match self.async_icon_results.lock() {
+            Ok(mut q) if !q.is_empty() => std::mem::take(&mut *q),
+            _ => return,
+        };
+        let mut updated_visible = false;
+        for item in pending {
+            if item.icon_px == self.persistent_icons.icon_px
+                && item.dark_theme == self.persistent_icons.dark_theme
+            {
+                self.persistent_icons.put(
+                    item.hwnd_raw,
+                    item.pid,
+                    item.shared_key.as_deref(),
+                    item.rgba.clone(),
+                );
+            }
+            if self.open
+                && !self.pending_reveal
+                && item.session_gen == self.session_gen
+                && self
+                    .all_entries
+                    .iter()
+                    .any(|e| e.info.hwnd.0 as isize == item.hwnd_raw)
+            {
+                self.icon_cache.insert(item.hwnd_raw, item.rgba);
+                updated_visible = true;
+            }
+        }
+        if updated_visible {
+            self.push_to_slint(cfg, false, true);
+        }
+    }
+
     fn populate_icons_and_show_panel(&mut self, cfg: &WindowKitConfig, trace_id: &str) {
+        let reveal_t0 = Instant::now();
         let active_mon = self
             .active_mon_snapshot
             .clone()
@@ -1363,33 +1454,153 @@ impl QuickSwitchManager {
         );
         let dark_theme = cfg.is_dark_theme();
 
-        // 一次性按当前显示器 DPI 与界面深浅主题提取高清 RGBA8 真彩色图标至会话缓存
-        // （全形态覆盖 Win32 / UWP / MSIX 未镀底图标，同 AUMID 多窗口自动复用，关闭卡片即清空归零）
+        // 零阻塞首帧图标解析策略（对标世界级原生切窗器）：
+        // 1. 优先 0ms 命中跨会话两级 LRU 缓存（按 (hwnd, pid) 精准保留多用户浏览器图标，按 exe 共享新窗）；
+        // 2. 未命中窗口在首帧仅走纯内核零阻塞 GCLP_HICON 快路径（0 次 SendMessageTimeout / 0 次 COM / 0 次 Worker）；
+        // 3. 所有需 WM_GETICON / AppxManifest / AppsFolder Worker 提取的高清图标统一异步回填并原地热刷新。
+        self.persistent_icons.sync_context(icon_px, dark_theme);
         self.icon_cache.clear();
-        let mut packaged_reuse: HashMap<String, (u32, u32, Vec<u8>)> = HashMap::new();
+        let mut cache_hits = 0usize;
+        let mut missing_jobs: Vec<AsyncIconJob> = Vec::new();
         for entry in self.all_entries.iter().take(48) {
-            let key = entry.info.hwnd.0 as isize;
-            let aumid = get_window_aumid(entry.info.hwnd).unwrap_or_default();
+            let hwnd_raw = entry.info.hwnd.0 as isize;
+            let pid = entry.info.pid;
             let is_uwp = is_uwp_frame_class(&entry.info.class_name);
-            if is_uwp && !aumid.is_empty() {
-                let reuse_key = aumid.to_ascii_lowercase();
-                if let Some(cached) = packaged_reuse.get(&reuse_key) {
-                    self.icon_cache.insert(key, cached.clone());
-                    continue;
-                }
+            if let Some(cached) = self.persistent_icons.get_exact(hwnd_raw, pid) {
+                self.icon_cache.insert(hwnd_raw, cached);
+                cache_hits += 1;
+                continue;
             }
-            if let Some(rgba) = extract_window_icon_rgba8_themed(
-                entry.info.hwnd,
-                &entry.info.exe_path,
-                &aumid,
-                icon_px,
-                dark_theme,
-            ) {
-                if is_uwp && !aumid.is_empty() {
-                    packaged_reuse.insert(aumid.to_ascii_lowercase(), rgba.clone());
-                }
-                self.icon_cache.insert(key, rgba);
+            let exe_key = if !is_uwp && !entry.info.exe_path.trim().is_empty() {
+                entry.info.exe_path.trim().to_ascii_lowercase()
+            } else {
+                String::new()
+            };
+            if !exe_key.is_empty()
+                && let Some(shared) = self.persistent_icons.get_shared(&exe_key)
+            {
+                self.icon_cache.insert(hwnd_raw, shared);
+                cache_hits += 1;
+                // 仍然低成本在后台核验一次该窗口是否自带独立动态图标（如 Chrome 多用户角标），绝不卡首帧
+                missing_jobs.push(AsyncIconJob {
+                    hwnd_raw,
+                    pid,
+                    exe_path: entry.info.exe_path.clone(),
+                    class_name: entry.info.class_name.clone(),
+                });
+                continue;
             }
+            if !is_uwp
+                && let Some(fast_rgba) =
+                    extract_window_icon_fast_nonblocking_rgba8(entry.info.hwnd, icon_px, false)
+            {
+                self.icon_cache.insert(hwnd_raw, fast_rgba);
+            }
+            missing_jobs.push(AsyncIconJob {
+                hwnd_raw,
+                pid,
+                exe_path: entry.info.exe_path.clone(),
+                class_name: entry.info.class_name.clone(),
+            });
+        }
+        let icon_sync_ms = reveal_t0.elapsed().as_millis();
+        let miss_count = missing_jobs.len();
+
+        let my_gen = self.session_gen;
+        self.async_icon_latest_gen.store(my_gen, Ordering::Release);
+        if !missing_jobs.is_empty() {
+            let results_q = Arc::clone(&self.async_icon_results);
+            let latest_gen = Arc::clone(&self.async_icon_latest_gen);
+            let notify_hwnd_raw = self.control_hwnd.0 as isize;
+            let _ = std::thread::Builder::new()
+                .name("t3k-qs-icons".to_string())
+                .spawn(move || {
+                    let mut packaged_reuse: HashMap<String, CachedRgbaIcon> = HashMap::new();
+                    let mut batch: Vec<AsyncIconResult> = Vec::with_capacity(8);
+                    let flush_batch = |pending: &mut Vec<AsyncIconResult>| {
+                        if pending.is_empty() {
+                            return;
+                        }
+                        if let Ok(mut q) = results_q.lock() {
+                            q.append(pending);
+                        } else {
+                            pending.clear();
+                        }
+                        if notify_hwnd_raw != 0 {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(HWND(notify_hwnd_raw as *mut c_void)),
+                                    WM_WK_INTERNAL_SLINT_EVENT,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    };
+                    for job in missing_jobs {
+                        if latest_gen.load(Ordering::Acquire) != my_gen {
+                            break;
+                        }
+                        let hwnd = HWND(job.hwnd_raw as *mut c_void);
+                        if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                            continue;
+                        }
+                        let is_uwp = is_uwp_frame_class(&job.class_name);
+                        let aumid = if is_uwp {
+                            get_window_aumid(hwnd).unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let shared_key = if is_uwp && !aumid.is_empty() {
+                            Some(format!("aumid:{}", aumid.to_ascii_lowercase()))
+                        } else if !is_uwp && !job.exe_path.trim().is_empty() {
+                            Some(job.exe_path.trim().to_ascii_lowercase())
+                        } else {
+                            None
+                        };
+                        let rgba_opt = if is_uwp && !aumid.is_empty() {
+                            let rk = aumid.to_ascii_lowercase();
+                            if let Some(hit) = packaged_reuse.get(&rk) {
+                                Some(hit.clone())
+                            } else {
+                                let ext = extract_window_icon_rgba8_themed(
+                                    hwnd,
+                                    &job.exe_path,
+                                    &aumid,
+                                    icon_px,
+                                    dark_theme,
+                                );
+                                if let Some(ref ok_rgba) = ext {
+                                    packaged_reuse.insert(rk, ok_rgba.clone());
+                                }
+                                ext
+                            }
+                        } else {
+                            extract_window_icon_rgba8_themed(
+                                hwnd,
+                                &job.exe_path,
+                                &aumid,
+                                icon_px,
+                                dark_theme,
+                            )
+                        };
+                        if let Some(rgba) = rgba_opt {
+                            batch.push(AsyncIconResult {
+                                session_gen: my_gen,
+                                icon_px,
+                                dark_theme,
+                                hwnd_raw: job.hwnd_raw,
+                                pid: job.pid,
+                                shared_key,
+                                rgba,
+                            });
+                            if batch.len() >= 6 {
+                                flush_batch(&mut batch);
+                            }
+                        }
+                    }
+                    flush_batch(&mut batch);
+                });
         }
 
         let scale = active_mon
@@ -1457,12 +1668,16 @@ impl QuickSwitchManager {
         wk_info!(
             trace_id,
             "quickSwitch",
-            "opened Slint QuickSwitch scope={:?} items={} size={}x{} dpi={}",
+            "[PERF] opened QuickSwitch scope={:?} items={} size={}x{} dpi={} icon_sync={}ms reveal_total={}ms cache_hit={} async_backfill={}",
             self.scope,
             self.filtered.len(),
             self.window_rect.width(),
             self.window_rect.height(),
-            self.card_dpi
+            self.card_dpi,
+            icon_sync_ms,
+            reveal_t0.elapsed().as_millis(),
+            cache_hits,
+            miss_count
         );
     }
 
@@ -1712,6 +1927,7 @@ impl QuickSwitchManager {
 
     fn clear_session_state(&mut self) {
         overlay_ui_host().invalidate_quick_switch_session(self.session_gen);
+        self.async_icon_latest_gen.store(0, Ordering::Release);
         self.session_gen = 0;
         self.alt_up_watchdog_ticks = 0;
         self.icon_cache.clear();

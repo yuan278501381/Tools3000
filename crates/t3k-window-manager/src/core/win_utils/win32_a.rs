@@ -4,7 +4,7 @@
 //                     显示器 EDID 枚举、DWM 两阶段精准定位、内存工作集冷路径修剪
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::core::constants::{FOREIGN_SEND_TIMEOUT_MS, MAX_TRAY_RECOVERY_SLOTS};
+use crate::core::constants::MAX_TRAY_RECOVERY_SLOTS;
 use crate::core::geometry::RectI;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -660,13 +660,23 @@ pub fn get_window_class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len as usize])
 }
 
-/// 读取窗口标题（先 IsHungAppWindow 检查，再使用 SendMessageTimeoutW + SMTO_ABORTIFHUNG，
-/// 若遇 UIPI 提权窗口被拒则回退至跨进程直读内核缓存的 GetWindowTextW，绝不阻塞假死进程）
+/// 读取窗口标题（零阻塞快路径优先：跨进程直读内核 `GetWindowTextW` 微秒级拷贝，绝不发同步 `WM_GETTEXT`；
+/// 仅同进程或极少数空标题自绘窗在非假死态下回退 30ms `SendMessageTimeoutW`）
 pub fn get_window_title_safe(hwnd: HWND) -> String {
     if is_hung_window(hwnd) {
         return String::new();
     }
     let mut buf = [0u16; 512];
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != 0 && pid != GetCurrentProcessId() {
+            let len = GetWindowTextW(hwnd, &mut buf);
+            if len > 0 {
+                return String::from_utf16_lossy(&buf[..len as usize]);
+            }
+        }
+    }
     let mut copied: usize = 0;
     let ok = unsafe {
         SendMessageTimeoutW(
@@ -675,24 +685,13 @@ pub fn get_window_title_safe(hwnd: HWND) -> String {
             WPARAM(buf.len()),
             LPARAM(buf.as_mut_ptr() as isize),
             SMTO_ABORTIFHUNG | SMTO_NORMAL,
-            FOREIGN_SEND_TIMEOUT_MS,
+            crate::core::constants::WM_GETTEXT_FALLBACK_TIMEOUT_MS,
             Some(&mut copied),
         )
     };
     if ok != LRESULT(0) && copied > 0 {
         let len = copied.min(buf.len().saturating_sub(1));
         return from_wide_nul(&buf[..len]);
-    }
-    // UIPI 拒绝跨完整性级 WM_GETTEXT 时回退直读内核窗口标题缓存（Windows 跨进程不发送消息）
-    let mut pid = 0u32;
-    unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid != GetCurrentProcessId() {
-            let len = GetWindowTextW(hwnd, &mut buf);
-            if len > 0 {
-                return String::from_utf16_lossy(&buf[..len as usize]);
-            }
-        }
     }
     String::new()
 }

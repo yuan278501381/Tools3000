@@ -40,8 +40,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, GetForegroundWindow,
-    GetSystemMetrics, GetWindowThreadProcessId, HWND_TOPMOST, IsChild, IsWindow, IsWindowVisible,
-    SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsChild, IsWindow,
+    IsWindowVisible, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
 };
 use windows::core::Interface;
 
@@ -125,6 +125,19 @@ impl TerminalPasteKind {
     }
 }
 
+/// 纯函数：识别由命令行进程（如 `pwsh.exe` / `powershell.exe`）承载的独立 GUI 窗口类名，
+/// 避免将 WinForms / WPF / 通用对话框误判为纯文本控制台终端而丢弃图片与文件多模态粘贴。
+#[inline]
+fn is_non_console_gui_window_class(root_class: &str) -> bool {
+    let trimmed = root_class.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.starts_with("WindowsForms10.")
+        || trimmed.starts_with("HwndWrapper[")
+        || trimmed.eq_ignore_ascii_case("#32770")
+}
+
 /// 1:1 对齐 `main:classifyTerminalPasteTarget`：根据顶层窗口类名与可执行文件名分流三类终端粘贴快捷键
 pub fn classify_terminal_paste_target(root_class: &str, exe_name_or_path: &str) -> TerminalPasteKind {
     if root_class.eq_ignore_ascii_case("CASCADIA_HOSTING_WINDOW_CLASS")
@@ -156,7 +169,13 @@ pub fn classify_terminal_paste_target(root_class: &str, exe_name_or_path: &str) 
         | "ghostty.exe"
         | "windterm.exe" => TerminalPasteKind::ModernCtrlShiftV,
         "conhost.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe" | "conemu64.exe"
-        | "conemu.exe" => TerminalPasteKind::LegacyCtrlV,
+        | "conemu.exe" => {
+            if is_non_console_gui_window_class(root_class) {
+                TerminalPasteKind::NotTerminal
+            } else {
+                TerminalPasteKind::LegacyCtrlV
+            }
+        }
         "mintty.exe" | "putty.exe" | "xshell.exe" | "mobaxterm.exe" => {
             TerminalPasteKind::ShiftInsert
         }
@@ -372,7 +391,324 @@ fn release_modifiers_and_send_terminal_paste(
     (sent, paste_inputs.len())
 }
 
-/// 1:1 复刻 `main:dispatchSmartDropPasteAsync` 五步确定性智能落点粘贴管线
+/// 1:1 复刻 `main:dispatchSmartDropPasteAsync` 五步确定性智能落点粘贴管线（支持单条与保序多选混合批量）。
+/// - 激活目标窗与分步物理单击仅执行 1 次；
+/// - 随后依据目标宿主能力画像 (`BatchTargetProfile`：Chrome 地址栏单行压平 / 记事本与终端纯文本 /
+///   Antigravity 与网页多模态富文本) 严格按用户勾选序号依次写回并触发粘贴，全程防自重采集。
+pub fn schedule_smart_drop_paste_batch_v2(
+    mgr: Arc<ClipboardManager>,
+    ids: Vec<u64>,
+    separator: String,
+    plain_text_by_default: bool,
+    req: SmartDropPasteRequest,
+) {
+    if req.target_root_hwnd == 0 || ids.is_empty() {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("t3k-clip-smart-drop".to_string())
+        .spawn(move || {
+            let target = HWND(req.target_root_hwnd as *mut c_void);
+            if !unsafe { IsWindow(Some(target)).as_bool() } {
+                return;
+            }
+
+            // Step 1: 等待物理左键完全抬起（最多 8x8ms = 64ms），并确认待隐藏剪贴板窗已完成让位
+            wait_primary_mouse_button_released(false, 8);
+            if req.wait_source_hidden && req.source_clipboard_hwnd != 0 {
+                let src = HWND(req.source_clipboard_hwnd as *mut c_void);
+                for _ in 0..4 {
+                    if !unsafe { IsWindowVisible(src).as_bool() } {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(6));
+                }
+            }
+
+            let target_exe = query_exe_path_for_hwnd(target).unwrap_or_default();
+            let root_cls = query_window_class_name_pub(target);
+            let terminal_kind = if req.terminal_kind.is_terminal() {
+                req.terminal_kind
+            } else {
+                classify_terminal_paste_target(&root_cls, &target_exe)
+            };
+            let is_web = req.is_multiprocess_web_host
+                || is_multiprocess_web_host_exe(&target_exe)
+                || root_cls.eq_ignore_ascii_case("Chrome_WidgetWin_1")
+                || root_cls.eq_ignore_ascii_case("MozillaWindowClass");
+
+            let mut win_rc = RECT::default();
+            let dpi_raw = unsafe { GetDpiForWindow(target.0) };
+            let dpi_scale = if dpi_raw == 0 {
+                1.0
+            } else {
+                (dpi_raw as f32 / 96.0).clamp(1.0, 4.0)
+            };
+            let in_browser_omnibox = unsafe { GetWindowRect(target, &mut win_rc).is_ok() }
+                && super::batch_delivery::is_browser_omnibox_drop_point(
+                    &target_exe,
+                    req.drop_y,
+                    win_rc.top,
+                    dpi_scale,
+                );
+
+            // Step 2: 激活目标窗口并处理前台内联编辑保活
+            let was_already_fg = is_target_foreground_active(target);
+            let mut effective_preserve_inline = req.preserve_inline_edit && was_already_fg;
+            if !effective_preserve_inline
+                && was_already_fg
+                && !terminal_kind.is_terminal()
+                && !in_browser_omnibox
+                && is_focused_uia_single_line_edit_near_point(
+                    target,
+                    POINT {
+                        x: req.drop_x,
+                        y: req.drop_y,
+                    },
+                )
+            {
+                effective_preserve_inline = true;
+                t3k_info!(
+                    "SmartDropPaste: 保活 UIA 单行内联编辑框免单击 ({}, {})",
+                    req.drop_x,
+                    req.drop_y
+                );
+            }
+
+            let profile = super::batch_delivery::classify_batch_target_profile(
+                &target_exe,
+                &root_cls,
+                terminal_kind,
+                effective_preserve_inline,
+                in_browser_omnibox,
+            );
+            let force_plain_text = plain_text_by_default
+                || effective_preserve_inline
+                || in_browser_omnibox
+                || terminal_kind.is_terminal()
+                || !matches!(profile, super::batch_delivery::BatchTargetProfile::MultimodalRich);
+            let plan = super::batch_delivery::build_batch_delivery_plan_for_ids(
+                &mgr,
+                &ids,
+                &separator,
+                force_plain_text,
+                profile,
+            );
+            if plan.is_empty() {
+                t3k_warn!(
+                    "SmartDropPaste: 目标宿主 ({target_exe}, profile={profile:?}) 无可投递内容（已跳过 {} 项非兼容图像）",
+                    plan.skipped_image_count
+                );
+                return;
+            }
+
+            // 先写入首步载荷（避免先点击目标窗后再读磁盘导致延迟）
+            let first_written = super::batch_delivery::write_batch_delivery_step_to_os_clipboard(
+                &mgr,
+                &plan.steps[0],
+                force_plain_text,
+            );
+            if !first_written {
+                t3k_warn!(
+                    "SmartDropPaste: 写入首步载荷失败，中止投递 (target={target_exe}, steps={})",
+                    plan.steps.len()
+                );
+                return;
+            }
+
+            if !was_already_fg {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                let _ = activate_window_foreground(target);
+                let mut waited = 0u64;
+                while waited < 190 {
+                    if is_target_foreground_active(target) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    waited += 10;
+                }
+                // 消化目标窗口 WM_ACTIVATE 默认焦点恢复，防激活覆盖物理单击焦点
+                thread::sleep(Duration::from_millis(28));
+            } else if is_web && !effective_preserve_inline {
+                // 多进程 Web/Electron 宿主已在前台时留出 28ms 消化 OLE DragLeave
+                thread::sleep(Duration::from_millis(28));
+            }
+
+            // Step 3: 非终端且非内联重命名框执行分步物理单击，随后按宿主类型沉降
+            if !terminal_kind.is_terminal() && !effective_preserve_inline {
+                send_segmented_desktop_click(req.drop_x, req.drop_y);
+                thread::sleep(Duration::from_millis(if is_web { 110 } else { 45 }));
+            } else if effective_preserve_inline {
+                thread::sleep(Duration::from_millis(20));
+            } else {
+                thread::sleep(Duration::from_millis(if is_web { 110 } else { 45 }));
+            }
+
+            // Step 4: 按勾选顺序逐一执行全部投递步骤（每步均执行防自粘守卫 + 修饰键软释放）
+            let total_steps = plan.steps.len();
+            let mut delivered_steps = 0usize;
+            for (idx, step) in plan.steps.iter().enumerate() {
+                if idx > 0
+                    && !super::batch_delivery::write_batch_delivery_step_to_os_clipboard(
+                        &mgr,
+                        step,
+                        force_plain_text,
+                    )
+                {
+                    t3k_warn!(
+                        "SmartDropPaste: 第 {}/{total_steps} 步写入系统剪贴板失败，跳过继续",
+                        idx + 1
+                    );
+                    continue;
+                }
+
+                let fg_now = unsafe { GetForegroundWindow() };
+                if !fg_now.0.is_null() && source_window_matches(fg_now, req.source_clipboard_hwnd) {
+                    t3k_warn!(
+                        "SmartDropPaste: 前台仍停留在剪贴板窗自身，中止粘贴防自粘 (target={target_exe}, step={}/{total_steps})",
+                        idx + 1
+                    );
+                    return;
+                }
+
+                let (sent, total) = release_modifiers_and_send_terminal_paste(
+                    terminal_kind,
+                    req.keyboard_hook.as_deref(),
+                    TAG_INTERNAL_KB,
+                );
+                if sent == 0 || (req.target_is_higher_il && !is_current_process_elevated()) {
+                    t3k_warn!(
+                        "SmartDropPaste: 向高完整性目标投递可能受 UIPI 限制，内容已写入系统剪贴板，建议以管理员身份运行 Tools3000 (target={target_exe}, step={}/{total_steps}, sent={sent}/{total}, higherIl={})",
+                        idx + 1,
+                        req.target_is_higher_il
+                    );
+                } else {
+                    delivered_steps += 1;
+                    t3k_info!(
+                        "SmartDropPaste: 完成智能落点粘贴 (target={target_exe}, step={}/{total_steps}, profile={profile:?}, termKind={}, web={is_web}, inlineEdit={effective_preserve_inline}, omnibox={in_browser_omnibox}, sent={sent}/{total})",
+                        idx + 1,
+                        terminal_kind.as_u8()
+                    );
+                }
+
+                if idx + 1 < total_steps {
+                    thread::sleep(Duration::from_millis(step.post_paste_settle_ms(is_web)));
+                }
+            }
+
+            if total_steps > 1 {
+                t3k_info!(
+                    "SmartDropPaste: 保序批量投递闭环完成 (target={target_exe}, items={}, steps={delivered_steps}/{total_steps}, skippedImages={})",
+                    ids.len(),
+                    plan.skipped_image_count
+                );
+            }
+
+            // Step 5: 若开启拖后保留/置顶，45ms 后无激活恢复剪贴板 HWND_TOPMOST
+            if req.keep_open_restore_topmost && req.source_clipboard_hwnd != 0 {
+                let src = HWND(req.source_clipboard_hwnd as *mut c_void);
+                if unsafe { IsWindow(Some(src)).as_bool() && IsWindowVisible(src).as_bool() } {
+                    thread::sleep(Duration::from_millis(45));
+                    unsafe {
+                        let _ = SetWindowPos(
+                            src,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        });
+}
+
+/// 供「合并粘贴」按钮共用的保序多步后台串行粘贴（复用同一 SSOT `BatchDeliveryStep` 计划，绝不向文本宿吐出图片占位词）。
+pub fn schedule_ordered_batch_paste_v2(
+    mgr: Arc<ClipboardManager>,
+    target_hwnd_raw: isize,
+    was_focused: bool,
+    steps: Vec<super::batch_delivery::BatchDeliveryStep>,
+    force_plain_text: bool,
+    keyboard_hook: Option<Arc<KeyboardHookEngine>>,
+) {
+    if steps.is_empty() {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("t3k-clip-batch-paste".to_string())
+        .spawn(move || {
+            let target = HWND(target_hwnd_raw as *mut c_void);
+            let target_valid =
+                target_hwnd_raw != 0 && unsafe { IsWindow(Some(target)).as_bool() };
+            let target_exe = if target_valid {
+                query_exe_path_for_hwnd(target).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let root_cls = if target_valid {
+                query_window_class_name_pub(target)
+            } else {
+                String::new()
+            };
+            let terminal_kind = classify_terminal_paste_target(&root_cls, &target_exe);
+            let is_web = is_multiprocess_web_host_exe(&target_exe)
+                || root_cls.eq_ignore_ascii_case("Chrome_WidgetWin_1")
+                || root_cls.eq_ignore_ascii_case("MozillaWindowClass");
+
+            if target_valid && (was_focused || !is_target_foreground_active(target)) {
+                unsafe {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                let _ = activate_window_foreground(target);
+                let mut waited = 0u64;
+                while waited < 190 {
+                    if is_target_foreground_active(target) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    waited += 10;
+                }
+                thread::sleep(Duration::from_millis(28));
+            } else {
+                thread::sleep(Duration::from_millis(32));
+            }
+
+            let total_steps = steps.len();
+            for (idx, step) in steps.iter().enumerate() {
+                if !super::batch_delivery::write_batch_delivery_step_to_os_clipboard(
+                    &mgr,
+                    step,
+                    force_plain_text,
+                ) {
+                    continue;
+                }
+                let fg_now = unsafe { GetForegroundWindow() };
+                if !fg_now.0.is_null() && is_clipboard_popup_hwnd(fg_now) {
+                    t3k_warn!(
+                        "BatchPaste: 前台仍停留在剪贴板窗自身，中止粘贴防自粘 (step={}/{total_steps})",
+                        idx + 1
+                    );
+                    return;
+                }
+                let _ = release_modifiers_and_send_terminal_paste(
+                    terminal_kind,
+                    keyboard_hook.as_deref(),
+                    TAG_INTERNAL_KB,
+                );
+                if idx + 1 < total_steps {
+                    thread::sleep(Duration::from_millis(step.post_paste_settle_ms(is_web)));
+                }
+            }
+        });
+}
+
+/// 1:1 复刻 `main:dispatchSmartDropPasteAsync` 五步确定性智能落点粘贴管线（单条兼容入口）
+#[allow(dead_code)]
 pub fn schedule_smart_drop_paste_v2(req: SmartDropPasteRequest) {
     if req.target_root_hwnd == 0 {
         return;
@@ -907,6 +1243,14 @@ mod tests {
         assert_eq!(
             classify_terminal_paste_target("", "pwsh.exe"),
             TerminalPasteKind::LegacyCtrlV
+        );
+        assert_eq!(
+            classify_terminal_paste_target("WindowsForms10.Window.8.app.0.141b42a", "pwsh.exe"),
+            TerminalPasteKind::NotTerminal
+        );
+        assert_eq!(
+            classify_terminal_paste_target("HwndWrapper[PowerShell;;uuid]", "powershell.exe"),
+            TerminalPasteKind::NotTerminal
         );
         assert_eq!(
             classify_terminal_paste_target("mintty", "mintty.exe"),

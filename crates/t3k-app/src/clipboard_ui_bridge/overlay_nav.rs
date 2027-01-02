@@ -31,9 +31,31 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
     GetWindowRect, IsChild, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SM_SWAPBUTTON,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-    WS_EX_TRANSPARENT,
+    WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TRANSPARENT,
 };
+
+/// 与 GPUI `views/clipboard/win32_bridge.rs` 严格对齐的跨 UIPI 外部物理松手/取消/无焦修饰键唤醒消息（High-IL -> Medium-IL 放行）。
+pub const WM_CLIP_EXTERNAL_POINTER_UP: u32 = WM_APP + 0x56;
+pub const WM_CLIP_EXTERNAL_DRAG_CANCEL: u32 = WM_APP + 0x57;
+pub const WM_CLIP_EXTERNAL_POINTER_MODS: u32 = WM_APP + 0x58;
+
+const CLIP_EXT_MOD_SHIFT: usize = 0x0004;
+const CLIP_EXT_MOD_CONTROL: usize = 0x0008;
+
+#[inline]
+fn sample_physical_pointer_mod_bits() -> usize {
+    let mut bits = 0usize;
+    unsafe {
+        if (GetAsyncKeyState(i32::from(VK_SHIFT.0)) as u16 & 0x8000) != 0 {
+            bits |= CLIP_EXT_MOD_SHIFT;
+        }
+        if (GetAsyncKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0 {
+            bits |= CLIP_EXT_MOD_CONTROL;
+        }
+    }
+    bits
+}
 
 use super::{
     MonitorGeometry, bridge_ui_state, execute_paste_queue_next, hide_clipboard_window_and_mark,
@@ -1325,6 +1347,24 @@ fn handle_overlay_nav_keyboard_event(
     }
 
     if in_native_drag || in_size_move {
+        // 跨 UIPI 场景下 High-IL 前景窗会屏蔽 Medium-IL P2 的 GetAsyncKeyState(VK_ESCAPE)；
+        // 由高权限 P1 低级键盘钩子在按 Esc 时直接向下投递取消消息，零泄漏、零卡死。
+        if ev.vk_code == 0x1B
+            && let Some(clip_hwnd) = resolve_live_clipboard_hwnd(coord)
+        {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(clip_hwnd),
+                    WM_CLIP_EXTERNAL_DRAG_CANCEL,
+                    WPARAM(0x1B),
+                    LPARAM(0),
+                );
+            }
+            if let Ok(mut set) = rt.consumed_nav_vks.lock() {
+                set.insert(ev.vk_code);
+            }
+            return true;
+        }
         return false;
     }
 
@@ -1620,7 +1660,9 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
     if ev.extra_info == TAG_INTERNAL_MOUSE || ev.extra_info == TAG_REMAPPER_OUTPUT {
         return;
     }
-    if !matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+    let is_pointer_up = matches!(ev.msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP);
+    let is_pointer_down = matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
+    if !is_pointer_up && !is_pointer_down {
         return;
     }
     let (visible, focused, in_native_drag, in_size_move, show_epoch, last_dpi) = bridge_ui_state()
@@ -1642,12 +1684,51 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
     let Some(hwnd) = resolve_live_clipboard_hwnd(coord) else {
         return;
     };
+
+    // 跨 UIPI 零失联协同（High-IL P1 -> Medium-IL P2）：
+    // 当任意 High-IL 窗口（如 Antigravity / 管理员终端）处于前景或剪贴板处于无焦态时，
+    // Medium-IL 剪贴板进程既无法通过 GetAsyncKeyState 感知物理松手/修饰键，线程队列内
+    // GetKeyState/wParam 也收不到外部前景窗按下的 Ctrl/Shift；由高权限 WH_MOUSE_LL 在鼠标消息
+    // 入队前 O(1) 投递物理修饰键位图与松手/取消唤醒消息，确保 Ctrl+Click/Shift+Click 多选与拖放 0 失联。
+    let mod_bits = sample_physical_pointer_mod_bits();
+    if is_pointer_up {
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_CLIP_EXTERNAL_POINTER_UP,
+                WPARAM(ev.msg as usize),
+                LPARAM(mod_bits as isize),
+            );
+        }
+        return;
+    }
+    if ev.msg == WM_RBUTTONDOWN && (in_size_move || in_native_drag) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_CLIP_EXTERNAL_DRAG_CANCEL,
+                WPARAM(ev.msg as usize),
+                LPARAM(0),
+            );
+        }
+        return;
+    }
     let mut rc = RECT::default();
     let point_inside = unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
         && ev.x >= rc.left
         && ev.x < rc.right
         && ev.y >= rc.top
         && ev.y < rc.bottom;
+    if point_inside && is_pointer_down {
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_CLIP_EXTERNAL_POINTER_MODS,
+                WPARAM(mod_bits),
+                LPARAM(0),
+            );
+        }
+    }
 
     let fg = unsafe { GetForegroundWindow() };
     let fg_matches_self =

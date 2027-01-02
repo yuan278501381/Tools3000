@@ -49,6 +49,7 @@ use crate::runtime_inbound::clipboard_toggle::{
 use crate::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 use crate::settings_compat_rpc::enumerate_system_monitors;
 
+pub mod batch_delivery;
 pub mod overlay_nav;
 pub(crate) mod sidecar_probe;
 pub mod smart_drop_paste;
@@ -1598,6 +1599,7 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         .unwrap_or("\n");
     let s = coord.clipboard_mgr().get_settings();
     let auto_paste = parse_auto_paste_flag(payload, s.auto_paste);
+    let plain_text = parse_plain_text_flag(payload, s.plain_text_by_default);
     let (pinned, state_focused) = bridge_ui_state()
         .lock()
         .map(|g| (g.pinned, g.focused))
@@ -1620,48 +1622,66 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         .unwrap_or(false);
     let was_focused = state_focused || payload_was_focused || fg_is_self;
 
-    let mut parts = Vec::with_capacity(ids.len());
-    let mut included_ids = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let Some(item) = coord.clipboard_mgr().get_item_json(id)
-            && let Some(t) = item
-                .get("text")
-                .and_then(Value::as_str)
-                .filter(|x| !x.is_empty())
-                .or_else(|| item.get("preview").and_then(Value::as_str))
-            && !t.is_empty()
-        {
-            parts.push(t.to_string());
-            included_ids.push(id);
-        }
-    }
-    if parts.is_empty() {
+    let target_hwnd = if auto_paste {
+        resolve_target_for_clipboard_paste(payload, was_focused)
+    } else {
+        0
+    };
+    let profile = if auto_paste && target_hwnd != 0 {
+        let target = HWND(target_hwnd as *mut c_void);
+        let target_exe = crate::clipboard_win32::query_exe_path_for_hwnd(target).unwrap_or_default();
+        let root_cls = crate::clipboard_win32_focus::query_window_class_name_pub(target);
+        let term_kind = smart_drop_paste::classify_terminal_paste_target(&root_cls, &target_exe);
+        batch_delivery::classify_batch_target_profile(
+            &target_exe,
+            &root_cls,
+            term_kind,
+            false,
+            false,
+        )
+    } else if auto_paste {
+        batch_delivery::BatchTargetProfile::MultimodalRich
+    } else {
+        batch_delivery::BatchTargetProfile::PlainTextOnly
+    };
+    let plan = batch_delivery::build_batch_delivery_plan_for_ids(
+        coord.clipboard_mgr(),
+        &ids,
+        sep,
+        plain_text,
+        profile,
+    );
+    if plan.is_empty() {
         return;
     }
-    let joined = parts.join(sep);
-    let written = write_text_and_rich_to_os_clipboard(coord.clipboard_mgr(), &joined, None, None);
-    if !written {
-        t3k_warn!(
-            "ClipboardPaste: 写入批量合并文本 ({} 条) 到系统剪贴板失败，跳过自动粘贴",
-            included_ids.len()
-        );
-    }
-    if written && s.promote_on_paste {
+
+    if s.promote_on_paste {
         let base_ms = now_unix_ms();
-        for (idx, &id) in included_ids.iter().rev().enumerate() {
+        for (idx, &id) in plan.included_ids.iter().rev().enumerate() {
             let _ = coord
                 .clipboard_mgr()
                 .touch_item(id, base_ms.saturating_add(idx as u64 + 1));
         }
     }
-    let target_hwnd = if written && auto_paste {
-        resolve_target_for_clipboard_paste(payload, was_focused)
-    } else {
-        0
-    };
+
+    if !auto_paste {
+        let written = batch_delivery::write_batch_delivery_step_to_os_clipboard(
+            coord.clipboard_mgr(),
+            &plan.steps[0],
+            plain_text,
+        );
+        if !written {
+            t3k_warn!(
+                "ClipboardPaste: 写入批量合并内容 ({} 条) 到系统剪贴板失败",
+                plan.included_ids.len()
+            );
+        }
+        return;
+    }
+
     if hide_after {
         hide_clipboard_window_and_mark(coord, "pasteItemsBatch");
-    } else if written && auto_paste {
+    } else {
         arm_paste_keep_open_grace();
         overlay_nav::arm_interactive_focus_grace(0);
         if let Ok(mut g) = bridge_ui_state().lock() {
@@ -1669,18 +1689,20 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         }
         send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
     }
-    if written && auto_paste {
-        if was_focused && target_hwnd != 0 {
-            unsafe {
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
-            }
+
+    if was_focused && target_hwnd != 0 {
+        unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
         }
-        schedule_synthetic_ctrl_v_paste_v2(
-            target_hwnd,
-            was_focused,
-            Some(Arc::clone(coord.keyboard_hook())),
-        );
     }
+    smart_drop_paste::schedule_ordered_batch_paste_v2(
+        Arc::clone(coord.clipboard_mgr()),
+        target_hwnd,
+        was_focused,
+        plan.steps,
+        plain_text,
+        Some(Arc::clone(coord.keyboard_hook())),
+    );
 }
 
 /// 统一执行「粘贴下一条队列项」（供热键、P3 胶囊与 GPUI 面板三端共用，经单后台串行 worker 投递防覆盖）。

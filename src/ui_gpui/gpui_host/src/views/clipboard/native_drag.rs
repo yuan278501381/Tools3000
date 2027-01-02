@@ -49,7 +49,8 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON,
+    VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::DROPFILES;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -57,8 +58,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, KillTimer,
     LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
     PostThreadMessageW, SetCursor, SetTimer, TranslateMessage, WindowFromPoint, GA_ROOT,
-    IDC_ARROW, MSG, PM_REMOVE, QS_ALLINPUT, SM_SWAPBUTTON, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_QUIT, WM_RBUTTONDOWN,
+    IDC_ARROW, MSG, PM_REMOVE, QS_ALLINPUT, SM_SWAPBUTTON, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 pub use super::drop_target_safety::{
@@ -106,12 +107,50 @@ pub const PIN_DRAG_STATUS_CANCELLED_BY_OPPOSITE_BTN: i32 = 3;
 pub const PIN_DRAG_STATUS_CANCELLED_BY_EARLY_RELEASE: i32 = 4;
 pub const PIN_DRAG_STATUS_CANCELLED_BY_WINDOW_LOST: i32 = 5;
 
+/// 跨 UIPI 外部物理松手与取消原子槽（由高权限 P1 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 经
+/// `WM_CLIP_EXTERNAL_POINTER_UP` / `WM_CLIP_EXTERNAL_DRAG_CANCEL` 写入，0ms 穿透 High-IL 阻塞）。
+static EXTERNAL_DRAG_POINTER_UP_MSG: AtomicU32 = AtomicU32::new(0);
+static EXTERNAL_DRAG_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub fn clear_external_drag_signals() {
+    EXTERNAL_DRAG_POINTER_UP_MSG.store(0, Ordering::Release);
+    EXTERNAL_DRAG_CANCELLED.store(false, Ordering::Release);
+}
+
+pub fn notify_external_pointer_up(raw_mouse_up_msg: u32) {
+    if raw_mouse_up_msg != 0 {
+        EXTERNAL_DRAG_POINTER_UP_MSG.store(raw_mouse_up_msg, Ordering::Release);
+    }
+}
+
+pub fn notify_external_drag_cancel() {
+    EXTERNAL_DRAG_CANCELLED.store(true, Ordering::Release);
+}
+
+#[inline]
+fn external_primary_button_released(swapped: bool) -> bool {
+    let msg = EXTERNAL_DRAG_POINTER_UP_MSG.load(Ordering::Acquire);
+    if swapped {
+        msg == WM_RBUTTONUP
+    } else {
+        msg == WM_LBUTTONUP
+    }
+}
+
+#[inline]
+fn external_middle_button_released() -> bool {
+    EXTERNAL_DRAG_POINTER_UP_MSG.load(Ordering::Acquire) == WM_MBUTTONUP
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NativeDragPayload {
     pub unicode_text: String,
     pub html_bytes: Vec<u8>,
     pub file_paths: Vec<String>,
     pub lazy_image_path: Option<PathBuf>,
+    /// 多选混合类型（如图片 + 文本 + 文件保序混拖）必须绕过单格式 OLE 局部截断，
+    /// 交由高权限 P1 第二引擎执行按勾选序号保序串行投递。
+    pub bypass_ole_for_serial_batch: bool,
 }
 
 impl NativeDragPayload {
@@ -120,10 +159,12 @@ impl NativeDragPayload {
             || !self.html_bytes.is_empty()
             || !self.file_paths.is_empty()
             || self.lazy_image_path.is_some()
+            || self.bypass_ole_for_serial_batch
     }
 
     pub fn is_pure_text(&self) -> bool {
-        self.file_paths.is_empty()
+        !self.bypass_ole_for_serial_batch
+            && self.file_paths.is_empty()
             && self.lazy_image_path.is_none()
             && !self.unicode_text.is_empty()
     }
@@ -231,6 +272,104 @@ pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) ->
         }
     }
     out
+}
+
+/// 纯函数：根据保序勾选条目列表构建原生拖拽载荷（支持单条、全文本保序合并、全图/全文件保序多文件 `CF_HDROP` 与混合保序串行批次）。
+pub fn build_drag_payload_for_items(
+    items: &[ClipboardItemDto],
+    separator: &str,
+    blobs_dir: &Path,
+) -> NativeDragPayload {
+    if items.is_empty() {
+        return NativeDragPayload::default();
+    }
+    if items.len() == 1 {
+        return build_drag_payload_for_item(&items[0], blobs_dir);
+    }
+
+    let mut has_text = false;
+    let mut has_media_or_files = false;
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut ordered_paths: Vec<String> = Vec::new();
+    let mut first_image_path: Option<PathBuf> = None;
+
+    for item in items {
+        match item.kind.as_str() {
+            "image" => {
+                if is_safe_relative_blob_name(&item.image_file) {
+                    let p = t3k_clipboard_ui_core::media::resolve_media_blob_path(
+                        blobs_dir,
+                        &item.image_file,
+                    );
+                    if p.is_file() {
+                        has_media_or_files = true;
+                        ordered_paths.push(p.to_string_lossy().to_string());
+                        if first_image_path.is_none() {
+                            first_image_path = Some(p);
+                        }
+                    }
+                }
+            }
+            "files" => {
+                let raw = item
+                    .text
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(item.preview.as_str());
+                for line in raw.lines() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        has_media_or_files = true;
+                        ordered_paths.push(t.to_string());
+                    }
+                }
+            }
+            _ => {
+                let text = item
+                    .text
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(item.preview.as_str());
+                if !text.is_empty() {
+                    has_text = true;
+                    text_parts.push(text.to_string());
+                }
+            }
+        }
+    }
+
+    // 1. 纯文本/色值批量：严格按勾选顺序用当前分隔符拼接
+    if has_text && !has_media_or_files {
+        return NativeDragPayload {
+            unicode_text: text_parts.join(separator),
+            ..Default::default()
+        };
+    }
+
+    // 2. 纯图片/纯文件批量：保序组装多文件 CF_HDROP（Explorer/微信原生直收；跨 UIPI/网页自动跌落 P1 保序串行投递）
+    if has_media_or_files && !has_text {
+        return NativeDragPayload {
+            file_paths: ordered_paths,
+            // 多图时避免仅暴露首图 CF_DIB 导致目标只接收第一张而丢弃其余选中项
+            lazy_image_path: if items.len() == 1 {
+                first_image_path
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+    }
+
+    // 3. 混合批量（例如：①图片 -> ②文本 -> ③文本 -> ④文件）：
+    //    主动绕过单格式 OLE 局部截断，交由 P1 高权限第二引擎严格按勾选顺序分步投递！
+    if has_text && has_media_or_files {
+        return NativeDragPayload {
+            bypass_ole_for_serial_batch: true,
+            ..Default::default()
+        };
+    }
+
+    NativeDragPayload::default()
 }
 
 fn html_format_id() -> u16 {
@@ -647,6 +786,9 @@ impl ClipDataObject {
         if (f.tymed & (TYMED_HGLOBAL.0 as u32)) == 0 {
             return DV_E_TYMED;
         }
+        if self.payload.bypass_ole_for_serial_batch {
+            return DV_E_FORMATETC;
+        }
         if self.is_pure_text
             && self.classify_cursor_drop_relation().0 != CursorDropZoneRelation::NormalExternal
         {
@@ -764,8 +906,9 @@ impl IDataObject_Impl for ClipDataObject_Impl {
         if dwdirection != DATADIR_GET.0 as u32 {
             return Err(Error::from(E_NOTIMPL));
         }
-        let fmts = if self.is_pure_text
-            && self.classify_cursor_drop_relation().0 != CursorDropZoneRelation::NormalExternal
+        let fmts = if self.payload.bypass_ole_for_serial_batch
+            || (self.is_pure_text
+                && self.classify_cursor_drop_relation().0 != CursorDropZoneRelation::NormalExternal)
         {
             Vec::new()
         } else {
@@ -888,6 +1031,7 @@ struct WatchdogCtx {
     up_ticks: i32,
     last_pt: POINT,
     has_last_pt: bool,
+    async_key_trustworthy: bool,
 }
 
 thread_local! {
@@ -910,9 +1054,23 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
     let primary_vk = if swapped { VK_RBUTTON.0 as i32 } else { VK_LBUTTON.0 as i32 };
     let secondary_vk = if swapped { VK_LBUTTON.0 as i32 } else { VK_RBUTTON.0 as i32 };
-    let lbtn_down = (unsafe { GetAsyncKeyState(primary_vk) } as u16 & 0x8000) != 0;
-    let esc_down = (unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000) != 0;
-    let rbtn_down = (unsafe { GetAsyncKeyState(secondary_vk) } as u16 & 0x8000) != 0;
+    let async_lbtn_down = (unsafe { GetAsyncKeyState(primary_vk) } as u16 & 0x8000) != 0;
+    if !ctx.async_key_trustworthy && async_lbtn_down {
+        ctx.async_key_trustworthy = true;
+    }
+    let esc_down = EXTERNAL_DRAG_CANCELLED.load(Ordering::Acquire)
+        || (ctx.async_key_trustworthy
+            && (unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000) != 0);
+    let rbtn_down = ctx.async_key_trustworthy
+        && (unsafe { GetAsyncKeyState(secondary_vk) } as u16 & 0x8000) != 0;
+    let external_up = external_primary_button_released(swapped);
+    let lbtn_down = if external_up {
+        false
+    } else if ctx.async_key_trustworthy {
+        async_lbtn_down
+    } else {
+        true
+    };
     let mut pt = POINT::default();
     let got_pt = unsafe { GetCursorPos(&mut pt) }.is_ok();
 
@@ -954,14 +1112,14 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
     }
     if !lbtn_down {
         ctx.up_ticks += 1;
-        // 物理左键抬起 2 拍 (~32ms) 即触发松手唤醒；3 拍及以上叠加线程消息队列强唤醒防跨 UIPI 死锁
-        if ctx.up_ticks >= 2 {
+        // 外部高权限 WH_MOUSE_LL 已明确报松手时 0ms 立即唤醒；否则物理左键抬起 2 拍 (~32ms) 唤醒
+        if external_up || ctx.up_ticks >= 2 {
             ctx.shared.watchdog_cancel.store(false, Ordering::Release);
             ctx.shared
                 .watchdog_released_left
                 .store(true, Ordering::Release);
             ctx.shared.watchdog_finish.store(true, Ordering::Release);
-            post_to_target(WM_LBUTTONUP, WPARAM(0), ctx.up_ticks >= 3);
+            post_to_target(WM_LBUTTONUP, WPARAM(0), external_up || ctx.up_ticks >= 3);
         }
         return;
     }
@@ -1037,29 +1195,182 @@ pub fn parse_start_ole_drag_rpc_result(res: &serde_json::Value) -> NativeDragRes
     }
 }
 
-/// 方案 A：GPUI 同线程原生 COM OLE `DoDragDrop` + 4 重落点安全过滤 + 跨 UIPI 无缝接力高权限 P1 第二引擎
-pub fn run_same_thread_ole_drag(
-    item: &ClipboardItemDto,
+/// 跨 UIPI 安全模态拖放循环：
+/// 当 High-IL 窗口（如 `antigravity.exe`）位于前景导致 Medium-IL 进程 `GetAsyncKeyState == 0`
+/// 或 `ole32!DoDragDrop` 因 UIPI 瞬时跳出，或处于混合批量保序拖放态时，
+/// 在不抢占前景的前提下以 125Hz 追踪光标并提供直观箭头反馈，等待真实松手（`WM_LBUTTONUP` /
+/// `WM_MOUSEMOVE(MK_LBUTTON==0)` / 高权限 P1 `WM_CLIP_EXTERNAL_POINTER_UP`）后交由 P1 第二引擎精准投递。
+fn run_uipi_safe_drag_modal(source_hwnd: HWND) -> NativeDragResult {
+    let mut result = NativeDragResult {
+        status: NATIVE_DRAG_STATUS_CANCELLED,
+        ..Default::default()
+    };
+    if source_hwnd.0.is_null() || !unsafe { IsWindow(Some(source_hwnd)).as_bool() } {
+        return result;
+    }
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+    let primary_up_msg = if swapped { WM_RBUTTONUP } else { WM_LBUTTONUP };
+    let primary_mk_flag = if swapped {
+        MK_RBUTTON.0
+    } else {
+        MK_LBUTTON.0
+    };
+    let secondary_mk_flag = if swapped {
+        MK_LBUTTON.0
+    } else {
+        MK_RBUTTON.0
+    };
+    let mut async_trustworthy = super::win32_bridge::is_primary_mouse_button_down();
+    let mut released = false;
+    let mut cancelled = false;
+    let mut saw_primary_down_async = async_trustworthy;
+
+    unsafe {
+        let _ = SetCapture(source_hwnd);
+    }
+
+    loop {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    cancelled = true;
+                    break;
+                }
+                if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
+                    cancelled = true;
+                    break;
+                }
+                if msg.message == WM_RBUTTONDOWN && !swapped {
+                    cancelled = true;
+                    break;
+                }
+                if msg.message == primary_up_msg {
+                    released = true;
+                    break;
+                }
+                if msg.message == WM_MOUSEMOVE {
+                    let flags = (msg.wParam.0 & 0xFFFF) as u32;
+                    if (flags & secondary_mk_flag) != 0 {
+                        cancelled = true;
+                        break;
+                    }
+                    if (flags & primary_mk_flag) == 0 {
+                        released = true;
+                        break;
+                    }
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            if EXTERNAL_DRAG_CANCELLED.load(Ordering::Acquire) {
+                cancelled = true;
+            }
+            if external_primary_button_released(swapped) {
+                released = true;
+            }
+            if !cancelled && !released {
+                let live_down = super::win32_bridge::is_primary_mouse_button_down();
+                if live_down {
+                    async_trustworthy = true;
+                    saw_primary_down_async = true;
+                } else if async_trustworthy && saw_primary_down_async {
+                    released = true;
+                }
+                if async_trustworthy
+                    && ((GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0)
+                {
+                    cancelled = true;
+                }
+            }
+
+            if cancelled || released {
+                break;
+            }
+
+            if !IsWindow(Some(source_hwnd)).as_bool() || !IsWindowVisible(source_hwnd).as_bool() {
+                cancelled = true;
+                break;
+            }
+
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok()
+                && let Ok(arrow) = LoadCursorW(None, IDC_ARROW)
+                && !arrow.0.is_null()
+            {
+                SetCursor(Some(arrow));
+            }
+            let _ = MsgWaitForMultipleObjects(None, false, PIN_DRAG_POLL_MS, QS_ALLINPUT);
+        }
+    }
+
+    unsafe {
+        if GetCapture() == source_hwnd {
+            let _ = ReleaseCapture();
+        }
+    }
+
+    let mut drop_pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut drop_pt);
+    }
+    result.drop_x = drop_pt.x;
+    result.drop_y = drop_pt.y;
+    if cancelled || !released {
+        result.status = NATIVE_DRAG_STATUS_CANCELLED;
+        return result;
+    }
+
+    let resolved = unsafe { resolve_safe_external_drop_target(drop_pt, source_hwnd) };
+    result.target_root_hwnd = resolved.target_root_hwnd;
+    result.terminal_kind = resolved.terminal_kind;
+    result.is_multiprocess_web_host = resolved.is_multiprocess_web_host;
+    result.preserve_inline_edit = resolved.preserve_active_inline_edit;
+    result.target_is_higher_il = resolved.target_is_higher_il;
+    result.target_exe_lower = resolved.target_exe_lower;
+
+    if resolved.target_root_hwnd != 0 && resolved.in_client_area {
+        result.status = NATIVE_DRAG_STATUS_NEED_SMART_PASTE;
+        result.need_smart_paste = true;
+    } else {
+        result.status = NATIVE_DRAG_STATUS_CANCELLED;
+        result.need_smart_paste = false;
+    }
+    result
+}
+
+/// 方案 A：GPUI 同线程原生 COM OLE `DoDragDrop` + 4 重落点安全过滤 + 跨 UIPI 无缝接力高权限 P1 第二引擎（支持单条与保序多选批量）
+pub fn run_same_thread_ole_drag_items(
+    items: &[ClipboardItemDto],
+    separator: &str,
     blobs_dir: &Path,
     source_hwnd: HWND,
 ) -> NativeDragResult {
     let mut result = NativeDragResult::default();
-    if item.id == 0 {
+    if items.is_empty() {
         return result;
     }
-    if !super::win32_bridge::is_primary_mouse_button_down() {
-        return result;
-    }
-    let payload = build_drag_payload_for_item(item, blobs_dir);
+    let payload = build_drag_payload_for_items(items, separator, blobs_dir);
     if !payload.has_any_format() {
         return result;
     }
+    clear_external_drag_signals();
+
+    let async_key_trustworthy = super::win32_bridge::is_primary_mouse_button_down();
+    // 跨 UIPI 高完整性前景窗（如 Antigravity）或混合保序批量拖放：
+    // 直接走 UIPI 安全模态拖放环，0ms 响应且由高权限 P1 第二引擎保序精准落点！
+    if !async_key_trustworthy || payload.bypass_ole_for_serial_batch {
+        return run_uipi_safe_drag_modal(source_hwnd);
+    }
+
     let is_pure_text = payload.is_pure_text();
     let is_single_url = is_pure_text && is_single_http_url_text(&payload.unicode_text);
 
     unsafe {
         if OleInitialize(None).is_err() {
-            return result;
+            return run_uipi_safe_drag_modal(source_hwnd);
         }
         struct OleGuard;
         impl Drop for OleGuard {
@@ -1100,6 +1411,7 @@ pub fn run_same_thread_ole_drag(
             up_ticks: 0,
             last_pt: POINT::default(),
             has_last_pt: false,
+            async_key_trustworthy,
         };
         let prev_wd = ACTIVE_WATCHDOG.with(|c| c.replace(&mut wd_ctx as *mut WatchdogCtx));
         let timer_id = SetTimer(None, 0, 16, Some(drag_watchdog_timer_proc));
@@ -1148,12 +1460,15 @@ pub fn run_same_thread_ole_drag(
             ole_retrieved
         };
 
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
         let (status, need_smart_paste) = resolve_native_drag_outcome(NativeDragOutcomeInput {
             drag_hr: drag_hr.0,
             effect_nonzero: effect != DROPEFFECT_NONE,
-            cancelled_by_user: drop_shared.cancelled.load(Ordering::Acquire),
+            cancelled_by_user: drop_shared.cancelled.load(Ordering::Acquire)
+                || EXTERNAL_DRAG_CANCELLED.load(Ordering::Acquire),
             released_left_in_callback: drop_shared.released_left.load(Ordering::Acquire),
-            watchdog_released_left: drop_shared.watchdog_released_left.load(Ordering::Acquire),
+            watchdog_released_left: drop_shared.watchdog_released_left.load(Ordering::Acquire)
+                || external_primary_button_released(swapped),
             primary_btn_down_after_drag: super::win32_bridge::is_primary_mouse_button_down(),
             has_safe_external_client_target: resolved.target_root_hwnd != 0
                 && resolved.in_client_area,
@@ -1167,6 +1482,16 @@ pub fn run_same_thread_ole_drag(
     result
 }
 
+/// 单条原生拖拽兼容入口
+#[allow(dead_code)]
+pub fn run_same_thread_ole_drag(
+    item: &ClipboardItemDto,
+    blobs_dir: &Path,
+    source_hwnd: HWND,
+) -> NativeDragResult {
+    run_same_thread_ole_drag_items(std::slice::from_ref(item), "\n", blobs_dir, source_hwnd)
+}
+
 /// 纯函数：判定屏幕坐标是否落在窗口矩形外部（半开区间与 Win32 `PtInRect` 一致）
 #[inline]
 pub fn is_point_outside_rect(x: i32, y: i32, left: i32, top: i32, right: i32, bottom: i32) -> bool {
@@ -1176,7 +1501,7 @@ pub fn is_point_outside_rect(x: i32, y: i32, left: i32, top: i32, right: i32, bo
     x < left || x >= right || y < top || y >= bottom
 }
 
-/// #561-B 三入口「拖出贴图」同线程模态追踪循环
+/// #561-B 三入口「拖出贴图」同线程模态追踪循环（支持跨 UIPI High-IL 前景零早退）
 pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger) -> PinDragResult {
     let mut out = PinDragResult {
         status: PIN_DRAG_STATUS_CANCELLED_BY_EARLY_RELEASE,
@@ -1187,11 +1512,19 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
         out.status = PIN_DRAG_STATUS_CANCELLED_BY_WINDOW_LOST;
         return out;
     }
+    clear_external_drag_signals();
 
     let is_down = |vk: i32| -> bool { unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 } };
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
     let primary_vk = if swapped { VK_RBUTTON.0 as i32 } else { VK_LBUTTON.0 as i32 };
     let secondary_vk = if swapped { VK_LBUTTON.0 as i32 } else { VK_RBUTTON.0 as i32 };
+    let release_msg = if trigger.uses_middle_button() {
+        WM_MBUTTONUP
+    } else if swapped {
+        WM_RBUTTONUP
+    } else {
+        WM_LBUTTONUP
+    };
 
     let active_down = || -> bool {
         if trigger.uses_middle_button() {
@@ -1207,6 +1540,13 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
             is_down(secondary_vk)
         }
     };
+    let external_released = || -> bool {
+        if trigger.uses_middle_button() {
+            external_middle_button_released()
+        } else {
+            external_primary_button_released(swapped)
+        }
+    };
 
     let mut cur_pt = POINT::default();
     unsafe {
@@ -1215,14 +1555,16 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
     out.drop_x = cur_pt.x;
     out.drop_y = cur_pt.y;
 
-    if !active_down() {
-        return out;
-    }
-
-    let mut prev_opp = opposite_down();
+    let mut async_trustworthy = active_down();
+    let mut prev_opp = if async_trustworthy {
+        opposite_down()
+    } else {
+        false
+    };
     loop {
         unsafe {
             let mut msg = MSG::default();
+            let mut msg_released = false;
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     PostQuitMessage(msg.wParam.0 as i32);
@@ -1232,6 +1574,10 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
                 if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize {
                     out.status = PIN_DRAG_STATUS_CANCELLED_BY_ESCAPE;
                     return out;
+                }
+                if msg.message == release_msg {
+                    msg_released = true;
+                    break;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1247,18 +1593,28 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
                 out.status = PIN_DRAG_STATUS_CANCELLED_BY_WINDOW_LOST;
                 return out;
             }
-            if is_down(VK_ESCAPE.0 as i32) {
+            if EXTERNAL_DRAG_CANCELLED.load(Ordering::Acquire)
+                || (async_trustworthy && is_down(VK_ESCAPE.0 as i32))
+            {
                 out.status = PIN_DRAG_STATUS_CANCELLED_BY_ESCAPE;
                 return out;
             }
-            let cur_opp = opposite_down();
-            let opp_edge = cur_opp && !prev_opp;
-            prev_opp = cur_opp;
-            if opp_edge {
-                out.status = PIN_DRAG_STATUS_CANCELLED_BY_OPPOSITE_BTN;
-                return out;
+            let live_active = active_down();
+            if !async_trustworthy && live_active {
+                async_trustworthy = true;
             }
-            if !active_down() {
+            if async_trustworthy {
+                let cur_opp = opposite_down();
+                let opp_edge = cur_opp && !prev_opp;
+                prev_opp = cur_opp;
+                if opp_edge {
+                    out.status = PIN_DRAG_STATUS_CANCELLED_BY_OPPOSITE_BTN;
+                    return out;
+                }
+            }
+            let released_now =
+                msg_released || external_released() || (async_trustworthy && !live_active);
+            if released_now {
                 let mut rc = RECT::default();
                 let outside = if GetWindowRect(source_hwnd, &mut rc).is_ok() {
                     is_point_outside_rect(cur_pt.x, cur_pt.y, rc.left, rc.top, rc.right, rc.bottom)
@@ -1278,13 +1634,17 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
     }
 }
 
-/// 构造上报 P1 宿主的 `nativeDragFinished` 事件载荷（完整透传 4 重安全过滤与跨 IL 元数据）
-pub fn build_native_drag_finished_payload(
-    item_id: u64,
+/// 构造上报 P1 宿主的 `nativeDragFinished` 事件载荷（完整透传保序多选 `ids`、分隔符、4 重安全过滤与跨 IL 元数据）
+pub fn build_native_drag_finished_payload_for_items(
+    item_ids: &[u64],
+    separator: &str,
     res: &NativeDragResult,
 ) -> serde_json::Value {
+    let primary_id = item_ids.first().copied().unwrap_or(0);
     json!({
-        "id": item_id,
+        "id": primary_id,
+        "ids": item_ids,
+        "separator": separator,
         "status": res.status,
         "targetRootHwnd": res.target_root_hwnd as i64,
         "dropX": res.drop_x,
@@ -1296,6 +1656,15 @@ pub fn build_native_drag_finished_payload(
         "targetIsHigherIl": res.target_is_higher_il,
         "targetExeLower": res.target_exe_lower,
     })
+}
+
+/// 单条 `nativeDragFinished` 载荷兼容封装
+#[allow(dead_code)]
+pub fn build_native_drag_finished_payload(
+    item_id: u64,
+    res: &NativeDragResult,
+) -> serde_json::Value {
+    build_native_drag_finished_payload_for_items(&[item_id], "\n", res)
 }
 
 /// 构造上报 P1 宿主的 `pinDragCommitted` / `pinDragCancelled` 事件载荷
@@ -1566,5 +1935,81 @@ mod tests {
         assert_eq!(payload["preserveInlineEdit"], false);
         assert_eq!(payload["targetIsHigherIl"], true);
         assert_eq!(payload["targetExeLower"], "antigravity.exe");
+    }
+
+    #[test]
+    fn batch_drag_payload_preserves_order_for_text_files_and_bypasses_ole_for_mixed() {
+        let dir = std::env::temp_dir().join(format!("t3k_batch_drag_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img1 = dir.join("img1.png");
+        std::fs::write(&img1, b"\x89PNG\r\n\x1a\nFAKE").unwrap();
+
+        let t1 = ClipboardItemDto {
+            id: 2,
+            kind: "text".into(),
+            text: Some("cw1234".into()),
+            ..Default::default()
+        };
+        let t2 = ClipboardItemDto {
+            id: 3,
+            kind: "text".into(),
+            text: Some("8804".into()),
+            ..Default::default()
+        };
+        let img_item = ClipboardItemDto {
+            id: 1,
+            kind: "image".into(),
+            image_file: "img1.png".into(),
+            ..Default::default()
+        };
+        let file_item = ClipboardItemDto {
+            id: 4,
+            kind: "files".into(),
+            text: Some(r"C:\tmp\00342d85.png".into()),
+            ..Default::default()
+        };
+
+        // 1. 纯文本保序合并（② -> ③）
+        let text_batch = build_drag_payload_for_items(&[t1.clone(), t2.clone()], "\n", &dir);
+        assert!(text_batch.is_pure_text());
+        assert!(!text_batch.bypass_ole_for_serial_batch);
+        assert_eq!(text_batch.unicode_text, "cw1234\n8804");
+
+        // 2. 纯图片+文件保序多文件 CF_HDROP（① -> ④）
+        let media_batch =
+            build_drag_payload_for_items(&[img_item.clone(), file_item.clone()], "\n", &dir);
+        assert!(!media_batch.is_pure_text());
+        assert!(!media_batch.bypass_ole_for_serial_batch);
+        assert_eq!(
+            media_batch.file_paths,
+            vec![
+                img1.to_string_lossy().to_string(),
+                r"C:\tmp\00342d85.png".to_string()
+            ]
+        );
+
+        // 3. 混合批量（①图 -> ②文本 -> ③文本 -> ④文件）必须标记绕过 OLE 单格式截断
+        let mixed_batch =
+            build_drag_payload_for_items(&[img_item, t1, t2, file_item], "\n", &dir);
+        assert!(mixed_batch.bypass_ole_for_serial_batch);
+        assert!(mixed_batch.has_any_format());
+        assert!(!mixed_batch.is_pure_text());
+
+        // 4. nativeDragFinished 载荷必须携带保序 ids 数组与分隔符
+        let payload = build_native_drag_finished_payload_for_items(
+            &[1, 2, 3, 4],
+            "\n",
+            &NativeDragResult {
+                status: NATIVE_DRAG_STATUS_NEED_SMART_PASTE,
+                need_smart_paste: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(payload["id"], 1);
+        assert_eq!(payload["ids"], json!([1, 2, 3, 4]));
+        assert_eq!(payload["separator"], "\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -122,8 +122,15 @@ pub const QS_MOD_SHIFT: u32 = 1 << 2;
 /// 定时器周期与安全超时门限。
 pub const PARENT_WATCH_INTERVAL_MS: u32 = 1000;
 pub const COLD_PATH_TRIM_DELAY_MS: u32 = 2000;
-pub const SLINT_IDLE_PURGE_DELAY_MS: u32 = 25_000;
-pub const QS_REVEAL_DELAY_MS: u32 = 120;
+/// 原生 D2D 切窗/布局窗体闲置冷回收延迟（3 分钟，与历史剪贴板 SSD 冷回收对齐；
+/// 隐藏态 0% CPU 且息屏/L2 冷路径立即归还显存，消除 25 秒高频冷重建卡顿）。
+pub const SLINT_IDLE_PURGE_DELAY_MS: u32 = 180_000;
+/// 轻点 Alt+Tab 零闪烁直切 vs 按住展示切换面板的迟滞阈值（55ms 兼顾瞬切无闪与零体感延迟）。
+pub const QS_REVEAL_DELAY_MS: u32 = 55;
+/// 窗口标题回退 `WM_GETTEXT` 跨进程超时（常规走零阻塞内核 `GetWindowTextW`，仅空标题回退）。
+pub const WM_GETTEXT_FALLBACK_TIMEOUT_MS: u32 = 30;
+/// 图标提取 `WM_GETICON` 快速跨进程超时（超时即刻放行降级，杜绝单窗连卡 3x100ms）。
+pub const WM_GETICON_FAST_TIMEOUT_MS: u32 = 25;
 pub const QS_ALT_UP_WATCHDOG_MIN_ELAPSED_MS: u128 = 90;
 pub const QS_ALT_UP_WATCHDOG_TICKS: u8 = 4;
 pub const NATIVE_ALT_TAB_STALE_HEAL_MS: u32 = 120;

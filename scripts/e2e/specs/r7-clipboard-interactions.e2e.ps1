@@ -249,7 +249,7 @@ function Invoke-T3kE2ESpec {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 120
         $detailViewerX = $cRc.Left + [int][Math]::Round($cw * 0.72)
-        $detailViewerY = $cRc.Top + [int][Math]::Round(180.0 * $scale)
+        $detailViewerY = $cRc.Top + [int][Math]::Round(240.0 * $scale)
         [T3kE2EWin32]::ClickScreen($detailViewerX, $detailViewerY)
         Start-Sleep -Milliseconds 180
         Send-T3kKeyChord -Modifiers @($VK_LCONTROL) -Key $VK_A -Session $Session

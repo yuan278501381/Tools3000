@@ -356,3 +356,34 @@ use std::time::Duration;
         assert_eq!(stack[1], top_before);
         assert_eq!(stack.iter().filter(|&&h| h == third).count(), 1);
     }
+
+    #[test]
+    fn persistent_icon_cache_preserves_per_window_icons_and_invalidates_on_theme_or_dpi_change() {
+        let mut cache = PersistentIconCache::new();
+        cache.sync_context(48, false);
+        let red = (2, 2, [255u8, 0, 0, 255].repeat(4));
+        let blue = (2, 2, [0u8, 0, 255, 255].repeat(4));
+
+        cache.put(1001, 500, Some("c:\\chrome.exe"), red.clone());
+        cache.put(1002, 500, Some("c:\\chrome.exe"), blue.clone());
+
+        // 同进程多窗口各自精准保留独立图标（如 Chrome 多 Profile 角标），绝不互串
+        assert_eq!(cache.get_exact(1001, 500), Some(red.clone()));
+        assert_eq!(cache.get_exact(1002, 500), Some(blue.clone()));
+        // 不同 PID（模拟 HWND 句柄复用）不会误命中旧窗口图标
+        assert_eq!(cache.get_exact(1001, 999), None);
+        // 二级应用共享键可为新开窗口提供 0ms 首帧占位
+        assert_eq!(cache.get_shared("c:\\chrome.exe"), Some(blue.clone()));
+
+        // 深浅主题或 DPI 变更必须整库失效，绝不残留错色图标
+        cache.sync_context(48, true);
+        assert_eq!(cache.exact_len(), 0);
+        assert_eq!(cache.get_exact(1001, 500), None);
+        assert_eq!(cache.get_shared("c:\\chrome.exe"), None);
+
+        // 容量硬上限有界防泄漏
+        for i in 1..=(PERSISTENT_ICON_CACHE_MAX_ENTRIES as isize + 20) {
+            cache.put(i, 700, None, red.clone());
+        }
+        assert_eq!(cache.exact_len(), PERSISTENT_ICON_CACHE_MAX_ENTRIES);
+    }

@@ -831,6 +831,13 @@ mod vd_runtime {
                 cached_current_guid: None,
             }
         }
+
+        /// 跨会话复用 `IVirtualDesktopManager` COM 实例时，仅清空上次缓存的当前虚拟桌面 GUID，
+        /// 既保证切虚拟桌面后 100% 准确，又省去每次 Alt+Tab 重复 `CoCreateInstance` 开销。
+        #[inline]
+        pub fn reset_cached_current_guid(&mut self) {
+            self.cached_current_guid = None;
+        }
     
         pub fn is_on_current_desktop(&mut self, hwnd: HWND) -> bool {
             if hwnd.0.is_null() {

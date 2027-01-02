@@ -878,6 +878,15 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         }
         "nativeDragFinished" => {
             let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let mut ids = parse_u64_ids(p);
+            if ids.is_empty() && id != 0 {
+                ids.push(id);
+            }
+            let separator = p
+                .get("separator")
+                .and_then(Value::as_str)
+                .unwrap_or("\n")
+                .to_string();
             let (delivered, need_smart_paste) = classify_native_drag_finished(p);
             let target_root = p.get("targetRootHwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
             let source_hwnd = p.get("sourceHwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
@@ -932,45 +941,42 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                 }
             }
 
-            if need_smart_paste
-                && id != 0
-                && target_root != 0
-                && let Some(item) = coord.clipboard_mgr().get_item_json(id)
-            {
+            if need_smart_paste && !ids.is_empty() && target_root != 0 {
                 let mut terminal_kind = smart_drop_paste::TerminalPasteKind::from_u8(term_raw);
                 if !terminal_kind.is_terminal() && !target_exe_hint.is_empty() {
-                    terminal_kind =
-                        smart_drop_paste::classify_terminal_paste_target("", target_exe_hint);
-                }
-                // 对终端与 F2 内联重命名框强制剥离富文本包装，防止乱码或打碎重命名态
-                let force_plain_text = s.plain_text_by_default
-                    || preserve_inline_edit
-                    || terminal_kind.is_terminal();
-                let written = write_history_item_to_os_clipboard(
-                    coord.clipboard_mgr(),
-                    &item,
-                    force_plain_text,
-                );
-                if written {
-                    if s.promote_on_paste {
-                        let _ = coord.clipboard_mgr().touch_item(id, now_unix_ms());
-                    }
-                    smart_drop_paste::schedule_smart_drop_paste_v2(
-                        smart_drop_paste::SmartDropPasteRequest {
-                            target_root_hwnd: target_root,
-                            drop_x,
-                            drop_y,
-                            source_clipboard_hwnd: source_hwnd,
-                            terminal_kind,
-                            is_multiprocess_web_host: is_web_host,
-                            preserve_inline_edit,
-                            keep_open_restore_topmost: keep_open,
-                            wait_source_hidden: !keep_open,
-                            target_is_higher_il,
-                            keyboard_hook: Some(Arc::clone(coord.keyboard_hook())),
-                        },
+                    let root_cls = crate::clipboard_win32_focus::query_window_class_name_pub(
+                        windows::Win32::Foundation::HWND(target_root as *mut std::ffi::c_void),
                     );
+                    terminal_kind =
+                        smart_drop_paste::classify_terminal_paste_target(&root_cls, target_exe_hint);
                 }
+                if s.promote_on_paste {
+                    let base_ms = now_unix_ms();
+                    for (idx, &item_id) in ids.iter().rev().enumerate() {
+                        let _ = coord
+                            .clipboard_mgr()
+                            .touch_item(item_id, base_ms.saturating_add(idx as u64 + 1));
+                    }
+                }
+                smart_drop_paste::schedule_smart_drop_paste_batch_v2(
+                    Arc::clone(coord.clipboard_mgr()),
+                    ids,
+                    separator,
+                    s.plain_text_by_default,
+                    smart_drop_paste::SmartDropPasteRequest {
+                        target_root_hwnd: target_root,
+                        drop_x,
+                        drop_y,
+                        source_clipboard_hwnd: source_hwnd,
+                        terminal_kind,
+                        is_multiprocess_web_host: is_web_host,
+                        preserve_inline_edit,
+                        keep_open_restore_topmost: keep_open,
+                        wait_source_hidden: !keep_open,
+                        target_is_higher_il,
+                        keyboard_hook: Some(Arc::clone(coord.keyboard_hook())),
+                    },
+                );
             }
         }
         "pinDragStarted" => {

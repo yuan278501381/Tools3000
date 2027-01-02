@@ -3,7 +3,7 @@ use crate::core::win_utils::{
     encode_base64, find_uwp_core_window, from_wide_nul, get_exe_shell_icon, get_window_class_name,
     hicon_to_rgba8, is_hung_window, is_system_dark_mode, is_uwp_frame_class, to_wide, SafeIcon,
 };
-use crate::core::constants::FOREIGN_SEND_TIMEOUT_MS;
+use crate::core::constants::WM_GETICON_FAST_TIMEOUT_MS;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -477,7 +477,7 @@ fn get_direct_window_hicon_only(
         return None;
     }
 
-    let try_msg = |icon_type: usize| -> Option<HICON> {
+    let try_msg = |icon_type: usize| -> Result<Option<HICON>, ()> {
         let mut res: usize = 0;
         let ok = unsafe {
             SendMessageTimeoutW(
@@ -486,14 +486,17 @@ fn get_direct_window_hicon_only(
                 WPARAM(icon_type),
                 LPARAM(0),
                 SMTO_ABORTIFHUNG | SMTO_NORMAL,
-                FOREIGN_SEND_TIMEOUT_MS,
+                WM_GETICON_FAST_TIMEOUT_MS,
                 Some(&mut res),
             )
         };
-        if ok != LRESULT(0) && res != 0 {
-            Some(HICON(res as *mut c_void))
+        if ok == LRESULT(0) {
+            // 超时或拒绝访问时立即短路，绝不连续卡满 3 次 SendMessageTimeoutW
+            Err(())
+        } else if res != 0 {
+            Ok(Some(HICON(res as *mut c_void)))
         } else {
-            None
+            Ok(None)
         }
     };
 
@@ -504,8 +507,10 @@ fn get_direct_window_hicon_only(
     };
 
     for kind in order {
-        if let Some(h) = try_msg(kind) {
-            return Some(SafeIcon::borrowed(h));
+        match try_msg(kind) {
+            Ok(Some(h)) => return Some(SafeIcon::borrowed(h)),
+            Ok(None) => continue,
+            Err(()) => break,
         }
     }
 
@@ -573,6 +578,39 @@ fn extract_exe_private_hicon(exe_path: &str, target_px: u32) -> Option<SafeIcon>
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. 统一对外入口：RGBA8 / HICON / PNG Data URL 三形态单一事实源
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// 纯内核零阻塞首帧图标快路径：仅读取窗口类缓存 `GCLP_HICON/HICONSM` 并光栅化，
+/// 0 次 `SendMessageTimeoutW`、0 次 COM、0 次磁盘 I/O、0 次外部进程拉起，专供 Alt+Tab 首帧瞬出。
+pub fn extract_window_icon_fast_nonblocking_rgba8(
+    hwnd: HWND,
+    target_px: u32,
+    ignore_generic_class_icon: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let sz = target_px.clamp(16, 128);
+    unsafe {
+        let default_app_icon = if ignore_generic_class_icon {
+            LoadIconW(None, IDI_APPLICATION).ok()
+        } else {
+            None
+        };
+        let is_generic = |h: HICON| default_app_icon.map(|d| d == h).unwrap_or(false);
+        for idx in [GCLP_HICON, GCLP_HICONSM] {
+            let h = GetClassLongPtrW(hwnd, idx);
+            if h != 0 {
+                let ico = HICON(h as *mut c_void);
+                if !is_generic(ico)
+                    && let Some(rgba) = hicon_to_rgba8(ico, sz)
+                {
+                    return Some(rgba);
+                }
+            }
+        }
+    }
+    None
+}
 
 /// 统一全形态应用图标提取引擎（输出直通 RGBA8）
 ///
