@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, IDC_ARROW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, WM_CLOSE, WM_HELP,
-    WM_MENUCHAR, WM_MOUSEACTIVATE, WM_SYSCOMMAND,
+    HTTRANSPARENT, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SYSCOMMAND,
 };
 use windows_numerics::Vector2;
 
@@ -822,6 +822,7 @@ unsafe extern "system" fn scroll_loupe_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {

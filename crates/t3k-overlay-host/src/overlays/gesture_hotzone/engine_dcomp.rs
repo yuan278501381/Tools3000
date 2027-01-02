@@ -73,7 +73,8 @@ use crate::overlays::gesture_hotzone::dcomp_compositor::{
 };
 use crate::overlays::gesture_hotzone::pacer::{NativeGesturePacer, PacerPhase};
 use crate::overlays::gesture_hotzone::stroke_state::{
-    RenderStrokeState, ScopedMmcss, append_dedup_points, to_wide_null,
+    EndPresentationPlan, RenderStrokeState, ScopedMmcss, append_dedup_points,
+    resolve_end_presentation_plan, to_wide_null,
 };
 use crate::overlays::gesture_hotzone::trail_render::{
     GestureTrailVisualStyle, StandaloneToastIcon, compute_screen_record_banner_center,
@@ -904,6 +905,7 @@ fn run_gesture_render_thread(
         st.cancelled = false;
         st.excessive = false;
         st.standalone_toast_mode = false;
+        st.instant_no_fade_hold = false;
         st.standalone_toast_icon = StandaloneToastIcon::None;
         st.screen_record_banner_active = false;
         st.screen_record_banner_presented = false;
@@ -1078,33 +1080,56 @@ fn run_gesture_render_thread(
                     } else if !st.style.show_action_hint {
                         st.hud_label.clear();
                     }
+                    let has_action_toast = should_show_gesture_result_toast(
+                        st.is_recognized,
+                        !st.hud_label.is_empty(),
+                        is_exc,
+                    );
                     let has_visual = is_exc
                         || (st.style.show_trail && !st.points.is_empty())
-                        || (st.style.show_action_hint
-                            && should_show_gesture_result_toast(
-                                st.is_recognized,
-                                !st.hud_label.is_empty(),
-                                is_exc,
-                            ));
-                    if (!fade_enabled && !is_exc) || !has_visual {
-                        hide_all(
-                            &mut st,
-                            &mut compositor,
-                            hwnd,
-                            &visible_flag,
-                            &banner_active_flag,
-                        );
-                        pacer.set_idle();
-                    } else {
-                        st.standalone_toast_mode = false;
-                        st.standalone_toast_icon = StandaloneToastIcon::None;
-                        st.is_fading = true;
-                        st.fade_clock_started = false;
-                        st.post_pulse_baked = false;
-                        st.fade_alpha = 1.0;
-                        st.pulse_intensity = if st.is_recognized { 1.0 } else { 0.0 };
-                        st.dirty = true;
-                        pacer.begin_fadeout();
+                        || (st.style.show_action_hint && has_action_toast);
+                    match resolve_end_presentation_plan(
+                        fade_enabled,
+                        is_exc,
+                        has_visual,
+                        !st.points.is_empty(),
+                        st.style.show_action_hint,
+                        has_action_toast,
+                    ) {
+                        EndPresentationPlan::Hide => {
+                            hide_all(
+                                &mut st,
+                                &mut compositor,
+                                hwnd,
+                                &visible_flag,
+                                &banner_active_flag,
+                            );
+                            pacer.set_idle();
+                        }
+                        EndPresentationPlan::FadeWithPulse => {
+                            st.standalone_toast_mode = false;
+                            st.instant_no_fade_hold = false;
+                            st.standalone_toast_icon = StandaloneToastIcon::None;
+                            st.is_fading = true;
+                            st.fade_clock_started = false;
+                            st.post_pulse_baked = false;
+                            st.fade_alpha = 1.0;
+                            st.pulse_intensity = if st.is_recognized { 1.0 } else { 0.0 };
+                            st.dirty = true;
+                            pacer.begin_fadeout();
+                        }
+                        EndPresentationPlan::InstantNoFadeHold => {
+                            st.standalone_toast_mode = false;
+                            st.instant_no_fade_hold = true;
+                            st.standalone_toast_icon = StandaloneToastIcon::None;
+                            st.is_fading = true;
+                            st.fade_clock_started = false;
+                            st.post_pulse_baked = false;
+                            st.fade_alpha = 1.0;
+                            st.pulse_intensity = 0.0;
+                            st.dirty = true;
+                            pacer.begin_fadeout();
+                        }
                     }
                 }
                 GestureRenderCmd::HideImmediate { epoch } => {
@@ -1420,7 +1445,7 @@ fn run_gesture_render_thread(
                 continue;
             }
             let alpha = gesture_fade_alpha(st.fade_clock_started, elapsed_ms, hold_ms, fade_ms);
-            let pulse = if st.standalone_toast_mode {
+            let pulse = if st.standalone_toast_mode || st.instant_no_fade_hold {
                 0.0
             } else {
                 gesture_success_pulse_intensity(
@@ -1435,8 +1460,9 @@ fn run_gesture_render_thread(
             st.fade_alpha = alpha;
             st.pulse_intensity = pulse;
 
-            // DComp 硬件 0 重绘淡出快车道：独立 OSD 首帧固化后、或普通卡片脉冲结束固化后，仅修改 EffectGroup Opacity！
+            // DComp 硬件 0 重绘淡出快车道：独立 OSD / 瞬时硬切卡片首帧固化后、或普通卡片脉冲结束固化后，仅修改 EffectGroup Opacity！
             let pulse_done = st.standalone_toast_mode
+                || st.instant_no_fade_hold
                 || !st.is_recognized
                 || elapsed_ms >= DEFAULT_PULSE_HOLD_MS + DEFAULT_PULSE_FADE_MS;
             if let Some(ref c) = compositor

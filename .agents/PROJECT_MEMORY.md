@@ -28,6 +28,27 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.26`)
 
+### [2027-01-02] 四大系统级领域加固：远控 TSF/IME 零误切保护、通用 DComp 浮层护栏与 3s 滞后回收、WH_MOUSE_LL 零锁净化与手势僵尸态自愈 (`fix/input-overlay-ime-domain-hardening`)
+- **1. 远控输入法老切回英文与搜狗被踢成微软拼音根治 (`crates/t3k-hooks/src/{tsf_ime.rs,remote_master.rs}`, `crates/t3k-app/src/runtime_inbound/input_bridges.rs`)**：
+  - **实机根因**：`RemoteMasterEngine::apply_transition_ime` 进入远控（ToDesk/VMware）时误读**远控窗自身** HKL (`0x0409`) 存入 `saved_hkl`，离场切回本地窗（Antigravity/Chrome/微信）时又强向 `cur_fg` 投递 `WM_INPUTLANGCHANGEREQUEST(0x0409)` 倒灌英文；且在 Win10/11 TSF 下搜狗与微软拼音共享 `0x08040804`，裸发 `WM_INPUTLANGCHANGEREQUEST(0x08040804)` 会将窗口重置回首位系统拼音；同时完全无视 `SPI_GETTHREADLOCALINPUTSETTINGS == true`（每窗独立输入法）。
+  - **世界级全矩阵兼容解（5000 用户能力层）**：
+    - 新增 `tsf_ime.rs` 能力层，封装 `SPI_GETTHREADLOCALINPUTSETTINGS` 探测、25ms `SMTO_ABORTIFHUNG` 有界 `IMC_GETOPENSTATUS` 查询与微软官方 `ITfInputProcessorProfileMgr::{GetActiveProfile, ActivateProfile}`（精准区分搜狗/微软/微信/小狼毫/日韩 TSF TIP）；
+    - 进入远控默认走**零布局切换净化**（仅发 `IMC_SETOPENSTATUS(0)` 关闭中文组字态，绝不调用 `WM_INPUTLANGCHANGEREQUEST` 扰动键盘布局列表）；
+    - `perWindow == true` 离开远控时对新本地窗 `cur_fg` 发 **0 条**输入法变更消息；`perWindow == false` 全局共享模式下从离场前**本地窗口** `last_local_hwnd` 采集真实中文态与 TSF Profile，仅在 TSF 漂移时用 `ActivateProfile` 原样拉回搜狗、仅在进入前明确为中文态时恢复 `IMC_SETOPENSTATUS(1)`；
+    - 全链路拆分锁内状态规划 (`begin_ime_transition`) 与锁外 Win32/COM 执行 (`execute_remote_ime_work`)，彻底消灭 `rt.lock()` 期间跨进程调用导致的键盘钩子 `try_lock` 竞争与 Rule-R4 风险。
+- **2. 通用浮层任务栏护栏、纯穿透 `WM_NCHITTEST` 全仓收口与 DComp 动态 SwapChain 性能止血 (`crates/t3k-overlay-host/src/{overlay_shell_guard.rs,native_win.rs,dcomp_surface.rs,main.rs}`, `overlays/{spotlight_zoom/mod.rs,toast_and_queue.rs,keycast_overlay.rs}`, `capture/scroll_overlay/{control_bar,frame,loupe}.rs`, `crates/t3k-overlays/src/spotlight.rs`)**：
+  - 抽象纯净通用层 `overlay_shell_guard.rs`，在 `ensure_dcomp_popup_window` 与 `ensure_layered_popup_window_ex`（同时覆盖 Win10/11 DComp 与 WARP/RDP Layered 降级）自动为无任务栏非抢焦浮窗挂接当前线程不可见 `Tools3000_OverlayHelperOwner`、写 `SetPropW("NonRudeHWND", 1)` 并对纯穿透窗施加 `DWMWCP_DONOTROUND` + `DWMWA_TRANSITIONS_FORCEDISABLED`；
+  - 补齐 `SpotlightOverlay`、`ToastOverlay` 与长截图 4 枚被动浮窗 `WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize)`；`KeycastOverlay::sync_alt_drag_hit_test_mode` 改为仅拖拽中或按 `Alt` 且光标位于面板 16px 邻域内才解除穿透，避免日常 `Alt+Tab` 剥离紧贴任务栏浮窗的穿透位；
+  - 根治 `Tools3000_Overlay.exe` 狂烧 1739s CPU 与主线程 433~646ms 卡顿：`DCompDynamicSlot` 落地 **3s 滞后释放**（`DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS = 3_000` + 主循环 500ms 轻扫归零，消除停手 0.36s 销毁重建 SwapChain）+ 消除 `main.rs` 中 `consume_stream_events` 与 `tick_animation` 同帧双渲染 + `spotlight.rs` 轨迹视口前瞻裕量扩至 `128px/256px` 降低 `ResizeBuffers` 频率。
+- **3. `WH_MOUSE_LL` 左键热路径 100% 零锁零重 syscall + 手势僵尸触发态自愈 (`crates/t3k-gesture/src/hook_state.rs`, `crates/t3k-app/src/{runtime_inbound/{selection_translate.rs,input_bridges.rs,hot_corner.rs},gesture_runtime/win32_probe.rs}`)**：
+  - `SelectionTranslate` 前置 `AtomicBool` 启用位 + 活跃悬浮球位并下沉黑名单 `ConfigStore::RwLock` 至后台线程；`MouseRemap` 入口先判 `m_remap.is_enabled()` 1ns 快退；`HotCorner` 将总开关与纯整数坐标热区判断提前至 8× `FindWindowExW` 之前；`GestureHookFilter` 修正 `WM_LBUTTONDOWN` 误因 `ANY_EDGE` 全屏触发 `classify_point`，单次左键点击/拉选从 16× `FindWindowExW` + 4× `WindowFromPoint` + 2× `OpenProcess` + 1× `RwLock` 压至 **0**；
+  - `GestureHookFilter` 补齐 3 重无误杀僵尸触发态自愈（不依赖会误杀被吞右键的 `GetAsyncKeyState(VK_RBUTTON)`）：① 同触发键二次物理 `DOWN` 立即复位旧僵尸态；② `hardware_button_mask` 交叉校验与 `paused` 态 `UP` 同步清 `trigger_button_down`；③ `> 15_000ms` 时间戳超时自愈；同步让 `reinject_trigger_down_only_guarded` 兼容左手鼠标 `SM_SWAPBUTTON`。
+- **4. P1 双后台线程按 `hwnd` + 窗口几何缓存去重 (`crates/t3k-app/src/{gesture_runtime/{mod,win32_probe}.rs,runtime_inbound/input_bridges.rs,runtime_wiring.rs}`)**：
+  - `t3k-gesture-watchdog` 与 `poll_foreground_input_guards` 统一落地「`hwnd` 或 `GetWindowRect` 或配置版本变化 0ms 立即重探、静止态 400ms 复验、`exe` 未变跳过 3 把进程锁」缓存机制，消除双后台线程累计 203s 内核空转且 100% 保留浏览器网页全屏切换避让。
+- **5. 摇杆/滚轮/边缘手势动作提示统一收口至手势 HUD 单一事实源 (`crates/t3k-app/src/gesture_runtime/{engine,mod}.rs`, `crates/t3k-overlay-host/src/overlays/gesture_hotzone/{stroke_state,engine_dcomp}.rs`)**：
+  - 淘汰 `EngineEffect::StandaloneToast` 错混路径：所有手势动作提示（普通画线、4 组摇杆、按住滚轮、边缘滑动/滚轮/中键点击、关轨迹开提示）100% 统一走 `TrailBegin -> TrailEnd`，共享同一张动作卡片、高光成功脉冲、`hudPosition`（底部/居中/跟随光标）与 `showTrail` × `showActionHint` 正交开关矩阵；系统实时数值 OSD（亮度/音量/静音/置顶/暂停）保持独立并固定屏幕正下方；
+  - 落地选项 B 渐隐契约 (`resolve_end_presentation_plan`)：关闭 `trailFadeEnabled` 时，有轨迹绘制过程的手势松手 0ms 瞬消无拖尾；无轨迹瞬时摇杆/滚轮手势保留 `350ms` 纯硬切停留（`fade_ms = 0`，无脉冲无渐隐动画），确保开启 `showActionHint` 时用户必然可见动作确认。
+
 ### [2027-01-02] 第 17 重安全与密码学左移门禁、跨平台 CI 全绿与音量/亮度 OSD 底部对齐 `v1.7.25`
 - **1. 第 17 重安全与密码学静态左移门禁 (`scripts/gates/check-security-hygiene.mjs` + `tests/cat-tia/security-hygiene.test.mjs`)**：
   - 将 GitHub Secret Scanning 与 CodeQL (`rust/hard-coded-cryptographic-value`) 左移至本地毫秒级并发门禁（纳入 `run-static-gates.mjs` 与 CAT-TIA 精确输入域）：

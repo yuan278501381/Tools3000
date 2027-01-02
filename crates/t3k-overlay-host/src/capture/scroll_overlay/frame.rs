@@ -13,7 +13,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, IDC_ARROW, KillTimer, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SetTimer,
-    WM_CLOSE, WM_DESTROY, WM_HELP, WM_KEYDOWN, WM_MENUCHAR, WM_SYSCOMMAND, WM_TIMER,
+    WM_CLOSE, WM_DESTROY, WM_HELP, WM_KEYDOWN, WM_MENUCHAR, WM_NCHITTEST, WM_SYSCOMMAND, WM_TIMER,
+    HTTRANSPARENT,
 };
 
 use crate::native_win::{
@@ -341,6 +342,7 @@ pub unsafe extern "system" fn scroll_frame_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
@@ -385,6 +387,7 @@ unsafe extern "system" fn scroll_banner_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {

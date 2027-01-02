@@ -314,6 +314,7 @@ pub struct GestureHookFilter {
     is_tracking: AtomicBool,
     trigger_down_start_x: AtomicI32,
     trigger_down_start_y: AtomicI32,
+    trigger_down_timestamp_ms: AtomicU64,
     trigger_moved_beyond_stroke: AtomicBool,
     rocker_drag_threshold_px: AtomicI32,
     /// 真实物理按键掩码：bit0=R, bit1=M, bit2=X1, bit3=X2, bit4=L（不受 resetTriggerState 清零）。
@@ -381,6 +382,7 @@ impl GestureHookFilter {
             is_tracking: AtomicBool::new(false),
             trigger_down_start_x: AtomicI32::new(0),
             trigger_down_start_y: AtomicI32::new(0),
+            trigger_down_timestamp_ms: AtomicU64::new(0),
             trigger_moved_beyond_stroke: AtomicBool::new(false),
             rocker_drag_threshold_px: AtomicI32::new(24),
             hardware_button_mask: AtomicU32::new(0),
@@ -1011,7 +1013,7 @@ impl GestureHookFilter {
             _ => {}
         }
 
-        // 0a-guard. 暂停态绝对直通（0ms 放行，不吞任何正常按键配对 UP）
+        // 0a-guard. 暂停态绝对直通（0ms 放行，不吞任何正常按键配对 UP，并同步复位残留触发态防止恢复后误吞左右键）
         if self.paused.load(Ordering::Acquire) {
             self.clear_swallow_up_for_down_msg(msg, mouse_data);
             if matches!(msg, WM_LBUTTONDOWN_CODE | WM_LBUTTONUP_CODE) {
@@ -1027,8 +1029,47 @@ impl GestureHookFilter {
                 WM_LBUTTONUP_CODE | WM_RBUTTONUP_CODE | WM_MBUTTONUP_CODE | WM_XBUTTONUP_CODE
             ) {
                 self.clear_all_swallow_up_flags();
+                self.trigger_button_down.store(false, Ordering::Release);
+                self.active_trigger_down
+                    .store(mouse_event_to_u8(MouseEventType::Move), Ordering::Release);
+                self.trigger_down_timestamp_ms.store(0, Ordering::Release);
+                self.trigger_moved_beyond_stroke
+                    .store(false, Ordering::Release);
             }
             return false;
+        }
+
+        // 0a-heal. 僵尸触发态自愈：
+        // 若此前因跨桌面/UAC/暂停丢失触发键 UP，导致 hardware_button_mask 已清零、超时 >15s、
+        // 或同一触发键再次收到物理 DOWN，立刻复位残留 trigger_button_down，杜绝摇杆/后缀误吞后续左右键！
+        if self.trigger_button_down.load(Ordering::Acquire) {
+            let active_trig =
+                mouse_event_from_u8(self.active_trigger_down.load(Ordering::Acquire));
+            let same_down_reentry = (msg == WM_RBUTTONDOWN_CODE
+                && active_trig == MouseEventType::RightDown)
+                || (msg == WM_MBUTTONDOWN_CODE && active_trig == MouseEventType::MiddleDown)
+                || (msg == WM_XBUTTONDOWN_CODE && {
+                    let xbtn = ((mouse_data >> 16) & 0xFFFF) as u16;
+                    (xbtn == XBUTTON1_ID && active_trig == MouseEventType::X1Down)
+                        || (xbtn == XBUTTON2_ID && active_trig == MouseEventType::X2Down)
+                });
+            let hw_released = !self.is_hardware_button_pressed(active_trig)
+                && !matches!(
+                    msg,
+                    WM_RBUTTONUP_CODE | WM_MBUTTONUP_CODE | WM_XBUTTONUP_CODE | WM_LBUTTONUP_CODE
+                );
+            let down_ts = self.trigger_down_timestamp_ms.load(Ordering::Acquire);
+            let timed_out = down_ts > 0
+                && timestamp_ms > down_ts
+                && timestamp_ms.saturating_sub(down_ts) > 15_000;
+            if same_down_reentry || hw_released || timed_out {
+                self.trigger_button_down.store(false, Ordering::Release);
+                self.active_trigger_down
+                    .store(mouse_event_to_u8(MouseEventType::Move), Ordering::Release);
+                self.trigger_down_timestamp_ms.store(0, Ordering::Release);
+                self.trigger_moved_beyond_stroke
+                    .store(false, Ordering::Release);
+            }
         }
 
         // 0a. 摇杆与轨迹后缀配对按键 UP 优先成对吞噬，杜绝孤立 UP 泄漏
@@ -1155,16 +1196,19 @@ impl GestureHookFilter {
             }
         }
 
-        // 0. 自身交互浮层豁免 + 任务栏 / 桌面 / 系统托盘菜单 0ms 原生放行（1000Hz Move 零开销）
+        // 0. 自身交互浮层豁免 + 任务栏 / 桌面 / 系统托盘菜单 0ms 原生放行（1000Hz Move 与普通左键点击零开销）
         let is_potential_trigger = matches!(
             msg,
             WM_RBUTTONDOWN_CODE | WM_MBUTTONDOWN_CODE | WM_XBUTTONDOWN_CODE | WM_MOUSEWHEEL_CODE
-        ) || (msg == WM_LBUTTONDOWN_CODE
-            && (self.active_trigger_mask.load(Ordering::Relaxed)
-                & (GestureTriggerMask::LEFT
-                    | GestureTriggerMask::EDGE_TOP_LEFT
-                    | GestureTriggerMask::ANY_EDGE))
-                != 0);
+        ) || (msg == WM_LBUTTONDOWN_CODE && {
+            let mask = self.active_trigger_mask.load(Ordering::Relaxed);
+            (mask & GestureTriggerMask::LEFT) != 0
+                || ((mask & (GestureTriggerMask::EDGE_TOP_LEFT | GestureTriggerMask::ANY_EDGE)) != 0
+                    && self.active_screen_edge_zone(
+                        probe.detect_screen_edge(x, y),
+                        MouseEventType::LeftDown,
+                    ) != ScreenEdgeZone::None)
+        });
         if is_potential_trigger && !trigger_down_before && !tracking_before {
             let pt_cls = probe.classify_point(x, y);
             let recent_game = self.recent_bypassed_game_hwnd.load(Ordering::Acquire);
@@ -1345,6 +1389,8 @@ impl GestureHookFilter {
                             }
                             self.trigger_down_start_x.store(x, Ordering::Relaxed);
                             self.trigger_down_start_y.store(y, Ordering::Relaxed);
+                            self.trigger_down_timestamp_ms
+                                .store(timestamp_ms, Ordering::Release);
                             self.trigger_moved_beyond_stroke
                                 .store(false, Ordering::Release);
                             self.active_trigger_down.store(
@@ -1469,6 +1515,8 @@ impl GestureHookFilter {
                                 }
                                 self.trigger_down_start_x.store(x, Ordering::Relaxed);
                                 self.trigger_down_start_y.store(y, Ordering::Relaxed);
+                                self.trigger_down_timestamp_ms
+                                    .store(timestamp_ms, Ordering::Release);
                                 self.trigger_moved_beyond_stroke
                                     .store(false, Ordering::Release);
                                 self.active_trigger_down.store(
@@ -1548,6 +1596,8 @@ impl GestureHookFilter {
                         }
                         self.trigger_down_start_x.store(x, Ordering::Relaxed);
                         self.trigger_down_start_y.store(y, Ordering::Relaxed);
+                        self.trigger_down_timestamp_ms
+                            .store(timestamp_ms, Ordering::Release);
                         self.trigger_moved_beyond_stroke
                             .store(false, Ordering::Release);
                         self.active_trigger_down
@@ -1827,5 +1877,83 @@ mod tests {
         assert!(filter.is_trigger_button_down());
         assert!(filter.handle_raw_mouse_event(WM_RBUTTONUP_CODE, 401, 400, 0, 35, &probe));
         assert!(!filter.is_trigger_button_down());
+    }
+
+    #[test]
+    fn plain_left_click_never_probes_window_class_when_only_edge_wheel_is_bound() {
+        struct CountingProbe {
+            classify_calls: AtomicUsize,
+        }
+        impl HookPlatformProbe for CountingProbe {
+            fn classify_point(&self, _x: i32, _y: i32) -> GestureHookPointClass {
+                self.classify_calls.fetch_add(1, Ordering::Relaxed);
+                GestureHookPointClass::default()
+            }
+            fn detect_screen_edge(&self, _x: i32, _y: i32) -> ScreenEdgeZone {
+                ScreenEdgeZone::None
+            }
+            fn is_bypass_modifier_pressed(&self, _m: GestureBypassModifier) -> bool {
+                false
+            }
+            fn is_logical_left_button_physically_down(&self) -> bool {
+                false
+            }
+            fn is_vk_physically_down(&self, _vk: u16) -> bool {
+                false
+            }
+            fn notify_worker(&self) {}
+        }
+
+        let filter = GestureHookFilter::new();
+        filter.set_active_trigger_mask(
+            GestureTriggerMask::RIGHT
+                | GestureTriggerMask::EDGE_LEFT_WHEEL
+                | GestureTriggerMask::EDGE_RIGHT_WHEEL,
+        );
+        let probe = CountingProbe {
+            classify_calls: AtomicUsize::new(0),
+        };
+        assert!(!filter.handle_raw_mouse_event(WM_LBUTTONDOWN_CODE, 800, 500, 0, 100, &probe));
+        assert!(!filter.handle_raw_mouse_event(WM_LBUTTONUP_CODE, 950, 500, 0, 160, &probe));
+        assert_eq!(
+            probe.classify_calls.load(Ordering::Relaxed),
+            0,
+            "普通屏幕内左键点击/拖选即使开启了边缘滚轮手势也绝不得触发 classify_point 窗口枚举"
+        );
+    }
+
+    #[test]
+    fn stale_trigger_state_self_heals_after_missed_right_up_and_never_swallows_clicks() {
+        let filter = GestureHookFilter::new();
+        filter.set_rocker_bindings(true, true, true, true, true);
+        let probe = MockProbe::default();
+
+        // 1. 模拟右键按下后在 UAC/跨桌面丢失 WM_RBUTTONUP，16 秒后用户在桌面点击左键：必须自愈放行！
+        assert!(filter.handle_raw_mouse_event(WM_RBUTTONDOWN_CODE, 400, 400, 0, 1_000, &probe));
+        assert!(filter.is_trigger_button_down());
+        assert!(
+            !filter.handle_raw_mouse_event(WM_LBUTTONDOWN_CODE, 402, 402, 0, 17_000, &probe),
+            "超时僵尸 trigger_button_down 必须自愈，严禁把普通左键误判为摇杆吞噬"
+        );
+        assert!(!filter.is_trigger_button_down());
+        assert!(!filter.handle_raw_mouse_event(WM_LBUTTONUP_CODE, 402, 402, 0, 17_050, &probe));
+
+        // 2. 模拟右键按下后丢失 WM_RBUTTONUP，用户很快再次按下右键：必须识别为新按下而非卡死失效！
+        assert!(filter.handle_raw_mouse_event(WM_RBUTTONDOWN_CODE, 500, 500, 0, 20_000, &probe));
+        assert!(
+            filter.handle_raw_mouse_event(WM_RBUTTONDOWN_CODE, 520, 520, 0, 20_200, &probe),
+            "同键二次 DOWN 必须自愈旧僵尸态并正常开启新追踪"
+        );
+        assert!(filter.handle_raw_mouse_event(WM_RBUTTONUP_CODE, 520, 520, 0, 20_250, &probe));
+        assert!(!filter.is_trigger_button_down());
+
+        // 3. 模拟右键按下期间进入 paused 且在 paused 中松开右键，恢复后左键绝不得被误吞
+        assert!(filter.handle_raw_mouse_event(WM_RBUTTONDOWN_CODE, 600, 600, 0, 25_000, &probe));
+        filter.set_paused(true);
+        assert!(!filter.handle_raw_mouse_event(WM_RBUTTONUP_CODE, 600, 600, 0, 25_080, &probe));
+        filter.set_paused(false);
+        assert!(!filter.is_trigger_button_down());
+        assert!(!filter.handle_raw_mouse_event(WM_LBUTTONDOWN_CODE, 601, 600, 0, 25_150, &probe));
+        assert!(!filter.handle_raw_mouse_event(WM_LBUTTONUP_CODE, 601, 600, 0, 25_200, &probe));
     }
 }

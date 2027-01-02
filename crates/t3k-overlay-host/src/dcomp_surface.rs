@@ -61,6 +61,10 @@ use crate::native_win::{
     apply_display_affinity, ensure_class_registered, now_epoch_ms,
     present_layered_glass_d2d_window_with_topmost, rect_f_to_d2d, to_wide_null, with_overlay_gfx,
 };
+use crate::overlay_shell_guard::{
+    apply_taskbar_safe_overlay_attributes, ensure_overlay_helper_owner_window,
+    should_attach_overlay_helper_owner,
+};
 use crate::render::d2d::SharedGraphics;
 use crate::surface_host::mark_window_visible;
 use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
@@ -442,9 +446,28 @@ impl Drop for DCompStaticPresenter {
 
 // ── A 档：高频动态 DXGI Flip SwapChain 呈现器 ────────────────────────────────
 
+/// A 档高频动态 SwapChain 隐藏后的滞后回收宽限期（毫秒）：
+/// 避免鼠标波纹/声呐流光每 0.36s 停手就销毁重建整套 DXGI SwapChain + IDCompositionTarget 导致 CPU/GPU 飙升，
+/// 同时保证静止满 3 秒或收到低内存/L1 全局清理信号后 100% 释放显存归零。
+pub const DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS: u64 = 3_000;
+
+/// 纯策略：判定处于隐藏宽限期的 A 档动态 SwapChain 是否已满足释放条件。
+#[inline]
+pub const fn should_release_deferred_dynamic_surface(
+    hidden_since_ms: Option<u64>,
+    now_ms: u64,
+    grace_ms: u64,
+) -> bool {
+    match hidden_since_ms {
+        Some(since) => now_ms.saturating_sub(since) >= grace_ms,
+        None => false,
+    }
+}
+
 struct DCompDynamicSlot {
     presenter: Option<DCompPresenter>,
     backdrop_cache: GlassBackdropCache,
+    hidden_since_ms: Option<u64>,
 }
 
 impl DCompDynamicSlot {
@@ -452,6 +475,7 @@ impl DCompDynamicSlot {
         Self {
             presenter: None,
             backdrop_cache: GlassBackdropCache::new(),
+            hidden_since_ms: None,
         }
     }
 
@@ -466,6 +490,7 @@ impl DCompDynamicSlot {
     where
         F: FnOnce(&ID2D1RenderTarget, Option<GlassBackdropContext>),
     {
+        self.hidden_since_ms = None;
         if let Some(ref mut p) = self.presenter {
             if p.size() != (w, h) {
                 p.resize(w, h, 96)?;
@@ -513,9 +538,28 @@ impl DCompDynamicSlot {
         Ok(())
     }
 
-    fn release_surface_l1(&mut self) {
+    /// 单窗常规隐藏：立即释放磨砂底图缓存并进入 3s 滞后宽限期，避免高频点击波纹/流光反复重建 SwapChain。
+    fn mark_hidden_deferred_release(&mut self, now_ms: u64) {
         self.backdrop_cache.on_window_hidden();
+        if self.presenter.is_some() && self.hidden_since_ms.is_none() {
+            self.hidden_since_ms = Some(now_ms);
+        }
+    }
+
+    /// 到达 3s 宽限期或收到系统 L1/低内存/退出信号时立即释放整套 SwapChain，保障显存 100% 归零。
+    fn release_surface_l1_immediate(&mut self) {
+        self.backdrop_cache.on_window_hidden();
+        self.hidden_since_ms = None;
         self.presenter = None;
+    }
+
+    /// 定时清理已满宽限期的隐藏态动态 SwapChain。
+    fn purge_if_expired(&mut self, now_ms: u64, grace_ms: u64) {
+        if self.presenter.is_some()
+            && should_release_deferred_dynamic_surface(self.hidden_since_ms, now_ms, grace_ms)
+        {
+            self.release_surface_l1_immediate();
+        }
     }
 }
 
@@ -577,16 +621,32 @@ pub(crate) fn should_invalidate_gpu_device_on_present_error(err: &str) -> bool {
         || low.contains("0x8899000c")
 }
 
-/// 隐藏单窗 L1 显存归零（由 `native_win::hide_native_window` 自动联动调用）。
+/// 隐藏单窗 L1 显存归零（由 `native_win::hide_native_window` 自动联动调用）：
+/// B 档静态表面立即归零；A 档高频动态 SwapChain 进入 3 秒滞后回收，兼顾 0 卡顿与空闲归零。
 pub fn release_dcomp_surface_for_hwnd(hwnd_raw: usize) {
     if hwnd_raw == 0 {
         return;
     }
+    let now = now_epoch_ms();
     DCOMP_WINDOWS.with(|cell| {
         if let Some(entry) = cell.borrow_mut().get_mut(&(hwnd_raw as isize)) {
             match entry {
                 DCompWindowEntry::Static(s) => s.release_surface_l1(),
-                DCompWindowEntry::Dynamic(d) => d.release_surface_l1(),
+                DCompWindowEntry::Dynamic(d) => d.mark_hidden_deferred_release(now),
+            }
+        }
+    });
+}
+
+/// 定时清扫已超过 3 秒隐藏宽限期的 A 档动态 SwapChain，确保静止空闲后显存 100% 归零。
+pub fn purge_expired_dynamic_dcomp_surfaces(now_ms: u64) {
+    DCOMP_WINDOWS.with(|cell| {
+        for (&raw, entry) in cell.borrow_mut().iter_mut() {
+            if let DCompWindowEntry::Dynamic(d) = entry {
+                let h = HWND(raw as *mut c_void);
+                if !unsafe { IsWindowVisible(h).as_bool() } {
+                    d.purge_if_expired(now_ms, DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS);
+                }
             }
         }
     });
@@ -610,7 +670,7 @@ pub fn release_all_dcomp_surfaces_l1() {
             if !unsafe { IsWindowVisible(h).as_bool() } {
                 match entry {
                     DCompWindowEntry::Static(s) => s.release_surface_l1(),
-                    DCompWindowEntry::Dynamic(d) => d.release_surface_l1(),
+                    DCompWindowEntry::Dynamic(d) => d.release_surface_l1_immediate(),
                 }
             }
         }
@@ -707,6 +767,11 @@ pub fn ensure_dcomp_popup_window(
     let hwnd = if hwnd.0.is_null() {
         let cls_w = to_wide_null(class_name);
         let title_w = to_wide_null(title);
+        let owner_hwnd = if should_attach_overlay_helper_owner(false, no_activate) {
+            ensure_overlay_helper_owner_window()
+        } else {
+            None
+        };
         let created = unsafe {
             CreateWindowExW(
                 ex,
@@ -717,13 +782,14 @@ pub fn ensure_dcomp_popup_window(
                 rect.top,
                 w,
                 h,
-                None,
+                owner_hwnd,
                 None,
                 Some(hinst),
                 Some(param_lparam as *const c_void),
             )
         }
         .map_err(|e| format!("CreateWindowExW(DComp:{class_name}) failed: {e}"))?;
+        apply_taskbar_safe_overlay_attributes(created, click_through);
         *existing = created.0 as usize;
         created
     } else {
@@ -1128,5 +1194,29 @@ mod tests {
         drop(g1);
         let g2 = try_lock_dcomp_surface_draw().expect("lock must be acquirable after drop");
         drop(g2);
+    }
+
+    #[test]
+    fn deferred_dynamic_swapchain_release_enforces_grace_window() {
+        assert!(!should_release_deferred_dynamic_surface(
+            None,
+            10_000,
+            DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS
+        ));
+        assert!(!should_release_deferred_dynamic_surface(
+            Some(10_000),
+            12_999,
+            DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS
+        ));
+        assert!(should_release_deferred_dynamic_surface(
+            Some(10_000),
+            13_000,
+            DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS
+        ));
+        assert!(should_release_deferred_dynamic_surface(
+            Some(10_000),
+            20_000,
+            DYNAMIC_SWAPCHAIN_IDLE_RELEASE_MS
+        ));
     }
 }

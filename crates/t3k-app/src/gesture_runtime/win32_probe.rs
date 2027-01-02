@@ -193,6 +193,32 @@ pub(crate) fn get_window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..len as usize])
 }
 
+/// 极轻量读取窗口屏幕矩形（~1us，0 堆分配、0 OpenProcess），供后台看门狗与前景轮询快路径几何比对。
+pub(crate) fn query_window_screen_rect(hwnd: HWND) -> ScreenRect {
+    if hwnd.0.is_null() {
+        return ScreenRect::default();
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+        ScreenRect::new(rc.left, rc.top, rc.right, rc.bottom)
+    } else {
+        ScreenRect::default()
+    }
+}
+
+/// 纯策略：后台窗口轮询在 `hwnd`、窗口矩形与配置版本均未变化且未满复验周期时跳过重量级 `OpenProcess`/`DwmGetWindowAttribute` 探测。
+#[inline]
+pub(crate) const fn should_skip_cached_foreground_reprobe(
+    force: bool,
+    same_hwnd: bool,
+    same_rect: bool,
+    same_revision: bool,
+    elapsed_ms: u64,
+    recheck_interval_ms: u64,
+) -> bool {
+    !force && same_hwnd && same_rect && same_revision && elapsed_ms < recheck_interval_ms
+}
+
 /// 获取窗口所属进程完整映像路径（`OpenProcess` 被反作弊拒访时自动回退免句柄 `NtQuerySystemInformation`）。
 pub(crate) fn get_process_full_path_from_window(hwnd: HWND) -> String {
     if hwnd.0.is_null() {
@@ -1095,8 +1121,15 @@ pub(crate) fn reinject_trigger_down_only_guarded(
     let Some((pair, _)) = build_mouse_reinject_pair(trigger) else {
         return;
     };
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
     let vk = match trigger {
-        MouseEventType::RightDown => 0x02,
+        MouseEventType::RightDown => {
+            if swapped {
+                0x01 // 左手鼠标互换后逻辑右键对应物理左键 VK_LBUTTON
+            } else {
+                0x02 // VK_RBUTTON
+            }
+        }
         MouseEventType::MiddleDown => 0x04,
         MouseEventType::X1Down => 0x05,
         MouseEventType::X2Down => 0x06,
@@ -1505,5 +1538,15 @@ mod tests {
         let scale = detect_dpi_scale_at_point(0, 0);
         assert!((1.0..=4.0).contains(&scale));
         assert!(resolve_get_dpi_for_monitor().is_some());
+    }
+
+    #[test]
+    fn cached_foreground_reprobe_skips_when_window_geometry_and_revision_unchanged() {
+        assert!(should_skip_cached_foreground_reprobe(false, true, true, true, 80, 400));
+        assert!(!should_skip_cached_foreground_reprobe(false, true, true, true, 400, 400));
+        assert!(!should_skip_cached_foreground_reprobe(true, true, true, true, 10, 400));
+        assert!(!should_skip_cached_foreground_reprobe(false, false, true, true, 10, 400));
+        assert!(!should_skip_cached_foreground_reprobe(false, true, false, true, 10, 400));
+        assert!(!should_skip_cached_foreground_reprobe(false, true, true, false, 10, 400));
     }
 }
