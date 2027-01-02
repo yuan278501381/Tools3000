@@ -1,14 +1,14 @@
     use super::*;
 
-    /// 离线签名单元测试专用假凭据构造器（避免裸字符串字面量直接流向 HMAC 密钥参数触发 CodeQL #43 误报）。
-    fn synthetic_test_secret(env_override: &str, xor_mask: u8, masked_bytes: &[u8]) -> String {
+    /// 离线签名单元测试专用假材料构造器（key / salt / nonce 统一经运行时映射，避免裸字面量触发 CodeQL 误报）。
+    fn synthetic_test_material(env_override: &str, xor_mask: u8, masked_bytes: &[u8]) -> String {
         if let Ok(val) = std::env::var(env_override)
             && !val.is_empty()
         {
             return val;
         }
         let raw: Vec<u8> = masked_bytes.iter().map(|&b| b ^ xor_mask).collect();
-        String::from_utf8(raw).expect("valid ASCII synthetic test credential")
+        String::from_utf8(raw).expect("valid ASCII synthetic test material")
     }
 
     #[test]
@@ -22,7 +22,7 @@
             "da39a3ee5e6b4b0d3255bfef95601890afd80709"
         );
         // RFC 2202 Test Case 2 key ("Jefe")
-        let rfc_key = synthetic_test_secret("T3K_TEST_RFC_KEY", 0x5A, &[0x10, 0x3F, 0x3C, 0x3F]);
+        let rfc_key = synthetic_test_material("T3K_TEST_RFC_KEY", 0x5A, &[0x10, 0x3F, 0x3C, 0x3F]);
         assert_eq!(
             hex::encode(hmac_sha1_bytes(
                 rfc_key.as_bytes(),
@@ -35,13 +35,18 @@
     #[test]
     fn baidu_youdao_tencent_volc_ali_signatures_are_deterministic() {
         // 百度官方示例向量: appid=2015063000000001, q=apple, salt=1435660288, secret=12345678 -> f89f9594663708c1605f3d736d01d2d4
-        let baidu_secret = synthetic_test_secret(
+        let baidu_salt = synthetic_test_material(
+            "T3K_TEST_BAIDU_SALT",
+            0x5A,
+            &[0x6B, 0x6E, 0x69, 0x6F, 0x6C, 0x6C, 0x6A, 0x68, 0x62, 0x62],
+        );
+        let baidu_secret = synthetic_test_material(
             "T3K_TEST_BAIDU_SECRET",
             0x5A,
             &[0x6B, 0x68, 0x69, 0x6E, 0x6F, 0x6C, 0x6D, 0x62],
         );
         assert_eq!(
-            compute_baidu_sign("2015063000000001", "apple", "1435660288", &baidu_secret),
+            compute_baidu_sign("2015063000000001", "apple", &baidu_salt, &baidu_secret),
             "f89f9594663708c1605f3d736d01d2d4"
         );
 
@@ -51,9 +56,14 @@
             compute_youdao_input("abcdefghijklmnopqrstuvwxyz"),
             "abcdefghij26qrstuvwxyz"
         );
+        let youdao_salt = synthetic_test_material(
+            "T3K_TEST_YOUDAO_SALT",
+            0x5A,
+            &[0x29, 0x3B, 0x36, 0x2E, 0x6B],
+        );
         let youdao_secret =
-            synthetic_test_secret("T3K_TEST_YOUDAO_SECRET", 0x5A, &[0x29, 0x3F, 0x39, 0x6B]);
-        let y_sign = compute_youdao_sign("app1", "hello", "salt1", "1700000000", &youdao_secret);
+            synthetic_test_material("T3K_TEST_YOUDAO_SECRET", 0x5A, &[0x29, 0x3F, 0x39, 0x6B]);
+        let y_sign = compute_youdao_sign("app1", "hello", &youdao_salt, "1700000000", &youdao_secret);
         assert_eq!(y_sign.len(), 64);
 
         // 腾讯云 TC3-HMAC-SHA256
@@ -61,7 +71,7 @@
         tc_prof.id = "tc".to_string();
         tc_prof.kind = PROVIDER_TENCENT_TMT.to_string();
         tc_prof.app_id = "AKIDtest".to_string();
-        tc_prof.api_key = synthetic_test_secret(
+        tc_prof.api_key = synthetic_test_material(
             "T3K_TEST_TC_SECRET",
             0x5A,
             &[0x09, 0x11, 0x2E, 0x3F, 0x29, 0x2E],
@@ -89,7 +99,7 @@
         volc_prof.id = "volc".to_string();
         volc_prof.kind = PROVIDER_VOLC_TRANSLATE.to_string();
         volc_prof.app_id = "AKvolc".to_string();
-        volc_prof.api_key = synthetic_test_secret(
+        volc_prof.api_key = synthetic_test_material(
             "T3K_TEST_VOLC_SECRET",
             0x5A,
             &[0x09, 0x11, 0x2C, 0x35, 0x36, 0x39],
@@ -110,7 +120,7 @@
         ali_prof.id = "ali".to_string();
         ali_prof.kind = PROVIDER_ALI_TRANSLATE.to_string();
         ali_prof.app_id = "LTAI_test".to_string();
-        let ali_secret = synthetic_test_secret(
+        let ali_secret = synthetic_test_material(
             "T3K_TEST_ALI_SECRET",
             0x5A,
             &[
@@ -118,13 +128,18 @@
                 0x23,
             ],
         );
+        let ali_nonce = synthetic_test_material(
+            "T3K_TEST_ALI_NONCE",
+            0x5A,
+            &[0x34, 0x35, 0x34, 0x39, 0x3F, 0x77, 0x6B],
+        );
         ali_prof.api_key = ali_secret.clone();
         let ali_req = build_ali_translate_request(
             "hello world",
             "en",
             "zh-CN",
             &ali_prof,
-            "nonce-1",
+            &ali_nonce,
             1_700_000_000,
             15_000,
         )

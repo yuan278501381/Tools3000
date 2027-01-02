@@ -75,7 +75,7 @@ if ($IsLocalDirectStablePublish) {
 
 # 硬门禁：所有本地公开发布路径（如 -PreRelease 公开测试版）在修改 VERSION / Git / Tag 前必须具备 Ed25519 签发能力，
 # 杜绝在 GitHub Immutable Release 转正后缺失 SHA256SUMS.txt.sig 导致应用内自动更新断链。
-$ManifestSigner = Join-Path $ScriptDir "scripts\sign-release-manifest.mjs"
+$ManifestSigner = Join-Path (Join-Path $ScriptDir "scripts") "sign-release-manifest.mjs"
 $RequiresPublishedSig = (-not $StageOnly) -and (-not $CloudRelease) -and (-not $CloudBeta) -and (-not $LocalOnly) -and (-not $SkipGitHubPublish)
 if ($RequiresPublishedSig) {
     if (-not (Test-Path -LiteralPath $ManifestSigner -PathType Leaf)) {

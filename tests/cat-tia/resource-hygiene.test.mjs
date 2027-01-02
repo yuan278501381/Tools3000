@@ -31,6 +31,8 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const PWSH_BIN = process.platform === 'win32' ? 'pwsh.exe' : 'pwsh';
+const PWSH_EXEC_POLICY_ARGS = process.platform === 'win32' ? ['-ExecutionPolicy', 'Bypass'] : [];
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `t3k_hygiene_test_${prefix}_`));
@@ -415,7 +417,7 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
     }
     Write-Host "PS1_AST_OK"
   `;
-  const astOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', psCheckCmd], {
+  const astOut = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', psCheckCmd], {
     encoding: 'utf8',
     windowsHide: true,
   });
@@ -425,11 +427,10 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
   const assetsKitDir = path.join(REPO_ROOT, 'tests', 'benchmark', 'memory_bench', 'assets_kit');
   if (fs.existsSync(assetsKitDir)) {
     const dryRunOut = execFileSync(
-      'pwsh.exe',
+      PWSH_BIN,
       [
         '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
+        ...PWSH_EXEC_POLICY_ARGS,
         '-File',
         path.join(REPO_ROOT, 'scripts', 'benchmark_auto.ps1'),
         '-DryRun',
@@ -444,14 +445,15 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
   }
 
   // 6.5 验证 Invoke-KernelResourceHygieneAudit.ps1 内置 C# P/Invoke 成功编译，并在空隔离域返回合法 JSON（绝不启动 GUI）
+  const psExecPolicyPrefix = process.platform === 'win32' ? "'-NoProfile','-ExecutionPolicy','Bypass'," : "'-NoProfile',";
   const hygieneProbeCmd = `
     $ErrorActionPreference = 'Stop'
     $allPre = @(Get-Process -Name 'Tools3000*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-    $a = @('-NoProfile','-ExecutionPolicy','Bypass','-File','${path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1').replace(/'/g, "''")}','-Mode','PostExitOrphanCheck','-Profile','SmokeCold','-BinDirectory','${path.join(REPO_ROOT, '__nonexistent_hygiene_probe__').replace(/'/g, "''")}','-EmitJson')
+    $a = @(${psExecPolicyPrefix}'-File','${path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1').replace(/'/g, "''")}','-Mode','PostExitOrphanCheck','-Profile','SmokeCold','-BinDirectory','${path.join(REPO_ROOT, '__nonexistent_hygiene_probe__').replace(/'/g, "''")}','-EmitJson')
     if ($allPre.Count -gt 0) { $a += @('-ExcludePids', ($allPre -join ',')) }
-    & pwsh.exe @a
+    & '${PWSH_BIN}' @a
   `;
-  const hygieneOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', hygieneProbeCmd], {
+  const hygieneOut = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', hygieneProbeCmd], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     windowsHide: true,
@@ -474,11 +476,11 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
   const humanProbeCmd = `
     $ErrorActionPreference = 'Stop'
     $allPre = @(Get-Process -Name 'Tools3000*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-    $a = @('-NoProfile','-ExecutionPolicy','Bypass','-File','${path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1').replace(/'/g, "''")}','-Mode','PostExitOrphanCheck','-Profile','SmokeCold','-BinDirectory','${path.join(REPO_ROOT, '__nonexistent_hygiene_probe__').replace(/'/g, "''")}')
+    $a = @(${psExecPolicyPrefix}'-File','${path.join(REPO_ROOT, 'scripts', 'gates', 'Invoke-KernelResourceHygieneAudit.ps1').replace(/'/g, "''")}','-Mode','PostExitOrphanCheck','-Profile','SmokeCold','-BinDirectory','${path.join(REPO_ROOT, '__nonexistent_hygiene_probe__').replace(/'/g, "''")}')
     if ($allPre.Count -gt 0) { $a += @('-ExcludePids', ($allPre -join ',')) }
-    & pwsh.exe @a
+    & '${PWSH_BIN}' @a
   `;
-  const humanOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', humanProbeCmd], {
+  const humanOut = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', humanProbeCmd], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     windowsHide: true,
@@ -509,7 +511,7 @@ test('8. 真实仓库 L1 静态门禁、零 Emoji 校验、PowerShell AST 与 be
     }
     $res | ConvertTo-Json -Compress
   `;
-  const runtimeLogicOut = execFileSync('pwsh.exe', ['-NoProfile', '-Command', runtimeLogicCmd], {
+  const runtimeLogicOut = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', runtimeLogicCmd], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     windowsHide: true,
@@ -788,7 +790,7 @@ test('10. Benchmark v2 纯函数自检：PNG/GIF/MP4 二进制元数据与舞台
       }
       $res | ConvertTo-Json -Depth 6 -Compress
     `;
-    const out = execFileSync('pwsh.exe', ['-NoProfile', '-Command', probeCmd], {
+    const out = execFileSync(PWSH_BIN, ['-NoProfile', '-Command', probeCmd], {
       encoding: 'utf8',
       windowsHide: true,
     });

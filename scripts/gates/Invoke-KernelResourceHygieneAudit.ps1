@@ -799,7 +799,11 @@ function Get-ScopedTools3000Processes {
         try { $normBinDir = [System.IO.Path]::GetFullPath($TargetBinDir).TrimEnd('\') + '\' } catch { $normBinDir = $TargetBinDir }
     }
 
-    $allProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'Tools3000%' OR Name = 'tools3000-cli.exe'" -ErrorAction SilentlyContinue)
+    $allProcs = if (($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows) {
+        @(Get-CimInstance Win32_Process -Filter "Name LIKE 'Tools3000%' OR Name = 'tools3000-cli.exe'" -ErrorAction SilentlyContinue)
+    } else {
+        @()
+    }
     $byPid = @{}
     foreach ($p in $allProcs) { $byPid[[int]$p.ProcessId] = $p }
 
