@@ -117,10 +117,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 #[inline]
 fn is_extended_vk_win32(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | 0x6F | 0x90 | 0xA3 | 0xA5
-    )
+    t3k_hooks::constants::is_extended_vk(vk)
 }
 
 fn make_vk_input(vk: u32, is_key_up: bool, extended: bool, extra_info: usize) -> INPUT {
