@@ -11806,6 +11806,7 @@
     "catItem044": "Qwen DashScope",
     "catItem045": "Panjang/Istilah",
     "catItem046": "Alibaba DashScope dedicated qwen-mt-turbo translation model",
+    "catItem047": "Satu kunci API untuk model dari beberapa lab, kompatibel dengan OpenAI",
     "draftProbeOkMs": "Tes draf berhasil dalam {{ms}} ms",
     "leftAltSpaceOpt": "Hanya Alt kiri (LAlt+Space)",
     "leftCtrlSpaceOpt": "Hanya Ctrl kiri (LCtrl+Space)",

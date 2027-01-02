@@ -9,7 +9,7 @@
 //   - capture_history.rs         : 截图历史缩略图网格与多维筛选
 //   - ocr_recognize.rs           : OCR 文字识别健康态与自定义视觉大模型
 //   - ocr_translate.rs           : 3 场景渐进式翻译通道与 Prompt/术语表工作台
-//   - ocr_translate_catalog.rs   : 25 家翻译服务目录、排序/搜索/校验与单测
+//   - ocr_translate_catalog.rs   : 26 家翻译服务目录、排序/搜索/校验与单测
 //   - ocr_translate_profiles.rs  : 已配置翻译服务卡片、分组添加与编辑测速
 //   - ocr_models.rs              : OCR/修补/小语种离线模型包管理与进度轮询
 //   - clipboard.rs               : 历史剪贴板行为与隐私排除名单

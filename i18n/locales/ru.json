@@ -11806,6 +11806,7 @@
     "catItem044": "Qwen DashScope",
     "catItem045": "Длинные тексты",
     "catItem046": "Alibaba DashScope dedicated qwen-mt-turbo translation model",
+    "catItem047": "Один ключ API для моделей нескольких лабораторий, совместимо с OpenAI",
     "draftProbeOkMs": "Проверка черновика успешна ({{ms}} мс)",
     "leftAltSpaceOpt": "Только левый Alt (LAlt+Space)",
     "leftCtrlSpaceOpt": "Только левый Ctrl (LCtrl+Space)",

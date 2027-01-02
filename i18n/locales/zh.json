@@ -11806,6 +11806,7 @@
     "catItem044": "通义千问 DashScope",
     "catItem045": "长句/术语",
     "catItem046": "阿里云百炼 qwen-mt-turbo 专用翻译模型，兼顾术语准确",
+    "catItem047": "单一密钥调用多家实验室的模型，兼容标准 OpenAI 协议",
     "draftProbeOkMs": "草稿探测通过，耗时 {{ms}} ms",
     "leftAltSpaceOpt": "仅限左 Alt (LAlt+Space)",
     "leftCtrlSpaceOpt": "仅限左 Ctrl (LCtrl+Space)",

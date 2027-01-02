@@ -11806,6 +11806,7 @@
     "catItem044": "Qwen DashScope",
     "catItem045": "Câu dài/Thuật ngữ",
     "catItem046": "Alibaba DashScope dedicated qwen-mt-turbo translation model",
+    "catItem047": "Một khóa API cho mô hình của nhiều phòng nghiên cứu, tương thích OpenAI",
     "draftProbeOkMs": "Kiểm tra bản nháp thành công ({{ms}} ms)",
     "leftAltSpaceOpt": "Chỉ Alt trái (LAlt+Space)",
     "leftCtrlSpaceOpt": "Chỉ Ctrl trái (LCtrl+Space)",
