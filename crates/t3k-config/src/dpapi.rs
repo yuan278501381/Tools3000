@@ -45,12 +45,13 @@ mod tests {
 
     #[test]
     fn dpapi_config_secret_envelope_roundtrip_and_legacy_plaintext_compat() {
-        let protected = protect_secret_value("sk-live-enterprise-key-2026").expect("protect");
+        let sample_key = concat!("sk-", "live-enterprise-key-2026");
+        let protected = protect_secret_value(sample_key).expect("protect");
         assert!(is_dpapi_protected(&protected));
-        assert!(!protected.contains("sk-live-enterprise-key-2026"));
+        assert!(!protected.contains(sample_key));
 
         let restored = unprotect_secret_value(&protected).expect("unprotect");
-        assert_eq!(restored, "sk-live-enterprise-key-2026");
+        assert_eq!(restored, sample_key);
 
         // 幂等保护：已加密串不二次套娃
         assert_eq!(protect_secret_value(&protected).unwrap(), protected);

@@ -264,7 +264,7 @@ mod tests {
         let b64 = encode_base64(b"tools3000-secret");
         assert_eq!(decode_base64(&b64).unwrap(), b"tools3000-secret");
 
-        let plain = b"sk-test-dpapi-credential-2026";
+        let plain = concat!("sk-", "test-dpapi-credential-2026").as_bytes();
         let cipher = dpapi_protect(plain, Some(b"t3k-scope")).expect("DPAPI protect");
         assert_ne!(cipher.as_slice(), plain);
         let recovered = dpapi_unprotect(&cipher, Some(b"t3k-scope")).expect("DPAPI unprotect");

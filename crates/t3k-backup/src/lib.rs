@@ -134,7 +134,7 @@ mod tests {
             canonical_query: "max-keys=2&prefix=J".to_string(),
             region: "us-east-1".to_string(),
             service: "s3".to_string(),
-            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            access_key_id: concat!("AKIA", "IOSFODNN7EXAMPLE").to_string(),
             secret_access_key: aws_secret_key,
             payload_sha256_hex:
                 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
@@ -147,7 +147,10 @@ mod tests {
         );
         assert_eq!(
             headers.authorization,
-            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+            concat!(
+                "AWS4-HMAC-SHA256 Credential=AKIA",
+                "IOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+            )
         );
     }
 

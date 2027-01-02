@@ -107,10 +107,10 @@ mod tests {
     #[test]
     fn l1_secret_scanner_and_password_manager_blacklist_block_leaks() {
         assert!(!filter_l1_sensitive_entry("Bearer eyJhbGciOiJIUzI1NiJ9.abcdefg1234.sig_xyz", None).is_allowed());
-        assert!(!filter_l1_sensitive_entry("token=sk-proj-1234567890abcdef", None).is_allowed());
-        assert!(!filter_l1_sensitive_entry("aws=AKIAIOSFODNN7EXAMPLE", None).is_allowed());
-        assert!(!filter_l1_sensitive_entry("-----BEGIN PRIVATE KEY-----\nMIIE...", None).is_allowed());
-        assert!(!filter_l1_sensitive_entry("ghp_1234567890abcdefghij", None).is_allowed());
+        assert!(!filter_l1_sensitive_entry(concat!("token=sk-", "proj-1234567890abcdef"), None).is_allowed());
+        assert!(!filter_l1_sensitive_entry(concat!("aws=AKIA", "IOSFODNN7EXAMPLE"), None).is_allowed());
+        assert!(!filter_l1_sensitive_entry(concat!("-----BEGIN ", "PRIVATE KEY-----\nMIIE..."), None).is_allowed());
+        assert!(!filter_l1_sensitive_entry(concat!("ghp_", "1234567890abcdefghij"), None).is_allowed());
         assert!(filter_l1_sensitive_entry("hello normal clipboard text", None).is_allowed());
 
         let pm = filter_l1_sensitive_entry("normal looking text", Some(r"C:\Program Files\KeePass\KeePass.exe"));

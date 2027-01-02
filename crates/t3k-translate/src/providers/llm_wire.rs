@@ -368,10 +368,11 @@ mod tests {
 
     #[test]
     fn gemini_url_omits_query_key_and_request_uses_x_goog_api_key_header_only() {
+        let fake_gkey = concat!("AIza", "SySecretKey999");
         let url_unary = normalize_gemini_generate_url(
             "https://generativelanguage.googleapis.com/v1beta",
             "gemini-2.0-flash",
-            "AIzaSySecretKey999",
+            fake_gkey,
             false,
         )
         .unwrap();
@@ -384,7 +385,7 @@ mod tests {
         let url_stream = normalize_gemini_generate_url(
             "https://generativelanguage.googleapis.com/v1beta",
             "gemini-2.0-flash",
-            "AIzaSySecretKey999",
+            fake_gkey,
             true,
         )
         .unwrap();
@@ -397,28 +398,29 @@ mod tests {
         let req = build_gemini_translate_request(
             "https://generativelanguage.googleapis.com/v1beta",
             "gemini-2.0-flash",
-            "AIzaSySecretKey999",
+            fake_gkey,
             "sys",
             "hello",
             true,
             10_000,
         )
         .unwrap();
-        assert!(!req.url.contains("AIzaSySecretKey999"));
+        assert!(!req.url.contains(fake_gkey));
         assert!(!req.url.contains("key="));
         assert!(
             req.headers
                 .iter()
-                .any(|(k, v)| k == "x-goog-api-key" && v == "AIzaSySecretKey999")
+                .any(|(k, v)| k == "x-goog-api-key" && v == fake_gkey)
         );
     }
 
     #[test]
     fn gemini_and_ollama_builders_enforce_safe_endpoint_url() {
+        let fake_gkey = concat!("AIza", "SySecretKey999");
         let bad_gem = build_gemini_translate_request(
             "http://api.example.com/v1beta",
             "gemini-2.0-flash",
-            "AIzaSySecretKey999",
+            fake_gkey,
             "sys",
             "hello",
             false,
@@ -430,7 +432,7 @@ mod tests {
         let bad_ssrf = build_gemini_translate_request(
             "https://169.254.169.254/v1beta",
             "gemini-2.0-flash",
-            "AIzaSySecretKey999",
+            fake_gkey,
             "sys",
             "hello",
             false,

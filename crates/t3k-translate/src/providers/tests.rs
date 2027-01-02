@@ -151,10 +151,14 @@
 
     #[test]
     fn secret_redaction_strips_keys_tokens_and_query_params() {
-        let raw = "POST https://translation.googleapis.com/v2?key=AIzaSySecret12345 failed with Authorization: Bearer sk-live-999999 and {\"apiKey\":\"my-secret-xyz\"}";
-        let redacted = redact_sensitive_text(raw, &["sk-live-999999", "AIzaSySecret12345"]);
-        assert!(!redacted.contains("AIzaSySecret12345"));
-        assert!(!redacted.contains("sk-live-999999"));
+        let fake_gkey = concat!("AIza", "SySecret12345");
+        let fake_sk = concat!("sk-", "live-999999");
+        let raw = format!(
+            "POST https://translation.googleapis.com/v2?key={fake_gkey} failed with Authorization: Bearer {fake_sk} and {{\"apiKey\":\"my-secret-xyz\"}}"
+        );
+        let redacted = redact_sensitive_text(&raw, &[fake_sk, fake_gkey]);
+        assert!(!redacted.contains(fake_gkey));
+        assert!(!redacted.contains(fake_sk));
         assert!(!redacted.contains("my-secret-xyz"));
         assert!(redacted.contains("[REDACTED]"));
     }

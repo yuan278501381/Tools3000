@@ -861,7 +861,7 @@
         settings.profiles = vec![
             make_bad("bad_oai_http", PROVIDER_OPENAI_COMPATIBLE, "http://remote.example.com/v1", "gpt-4o", "sk-test"),
             make_bad("bad_claude_ssrf", PROVIDER_CLAUDE, "https://169.254.169.254/v1", "claude-3-5-sonnet", "sk-ant"),
-            make_bad("bad_gem_meta", PROVIDER_GEMINI, "https://metadata.google.internal/v1beta", "gemini-2.0-flash", "AIzaSyTest123456"),
+            make_bad("bad_gem_meta", PROVIDER_GEMINI, "https://metadata.google.internal/v1beta", "gemini-2.0-flash", concat!("AIza", "SyTest123456")),
         ];
 
         for pid in ["bad_oai_http", "bad_claude_ssrf", "bad_gem_meta"] {

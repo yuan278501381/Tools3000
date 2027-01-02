@@ -321,6 +321,14 @@ export function discoverStaticGateUnits(projectRoot) {
       ...walkFiles(path.join(projectRoot, 'resources')),
       ...walkFiles(path.join(projectRoot, 'tests', 'fixtures')),
     ].filter((p) => fs.existsSync(p)),
+    'check-security-hygiene.mjs': () => [
+      ...rustSourceFiles,
+      path.join(projectRoot, '.github', 'secret_scanning.yml'),
+      ...walkFiles(path.join(projectRoot, 'scripts')),
+      ...walkFiles(path.join(projectRoot, 'tests')),
+      ...walkFiles(path.join(projectRoot, 'infra')),
+      ...walkFiles(path.join(projectRoot, 'packaging')),
+    ].filter((p) => fs.existsSync(p)),
   };
 
   const gateScripts = fs.readdirSync(gatesDir)

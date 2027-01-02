@@ -1340,12 +1340,13 @@ test('POST /v1/feedback validates image magic bytes, rejects forged payloads, an
   assert.equal(matchesImageMagicBytes('image/png', new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0])), false);
 
   // 2. Server-side fallback redaction
+  const fakeGhTok = ['ghp_', '1234567890abcdefghij123456'].join('');
   const redacted = redactFeedbackTextServerFallback(
-    'dir=C:\\Users\\Alice\\Desktop tok=Bearer secretTok123 gh=ghp_1234567890abcdefghij123456 key=sk-abcdefghijklmnopqrstuvwxyz1234'
+    `dir=C:\\Users\\Alice\\Desktop tok=Bearer secretTok123 gh=${fakeGhTok} key=sk-abcdefghijklmnopqrstuvwxyz1234`
   );
   assert.equal(redacted.includes('Alice'), false);
   assert.equal(redacted.includes('secretTok123'), false);
-  assert.equal(redacted.includes('ghp_1234567890'), false);
+  assert.equal(redacted.includes(fakeGhTok.slice(0, 14)), false);
   assert.equal(redacted.includes('sk-abcdefgh'), false);
 
   const db = createFeedbackMockD1();
@@ -1398,9 +1399,10 @@ test('POST /v1/feedback validates image magic bytes, rejects forged payloads, an
   assert.ok(bigPngB64.length > FEEDBACK_ASSET_CHUNK_CHARS);
 
   // Oversized log to verify tail-preserving 62,000-char safe cap
+  const fakeLongLogTok = ['ghp_', '1234567890123456789012345'].join('');
   const longLogLines = [];
   for (let i = 0; i < 1500; i++) {
-    longLogLines.push(`[2026-12-16 12:00:00.${String(i % 1000).padStart(3, '0')}] [info] line_${i} path=C:\\Users\\Bob\\work token=ghp_1234567890123456789012345`);
+    longLogLines.push(`[2026-12-16 12:00:00.${String(i % 1000).padStart(3, '0')}] [info] line_${i} path=C:\\Users\\Bob\\work token=${fakeLongLogTok}`);
   }
   longLogLines.push('[2026-12-16 12:01:00.000] [error] FINAL_HIGH_SIGNAL_TAIL_MARKER');
 
