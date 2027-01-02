@@ -39,6 +39,8 @@ pub const POPUP_IDLE_DESTROY_SSD_SECS: u64 = 45;
 pub const POPUP_IDLE_DESTROY_HDD_SECS: u64 = 120;
 pub const SEARCH_IDLE_DESTROY_SSD_SECS: u64 = 180;
 pub const SEARCH_IDLE_DESTROY_HDD_SECS: u64 = 600;
+pub const CLIPBOARD_IDLE_DESTROY_SSD_SECS: u64 = 180;
+pub const CLIPBOARD_IDLE_DESTROY_HDD_SECS: u64 = 600;
 pub const QUICKLOOK_IDLE_DESTROY_SSD_SECS: u64 = 45;
 pub const QUICKLOOK_IDLE_DESTROY_HDD_SECS: u64 = 120;
 pub const ZERO_WINDOW_EXIT_SSD_CONSTRAINED_SECS: u64 = 45;
@@ -65,6 +67,8 @@ pub struct GpuiResourceProfileOverrides {
     pub popup_idle_destroy_hdd_secs: u64,
     pub search_idle_destroy_ssd_secs: u64,
     pub search_idle_destroy_hdd_secs: u64,
+    pub clipboard_idle_destroy_ssd_secs: u64,
+    pub clipboard_idle_destroy_hdd_secs: u64,
     pub quicklook_idle_destroy_ssd_secs: u64,
     pub quicklook_idle_destroy_hdd_secs: u64,
     pub idle_exit_ssd_secs: u64,
@@ -84,6 +88,8 @@ impl Default for GpuiResourceProfileOverrides {
             popup_idle_destroy_hdd_secs: POPUP_IDLE_DESTROY_HDD_SECS,
             search_idle_destroy_ssd_secs: SEARCH_IDLE_DESTROY_SSD_SECS,
             search_idle_destroy_hdd_secs: SEARCH_IDLE_DESTROY_HDD_SECS,
+            clipboard_idle_destroy_ssd_secs: CLIPBOARD_IDLE_DESTROY_SSD_SECS,
+            clipboard_idle_destroy_hdd_secs: CLIPBOARD_IDLE_DESTROY_HDD_SECS,
             quicklook_idle_destroy_ssd_secs: QUICKLOOK_IDLE_DESTROY_SSD_SECS,
             quicklook_idle_destroy_hdd_secs: QUICKLOOK_IDLE_DESTROY_HDD_SECS,
             idle_exit_ssd_secs: match tier {
@@ -184,6 +190,14 @@ pub fn apply_host_resource_profile_json(payload: &serde_json::Value) -> GpuiReso
             "gpuiSearchIdleDestroyHddSec",
             SEARCH_IDLE_DESTROY_HDD_SECS,
         ),
+        clipboard_idle_destroy_ssd_secs: read_u64(
+            "gpuiClipboardIdleDestroySsdSec",
+            CLIPBOARD_IDLE_DESTROY_SSD_SECS,
+        ),
+        clipboard_idle_destroy_hdd_secs: read_u64(
+            "gpuiClipboardIdleDestroyHddSec",
+            CLIPBOARD_IDLE_DESTROY_HDD_SECS,
+        ),
         quicklook_idle_destroy_ssd_secs: read_u64(
             "gpuiQuickLookIdleDestroySsdSec",
             QUICKLOOK_IDLE_DESTROY_SSD_SECS,
@@ -221,6 +235,7 @@ pub fn current_host_resource_profile() -> GpuiResourceProfileOverrides {
 pub struct ResolvedGpuiMemoryDelays {
     pub popup_idle_destroy_delay: Duration,
     pub quicklook_idle_destroy_delay: Duration,
+    pub clipboard_idle_destroy_delay: Duration,
     pub search_idle_destroy_delay: Option<Duration>,
     pub zero_window_exit_delay: Option<Duration>,
 }
@@ -233,6 +248,7 @@ pub fn resolve_gpui_memory_delays_with_overrides(
         return ResolvedGpuiMemoryDelays {
             popup_idle_destroy_delay: cfg.popup_idle_destroy_delay(),
             quicklook_idle_destroy_delay: cfg.quicklook_idle_destroy_delay(),
+            clipboard_idle_destroy_delay: cfg.clipboard_idle_destroy_delay(),
             search_idle_destroy_delay: cfg.search_idle_destroy_delay(),
             zero_window_exit_delay: cfg.zero_window_exit_delay(),
         };
@@ -251,6 +267,11 @@ pub fn resolve_gpui_memory_delays_with_overrides(
         ov.quicklook_idle_destroy_hdd_secs
     } else {
         ov.quicklook_idle_destroy_ssd_secs
+    };
+    let clip_secs = if eff.is_hdd {
+        ov.clipboard_idle_destroy_hdd_secs
+    } else {
+        ov.clipboard_idle_destroy_ssd_secs
     };
     let search_delay = if eff.keep_search_resident {
         None
@@ -276,6 +297,7 @@ pub fn resolve_gpui_memory_delays_with_overrides(
     ResolvedGpuiMemoryDelays {
         popup_idle_destroy_delay: Duration::from_secs(popup_secs),
         quicklook_idle_destroy_delay: Duration::from_secs(ql_secs),
+        clipboard_idle_destroy_delay: Duration::from_secs(clip_secs),
         search_idle_destroy_delay: search_delay,
         zero_window_exit_delay: exit_delay,
     }
@@ -432,6 +454,16 @@ impl GpuiMemoryConfig {
         Duration::from_secs(secs)
     }
 
+    /// 隐藏历史剪贴板高频面板的销毁宽限时长（与全局秒搜同级保活，避免 45s 即销毁重建 D3D11 管线）
+    pub const fn clipboard_idle_destroy_delay(self) -> Duration {
+        let secs = if self.is_hdd {
+            CLIPBOARD_IDLE_DESTROY_HDD_SECS
+        } else {
+            CLIPBOARD_IDLE_DESTROY_SSD_SECS
+        };
+        Duration::from_secs(secs)
+    }
+
     /// 隐藏搜索窗口的销毁宽限时长（若用户启用「搜索窗口常驻秒开」，返回 None 永不销毁）
     pub const fn search_idle_destroy_delay(self) -> Option<Duration> {
         if self.keep_search_resident {
@@ -532,6 +564,7 @@ mod tests {
         assert_eq!(balanced_default.policy, GpuiMemoryPolicy::WarmStandby);
         assert_eq!(balanced_default.popup_idle_destroy_delay(), Duration::from_secs(45));
         assert_eq!(balanced_default.quicklook_idle_destroy_delay(), Duration::from_secs(45));
+        assert_eq!(balanced_default.clipboard_idle_destroy_delay(), Duration::from_secs(180));
         assert_eq!(
             balanced_default.search_idle_destroy_delay(),
             Some(Duration::from_secs(180))
@@ -573,6 +606,7 @@ mod tests {
         };
         assert_eq!(hdd_auto.popup_idle_destroy_delay(), Duration::from_secs(120));
         assert_eq!(hdd_auto.quicklook_idle_destroy_delay(), Duration::from_secs(120));
+        assert_eq!(hdd_auto.clipboard_idle_destroy_delay(), Duration::from_secs(600));
         assert_eq!(hdd_auto.search_idle_destroy_delay(), Some(Duration::from_secs(600)));
         assert_eq!(hdd_auto.zero_window_exit_delay(), Some(Duration::from_secs(600)));
 

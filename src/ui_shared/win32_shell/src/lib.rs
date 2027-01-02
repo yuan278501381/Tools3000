@@ -1,5 +1,6 @@
 pub mod capabilities;
 pub mod chrome;
+pub mod drag_move;
 pub mod hardware_probe;
 pub mod maximize_guard;
 pub mod portable_paths;
@@ -32,6 +33,12 @@ pub use chrome::{
     BackdropCapabilityReport, DwmBackdropDiff, DwmBackdropMode, SwapchainResyncAction,
     SwapchainResyncTracker, UniversalWindowChromeConfig,
 };
+pub use drag_move::{
+    compute_clamped_no_activate_drag_origin, reanchor_drag_state_for_dpi_resize,
+    NoActivateDragSession, NoActivateDragState, NoActivateDragStep,
+    NO_ACTIVATE_DRAG_MIN_VISIBLE_X_PX, NO_ACTIVATE_DRAG_MIN_VISIBLE_Y_PX,
+    NO_ACTIVATE_DRAG_TIMER_ID, NO_ACTIVATE_DRAG_TIMER_MS,
+};
 pub use hardware_probe::{
     classify_adapter_name, probe_windows_gpu_environment, GpuAdapterClass, GpuEnvironmentReport,
     RenderFallbackPolicy,
@@ -54,9 +61,10 @@ pub use portable_paths::{
 };
 pub use resize::{
     ensure_resizable_frameless_style_bits, ensure_resizable_frameless_style_in_place,
-    hit_test_8way_with_corner, is_resize_hit_test, sc_size_wparam_for_hit_test,
-    strip_frameless_caption_style_bits, strip_no_activate_style_in_place,
-    DEFAULT_RESIZE_CORNER_DIP, DEFAULT_RESIZE_EDGE_DIP,
+    hit_test_8way_with_corner, hit_test_8way_with_top_edge, is_resize_hit_test,
+    sc_size_wparam_for_hit_test, strip_frameless_caption_style_bits,
+    strip_no_activate_style_in_place, DEFAULT_RESIZE_CORNER_DIP, DEFAULT_RESIZE_EDGE_DIP,
+    DEFAULT_TOP_RESIZE_EDGE_WITH_DRAG_STRIP_DIP,
 };
 pub use virtual_desktop::{
     ensure_window_on_current_virtual_desktop, is_window_cloaked,

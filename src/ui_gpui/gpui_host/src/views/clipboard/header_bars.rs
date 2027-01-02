@@ -479,6 +479,7 @@ pub fn render_top_bar(
         .bg(pal.bg_surface)
         .border_b_1()
         .border_color(pal.border_subtle)
+        .when(!view.bounds_locked && !view.maximized, |bar| bar.cursor_grab())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, _w, _cx| {
@@ -489,12 +490,12 @@ pub fn render_top_bar(
                 }
             }),
         )
-        // 顶部 8px 专有拖窗手柄带（中央极简拖动手柄胶囊）
+        // 顶部 10px 专有拖窗手柄带（配合 4 DIP 顶边缩放热区，留出完整 6+ DIP 纯抓手 + 整栏空白无焦直拖）
         .child(
             div()
                 .id("clip-top-drag-strip")
                 .w_full()
-                .h(px(8.0))
+                .h(px(10.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -518,7 +519,7 @@ pub fn render_top_bar(
                 .w_full()
                 .overflow_hidden()
                 .px(px(plan.pad_x))
-                .pb(px(3.0))
+                .pb(px(1.0))
                 .gap(px(plan.row_gap))
                 .items_center()
                 // 标题簇（窄屏/高缩放自动让位；长标题 max_w + truncate 防挤压右侧按钮）

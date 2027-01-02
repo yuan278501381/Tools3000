@@ -752,7 +752,7 @@ fn push_unseen_app_meta_for_snapshot(coord: &P1RuntimeCoordinator, snapshot: &Va
         });
 }
 
-/// 为下发至 P2 GPUI 的列表快照补齐富文本真实哈希 `htmlFile`（不污染底层 `store::query_json` 精简契约），
+/// 为下发至 P2 GPUI 的列表快照批量一次补齐富文本真实哈希 `htmlFile`（0 次 N+1 查库，不污染底层 `store::query_json` 精简契约），
 /// 确保用户点击/起拖富文本条目在首帧即拿到完整 `HTML Format` 文件名。
 pub(crate) fn hydrate_snapshot_rich_text_html_files(
     coord: &P1RuntimeCoordinator,
@@ -761,8 +761,9 @@ pub(crate) fn hydrate_snapshot_rich_text_html_files(
     let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) else {
         return;
     };
-    for item in items.iter_mut() {
-        let Some(obj) = item.as_object_mut() else {
+    let mut missing_ids: Vec<u64> = Vec::new();
+    for item in items.iter() {
+        let Some(obj) = item.as_object() else {
             continue;
         };
         if !obj.get("hasRichText").and_then(Value::as_bool).unwrap_or(false) {
@@ -776,9 +777,22 @@ pub(crate) fn hydrate_snapshot_rich_text_html_files(
             continue;
         }
         if let Some(id) = obj.get("id").and_then(Value::as_u64)
-            && let Some(full) = coord.clipboard_mgr().get_item_json(id)
-            && let Some(html_file) = full.get("htmlFile").and_then(Value::as_str)
-            && !html_file.is_empty()
+            && id != 0
+        {
+            missing_ids.push(id);
+        }
+    }
+    if missing_ids.is_empty() {
+        return;
+    }
+    let resolved = coord.clipboard_mgr().resolve_html_files_by_ids(&missing_ids);
+    if resolved.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if let Some(obj) = item.as_object_mut()
+            && let Some(id) = obj.get("id").and_then(Value::as_u64)
+            && let Some(html_file) = resolved.get(&id)
         {
             obj.insert("htmlFile".to_string(), json!(html_file));
         }
@@ -815,13 +829,19 @@ fn push_items_snapshot_ex(
         obj.insert("isPage".to_string(), json!(is_page));
         obj.insert("maxItems".to_string(), json!(s.max_items));
     }
-    sidecar_probe::hydrate_snapshot_sidecar_flags(coord, &mut snapshot);
+    let (active_sidecar_hashes, pending_sidecar_probes) =
+        sidecar_probe::hydrate_snapshot_sidecar_flags_cached_only(coord, &mut snapshot);
     hydrate_snapshot_rich_text_html_files(coord, &mut snapshot);
     push_unseen_app_meta_for_snapshot(coord, &snapshot);
     send_clipboard_cmd(
         coord,
         "setItemsSnapshot",
         json!({ "requestSeq": request_seq, "snapshot": snapshot }),
+    );
+    sidecar_probe::spawn_async_sidecar_flags_probe(
+        coord,
+        active_sidecar_hashes,
+        pending_sidecar_probes,
     );
 }
 
@@ -933,6 +953,7 @@ pub fn on_clipboard_history_changed_live(coord: &P1RuntimeCoordinator) {
 }
 
 /// 唤起剪贴板或切换录制前强制追平一次系统剪贴板序列号，杜绝刚复制完秒按 Alt+V 漏采最新一条。
+/// 严禁在主线程阻塞等待剪贴板锁或同步解码 4K 图片：一律走 0ms 非阻塞探针 + 后台错峰大图读取。
 pub fn sync_system_clipboard_if_needed(coord: &Arc<P1RuntimeCoordinator>) {
     if coord
         .compliance()
@@ -946,12 +967,25 @@ pub fn sync_system_clipboard_if_needed(coord: &Arc<P1RuntimeCoordinator>) {
         .evaluate_clipboard_update(seq, monotonic_ms().saturating_add(200));
     if matches!(dec, DebounceDecision::Accept) {
         let hwnd_raw = coord.bound_hwnd_raw() as usize;
-        if let Some((_id, _)) = crate::clipboard_win32::capture_clipboard_update_into_manager(
+        let coord_cb = Arc::clone(coord);
+        match capture_clipboard_update_into_manager_ex(
             coord.clipboard_mgr(),
             hwnd_raw,
-        ) && coord.clipboard_mgr().paste_queue().is_recording_fast()
-        {
-            let _ = sync_paste_queue_state_everywhere(coord);
+            Some(Arc::new(move |_id| {
+                if coord_cb.clipboard_mgr().paste_queue().is_recording_fast() {
+                    let _ = sync_paste_queue_state_everywhere(&coord_cb);
+                }
+            })),
+        ) {
+            ClipboardCaptureOutcome::BusyRetryNeeded => {
+                coord.clipboard_mgr().rollback_clipboard_update_for_retry(seq);
+            }
+            ClipboardCaptureOutcome::Captured { .. } => {
+                if coord.clipboard_mgr().paste_queue().is_recording_fast() {
+                    let _ = sync_paste_queue_state_everywhere(coord);
+                }
+            }
+            ClipboardCaptureOutcome::DeferredImageScheduled | ClipboardCaptureOutcome::Skipped => {}
         }
     }
 }

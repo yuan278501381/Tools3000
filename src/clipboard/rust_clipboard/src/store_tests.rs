@@ -1149,3 +1149,70 @@ fn sharded_blob_write_read_and_legacy_flat_fallback() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn resolve_html_files_by_ids_batches_rich_text_lookups_while_keeping_query_json_lean() {
+    let dir = make_temp_dir("batch_resolve_html_files");
+    let mut store = ClipboardStore::open_with_dedup(dir.clone(), true);
+
+    let id1 = store.add_item(
+        ClipKind::Text as u8,
+        "Hello rich clipboard 1",
+        "",
+        0,
+        0,
+        "",
+        "chrome.exe",
+        22,
+        0,
+        0,
+        "a88c93c771d9f4b164a727b685bd8d24.html",
+        "",
+    );
+    let id2 = store.add_item(
+        ClipKind::Text as u8,
+        "Plain clipboard 2",
+        "",
+        0,
+        0,
+        "",
+        "notepad.exe",
+        17,
+        0,
+        0,
+        "",
+        "",
+    );
+    let id3 = store.add_item(
+        ClipKind::Text as u8,
+        "Hello rich clipboard 3",
+        "",
+        0,
+        0,
+        "",
+        "msedge.exe",
+        22,
+        0,
+        0,
+        "b99d04d882e0a5c275b838c796ce9e35.html",
+        "",
+    );
+
+    let snap = store.query_json("", "all", "", 20, 0);
+    assert!(snap.contains("\"hasRichText\":true"));
+    assert!(!snap.contains("\"htmlFile\""));
+
+    let resolved = store.resolve_html_files_by_ids(&[id1, id2, id3]);
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(
+        resolved.get(&id1).map(String::as_str),
+        Some("a88c93c771d9f4b164a727b685bd8d24.html")
+    );
+    assert!(!resolved.contains_key(&id2));
+    assert_eq!(
+        resolved.get(&id3).map(String::as_str),
+        Some("b99d04d882e0a5c275b838c796ce9e35.html")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

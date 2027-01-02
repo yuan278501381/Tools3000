@@ -9,7 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
@@ -18,12 +20,24 @@ use t3k_capture_markup::sidecar::{
     ReannotateClipboardPolicy, SidecarDocument, compute_image_pixel_hash_hex,
     decode_png_bytes_to_bgra,
 };
+use t3k_ipc::{HostEnvelope, OutboundPriority};
 
 use crate::clipboard_win32::resolve_blob_path;
+use crate::managed_registry::ResidentRole;
 use crate::runtime_wiring::P1RuntimeCoordinator;
 
 const MAX_SIDECAR_PROBE_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const PIXEL_HASH_CACHE_CAPACITY: usize = 512;
+const SIDECAR_ASYNC_FIRST_FLUSH_COUNT: usize = 12;
+const SIDECAR_ASYNC_BATCH_FLUSH_COUNT: usize = 24;
+
+static SIDECAR_PROBE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingSidecarProbe {
+    pub(crate) item_id: u64,
+    pub(crate) full_path: PathBuf,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FileFingerprintKey {
@@ -77,6 +91,30 @@ pub(crate) fn collect_active_sidecar_hashes(sidecar_dir: &Path) -> HashSet<Strin
         }
     }
     active
+}
+
+/// 纯内存缓存命中查询：仅读取文件轻量元数据 (`len`, `mtime`) 与内存哈希表，
+/// **零文件正文读盘、零 PNG 解码、零 SHA-256 计算**，用于 `Alt+V` 首屏热路径免阻塞。
+pub(crate) fn lookup_png_file_pixel_hash_cached_only(full_path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(full_path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SIDECAR_PROBE_IMAGE_BYTES {
+        return None;
+    }
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let key = FileFingerprintKey {
+        path: full_path.to_path_buf(),
+        len: meta.len(),
+        modified_nanos,
+    };
+    pixel_hash_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
 }
 
 /// 带文件指纹 (`path, len, mtime`) 的有界内存缓存 PNG 标准化 BGRA 像素 SHA-256 计算。
@@ -159,10 +197,8 @@ pub(crate) fn sidecar_exists_for_image_item(coord: &P1RuntimeCoordinator, item: 
     sidecar_exists_for_image_path(coord.data_dir(), &full)
 }
 
-/// 批量为 `query_items_json` 快照中的全部图片条目注入真实 `hasSidecar: bool` 字段。
-///
-/// 性能保障：仅扫 1 次 `capture_sidecars/` 目录；当目录为空时 0 次读盘解码，耗时 < 0.1ms；
-/// 非空时走文件指纹有界内存缓存，确保大列表秒推零卡顿。
+/// 批量为 `query_items_json` 快照中的全部图片条目注入真实 `hasSidecar: bool` 字段（同步完整版，供测试与离线调用）。
+#[allow(dead_code)]
 pub(crate) fn hydrate_snapshot_sidecar_flags(coord: &P1RuntimeCoordinator, snapshot: &mut Value) {
     let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) else {
         return;
@@ -188,6 +224,105 @@ pub(crate) fn hydrate_snapshot_sidecar_flags(coord: &P1RuntimeCoordinator, snaps
             obj.insert("hasSidecar".to_string(), json!(has_sc));
         }
     }
+}
+
+/// 热路径零阻塞版 `hasSidecar` 注入：
+/// - 仅命中内存 `pixel_hash_cache` 时立即写入真值，**绝不在 P1 主线程解码任何冷 PNG**；
+/// - 未命中缓存的图片条目标记 `hasSidecar: false` 并按可见顺序收集至返回队列，交由后台线程异步探测后回推 `patchSidecarFlags`。
+pub(crate) fn hydrate_snapshot_sidecar_flags_cached_only(
+    coord: &P1RuntimeCoordinator,
+    snapshot: &mut Value,
+) -> (HashSet<String>, Vec<PendingSidecarProbe>) {
+    let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) else {
+        return (HashSet::new(), Vec::new());
+    };
+    let sidecar_dir = resolve_canonical_sidecar_dir(coord.data_dir());
+    let active_hashes = collect_active_sidecar_hashes(&sidecar_dir);
+    let blobs_dir = coord.clipboard_mgr().blobs_dir();
+    let mut pending = Vec::new();
+
+    for it in items.iter_mut() {
+        if it.get("kind").and_then(Value::as_str) != Some("image") {
+            continue;
+        }
+        let has_sc = if active_hashes.is_empty() {
+            false
+        } else if let Some(rel) = extract_item_image_rel(it) {
+            let full = resolve_blob_path(&blobs_dir, rel);
+            if let Some(h) = lookup_png_file_pixel_hash_cached_only(&full) {
+                active_hashes.contains(&h)
+            } else {
+                if let Some(item_id) = it.get("id").and_then(Value::as_u64)
+                    && item_id != 0
+                {
+                    pending.push(PendingSidecarProbe {
+                        item_id,
+                        full_path: full,
+                    });
+                }
+                false
+            }
+        } else {
+            false
+        };
+        if let Some(obj) = it.as_object_mut() {
+            obj.insert("hasSidecar".to_string(), json!(has_sc));
+        }
+    }
+
+    (active_hashes, pending)
+}
+
+/// 后台异步探测冷缓存图片的 Sidecar 标记，按从上到下可视优先分批回推 `clipboard.patchSidecarFlags`。
+/// 使用单调代次 `SIDECAR_PROBE_GENERATION` 确保新快照自动作废陈旧后台任务，且不阻塞首屏唤起。
+pub(crate) fn spawn_async_sidecar_flags_probe(
+    coord: &P1RuntimeCoordinator,
+    active_hashes: HashSet<String>,
+    probes: Vec<PendingSidecarProbe>,
+) {
+    if active_hashes.is_empty() || probes.is_empty() {
+        return;
+    }
+    let probe_gen = SIDECAR_PROBE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let reg = Arc::clone(coord.registry());
+    let _ = thread::Builder::new()
+        .name("t3k-clip-sidecar".to_string())
+        .spawn(move || {
+            let mut batch: serde_json::Map<String, Value> = serde_json::Map::new();
+            let mut flushed_first = false;
+
+            for (idx, probe) in probes.into_iter().enumerate() {
+                if SIDECAR_PROBE_GENERATION.load(Ordering::Acquire) != probe_gen {
+                    return;
+                }
+                if let Some(hash) = compute_png_file_pixel_hash_cached(&probe.full_path)
+                    && active_hashes.contains(&hash)
+                {
+                    batch.insert(probe.item_id.to_string(), json!(true));
+                }
+                let hit_first_boundary = !flushed_first && (idx + 1) >= SIDECAR_ASYNC_FIRST_FLUSH_COUNT;
+                let hit_batch_boundary = flushed_first && (idx + 1) % SIDECAR_ASYNC_BATCH_FLUSH_COUNT == 0;
+                if (hit_first_boundary || hit_batch_boundary) && !batch.is_empty() {
+                    flushed_first = true;
+                    let flags = std::mem::take(&mut batch);
+                    let _ = reg.send_resident_envelope(
+                        ResidentRole::GpuiHost,
+                        &HostEnvelope::cmd("clipboard", "patchSidecarFlags", json!({ "flags": flags })),
+                        OutboundPriority::Normal,
+                    );
+                } else if hit_first_boundary {
+                    flushed_first = true;
+                }
+            }
+
+            if !batch.is_empty() && SIDECAR_PROBE_GENERATION.load(Ordering::Acquire) == probe_gen {
+                let _ = reg.send_resident_envelope(
+                    ResidentRole::GpuiHost,
+                    &HostEnvelope::cmd("clipboard", "patchSidecarFlags", json!({ "flags": batch })),
+                    OutboundPriority::Normal,
+                );
+            }
+        });
 }
 
 /// 为指定图片文件解析 `baseGroupKey`：
@@ -325,4 +460,44 @@ pub(crate) fn build_clipboard_reedit_payload(
         payload["sourceApp"] = json!(app);
     }
     Some(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_only_pixel_hash_lookup_never_decodes_cold_png_and_hits_after_warm() {
+        let dir = std::env::temp_dir().join(format!(
+            "t3k_sidecar_probe_cold_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 构造合法最小 1x1 PNG 写入临时目录
+        let png_path = dir.join("cold_probe_sample.png");
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, 1, 1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(&[0x10, 0x20, 0x30, 0xFF]).unwrap();
+        }
+        std::fs::write(&png_path, &png_bytes).unwrap();
+
+        // 冷缓存时 cached-only 探针必须直接返回 None（零读盘解码，避免阻塞 Alt+V 首屏）
+        assert!(lookup_png_file_pixel_hash_cached_only(&png_path).is_none());
+
+        // 后台线程完成计算预热缓存后，cached-only 探针可 0 解码秒级命中同一哈希
+        let computed = compute_png_file_pixel_hash_cached(&png_path).expect("hash computed");
+        assert_eq!(computed.len(), 64);
+        assert_eq!(
+            lookup_png_file_pixel_hash_cached_only(&png_path).as_deref(),
+            Some(computed.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

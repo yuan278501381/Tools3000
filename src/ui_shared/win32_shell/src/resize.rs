@@ -18,8 +18,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// 通用无边框可调窗口非客户区 8 向缩放基准厚度（逻辑 DIP）：
-/// 6 DIP 边宽 + 10 DIP 角宽在 100%~200% DPI 下顺手易抓且不侵占顶栏右上角按钮区。
+/// 6 DIP 边宽 + 10 DIP 角宽在 100%~200% DPI 下顺手易抓且不侵占顶栏右上角按钮区；
+/// 带顶部专有拖窗手柄带的浮窗（如剪贴板）顶边缩窄至 4 DIP，避免 `HTTOP` 吞噬顶栏拖动手柄。
 pub const DEFAULT_RESIZE_EDGE_DIP: f32 = 6.0;
+pub const DEFAULT_TOP_RESIZE_EDGE_WITH_DRAG_STRIP_DIP: f32 = 4.0;
 pub const DEFAULT_RESIZE_CORNER_DIP: f32 = 10.0;
 
 /// 纯函数：判定 Win32 `WM_NCHITTEST` 返回码是否属于 8 向缩放边/角热区。
@@ -54,10 +56,10 @@ pub const fn sc_size_wparam_for_hit_test(ht: u32) -> Option<usize> {
     }
 }
 
-/// 纯函数：计算无边框窗口 8 向缩放热区命中码（支持副屏负坐标与边/角独立抓手厚度）。
+/// 纯函数：计算无边框窗口 8 向缩放热区命中码（支持顶边独立厚度，防止 `HTTOP` 吞噬顶部拖窗手柄带）。
 #[inline]
 #[allow(clippy::too_many_arguments)]
-pub const fn hit_test_8way_with_corner(
+pub const fn hit_test_8way_with_top_edge(
     cursor_x: i32,
     cursor_y: i32,
     left: i32,
@@ -65,6 +67,7 @@ pub const fn hit_test_8way_with_corner(
     right: i32,
     bottom: i32,
     edge_px: i32,
+    top_edge_px: i32,
     corner_px: i32,
 ) -> u32 {
     if edge_px <= 0 || right <= left || bottom <= top {
@@ -73,6 +76,7 @@ pub const fn hit_test_8way_with_corner(
     if cursor_x < left || cursor_x >= right || cursor_y < top || cursor_y >= bottom {
         return HTCLIENT;
     }
+    let eff_top_edge = if top_edge_px > 0 { top_edge_px } else { edge_px };
     let eff_corner = if corner_px > edge_px {
         corner_px
     } else {
@@ -85,7 +89,7 @@ pub const fn hit_test_8way_with_corner(
 
     let on_left_edge = dx_l < edge_px;
     let on_right_edge = dx_r < edge_px;
-    let on_top_edge = dy_t < edge_px;
+    let on_top_edge = dy_t < eff_top_edge;
     let on_bottom_edge = dy_b < edge_px;
 
     let in_left_corner = dx_l < eff_corner;
@@ -112,6 +116,24 @@ pub const fn hit_test_8way_with_corner(
     } else {
         HTCLIENT
     }
+}
+
+/// 纯函数：计算无边框窗口 8 向缩放热区命中码（支持副屏负坐标与边/角独立抓手厚度）。
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub const fn hit_test_8way_with_corner(
+    cursor_x: i32,
+    cursor_y: i32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    edge_px: i32,
+    corner_px: i32,
+) -> u32 {
+    hit_test_8way_with_top_edge(
+        cursor_x, cursor_y, left, top, right, bottom, edge_px, edge_px, corner_px,
+    )
 }
 
 /// 纯函数：剥离无边框窗口多余标题栏与经典边框位（`WS_CAPTION | WS_DLGFRAME | WS_BORDER`），
@@ -220,5 +242,22 @@ mod tests {
         assert_ne!(ensured & WS_MAXIMIZEBOX.0, 0);
         assert_ne!(ensured & WS_MINIMIZEBOX.0, 0);
         assert_ne!(ensured & WS_VISIBLE.0, 0);
+    }
+
+    #[test]
+    fn hit_test_8way_with_top_edge_keeps_top_drag_strip_grabbable() {
+        let (l, t, r, b) = (100, 100, 900, 700);
+        // 150% DPI: side edge=9px, top edge=6px (4 DIP), corner=15px
+        // 顶部 0..5px 仍支持 HTTOP 上下缩放，而 6..14px 的拖动手柄带必须返回 HTCLIENT 交给无焦直拖
+        assert_eq!(hit_test_8way_with_top_edge(l + 200, t + 5, l, t, r, b, 9, 6, 15), HTTOP);
+        assert_eq!(hit_test_8way_with_top_edge(l + 200, t + 6, l, t, r, b, 9, 6, 15), HTCLIENT);
+        assert_eq!(hit_test_8way_with_top_edge(l + 200, t + 10, l, t, r, b, 9, 6, 15), HTCLIENT);
+        // 左右下三边维持 9px 顺手厚度
+        assert_eq!(hit_test_8way_with_top_edge(l + 8, t + 200, l, t, r, b, 9, 6, 15), HTLEFT);
+        assert_eq!(hit_test_8way_with_top_edge(r - 9, t + 200, l, t, r, b, 9, 6, 15), HTRIGHT);
+        assert_eq!(hit_test_8way_with_top_edge(l + 200, b - 9, l, t, r, b, 9, 6, 15), HTBOTTOM);
+        // 四角维持 15px 顺手角抓手
+        assert_eq!(hit_test_8way_with_top_edge(l + 12, t + 2, l, t, r, b, 9, 6, 15), HTTOPLEFT);
+        assert_eq!(hit_test_8way_with_top_edge(r - 13, t + 2, l, t, r, b, 9, 6, 15), HTTOPRIGHT);
     }
 }

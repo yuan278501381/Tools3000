@@ -614,6 +614,7 @@ pub(crate) fn run_memory_governance_tick(
     // 息屏期间不等 45s/120s，立即销毁所有隐藏浮窗/次级窗口的 D3D11 SwapChain，杜绝无 vblank 下的 DWM 单核满载 (#367)
     let popup_delay = if display_off { Duration::ZERO } else { delays.popup_idle_destroy_delay };
     let quicklook_delay = if display_off { Duration::ZERO } else { delays.quicklook_idle_destroy_delay };
+    let clipboard_delay = if display_off { Duration::ZERO } else { delays.clipboard_idle_destroy_delay };
     let search_delay = if display_off { Some(Duration::ZERO) } else { delays.search_idle_destroy_delay };
     let reminder_delay = if display_off { Duration::ZERO } else { Duration::from_secs(REMINDER_IDLE_DESTROY_SECS) };
 
@@ -710,7 +711,7 @@ pub(crate) fn run_memory_governance_tick(
                     false,
                 ),
                 now,
-                quicklook_delay,
+                clipboard_delay,
                 &mut handles_to_destroy,
             );
             if had_clipboard_window && cst.window.is_none() {

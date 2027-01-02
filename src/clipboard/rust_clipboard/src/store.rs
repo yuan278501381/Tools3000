@@ -22,7 +22,7 @@ use crate::model::{
 };
 use crate::storage::blobs_dir;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -306,6 +306,14 @@ impl ClipboardStore {
 
     pub fn get_item_json(&self, id: u64) -> Option<String> {
         self.inner.lock().ok()?.get_item_json(id)
+    }
+
+    /// 批量一次查询指定条目集合对应的非空 `html_rel_path`，消除 `hydrate_snapshot_rich_text_html_files` 的 N+1 查库。
+    pub fn resolve_html_files_by_ids(&self, ids: &[u64]) -> HashMap<u64, String> {
+        self.inner
+            .lock()
+            .map(|inner| inner.resolve_html_files_by_ids(ids))
+            .unwrap_or_default()
     }
 
     pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
@@ -1342,6 +1350,38 @@ impl StoreInner {
             .ok()
             .flatten()
             .map(|e| e.to_json(true))
+    }
+
+    pub fn resolve_html_files_by_ids(&self, ids: &[u64]) -> HashMap<u64, String> {
+        let mut out = HashMap::new();
+        if ids.is_empty() {
+            return out;
+        }
+        const CHUNK_SIZE: usize = 250;
+        for chunk in ids.chunks(CHUNK_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, html_rel_path FROM entries WHERE id IN ({placeholders}) AND html_rel_path != ''"
+            );
+            let Ok(mut stmt) = self.conn.prepare(&sql) else {
+                continue;
+            };
+            let params_iter = rusqlite::params_from_iter(chunk.iter().map(|&id| id as i64));
+            let Ok(rows) = stmt.query_map(params_iter, |r| {
+                Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, String>(1)?))
+            }) else {
+                continue;
+            };
+            for (id, html) in rows.flatten() {
+                if !html.is_empty() {
+                    out.insert(id, html);
+                }
+            }
+        }
+        out
     }
 
     pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {

@@ -430,7 +430,7 @@ pub(crate) fn hydrate_clipboard_hover_item_paths(
         let resolved = if p.is_absolute() {
             p.to_path_buf()
         } else {
-            blobs_dir.join(p)
+            crate::clipboard_win32::resolve_blob_path(blobs_dir, rel)
         };
         obj.insert("imagePath".to_string(), json!(resolved.to_string_lossy()));
     }
@@ -536,5 +536,31 @@ mod tests {
         assert!(!should_treat_foreground_topmost_as_occluder(
             false, true, false, true
         ));
+    }
+
+    #[test]
+    fn hydrate_clipboard_hover_item_paths_resolves_sharded_blob_path() {
+        let root = std::env::temp_dir().join(format!(
+            "t3k_hover_sharded_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let rel = "5738991eca9854d135bc7e5c847d3117.png";
+        let sharded = t3k_clipboard::resolve_blob_write_path(&root, rel).unwrap();
+        std::fs::create_dir_all(sharded.parent().unwrap()).unwrap();
+        std::fs::write(&sharded, b"\x89PNG\r\n\x1a\nTEST").unwrap();
+
+        let hydrated = hydrate_clipboard_hover_item_paths(
+            json!({ "id": 1352, "kind": "image", "imageFile": rel }),
+            &root,
+        );
+        assert_eq!(
+            hydrated.get("imagePath").and_then(Value::as_str),
+            Some(sharded.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

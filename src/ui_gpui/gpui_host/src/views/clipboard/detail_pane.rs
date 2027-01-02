@@ -22,7 +22,7 @@ use serde_json::json;
 use t3k_clipboard_ui_core::domain::{
     count_split_lines, format_bytes_compact, parse_color_formats,
 };
-use t3k_clipboard_ui_core::pin_drag_out::is_item_screen_pinnable;
+use t3k_clipboard_ui_core::pin_drag_out::{is_item_screen_pinnable, PinDragTrigger};
 use t3k_clipboard_ui_core::protocol::ClipboardItemDto;
 
 use crate::assets_icons::lucide_svg;
@@ -35,7 +35,7 @@ use crate::typography::{
 use crate::ui_primitives::{t3k_textarea, R_CARD, R_CHIP, R_CONTROL};
 
 use super::role_host::emit_clipboard_action;
-use super::{hex_to_hsla, ClipPalette, ClipboardAppView};
+use super::{hex_to_hsla, ClipPalette, ClipboardAppView, PendingCardDrag};
 
 #[allow(clippy::too_many_arguments)]
 fn detail_action_pill(
@@ -354,6 +354,8 @@ fn render_image_detail(
     cx: &mut Context<ClipboardAppView>,
 ) -> AnyElement {
     let item_id = item.id;
+    let active_row = view.selection.active_index;
+    let is_pinnable = is_item_screen_pinnable(item);
     let preview_handle = view
         .image_handles
         .get_preview_for_item_file(item_id, &item.image_file);
@@ -400,9 +402,37 @@ fn render_image_detail(
                 .tooltip(move |w, cx| Tooltip::new(viewer_tip.clone()).build(w, cx))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |_, ev: &MouseDownEvent, _, _| {
+                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                         if ev.click_count >= 2 {
+                            this.pending_card_drag = None;
                             emit_clipboard_action("openImageViewer", json!({ "id": item_id }));
+                        } else if !this.trash.trash_mode {
+                            let trigger = if ev.modifiers.alt && is_pinnable {
+                                Some(PinDragTrigger::CardAltLeft)
+                            } else {
+                                None
+                            };
+                            this.pending_card_drag = Some(PendingCardDrag {
+                                row: active_row,
+                                item_id,
+                                start_x: f32::from(ev.position.x),
+                                start_y: f32::from(ev.position.y),
+                                trigger,
+                            });
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                        if is_pinnable && !this.trash.trash_mode {
+                            this.pending_card_drag = Some(PendingCardDrag {
+                                row: active_row,
+                                item_id,
+                                start_x: f32::from(ev.position.x),
+                                start_y: f32::from(ev.position.y),
+                                trigger: Some(PinDragTrigger::CardMiddleButton),
+                            });
                         }
                     }),
                 )
